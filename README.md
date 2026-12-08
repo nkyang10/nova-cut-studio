@@ -36,7 +36,7 @@ NovaCut Studio's transition system is built directly into the timeline:
 | Transition | Description |
 |---|---|
 | Cross Dissolve | Smooth blend between two clips |
-| Fade to Black / Fade to White | Classic scene transitions |
+| Fade to Black | Classic dip-to-black scene transition |
 | Wipes | Directional reveals (multiple styles) |
 | Slides | Push one clip across the frame |
 | Circle | Iris open/close effect |
@@ -57,9 +57,9 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV use H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
 - **Resolution presets** including **4K UHD** and **vertical 9:16** for social media
-- **Quality presets** (Low / Medium / High / Custom bitrate)
+- **Quality presets** (Low / Medium / High) applied to every format — H.264 CRF for MP4/MOV, VP9 CRF for WebM, and bitrate for MP3
 - **Frame rate options**: 24, 25, 30, 60 fps, or match source
-- **Export progress bar** with **cancel** support
+- **Export progress bar** with **cancel** support — cancelling or a failed encode discards the partial file and never overwrites an existing output
 
 ### Subtitles
 - Import **.srt, .vtt, .ass** subtitle files alongside your media — they appear in the **Subtitles tab** of the left panel
@@ -253,6 +253,28 @@ Most useful commands:
 Full documentation, the complete command reference, and a recommended agent feedback loop: [docs/CLI.md](docs/CLI.md).
 
 ---
+
+## Quality, testing & security
+
+NovaCut Studio treats project files as **untrusted input**. `.ncproj` data is schema-validated and normalized on load:
+non-finite or non-positive timing is repaired or dropped with a warning, clips that reference missing media are removed
+with a warning, remote/relative media paths are rejected, and `__proto__`/`constructor` keys are refused.
+
+The app also runs a hardened shell:
+
+- the local media server requires a **per-launch token** (`/__media/<path>?t=<token>`) and rejects foreign `Host` headers;
+- the renderer cannot navigate away from the app origin, and new windows are denied;
+- every IPC call is rejected unless it comes from the app origin, and media thumbnails are confined to the user-data folder;
+- user text is written to temporary files and passed to FFmpeg with `textfile=` (no filter-string escaping pitfalls), and
+  project-controlled values (colors, sizes, transition types) are validated before they reach the filter graph.
+
+Run the automated suites (Node 24, no extra dependencies):
+
+```powershell
+npm test                        # store, validation, export-graph and CLI-contract suites
+npm run check                   # syntax-check the Electron main/preload processes
+node tests/check-syntax.mjs     # parse-check every ESM module (DOM modules included)
+```
 
 ## License
 

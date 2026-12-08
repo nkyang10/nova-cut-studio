@@ -1,5 +1,9 @@
 # NovaCut Studio 1.0.0 — Independent Code Review & Test Report
 
+> **Post-fix update:** every Critical and High finding below has been fixed and re-verified against the running app.
+> Per-finding ledger: `review/FIXES.md` (75 fixed, 2 partial/by design, 2 remaining). Contract suites: `npm test` → 40/40.
+> Live probes: `review/artifacts/fix/`. The report that follows describes the **pre-fix baseline** (commit `eeef8be`).
+
 **Reviewed:** `C:\Users\MY\Desktop\Development\video-editing` (no git repo; ~4,100 lines of product code + 598 KB packaged asar)
 **Date:** 2026-12-08 · **Reviewers:** lead + 4 parallel workstreams (UI, CLI, export engine, security) + lead data-model workstream
 **Verdict:** The architecture is clean and the shipped build is current and correctly packaged, but the product is **not releasable**. The preview and the exported file disagree in at least five user-visible ways, the core drag gesture is mathematically broken, one very common character (apostrophe) aborts every export, a 100-clip timeline permanently wedges the export UI, and opening a crafted `.ncproj` leads to arbitrary file read/write and command execution. No automated test suite, lint or CI exists to catch any of this.

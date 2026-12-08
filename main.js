@@ -3,6 +3,7 @@ const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 // in packaged builds binaries live in app.asar.unpacked; spawn() cannot run them from inside asar
@@ -21,9 +22,11 @@ if (cliMode) {
   app.commandLine.appendSwitch('disable-software-rasterizer');
   app.commandLine.appendSwitch('no-sandbox');
   app.commandLine.appendSwitch('disable-gpu-sandbox');
-  // extraFiles places cli/ next to the executable in packaged builds
-  const appRoot = process.resourcesPath ? path.dirname(process.execPath) : __dirname;
-  let coreDir = process.resourcesPath
+  // extraFiles places cli/ next to the executable in packaged builds.
+  // app.isPackaged is the reliable discriminator: process.resourcesPath is truthy
+  // even for `electron .` in development, which used to break `electron . --cli`.
+  const appRoot = app.isPackaged ? path.dirname(process.execPath) : __dirname;
+  let coreDir = app.isPackaged
     ? path.join(appRoot, 'cli', 'core')
     : path.join(__dirname, 'renderer', 'js');
   coreDir = coreDir.replace(/\\/g, '/');
@@ -34,7 +37,7 @@ if (cliMode) {
 
   const cliArgs = process.argv.slice(process.argv.indexOf('--cli') + 1);
   const { pathToFileURL } = require('url');
-  const cliEntry = process.resourcesPath
+  const cliEntry = app.isPackaged
     ? path.join(appRoot, 'cli', 'cli.mjs')
     : path.join(__dirname, 'cli', 'cli.mjs');
   (async () => {
@@ -47,6 +50,15 @@ if (cliMode) {
       process.exit(2);
     }
   })();
+}
+
+// GPU escape hatch for GUI hosts without a usable GPU (L-32). Default behaviour
+// is unchanged; set NOVACUT_DISABLE_GPU=1 to opt in before app ready.
+if (!cliMode && process.env.NOVACUT_DISABLE_GPU === '1' && !app.commandLine.hasSwitch('disable-gpu')) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu');
+  app.commandLine.appendSwitch('disable-gpu-compositing');
+  app.commandLine.appendSwitch('enable-unsafe-swiftshader');
 }
 
 if (!cliMode) try {
@@ -66,6 +78,10 @@ if (process.env.NC_DEBUG_PORT) {
 
 let mainWindow = null;
 let exportProc = null;
+let appOrigin = null;
+
+// per-launch secret for /__media/ URLs; never persisted
+const MEDIA_TOKEN = crypto.randomBytes(16).toString('hex');
 
 const MEDIA_EXTS = ['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mpg', '.mpeg', '.wmv', '.flv', '.ts', '.m2ts', '.3gp', '.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus', '.jpg', '.jpeg', '.png', '.bmp', '.gif', '.webp', '.tiff', '.tif', '.srt', '.vtt', '.ass', '.ssa'];
 const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif'];
@@ -74,27 +90,70 @@ const AUDIO_EXTS = ['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.o
 function isImage(p) { return IMAGE_EXTS.includes(path.extname(p).toLowerCase()); }
 function isAudio(p) { return AUDIO_EXTS.includes(path.extname(p).toLowerCase()); }
 
+function isAppUrl(u) {
+  if (!appOrigin || typeof u !== 'string') return false;
+  try { return new URL(u).origin === appOrigin; } catch (e) { return false; }
+}
+
+function showStartupError(err) {
+  const msg = String((err && err.message) || err || 'Unknown startup error');
+  try { dialog.showErrorBox('NovaCut Studio - Startup Error', msg); } catch (e) {}
+}
+
 function createWindow() {
-  mainWindow = new BrowserWindow({
-    width: 1600,
-    height: 950,
-    minWidth: 1200,
-    minHeight: 720,
-    backgroundColor: '#14151a',
-    title: 'NovaCut Studio',
-    icon: path.join(__dirname, 'build', 'icon.png'),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: false
+  try {
+    mainWindow = new BrowserWindow({
+      width: 1600,
+      height: 950,
+      minWidth: 1200,
+      minHeight: 720,
+      backgroundColor: '#14151a',
+      title: 'NovaCut Studio',
+      icon: path.join(__dirname, 'build', 'icon.png'),
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: false
+      }
+    });
+    mainWindow.setMenu(buildMenu());
+
+    const wc = mainWindow.webContents;
+    // never let renderer content (including crafted project data rendered into
+    // the DOM) navigate the app to another origin; preload must not survive there
+    wc.on('will-navigate', (e, url) => {
+      if (!isAppUrl(url)) e.preventDefault();
+    });
+    wc.on('will-redirect', (e, url) => {
+      if (!isAppUrl(url)) e.preventDefault();
+    });
+    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    wc.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
+      if (isMainFrame === false) return;
+      if (code === -3) return; // ERR_ABORTED (e.g. shutdown)
+      showStartupError(`Failed to load ${url || 'app'}: ${desc || 'unknown error'} (${code})`);
+      app.quit();
+    });
+
+    try {
+      startServer((port) => {
+        appOrigin = `http://127.0.0.1:${port}`;
+        mainWindow.loadURL(`${appOrigin}/index.html`).catch((err) => {
+          showStartupError(err);
+          app.quit();
+        });
+      });
+    } catch (err) {
+      showStartupError(err);
+      app.quit();
+      return;
     }
-  });
-  mainWindow.setMenu(buildMenu());
-  startServer((port) => {
-    mainWindow.loadURL(`http://127.0.0.1:${port}/index.html`);
-  });
-  mainWindow.on('closed', () => { mainWindow = null; });
+    mainWindow.on('closed', () => { mainWindow = null; });
+  } catch (err) {
+    showStartupError(err);
+    app.quit();
+  }
 }
 
 // ---------- local static + media server (supports Range for video seeking) ----------
@@ -107,23 +166,67 @@ const MIME = {
   '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.woff': 'font/woff', '.woff2': 'font/woff2'
 };
 
+const NOSNIFF = { 'X-Content-Type-Options': 'nosniff' };
+const MEDIA_CSP = { 'Content-Security-Policy': "default-src 'none'" };
+
+function isInsideDir(root, candidate) {
+  const rel = path.relative(path.resolve(root), path.resolve(candidate));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
 let server = null;
 function startServer(cb) {
   if (server) { cb(server.address().port); return; }
   const rendererDir = path.join(__dirname, 'renderer');
   server = http.createServer((req, res) => {
+    const port = server.address() && server.address().port;
+    const host = String(req.headers.host || '').toLowerCase();
+    if (!port || (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`)) {
+      res.writeHead(403, { ...NOSNIFF, 'Content-Type': 'text/plain' });
+      res.end('Forbidden');
+      return;
+    }
+
+    let parsed;
+    try { parsed = new URL(req.url, 'http://127.0.0.1'); } catch (e) {
+      res.writeHead(400, { ...NOSNIFF, 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+      return;
+    }
     let urlPath;
-    try { urlPath = decodeURIComponent(req.url.split('?')[0]); } catch (e) { urlPath = req.url; }
+    try { urlPath = decodeURIComponent(parsed.pathname); } catch (e) {
+      res.writeHead(400, { ...NOSNIFF, 'Content-Type': 'text/plain' });
+      res.end('Bad request');
+      return;
+    }
+
+    const isMedia = urlPath.startsWith('/__media/');
+    const extraHeaders = isMedia ? { ...NOSNIFF, ...MEDIA_CSP } : NOSNIFF;
     let filePath;
-    if (urlPath.startsWith('/__media/')) {
-      filePath = decodeURIComponent(urlPath.slice('/__media/'.length));
+    if (isMedia) {
+      if (parsed.searchParams.get('t') !== MEDIA_TOKEN) {
+        res.writeHead(403, { ...extraHeaders, 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
+      // decode exactly once: pathname was not decoded by URL
+      filePath = urlPath.slice('/__media/'.length);
     } else {
       const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
-      filePath = path.join(rendererDir, rel);
-      if (!filePath.startsWith(rendererDir)) { res.writeHead(403); res.end(); return; }
+      filePath = path.resolve(rendererDir, rel);
+      if (!isInsideDir(rendererDir, filePath)) {
+        res.writeHead(403, { ...NOSNIFF, 'Content-Type': 'text/plain' });
+        res.end('Forbidden');
+        return;
+      }
     }
+
     fs.stat(filePath, (err, st) => {
-      if (err || !st.isFile()) { res.writeHead(404); res.end('Not found'); return; }
+      if (err || !st.isFile()) {
+        res.writeHead(404, { ...extraHeaders, 'Content-Type': 'text/plain' });
+        res.end('Not found');
+        return;
+      }
       const mime = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
       const range = req.headers.range;
       if (range) {
@@ -135,8 +238,13 @@ function startServer(cb) {
           else if (!m[1]) { start = st.size - parseInt(m[2], 10); }
         }
         start = Math.max(0, start); end = Math.min(end, st.size - 1);
-        if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return; }
+        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+          res.writeHead(416, { ...extraHeaders, 'Content-Range': `bytes */${st.size}` });
+          res.end();
+          return;
+        }
         res.writeHead(206, {
+          ...extraHeaders,
           'Content-Range': `bytes ${start}-${end}/${st.size}`,
           'Accept-Ranges': 'bytes',
           'Content-Length': end - start + 1,
@@ -144,7 +252,7 @@ function startServer(cb) {
         });
         fs.createReadStream(filePath, { start, end }).pipe(res);
       } else {
-        res.writeHead(200, { 'Content-Type': mime, 'Content-Length': st.size, 'Accept-Ranges': 'bytes' });
+        res.writeHead(200, { ...extraHeaders, 'Content-Type': mime, 'Content-Length': st.size, 'Accept-Ranges': 'bytes' });
         fs.createReadStream(filePath).pipe(res);
       }
     });
@@ -205,7 +313,27 @@ function buildMenu() {
 }
 
 // ---------- IPC ----------
-ipcMain.handle('dialog:openMedia', async () => {
+// Every handler rejects callers whose frame is not the app origin captured at load.
+function assertTrustedSender(event) {
+  let url = '';
+  try { url = (event && event.senderFrame && event.senderFrame.url) || ''; } catch (e) { url = ''; }
+  if (!appOrigin || !isAppUrl(url)) {
+    const err = new Error('IPC rejected: untrusted sender');
+    err.code = 'EUNTRUSTED_SENDER';
+    throw err;
+  }
+}
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, async (event, ...args) => {
+    assertTrustedSender(event);
+    return fn(event, ...args);
+  });
+}
+
+handle('media:token', () => MEDIA_TOKEN);
+
+handle('dialog:openMedia', async () => {
   const r = await dialog.showOpenDialog(mainWindow, {
     title: 'Import Media',
     properties: ['openFile', 'multiSelections'],
@@ -218,7 +346,7 @@ ipcMain.handle('dialog:openMedia', async () => {
   return r.filePaths.filter(p => MEDIA_EXTS.includes(path.extname(p).toLowerCase()));
 });
 
-ipcMain.handle('media:probe', async (_e, filePath) => {
+handle('media:probe', async (_e, filePath) => {
   return await probeMedia(filePath);
 });
 
@@ -251,14 +379,18 @@ async function probeMedia(filePath) {
   };
 }
 
-ipcMain.handle('media:thumb', async (_e, { src, time, outPath }) => {
-  try { fs.mkdirSync(path.dirname(outPath), { recursive: true }); } catch (e) {}
-  const args = ['-ss', String(Math.max(0, time)), '-i', src, '-frames:v', '1', '-vf', 'scale=200:-2', '-y', outPath];
+handle('media:thumb', async (_e, { src, time, outPath }) => {
+  // M-22: thumbnails may only be written inside the app's userData directory
+  const userData = path.resolve(app.getPath('userData'));
+  const outResolved = path.resolve(String(outPath || ''));
+  if (!isInsideDir(userData, outResolved)) return false;
+  try { fs.mkdirSync(path.dirname(outResolved), { recursive: true }); } catch (e) {}
+  const args = ['-ss', String(Math.max(0, time)), '-i', src, '-frames:v', '1', '-vf', 'scale=200:-2', '-y', outResolved];
   const { code } = await runProcess(ffmpegPath, args);
   return code === 0;
 });
 
-ipcMain.handle('dialog:saveProject', async (_e, defaultName) => {
+handle('dialog:saveProject', async (_e, defaultName) => {
   const r = await dialog.showSaveDialog(mainWindow, {
     title: 'Save Project',
     defaultPath: defaultName || 'project.ncproj',
@@ -267,7 +399,7 @@ ipcMain.handle('dialog:saveProject', async (_e, defaultName) => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('dialog:openProject', async () => {
+handle('dialog:openProject', async () => {
   const r = await dialog.showOpenDialog(mainWindow, {
     title: 'Open Project',
     properties: ['openFile'],
@@ -276,11 +408,10 @@ ipcMain.handle('dialog:openProject', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('project:read', async (_e, p) => fs.promises.readFile(p, 'utf8'));
-ipcMain.handle('project:write', async (_e, { p, data }) => { await fs.promises.writeFile(p, data, 'utf8'); return true; });
+handle('project:read', async (_e, p) => fs.promises.readFile(p, 'utf8'));
+handle('project:write', async (_e, { p, data }) => { await fs.promises.writeFile(p, data, 'utf8'); return true; });
 
-ipcMain.handle('dialog:exportVideo', async (_e, defaultName) => {
-  const ext = (defaultName || 'output.mp4').split('.').pop().toLowerCase();
+handle('dialog:exportVideo', async (_e, defaultName) => {
   const filters = [
     { name: 'Video & Audio', extensions: ['mp4', 'mov', 'webm'] },
     { name: 'Audio Only', extensions: ['mp3', 'wav'] },
@@ -294,68 +425,265 @@ ipcMain.handle('dialog:exportVideo', async (_e, defaultName) => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-ipcMain.handle('export:start', async (_e, { args, totalDuration }) => {
-  if (exportProc) { try { exportProc.kill('SIGKILL'); } catch (e) {} }
-  const fullArgs = ['-progress', 'pipe:1', '-nostats', '-y', ...args];
-  exportProc = spawn(ffmpegPath, fullArgs, { windowsHide: true });
-  let buf = '';
-  let errBuf = '';
-  const errLog = path.join(app.getPath('userData'), 'ffmpeg-last-error.log');
-  const onData = (chunk) => {
-    buf += chunk.toString();
-    const parts = buf.split('\n');
-    buf = parts.pop();
-    let outMs = null;
-    for (const line of parts) {
-      if (line.startsWith('out_time_ms=')) outMs = parseInt(line.slice(12), 10);
-      else if (line === 'progress=end' || line === 'progress=continue') {
-        if (outMs != null && mainWindow) {
-          mainWindow.webContents.send('export:progress', { seconds: outMs / 1e6, total: totalDuration });
-        }
-        outMs = null;
-      }
+// ---------- text files for drawtext=textfile= (UTF-8, no BOM) ----------
+function safeTextFileName(id) {
+  const s = String(id == null ? '' : id).replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 96);
+  return (s || 'text') + '.txt';
+}
+
+handle('export:prepareTexts', async (_e, texts) => {
+  const tempRoot = path.join(app.getPath('userData'), 'temp');
+  const dir = path.join(tempRoot, `export-${Date.now()}`);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const files = {};
+  const used = new Set();
+  const list = Array.isArray(texts) ? texts : [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || item.id == null) continue;
+    const id = String(item.id);
+    const base = safeTextFileName(id);
+    let name = base;
+    let n = 1;
+    while (used.has(name.toLowerCase())) {
+      name = base.replace(/\.txt$/, '') + `-${n++}.txt`;
     }
-  };
-  exportProc.stdout.on('data', onData);
-  exportProc.stderr.on('data', (d) => {
-    errBuf = (errBuf + d.toString()).slice(-6000);
-  });
-  return new Promise((resolve) => {
-    exportProc.on('close', (code) => {
-      const wasCancel = exportProc && exportProc.killedByUser === true;
-      exportProc = null;
-      if (code !== 0 && !wasCancel) {
-        try { fs.writeFileSync(errLog, errBuf); } catch (e) {}
-      }
-      resolve({ code, canceled: wasCancel, stderr: errBuf.slice(-3000) });
-    });
-    exportProc.on('error', (err) => { exportProc = null; resolve({ code: -1, error: String(err) }); });
-  });
+    used.add(name.toLowerCase());
+    const p = path.join(dir, name);
+    // strip a leading BOM from the source text so the file is truly BOM-free
+    const body = String(item.text == null ? '' : item.text).replace(/^\uFEFF/, '');
+    await fs.promises.writeFile(p, body, 'utf8');
+    files[id] = p;
+  }
+  return { dir, files };
 });
 
-ipcMain.handle('export:cancel', async () => {
-  if (exportProc) { exportProc.killedByUser = true; try { exportProc.kill('SIGKILL'); } catch (e) {} }
+handle('export:cleanupTexts', async (_e, dir) => {
+  try {
+    if (typeof dir !== 'string' || !dir) return true;
+    const tempRoot = path.resolve(app.getPath('userData'), 'temp');
+    const target = path.resolve(dir);
+    if (!isInsideDir(tempRoot, target)) return true;
+    await fs.promises.rm(target, { recursive: true, force: true });
+  } catch (e) {}
   return true;
 });
 
-ipcMain.handle('app:version', () => app.getVersion());
-ipcMain.handle('paths:userData', () => app.getPath('userData'));
+// output extension -> ffmpeg muxer (needed because we render to <out>.part)
+const FORMAT_BY_EXT = {
+  '.mp4': 'mp4', '.m4v': 'mp4', '.mov': 'mov', '.webm': 'webm', '.mkv': 'matroska',
+  '.avi': 'avi', '.mp3': 'mp3', '.wav': 'wav', '.flac': 'flac', '.ogg': 'ogg',
+  '.m4a': 'ipod', '.aac': 'adts', '.ts': 'mpegts', '.m2ts': 'mpegts', '.gif': 'gif',
+  '.wmv': 'asf', '.flv': 'flv'
+};
 
-ipcMain.handle('record:save', async (_e, { data, ext }) => {
+function normalizeExitCode(code) {
+  if (code == null || !Number.isFinite(Number(code))) return -1;
+  const n = Number(code) | 0; // Windows may report unsigned 4294967294 -> -2
+  return n;
+}
+
+// L-05: never let a superseded encoder clean up the same <out>.part while the
+// next one is starting. Kill it and wait (bounded) for its close handler.
+function stopRunningExport() {
+  if (!exportProc) return Promise.resolve();
+  const prev = exportProc;
+  prev.killedByUser = true;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(done, 3000);
+    prev.once('close', done);
+    prev.once('error', done);
+    try { prev.kill('SIGKILL'); } catch (e) { done(); }
+  });
+}
+
+handle('export:start', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const args = Array.isArray(p.args) ? p.args.slice() : [];
+  const filterScript = typeof p.filterScript === 'string' && p.filterScript.length ? p.filterScript : null;
+  const totalDuration = Number(p.totalDuration);
+  const originalJoinedLength = args.join(' ').length;
+
+  // supersede any running export and wait for it to finish its own cleanup
+  await stopRunningExport();
+
+  // output path is the last non-flag argument unless supplied explicitly
+  let outPath = typeof p.outPath === 'string' && p.outPath ? p.outPath : null;
+  if (outPath) {
+    if (args.length && args[args.length - 1] === outPath) args.pop();
+  } else if (args.length && typeof args[args.length - 1] === 'string' && !args[args.length - 1].startsWith('-')) {
+    outPath = args.pop();
+  }
+  if (!outPath) {
+    return { code: -1, canceled: false, stderr: '', error: 'export:start requires an output path' };
+  }
+  const partPath = outPath + '.part';
+
+  // pull the filter graph out of args (or accept filterScript from exporter)
+  let graph = filterScript;
+  for (let i = 0; i < args.length - 1; i++) {
+    if (args[i] === '-filter_complex') {
+      if (!graph) graph = args[i + 1];
+      args.splice(i, 2);
+      break;
+    }
+    if (args[i] === '-filter_complex_script') {
+      if (!graph) { try { graph = fs.readFileSync(args[i + 1], 'utf8'); } catch (e) {} }
+      args.splice(i, 2);
+      break;
+    }
+  }
+
+  const useScript = !!filterScript || originalJoinedLength > 30000;
+  let filterFile = null;
+  const cleanupFilterFile = () => {
+    if (filterFile) { try { fs.unlinkSync(filterFile); } catch (e) {} filterFile = null; }
+  };
+  const removePart = () => { try { fs.unlinkSync(partPath); } catch (e) {} };
+
+  try {
+    if (useScript && graph) {
+      const tempRoot = path.join(app.getPath('userData'), 'temp');
+      fs.mkdirSync(tempRoot, { recursive: true });
+      filterFile = path.join(tempRoot, `filter-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.txt`);
+      fs.writeFileSync(filterFile, graph, 'utf8');
+      args.push('-filter_complex_script', filterFile);
+    } else if (graph) {
+      args.push('-filter_complex', graph);
+    }
+
+    const fmt = FORMAT_BY_EXT[path.extname(outPath).toLowerCase()];
+    if (fmt) args.push('-f', fmt);
+    args.push(partPath);
+
+    const fullArgs = ['-progress', 'pipe:1', '-nostats', '-y', ...args];
+    let proc;
+    try {
+      proc = spawn(ffmpegPath, fullArgs, { windowsHide: true });
+    } catch (err) {
+      cleanupFilterFile();
+      removePart();
+      return { code: -1, canceled: false, stderr: '', error: 'ffmpeg failed to start: ' + String((err && err.message) || err) };
+    }
+
+    exportProc = proc;
+    let buf = '';
+    let errBuf = '';
+    const errLog = path.join(app.getPath('userData'), 'ffmpeg-last-error.log');
+
+    const onData = (chunk) => {
+      buf += chunk.toString();
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop();
+      let outMs = null;
+      for (const line of lines) {
+        const t = line.trim();
+        if (t.startsWith('out_time_ms=')) {
+          const n = Number(t.slice('out_time_ms='.length).trim());
+          outMs = Number.isFinite(n) && n >= 0 ? n : null;
+        } else if (t === 'progress=end' || t === 'progress=continue') {
+          if (outMs != null && mainWindow && !mainWindow.isDestroyed() && exportProc === proc) {
+            let seconds = outMs / 1e6;
+            let pct = null;
+            if (Number.isFinite(seconds) && seconds >= 0) {
+              if (Number.isFinite(totalDuration) && totalDuration > 0) {
+                seconds = Math.min(seconds, totalDuration);
+                pct = Math.max(0, Math.min(100, (seconds / totalDuration) * 100));
+              }
+              mainWindow.webContents.send('export:progress', { seconds, total: totalDuration, pct });
+            }
+          }
+          outMs = null;
+        }
+      }
+    };
+    if (proc.stdout) proc.stdout.on('data', onData);
+    if (proc.stderr) proc.stderr.on('data', (d) => { errBuf = (errBuf + d.toString()).slice(-6000); });
+
+    return await new Promise((resolve) => {
+      let settled = false;
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (exportProc === proc) exportProc = null;
+        cleanupFilterFile();
+        resolve(result);
+      };
+
+      proc.on('close', (code) => {
+        const wasCancel = proc.killedByUser === true;
+        const norm = normalizeExitCode(code);
+        if (wasCancel) {
+          removePart();
+          finish({ code: norm, canceled: true, stderr: errBuf.slice(-3000), error: null });
+          return;
+        }
+        if (norm === 0) {
+          try {
+            fs.renameSync(partPath, outPath);
+            finish({ code: 0, canceled: false, stderr: errBuf.slice(-3000), error: null });
+          } catch (err) {
+            removePart();
+            finish({ code: -1, canceled: false, stderr: errBuf.slice(-3000), error: 'failed to finalize output: ' + String((err && err.message) || err) });
+          }
+          return;
+        }
+        removePart();
+        try { fs.writeFileSync(errLog, errBuf); } catch (e) {}
+        finish({ code: norm, canceled: false, stderr: errBuf.slice(-3000), error: `ffmpeg exited with code ${norm}` });
+      });
+
+      proc.on('error', (err) => {
+        removePart();
+        finish({ code: -1, canceled: proc.killedByUser === true, stderr: errBuf.slice(-3000), error: 'ffmpeg failed to start: ' + String((err && err.message) || err) });
+      });
+    });
+  } catch (err) {
+    cleanupFilterFile();
+    removePart();
+    return { code: -1, canceled: false, stderr: '', error: String((err && err.message) || err) };
+  }
+});
+
+handle('export:cancel', async () => {
+  if (exportProc) {
+    exportProc.killedByUser = true;
+    try { exportProc.kill('SIGKILL'); } catch (e) {}
+  }
+  return true;
+});
+
+handle('app:version', () => app.getVersion());
+handle('paths:userData', () => app.getPath('userData'));
+
+handle('record:save', async (_e, { data, ext }) => {
   const dir = path.join(app.getPath('userData'), 'recordings');
   fs.mkdirSync(dir, { recursive: true });
-  const p = path.join(dir, `voice-${Date.now()}.${ext || 'webm'}`);
+  const safeExt = String(ext == null ? 'webm' : ext).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'webm';
+  const p = path.join(dir, `voice-${Date.now()}.${safeExt}`);
   await fs.promises.writeFile(p, Buffer.from(data));
   return p;
 });
 
 function runProcess(bin, args) {
   return new Promise((resolve) => {
-    const p = spawn(bin, args, { windowsHide: true });
+    let p;
+    try {
+      p = spawn(bin, args, { windowsHide: true });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: String(err) });
+      return;
+    }
     let stdout = '', stderr = '';
     p.stdout.on('data', d => stdout += d);
     p.stderr.on('data', d => stderr += d);
-    p.on('close', code => resolve({ code: code ?? 1, stdout, stderr }));
+    p.on('close', code => resolve({ code: normalizeExitCode(code), stdout, stderr }));
     p.on('error', err => resolve({ code: -1, stdout, stderr: String(err) }));
   });
 }
@@ -364,6 +692,9 @@ if (!cliMode) {
   app.whenReady().then(() => {
     createWindow();
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  }).catch((err) => {
+    showStartupError(err);
+    app.quit();
   });
 
   // single instance: focus existing window instead of opening a second one

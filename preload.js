@@ -1,5 +1,29 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
+// One dispatcher per channel; consumers register/unregister without wiping each
+// other out (M-05: removeAllListeners made prior consumers receive 0 events).
+const exportProgressListeners = new Set();
+ipcRenderer.on('export:progress', (_e, d) => {
+  for (const cb of Array.from(exportProgressListeners)) {
+    try { cb(d); } catch (e) { /* a consumer must not break the others */ }
+  }
+});
+
+const menuListeners = new Map();
+function menuSet(channel) {
+  let set = menuListeners.get(channel);
+  if (!set) {
+    set = new Set();
+    menuListeners.set(channel, set);
+    ipcRenderer.on(channel, () => {
+      for (const cb of Array.from(set)) {
+        try { cb(); } catch (e) { /* isolate consumer errors */ }
+      }
+    });
+  }
+  return set;
+}
+
 contextBridge.exposeInMainWorld('api', {
   getPathForFile: (file) => {
     try { return webUtils.getPathForFile(file); } catch (e) { return null; }
@@ -7,21 +31,28 @@ contextBridge.exposeInMainWorld('api', {
   openMediaDialog: () => ipcRenderer.invoke('dialog:openMedia'),
   probe: (p) => ipcRenderer.invoke('media:probe', p),
   thumb: (src, time, outPath) => ipcRenderer.invoke('media:thumb', { src, time, outPath }),
+  mediaToken: () => ipcRenderer.invoke('media:token'),
   saveProjectDialog: (name) => ipcRenderer.invoke('dialog:saveProject', name),
   openProjectDialog: () => ipcRenderer.invoke('dialog:openProject'),
   readProject: (p) => ipcRenderer.invoke('project:read', p),
   writeProject: (p, data) => ipcRenderer.invoke('project:write', { p, data }),
   exportDialog: (name) => ipcRenderer.invoke('dialog:exportVideo', name),
-  startExport: (args, total) => ipcRenderer.invoke('export:start', { args, totalDuration: total }),
+  prepareTexts: (texts) => ipcRenderer.invoke('export:prepareTexts', texts),
+  cleanupTexts: (dir) => ipcRenderer.invoke('export:cleanupTexts', dir),
+  startExport: (args, total, filterScript) => ipcRenderer.invoke('export:start', { args, totalDuration: total, filterScript }),
   cancelExport: () => ipcRenderer.invoke('export:cancel'),
   version: () => ipcRenderer.invoke('app:version'),
   userData: () => ipcRenderer.invoke('paths:userData'),
   saveRecording: (buffer, ext) => ipcRenderer.invoke('record:save', { data: buffer, ext }),
   onExportProgress: (cb) => {
-    ipcRenderer.removeAllListeners('export:progress');
-    ipcRenderer.on('export:progress', (_e, d) => cb(d));
+    if (typeof cb !== 'function') return () => {};
+    exportProgressListeners.add(cb);
+    return () => exportProgressListeners.delete(cb);
   },
   onMenu: (channel, cb) => {
-    ipcRenderer.on(channel, () => cb());
+    if (typeof channel !== 'string' || typeof cb !== 'function') return () => {};
+    const set = menuSet(channel);
+    set.add(cb);
+    return () => set.delete(cb);
   }
 });

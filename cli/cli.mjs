@@ -1,11 +1,16 @@
 #!/usr/bin/env node
 // cli.mjs - headless automation CLI for NovaCut Studio.
-// Usage: node cli/cli.mjs <command> [--key value ...]
-// Prints exactly one JSON object on stdout: {ok, command, data} | {ok:false, command, error, warnings}.
-// Progress lines go to stderr as JSON: {type:'progress', command, pct, seconds}.
-// Exit codes: 0 = ok, 2 = usage/validation, 3 = external tool (ffmpeg/ffprobe) failure.
+// Usage: node cli/cli.mjs <command> [--key value ...]   (or "NovaCut Studio.exe" --cli <command> ...)
+// stdout: exactly one JSON object: {ok, command, data} | {ok:false, command, error, warnings}
+// stderr: JSON progress lines only: {type:'progress', command, pct, seconds}
+// Exit codes: 0 = ok, 2 = usage/validation error, 3 = external tool (ffmpeg/ffprobe) failure.
+//
+// Project writes are atomic (<file>.tmp + rename) and serialized with a <file>.lock
+// file, so two concurrent CLI invocations cannot lose each other's edits (R15).
 
 import fs from 'node:fs';
+import os from 'node:os';
+import crypto from 'node:crypto';
 import nodePath from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -14,12 +19,35 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 // ---------- core module resolution (dev + packaged) ----------
 // NOVACUT_CORE (set by the packaged app) is an absolute dir; otherwise resolve
 // relative to this file. Both must become file:// URLs for dynamic import on Windows.
-const coreDirRaw = process.env.NOVACUT_CORE
-  || fileURLToPath(new URL('../renderer/js/', import.meta.url));
-const CORE = nodePath.resolve(coreDirRaw).replace(/\\/g, '/') + '/';
-const store = await import(pathToFileURL(CORE + 'store.js').href);
-const exporter = await import(pathToFileURL(CORE + 'exporter.js').href);
-const subtitles = await import(pathToFileURL(CORE + 'subtitles.js').href);
+// renderer/js/package.json declares {"type":"module"} so Node emits no module-type warning.
+const CORE_CANDIDATES = [];
+if (process.env.NOVACUT_CORE) CORE_CANDIDATES.push(process.env.NOVACUT_CORE);
+CORE_CANDIDATES.push(fileURLToPath(new URL('../renderer/js/', import.meta.url)));
+let CORE = null;
+for (const dir of CORE_CANDIDATES) {
+  try {
+    const resolved = nodePath.resolve(dir);
+    if (fs.existsSync(nodePath.join(resolved, 'store.js'))) {
+      CORE = resolved.replace(/\\/g, '/') + '/';
+      break;
+    }
+  } catch { /* try next candidate */ }
+}
+function startupFailure(message) {
+  process.stdout.write(JSON.stringify({ ok: false, command: 'startup', error: message, warnings: [] }) + '\n');
+  process.exit(2);
+}
+if (!CORE) startupFailure(`NovaCut core modules not found (looked in: ${CORE_CANDIDATES.join(', ')})`);
+
+let store, exporter, subtitles, util;
+try {
+  store = await import(pathToFileURL(CORE + 'store.js').href);
+  exporter = await import(pathToFileURL(CORE + 'exporter.js').href);
+  subtitles = await import(pathToFileURL(CORE + 'subtitles.js').href);
+  util = await import(pathToFileURL(CORE + 'util.js').href);
+} catch (e) {
+  startupFailure(`failed to load NovaCut core modules from ${CORE}: ${(e && e.message) || e}`);
+}
 
 // ---------- ffmpeg / ffprobe binaries ----------
 const req = createRequire(import.meta.url);
@@ -34,8 +62,23 @@ const COMMANDS = [
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
+const VIDEO_EXT = new Set(['.mp4', '.mov', '.mkv', '.avi', '.wmv', '.flv', '.webm', '.m4v', '.mpg', '.mpeg', '.ts', '.m2ts', '.3gp', '.ogv']);
+const MEDIA_EXT = new Set([...IMAGE_EXT, ...AUDIO_EXT, ...VIDEO_EXT]);
 const FORMATS = ['mp4', 'mov', 'webm', 'mp3', 'wav'];
 const QUALITIES = ['high', 'medium', 'low'];
+const FALLBACK_TRANSITIONS = [
+  'fade', 'fadeblack', 'wipeleft', 'wiperight', 'wipeup', 'wipedown',
+  'slideleft', 'slideright', 'smoothleft', 'smoothright',
+  'circleopen', 'radial', 'pixelize', 'dissolve', 'distance', 'zoomin'
+];
+const TRANSITIONS = new Set(
+  (util && Array.isArray(util.TRANSITION_LIST) && util.TRANSITION_LIST)
+  || (exporter && Array.isArray(exporter.TRANSITION_LIST) && exporter.TRANSITION_LIST)
+  || FALLBACK_TRANSITIONS
+);
+const MAX_TIME = 1e7;            // seconds; same guard as renderer/js/validate.js
+const LOCK_TIMEOUT_MS = 30000;   // how long to wait for another CLI holding the project
+const LOCK_STALE_MS = 60000;     // a lock older than this is considered crashed
 
 class CliError extends Error {
   constructor(message, code = 2) {
@@ -63,7 +106,12 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const tok = argv[i];
     if (typeof tok !== 'string' || !tok.startsWith('--')) continue;
-    const key = tok.slice(2);
+    let key = tok.slice(2);
+    const eq = key.indexOf('=');
+    if (eq >= 0) {
+      args[key.slice(0, eq)] = key.slice(eq + 1);
+      continue;
+    }
     const next = argv[i + 1];
     if (next !== undefined && typeof next === 'string' && !next.startsWith('--')) {
       args[key] = next;
@@ -84,15 +132,29 @@ function need(args, key, command) {
 }
 
 function num(v, label) {
+  if (v === undefined || v === true || v === '') throw new CliError(`missing value for ${label}`);
   const n = Number(v);
-  if (!isFinite(n)) throw new CliError(`invalid number for ${label}: ${v}`);
+  if (!Number.isFinite(n)) throw new CliError(`invalid number for ${label}: ${v}`);
   return n;
 }
 
-function bool(v) {
-  if (v === true || v === 'true' || v === '1') return true;
-  if (v === 'false' || v === '0') return false;
-  throw new CliError(`invalid boolean (expected true|false): ${v}`);
+function parseBool(v, label) {
+  if (v === true) return true;
+  if (v === false) return false;
+  const s = String(v).trim().toLowerCase();
+  if (s === '' || s === 'true' || s === '1' || s === 'yes' || s === 'on') return true;
+  if (s === 'false' || s === '0' || s === 'no' || s === 'off') return false;
+  throw new CliError(`invalid boolean for ${label}: ${v} (expected true|false)`);
+}
+
+function bool(v, label = 'flag') {
+  return parseBool(v, `--${label}`);
+}
+
+// --no-save is a boolean flag: "--no-save", "--no-save true", "--no-save=false"
+function noSave(args) {
+  if (args['no-save'] === undefined) return false;
+  return parseBool(args['no-save'], '--no-save');
 }
 
 function baseName(p) {
@@ -116,15 +178,76 @@ function requireProject(args, command) {
   return p;
 }
 
+function readProjectFile(projectPath) {
+  try {
+    return fs.readFileSync(projectPath, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read project file ${projectPath}: ${e.message}`);
+  }
+}
+
 function loadProject(args, command) {
   const p = requireProject(args, command);
-  store.deserialize(fs.readFileSync(p, 'utf8'));
+  store.deserialize(readProjectFile(p));
   store.state.currentFile = p;
   return p;
 }
 
-function saveProject(projectPath, args) {
-  if (!args['no-save']) fs.writeFileSync(projectPath, store.serialize());
+// Atomic project write: temp file in the same directory, then rename over the target.
+function atomicWrite(file, text) {
+  const abs = nodePath.resolve(file);
+  const dir = nodePath.dirname(abs);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${abs}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, abs);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* already gone */ }
+    throw new CliError(`failed to write project ${file}: ${e.message}`);
+  }
+}
+
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+
+// Cross-process project lock (create-exclusive <project>.lock). Stale locks are
+// removed after LOCK_STALE_MS. Keep it simple: one lock file, released in finally.
+async function acquireLock(lockPath) {
+  const started = Date.now();
+  for (;;) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }));
+      fs.closeSync(fd);
+      return () => { try { fs.unlinkSync(lockPath); } catch { /* already gone */ } };
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw new CliError(`cannot create project lock ${lockPath}: ${e.message}`);
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) { fs.unlinkSync(lockPath); continue; }
+      } catch { continue; }
+      if (Date.now() - started > LOCK_TIMEOUT_MS) {
+        throw new CliError(`project is locked by another process: ${lockPath} (delete the .lock file if it is stale)`);
+      }
+      await sleep(25 + Math.floor(Math.random() * 50));
+    }
+  }
+}
+
+// Read-modify-write under the lock: always re-read the file inside the lock so a
+// concurrent import cannot lose media (R15). No write on error and with --no-save.
+async function mutateProject(args, command, fn) {
+  const projectPath = requireProject(args, command);
+  const release = await acquireLock(projectPath + '.lock');
+  try {
+    store.deserialize(readProjectFile(projectPath));
+    store.state.currentFile = projectPath;
+    const data = await fn(projectPath);
+    if (!noSave(args)) atomicWrite(projectPath, store.serialize());
+    return data;
+  } finally {
+    release();
+  }
 }
 
 function getClipOrThrow(clipId, command) {
@@ -132,6 +255,28 @@ function getClipOrThrow(clipId, command) {
   const clip = store.getClip(clipId);
   if (!clip) throw new CliError(`clip not found: ${clipId}`);
   return clip;
+}
+
+function timeArg(args, key, command) {
+  const raw = need(args, key, command);
+  const n = num(raw, `--${key}`);
+  if (n < 0) throw new CliError(`--${key} must be >= 0 (got ${raw})`);
+  if (n > MAX_TIME) throw new CliError(`--${key} is beyond the supported maximum of ${MAX_TIME}s (got ${raw})`);
+  return n;
+}
+
+function dimension(args, key, fallback) {
+  if (args[key] === undefined || args[key] === true) return fallback;
+  const n = num(args[key], `--${key}`);
+  const rounded = Math.round(n);
+  if (!(rounded > 0)) throw new CliError(`--${key} must be > 0 (got ${args[key]})`);
+  return rounded;
+}
+
+function fpsArg(args, fallback) {
+  const v = args.fps === undefined || args.fps === true ? fallback : num(args.fps, '--fps');
+  if (!(v > 0)) throw new CliError(`--fps must be > 0 (got ${args.fps === undefined ? fallback : args.fps})`);
+  return v;
 }
 
 // ---------- ffprobe ----------
@@ -163,7 +308,7 @@ function probeMedia(p) {
       const vStream = streams.find(s => s.codec_type === 'video') || null;
       const aStream = streams.find(s => s.codec_type === 'audio') || null;
       let duration = kind === 'image' ? 5 : Number(vStream && vStream.duration != null ? vStream.duration : (info.format && info.format.duration));
-      if (!isFinite(duration) || duration <= 0) duration = kind === 'image' ? 5 : 0;
+      if (!Number.isFinite(duration) || duration <= 0) duration = kind === 'image' ? 5 : 0;
       let fps = 30;
       if (vStream && vStream.avg_frame_rate) {
         const parts = String(vStream.avg_frame_rate).split('/').map(Number);
@@ -173,7 +318,8 @@ function probeMedia(p) {
         path: p,
         name: baseName(p),
         kind,
-        duration: Math.round(duration * 1000) / 1000,
+        // L-27: keep ffprobe precision (µs) instead of rounding to milliseconds
+        duration: Math.round(duration * 1e6) / 1e6,
         width: vStream ? vStream.width : undefined,
         height: vStream ? vStream.height : undefined,
         fps: Math.round(fps * 100) / 100,
@@ -203,8 +349,8 @@ function runFfmpeg(fullArgs, total, command) {
         // ffmpeg reports out_time_ms in microseconds (historical naming quirk)
         if (line.startsWith('out_time_ms=')) {
           const sec = Number(line.slice('out_time_ms='.length)) / 1e6;
-          if (isFinite(sec) && total > 0) {
-            const pct = Math.min(100, (sec / total) * 100);
+          if (Number.isFinite(sec) && sec >= 0 && total > 0) {
+            const pct = Math.max(0, Math.min(100, (sec / total) * 100));
             if (pct - lastPct >= 0.5 || pct >= 100) {
               lastPct = pct;
               progress(command, pct, sec);
@@ -219,8 +365,66 @@ function runFfmpeg(fullArgs, total, command) {
   });
 }
 
+// ---------- export temp files (textfile= for apostrophe-safe text, filter script) ----------
+function collectTexts(project) {
+  if (typeof exporter.collectTexts !== 'function') return [];
+  try { return exporter.collectTexts(project) || []; } catch { return []; }
+}
+
+function prepareTextFiles(texts) {
+  if (!texts.length) return { dir: null, files: {} };
+  const dir = nodePath.join(os.tmpdir(), `novacut-cli-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const files = {};
+  for (const t of texts) {
+    const safe = String(t.id).replace(/[^a-z0-9_.-]+/gi, '_') || 'text';
+    const file = nodePath.join(dir, safe + '.txt');
+    fs.writeFileSync(file, String(t.text == null ? '' : t.text), 'utf8');
+    files[t.id] = file;
+  }
+  return { dir, files };
+}
+
+function replaceFilterComplex(argv, scriptPath) {
+  const i = argv.indexOf('-filter_complex');
+  if (i >= 0 && i + 1 < argv.length) {
+    argv.splice(i, 2, '-filter_complex_script', scriptPath);
+  }
+  return argv;
+}
+
+function cleanupPath(p) {
+  if (!p) return;
+  try { fs.rmSync(p, { recursive: true, force: true }); } catch { /* ignore */ }
+}
+
+// Build + run one render (export or frame). Returns { total, warnings, stderr }.
+async function render(project, settings, outPath, opts, command) {
+  const texts = collectTexts(project);
+  const prep = prepareTextFiles(texts);
+  let scriptPath = null;
+  const warnings = [];
+  try {
+    const built = exporter.buildExportArgs(project, settings, outPath, { ...opts, textFiles: prep.files, warnings });
+    const fullArgs = Array.isArray(built.args) ? built.args.slice() : [];
+    if (typeof built.filterScript === 'string' && built.filterScript.trim()) {
+      // R8: Windows caps the command line at 32767 chars - use a filter script file
+      scriptPath = nodePath.join(os.tmpdir(), `novacut-cli-filter-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`);
+      fs.writeFileSync(scriptPath, built.filterScript, 'utf8');
+      replaceFilterComplex(fullArgs, scriptPath);
+    }
+    const dir = nodePath.dirname(outPath);
+    if (dir) fs.mkdirSync(dir, { recursive: true });
+    const { code, stderr } = await runFfmpeg(fullArgs, built.total, command);
+    return { code, stderr, total: built.total, warnings: Array.isArray(built.warnings) ? built.warnings : warnings };
+  } finally {
+    cleanupPath(prep.dir);
+    if (scriptPath) { try { fs.unlinkSync(scriptPath); } catch { /* ignore */ } }
+  }
+}
+
 // ---------- track / media resolution for `add` ----------
-function pickTrack(args, media, command) {
+function pickTrack(args, media) {
   const tracks = store.state.project.tracks;
   const spec = args.track && args.track !== true ? args.track : 'first';
   if (spec === 'first') {
@@ -252,17 +456,27 @@ function cmdHelp() {
   };
 }
 
-async function cmdNew(args, command) {
+function cmdNew(args, command) {
   const outPath = need(args, 'out', command);
   store.newProject();
-  fs.mkdirSync(nodePath.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, store.serialize());
-  return { out: outPath, name: store.state.project.name };
+  const saved = !noSave(args);
+  if (saved) atomicWrite(outPath, store.serialize());
+  return { out: outPath, name: store.state.project.name, saved };
 }
 
 function cmdStatus(args, command) {
   loadProject(args, command);
   const p = store.state.project;
+  const clips = [];
+  for (const t of p.tracks) {
+    for (const c of store.clipsSorted(t)) {
+      clips.push({
+        id: c.id, trackId: t.id, media: c.mediaId, start: c.start, duration: c.duration,
+        speed: c.speed, muted: !!c.muted, transition: c.transition || null
+      });
+    }
+  }
+  const cues = (p.subtitles || []).map(c => ({ id: c.id, start: c.start, end: c.end, text: c.text }));
   return {
     name: p.name,
     width: p.width,
@@ -270,278 +484,371 @@ function cmdStatus(args, command) {
     fps: p.fps,
     duration: store.timelineDuration(),
     tracks: p.tracks.map(t => ({
-      id: t.id, kind: t.kind, name: t.name, muted: !!t.muted, locked: !!t.locked,
+      id: t.id, kind: t.kind, name: t.name, muted: !!t.muted, locked: !!t.locked, visible: t.visible !== false,
       clips: t.clips.map(c => ({
         id: c.id, media: c.mediaId, start: c.start, duration: c.duration,
         speed: c.speed, muted: !!c.muted, transition: c.transition || null
       }))
     })),
-    media: p.media.map(m => ({ id: m.id, name: m.name, kind: m.kind, duration: m.duration })),
-    subtitleCount: (p.subtitles || []).length
+    clips,
+    media: p.media.map(m => ({ id: m.id, name: m.name, path: m.path, kind: m.kind, duration: m.duration, width: m.width ?? null, height: m.height ?? null })),
+    subtitles: cues,
+    subtitleCount: cues.length,
+    warnings: store.state.lastWarnings || []
   };
 }
 
 function cmdValidate(args, command) {
-  loadProject(args, command);
-  const p = store.state.project;
-  const warnings = [];
-  for (const t of p.tracks) {
-    const clips = store.clipsSorted(t);
-    for (let i = 0; i < clips.length - 1; i++) {
-      const a = clips[i], b = clips[i + 1];
-      const overlap = store.clipEnd(a) - b.start;
-      if (overlap > 0.05 && !a.transition) {
-        warnings.push(`Track "${t.name}": clips ${a.id} and ${b.id} overlap by ${overlap.toFixed(2)}s without a transition.`);
+  const projectPath = requireProject(args, command);
+  const raw = readProjectFile(projectPath);
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+  } catch (e) {
+    throw new CliError(`invalid project JSON: ${e.message}`);
+  }
+  const result = store.validateProject(parsed);
+  const errors = Array.isArray(result.errors) ? [...result.errors] : [];
+  const warnings = Array.isArray(result.warnings) ? [...result.warnings] : [];
+  if (result.valid) {
+    try {
+      store.deserialize(raw);
+      const p = store.state.project;
+      for (const m of p.media) {
+        if (m.path && !fs.existsSync(m.path)) warnings.push(`Media file missing on disk: ${m.path}`);
       }
-    }
-    for (const c of clips) {
-      const media = store.getMedia(c.mediaId);
-      if (!media) {
-        warnings.push(`Clip ${c.id} references missing media ${c.mediaId}.`);
-      } else if (c.inPoint + c.duration * c.speed > media.duration + 0.05) {
-        warnings.push(`Clip ${c.id} ("${media.name}") extends beyond media duration (${media.duration}s).`);
+      for (const t of p.tracks) {
+        const clips = store.clipsSorted(t);
+        for (let i = 0; i < clips.length - 1; i++) {
+          const a = clips[i], b = clips[i + 1];
+          const overlap = store.clipEnd(a) - b.start;
+          if (overlap > 0.05 && !a.transition) {
+            warnings.push(`Track "${t.name}": clips ${a.id} and ${b.id} overlap by ${overlap.toFixed(2)}s without a transition.`);
+          }
+        }
       }
+    } catch (e) {
+      errors.push(e.message);
     }
   }
-  for (const m of p.media) {
-    if (!fs.existsSync(m.path)) warnings.push(`Media file missing on disk: ${m.path}`);
-  }
-  for (const cue of p.subtitles || []) {
-    if (!(cue.end > cue.start)) warnings.push(`Subtitle cue ${cue.id} has an inverted range (${cue.start} -> ${cue.end}).`);
-  }
-  return { warnings };
+  return { valid: result.valid && errors.length === 0, errors, warnings };
 }
 
 async function cmdImport(args, command) {
-  const projectPath = loadProject(args, command);
   const filesArg = need(args, 'files', command);
   const files = String(filesArg).split(',').map(s => s.trim()).filter(Boolean);
   if (!files.length) throw new CliError('--files contained no usable paths');
-  const added = [], skipped = [];
-  const existing = new Set(store.state.project.media.map(m => normPath(m.path)));
-  for (const f of files) {
-    if (!fs.existsSync(f)) {
-      skipped.push({ file: f, reason: 'file not found' });
-      continue;
+  return mutateProject(args, command, async () => {
+    const imported = [], skipped = [];
+    const existing = new Set(store.state.project.media.map(m => normPath(m.path)));
+    for (const f of files) {
+      // media.path must be local + absolute (renderer/js/validate.js); resolve here
+      const abs = nodePath.resolve(f);
+      const ext = extOf(abs);
+      if (!MEDIA_EXT.has(ext)) {
+        skipped.push({ file: f, reason: `unsupported file type "${ext || '(none)'}"` });
+        continue;
+      }
+      if (!fs.existsSync(abs)) {
+        skipped.push({ file: f, reason: 'file not found' });
+        continue;
+      }
+      if (existing.has(normPath(abs))) {
+        skipped.push({ file: f, reason: 'already imported' });
+        continue;
+      }
+      try {
+        const info = await probeMedia(abs);
+        const m = store.addMediaInfo(info);
+        existing.add(normPath(abs));
+        imported.push({
+          id: m.id, name: m.name, kind: m.kind, duration: m.duration,
+          width: m.width ?? null, height: m.height ?? null
+        });
+      } catch (e) {
+        skipped.push({ file: f, reason: e.message, probeFailed: true });
+      }
     }
-    if (existing.has(normPath(f))) {
-      skipped.push({ file: f, reason: 'already imported' });
-      continue;
+    if (!imported.length) {
+      const onlyDuplicates = skipped.length > 0 && skipped.every(s => s.reason === 'already imported');
+      if (!onlyDuplicates) {
+        const probeFailed = skipped.some(s => s.probeFailed);
+        const err = new CliError(probeFailed ? 'no media could be imported (probe failed)' : 'no media could be imported', probeFailed ? 3 : 2);
+        err.warnings = skipped.map(s => `${s.file}: ${s.reason}`);
+        throw err;
+      }
     }
-    try {
-      const info = await probeMedia(f);
-      const m = store.addMediaInfo(info);
-      existing.add(normPath(f));
-      added.push({ id: m.id, name: m.name, kind: m.kind, duration: m.duration });
-    } catch (e) {
-      skipped.push({ file: f, reason: e.message });
-    }
-  }
-  saveProject(projectPath, args);
-  return { added, skipped };
+    return { imported, skipped, count: imported.length };
+  });
 }
 
-function cmdAdd(args, command) {
-  const projectPath = loadProject(args, command);
+async function cmdAdd(args, command) {
   const ref = need(args, 'media', command);
-  const at = Math.max(0, num(need(args, 'at', command), '--at'));
-  const media = store.state.project.media.find(m => m.name === ref) || store.getMedia(ref);
-  if (!media) throw new CliError(`media not found (by name or id): ${ref}`);
-  const track = pickTrack(args, media, command);
-  if (!track) throw new CliError(`no suitable track for --track ${args.track || 'first'}`);
-  if (!store.compatible(track, media)) {
-    throw new CliError(`media "${media.name}" (${media.kind}) is not compatible with track "${track.name}" (${track.kind})`);
-  }
-  const clip = store.addClipToTrack(track.id, media.id, at);
-  if (!clip) throw new CliError(`failed to add clip to track "${track.name}"`);
-  saveProject(projectPath, args);
-  return { clipId: clip.id, start: clip.start, trackName: track.name };
+  const at = timeArg(args, 'at', command);
+  return mutateProject(args, command, () => {
+    const media = store.state.project.media.find(m => m.name === ref) || store.getMedia(ref);
+    if (!media) throw new CliError(`media not found (by name or id): ${ref}`);
+    const track = pickTrack(args, media);
+    if (!track) throw new CliError(`no suitable track for --track ${args.track || 'first'}`);
+    if (track.locked) throw new CliError(`track "${track.name}" is locked`);
+    if (!store.compatible(track, media)) {
+      throw new CliError(`media "${media.name}" (${media.kind}) is not compatible with track "${track.name}" (${track.kind})`);
+    }
+    const clip = store.addClipToTrack(track.id, media.id, at);
+    if (!clip) throw new CliError(`failed to add clip to track "${track.name}"`);
+    return { clipId: clip.id, start: clip.start, trackName: track.name };
+  });
 }
 
-function cmdSplit(args, command) {
-  const projectPath = loadProject(args, command);
-  const clip = getClipOrThrow(need(args, 'clip', command), command);
-  const at = num(need(args, 'at', command), '--at');
-  const b = store.splitClipAt(clip, at);
-  if (!b) throw new CliError(`split point ${at}s is not strictly inside clip ${clip.id} (${clip.start}..${store.clipEnd(clip)})`);
-  saveProject(projectPath, args);
-  return { newClipId: b.id };
+async function cmdSplit(args, command) {
+  const clipId = need(args, 'clip', command);
+  const at = timeArg(args, 'at', command);
+  return mutateProject(args, command, () => {
+    const clip = getClipOrThrow(clipId, command);
+    const b = store.splitClipAt(clip, at);
+    if (!b) {
+      throw new CliError(`split point ${at}s is not strictly inside clip ${clip.id} (${clip.start}..${store.clipEnd(clip)})`);
+    }
+    const a = store.getClip(clip.id) || clip;
+    return { newClipId: b.id, clipIds: [a.id, b.id] };
+  });
 }
 
-function cmdTrim(args, command) {
-  const projectPath = loadProject(args, command);
-  const clip = getClipOrThrow(need(args, 'clip', command), command);
-  const start = Math.max(0, num(need(args, 'start', command), '--start'));
-  const end = num(need(args, 'end', command), '--end');
-  const dur = Math.max(0, end - start);
+async function cmdTrim(args, command) {
+  const clipId = need(args, 'clip', command);
+  const start = timeArg(args, 'start', command);
+  const end = timeArg(args, 'end', command);
+  const dur = end - start;
   if (dur < 0.1) throw new CliError(`trimmed duration would be ${dur}s (minimum 0.1s)`);
-  store.moveClip(clip.id, start);
-  store.setClipDuration(clip.id, dur);
-  saveProject(projectPath, args);
-  const after = store.getClip(clip.id);
-  return { clipId: clip.id, start: after.start, duration: after.duration };
+  return mutateProject(args, command, () => {
+    const clip = getClipOrThrow(clipId, command);
+    if (!store.moveClip(clip.id, start)) throw new CliError(`cannot move clip ${clip.id} to ${start}s`);
+    if (!store.setClipDuration(clip.id, dur)) throw new CliError(`cannot trim clip ${clip.id} to ${dur}s`);
+    const after = store.getClip(clip.id);
+    return { clipId: clip.id, start: after.start, duration: after.duration };
+  });
 }
 
-function cmdMove(args, command) {
-  const projectPath = loadProject(args, command);
-  const clip = getClipOrThrow(need(args, 'clip', command), command);
-  const to = Math.max(0, num(need(args, 'to', command), '--to'));
-  const trackId = args.track && args.track !== true ? args.track : null;
-  store.moveClip(clip.id, to, trackId);
-  saveProject(projectPath, args);
-  const after = store.getClip(clip.id);
-  const track = store.findClipTrack(clip.id);
-  return { clipId: clip.id, start: after.start, trackId: track ? track.id : null };
-}
-
-function cmdProps(args, command) {
-  const projectPath = loadProject(args, command);
+async function cmdMove(args, command) {
   const clipId = need(args, 'clip', command);
-  getClipOrThrow(clipId, command);
-  let applied = 0;
-  if (args.speed !== undefined) { store.setClipProp(clipId, 'speed', num(args.speed, '--speed')); applied++; }
-  if (args.volume !== undefined) { store.setClipProp(clipId, 'volume', num(args.volume, '--volume')); applied++; }
-  if (args.opacity !== undefined) { store.setClipProp(clipId, 'opacity', num(args.opacity, '--opacity')); applied++; }
-  if (args.muted !== undefined) { store.setClipProp(clipId, 'muted', bool(args.muted)); applied++; }
-  if (args['fade-in'] !== undefined) { store.setClipProp(clipId, 'fadeIn', num(args['fade-in'], '--fade-in')); applied++; }
-  if (args['fade-out'] !== undefined) { store.setClipProp(clipId, 'fadeOut', num(args['fade-out'], '--fade-out')); applied++; }
-  if (args.scale !== undefined) { store.setClipProp(clipId, 'transform.scale', num(args.scale, '--scale')); applied++; }
-  if (args.rotation !== undefined) { store.setClipProp(clipId, 'transform.rotation', num(args.rotation, '--rotation')); applied++; }
-  if (args.x !== undefined) { store.setClipProp(clipId, 'transform.x', num(args.x, '--x')); applied++; }
-  if (args.y !== undefined) { store.setClipProp(clipId, 'transform.y', num(args.y, '--y')); applied++; }
-  const titlePatch = {};
-  if (args.title !== undefined && args.title !== true) { titlePatch.text = String(args.title); applied++; }
-  if (args['title-on'] !== undefined) { titlePatch.on = bool(args['title-on']); applied++; }
-  if (args['title-size'] !== undefined) { titlePatch.size = num(args['title-size'], '--title-size'); applied++; }
-  if (Object.keys(titlePatch).length) { store.setClipProp(clipId, 'title', titlePatch); }
-  if (!applied) throw new CliError('no clip properties given (see help for --speed, --volume, ...)');
-  saveProject(projectPath, args);
-  const clip = store.getClip(clipId);
-  return {
-    clipId,
-    speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
-    fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, transform: clip.transform, title: clip.title
+  const to = timeArg(args, 'to', command);
+  const trackSpec = args.track && args.track !== true ? String(args.track) : null;
+  return mutateProject(args, command, () => {
+    const clip = getClipOrThrow(clipId, command);
+    let trackId = null;
+    if (trackSpec) {
+      const target = store.getTrack(trackSpec)
+        || (trackSpec === 'video' || trackSpec === 'audio'
+          ? store.state.project.tracks.find(t => t.kind === trackSpec)
+          : null);
+      if (!target) throw new CliError(`track not found: ${trackSpec}`);
+      if (target.locked) throw new CliError(`track "${target.name}" is locked`);
+      const media = store.getMedia(clip.mediaId);
+      if (!media || !store.compatible(target, media)) {
+        throw new CliError(`media of clip ${clip.id} is not compatible with track "${target.name}" (${target.kind})`);
+      }
+      trackId = target.id;
+    }
+    if (!store.moveClip(clip.id, to, trackId)) throw new CliError(`move refused for clip ${clip.id}`);
+    const after = store.getClip(clip.id);
+    const track = store.findClipTrack(clip.id);
+    return { clipId: clip.id, start: after.start, trackId: track ? track.id : null };
+  });
+}
+
+async function cmdProps(args, command) {
+  const clipId = need(args, 'clip', command);
+  const patch = [];
+  const addNum = (key, field) => {
+    if (args[key] === undefined) return;
+    const v = num(args[key], `--${key}`);
+    if (field === 'speed' && !(v > 0)) throw new CliError(`--speed must be > 0 (got ${args[key]})`);
+    patch.push([field, v]);
   };
+  addNum('speed', 'speed');
+  addNum('volume', 'volume');
+  addNum('opacity', 'opacity');
+  addNum('fade-in', 'fadeIn');
+  addNum('fade-out', 'fadeOut');
+  addNum('scale', 'transform.scale');
+  addNum('rotation', 'transform.rotation');
+  addNum('x', 'transform.x');
+  addNum('y', 'transform.y');
+  if (args.muted !== undefined) patch.push(['muted', bool(args.muted)]);
+  const titlePatch = {};
+  if (args.title !== undefined && args.title !== true) titlePatch.text = String(args.title);
+  if (args['title-on'] !== undefined) titlePatch.on = bool(args['title-on']);
+  if (args['title-size'] !== undefined) titlePatch.size = num(args['title-size'], '--title-size');
+  if (Object.keys(titlePatch).length) patch.push(['title', titlePatch]);
+  if (!patch.length) throw new CliError('no clip properties given (see help for --speed, --volume, ...)');
+  return mutateProject(args, command, () => {
+    getClipOrThrow(clipId, command);
+    for (const [field, value] of patch) {
+      if (!store.setClipProp(clipId, field, value)) throw new CliError(`store rejected ${field}=${JSON.stringify(value)} for clip ${clipId}`);
+    }
+    const clip = store.getClip(clipId);
+    return {
+      clipId,
+      speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
+      fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, transform: clip.transform, title: clip.title
+    };
+  });
 }
 
-function cmdTransition(args, command) {
-  const projectPath = loadProject(args, command);
+async function cmdTransition(args, command) {
   const clipId = need(args, 'clip', command);
-  getClipOrThrow(clipId, command);
   const type = args.type && args.type !== true ? String(args.type) : null;
   if (!type) throw new CliError('missing --type for transition');
-  const patch = { type };
-  if (args.duration !== undefined && args.duration !== true) {
-    patch.duration = Math.max(store.MIN_TRANSITION, num(args.duration, '--duration'));
+  if (!TRANSITIONS.has(type)) {
+    throw new CliError(`invalid --type "${type}" (expected one of: ${[...TRANSITIONS].join('|')})`);
   }
-  store.setTransition(clipId, patch);
-  saveProject(projectPath, args);
-  return { clipId, transition: store.getClip(clipId).transition };
+  let duration;
+  if (args.duration !== undefined && args.duration !== true) {
+    duration = num(args.duration, '--duration');
+    if (!(duration > 0)) throw new CliError(`--duration must be > 0 (got ${args.duration})`);
+  }
+  return mutateProject(args, command, () => {
+    const clip = getClipOrThrow(clipId, command);
+    const patch = { type };
+    if (duration !== undefined) patch.duration = duration;
+    const ok = store.setTransition(clip.id, patch);
+    const applied = store.getClip(clip.id).transition;
+    if (!ok || !applied) {
+      throw new CliError(`cannot apply a transition to clip ${clip.id}: it has no following clip on its track, or the overlap is too small`);
+    }
+    return { clipId, transition: applied };
+  });
 }
 
-function cmdDelete(args, command) {
-  const projectPath = loadProject(args, command);
+async function cmdDelete(args, command) {
   const clipId = need(args, 'clip', command);
-  getClipOrThrow(clipId, command);
-  store.selectClip(clipId);
-  store.deleteSelection();
-  saveProject(projectPath, args);
-  return { deleted: clipId };
+  return mutateProject(args, command, () => {
+    const clip = getClipOrThrow(clipId, command);
+    const track = store.findClipTrack(clip.id);
+    if (!track) throw new CliError(`track not found for clip ${clip.id}`);
+    if (track.locked) throw new CliError(`cannot delete clip ${clip.id}: track "${track.name}" is locked`);
+    store.selectClip(clip.id);
+    if (!store.deleteSelection()) throw new CliError(`delete failed for clip ${clip.id}`);
+    return { deleted: clip.id };
+  });
 }
 
-function cmdSubtitleImport(args, command) {
-  const projectPath = loadProject(args, command);
+async function cmdSubtitleImport(args, command) {
   const file = need(args, 'file', command);
   if (!fs.existsSync(file)) throw new CliError(`subtitle file not found: ${file}`);
-  const raw = fs.readFileSync(file, 'utf8');
-  // subtitles.js tsToSec cannot parse SRT comma-milliseconds ("HH:MM:SS,mmm");
-  // normalize commas to dots on timestamp lines only (text lines untouched).
-  const text = raw.split('\n').map(line =>
-    line.includes('-->') ? line.replace(/(\d),(\d{3})/g, '$1.$2') : line
-  ).join('\n');
-  const parsed = subtitles.parseSubtitles(text, extOf(file));
-  const cues = parsed.filter(c => isFinite(c.start) && isFinite(c.end));
-  store.importSubtitleCues(cues);
-  saveProject(projectPath, args);
-  return {
-    file, imported: cues.length,
-    skipped: parsed.length - cues.length,
-    subtitleCount: store.state.project.subtitles.length
-  };
+  return mutateProject(args, command, () => {
+    const raw = fs.readFileSync(file, 'utf8');
+    // subtitles.js tsToSec cannot parse SRT comma-milliseconds ("HH:MM:SS,mmm");
+    // normalize commas to dots on timestamp lines only (text lines untouched).
+    const text = raw.split('\n').map(line =>
+      line.includes('-->') ? line.replace(/(\d),(\d{3})/g, '$1.$2') : line
+    ).join('\n');
+    const parsed = subtitles.parseSubtitles(text, extOf(file));
+    const cues = parsed.filter(c => Number.isFinite(c.start) && Number.isFinite(c.end));
+    store.importSubtitleCues(cues);
+    return {
+      file, imported: cues.length,
+      skipped: parsed.length - cues.length,
+      subtitleCount: store.state.project.subtitles.length
+    };
+  });
 }
 
-function cmdSubtitleAdd(args, command) {
-  const projectPath = loadProject(args, command);
-  const start = num(need(args, 'start', command), '--start');
+async function cmdSubtitleAdd(args, command) {
+  const start = timeArg(args, 'start', command);
   const end = num(need(args, 'end', command), '--end');
   const text = args.text !== undefined && args.text !== true ? String(args.text) : '';
   if (!text) throw new CliError('missing --text');
-  if (end <= start) throw new CliError(`subtitle end (${end}) must be after start (${start})`);
-  store.addSubtitleCue({ start, end, text });
-  saveProject(projectPath, args);
-  return { subtitleCount: store.state.project.subtitles.length };
+  if (!(end > start)) throw new CliError(`subtitle end (${end}) must be after start (${start})`);
+  return mutateProject(args, command, () => {
+    store.addSubtitleCue({ start, end, text });
+    return { subtitleCount: store.state.project.subtitles.length };
+  });
 }
 
 function cmdSubtitleList(args, command) {
   loadProject(args, command);
   const cues = (store.state.project.subtitles || []).map(c => ({ id: c.id, start: c.start, end: c.end, text: c.text }));
-  return { cues };
+  return { cues, count: cues.length };
 }
 
 async function cmdExport(args, command) {
-  const projectPath = loadProject(args, command);
   const outPath = need(args, 'out', command);
   const format = args.format && args.format !== true ? String(args.format) : 'mp4';
   if (!FORMATS.includes(format)) throw new CliError(`invalid --format "${format}" (expected ${FORMATS.join('|')})`);
   const quality = args.quality && args.quality !== true ? String(args.quality) : 'medium';
   if (!QUALITIES.includes(quality)) throw new CliError(`invalid --quality "${quality}" (expected ${QUALITIES.join('|')})`);
+  loadProject(args, command);
   const proj = store.state.project;
   const settings = {
-    width: args.width !== undefined && args.width !== true ? Math.round(num(args.width, '--width')) : (proj.width || 1920),
-    height: args.height !== undefined && args.height !== true ? Math.round(num(args.height, '--height')) : (proj.height || 1080),
-    fps: args.fps !== undefined && args.fps !== true ? num(args.fps, '--fps') : (proj.fps || 30),
+    width: dimension(args, 'width', proj.width || 1920),
+    height: dimension(args, 'height', proj.height || 1080),
+    fps: fpsArg(args, proj.fps || 30),
     quality,
-    format
+    format,
+    videoOnly: false
   };
-  const { args: fullArgs, total } = exporter.buildExportArgs(proj, settings, outPath);
-  const dir = nodePath.dirname(outPath);
-  if (dir) fs.mkdirSync(dir, { recursive: true });
-  const { code, stderr } = await runFfmpeg(fullArgs, total, command);
+  const warnings = [...(store.state.lastWarnings || [])];
+  const { code, stderr, total, warnings: buildWarnings } = await render(proj, settings, outPath, { videoOnly: false }, command);
+  warnings.push(...buildWarnings);
   if (code !== 0) {
     const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
     throw new CliError(`ffmpeg export failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
   }
-  return { out: outPath, seconds: total, exitCode: 0 };
+  if (!fs.existsSync(outPath)) throw new CliError(`ffmpeg exited 0 but produced no output at ${outPath}`, 3);
+  return { out: outPath, seconds: total, exitCode: 0, warnings };
 }
 
 async function cmdFrame(args, command) {
-  const projectPath = loadProject(args, command);
-  const at = Math.max(0, num(need(args, 'at', command), '--at'));
+  const at = timeArg(args, 'at', command);
   const pngPath = need(args, 'out', command);
+  if (extOf(pngPath) !== '.png') {
+    throw new CliError(`--out must be a .png path for frame (got ${pngPath})`);
+  }
+  loadProject(args, command);
   const proj = store.state.project;
+  const duration = store.timelineDuration();
+  if (at > duration + 1e-9) {
+    throw new CliError(`--at ${at}s is beyond the timeline (${duration.toFixed(3)}s)`);
+  }
   const settings = {
-    width: args.width !== undefined && args.width !== true ? Math.round(num(args.width, '--width')) : (proj.width || 1920),
-    height: args.height !== undefined && args.height !== true ? Math.round(num(args.height, '--height')) : (proj.height || 1080),
-    fps: args.fps !== undefined && args.fps !== true ? num(args.fps, '--fps') : (proj.fps || 30),
+    width: dimension(args, 'width', proj.width || 1920),
+    height: dimension(args, 'height', proj.height || 1080),
+    fps: fpsArg(args, proj.fps || 30),
     quality: args.quality && args.quality !== true ? String(args.quality) : 'medium',
     format: 'mp4',
     videoOnly: true
   };
-  const { args: baseArgs, total } = exporter.buildExportArgs(proj, settings, pngPath);
-  // buildExportArgs appends the output path last; replace it with the frame args.
-  const fullArgs = baseArgs.slice(0, -1);
-  fullArgs.push('-ss', String(at), '-frames:v', '1', pngPath);
-  const dir = nodePath.dirname(pngPath);
-  if (dir) fs.mkdirSync(dir, { recursive: true });
-  const { code, stderr } = await runFfmpeg(fullArgs, total, command);
-  if (code !== 0) {
-    const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
-    throw new CliError(`ffmpeg frame capture failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+  const warnings = [...(store.state.lastWarnings || [])];
+  const texts = collectTexts(proj);
+  const prep = prepareTextFiles(texts);
+  let scriptPath = null;
+  try {
+    const built = exporter.buildExportArgs(proj, settings, pngPath, { videoOnly: true, textFiles: prep.files, warnings });
+    let fullArgs = Array.isArray(built.args) ? built.args.slice() : [];
+    if (typeof built.filterScript === 'string' && built.filterScript.trim()) {
+      scriptPath = nodePath.join(os.tmpdir(), `novacut-cli-filter-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`);
+      fs.writeFileSync(scriptPath, built.filterScript, 'utf8');
+      replaceFilterComplex(fullArgs, scriptPath);
+    }
+    // buildExportArgs appends the output path last; replace it with the frame args.
+    fullArgs = fullArgs.slice(0, -1);
+    fullArgs.push('-ss', String(at), '-frames:v', '1', pngPath);
+    const dir = nodePath.dirname(pngPath);
+    if (dir) fs.mkdirSync(dir, { recursive: true });
+    const { code, stderr } = await runFfmpeg(fullArgs, built.total, command);
+    if (code !== 0) {
+      const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+      throw new CliError(`ffmpeg frame capture failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+    }
+    if (!fs.existsSync(pngPath)) {
+      throw new CliError(`ffmpeg exited 0 but produced no PNG at ${pngPath}`, 3);
+    }
+    return { png: pngPath, seconds: at, warnings };
+  } finally {
+    cleanupPath(prep.dir);
+    if (scriptPath) { try { fs.unlinkSync(scriptPath); } catch { /* ignore */ } }
   }
-  if (!fs.existsSync(pngPath)) {
-    throw new CliError(`ffmpeg exited 0 but produced no PNG at ${pngPath}`, 3);
-  }
-  return { png: pngPath };
 }
 
 // ---------- dispatcher ----------

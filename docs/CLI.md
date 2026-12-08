@@ -1,6 +1,6 @@
 # NovaCut Studio — Automation CLI
 
-NovaCut Studio ships with a **headless automation CLI** that lets AI agents and scripts operate the full editor — import media, build a timeline, add transitions and subtitles, render preview frames, and export final video — without ever opening the GUI.
+NovaCut Studio ships with a **headless automation CLI** that lets AI agents and scripts operate the editor — import media, build a timeline, add transitions and subtitles, render preview frames, and export final video — without ever opening the GUI.
 
 ---
 
@@ -18,14 +18,16 @@ A graphical editor is built for human eyes and mouse; a CLI is built for program
 ## Invocation
 
 ```text
-# From source / development checkout
+# From source / development checkout (recommended in development)
 node cli/cli.mjs <command> [options]
 
 # Installed app (PowerShell)
 & "C:\Program Files\NovaCut Studio\NovaCut Studio.exe" --cli <command> [options]
 ```
 
-The CLI accepts the exact same commands and options in both forms. All project files are `.ncproj` — the same format the GUI saves and loads, so a project edited by the CLI opens identically in the GUI and vice versa. Modifying commands **auto-save the project** unless you pass `--no-save`.
+The CLI accepts the same commands and options in both forms. All project files are `.ncproj` — the same format the GUI saves and loads, so a project edited by the CLI opens in the GUI and vice versa. Modifying commands **auto-save the project** unless you pass `--no-save` (see below).
+
+> Development note: launching the GUI executable with `--cli` from a source checkout (`electron . --cli ...`) depends on the main process choosing the source paths; use `node cli/cli.mjs ...` in development.
 
 ---
 
@@ -34,38 +36,42 @@ The CLI accepts the exact same commands and options in both forms. All project f
 - **stdout carries exactly one JSON object** per invocation:
   - Success: `{ "ok": true, "command": "...", "data": { ... } }`
   - Failure: `{ "ok": false, "command": "...", "error": "...", "warnings": [ ... ] }`
-- **Progress goes to stderr** as JSON lines: `{ "type": "progress", "command": "export", "pct": 42, "seconds": 13.5 }`
+- **Progress goes to stderr** as JSON lines only: `{ "type": "progress", "command": "export", "pct": 42, "seconds": 13.5 }`
+  (Node's module-type warning is silenced by `renderer/js/package.json`, so stderr never mixes warnings into progress.)
 - **Exit codes:**
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `0` | Success | Parse `data` from stdout. |
-| `2` | Usage / validation error | Bad argument, missing file, invalid value. Fix the arguments and retry. |
-| `3` | External tool failure | FFmpeg or the OS failed (missing file, codec, disk). Inspect `error` and `warnings`, then decide whether to retry. |
+| `0` | Success (also used by `validate` for a readable-but-invalid project — check `data.valid`) | Parse `data` from stdout. |
+| `2` | Usage / validation error | Bad or missing argument, invalid value, missing file, locked track, unknown transition type, `speed`/`fps`/`width`/`height` ≤ 0, `--at` beyond the timeline. Fix the arguments and retry. |
+| `3` | External tool failure | FFmpeg or ffprobe failed (missing file, codec, disk). Inspect `error` and `warnings`, then decide whether to retry. |
+
+- Always parse **stdout as JSON** rather than matching text.
+- When `ok:false`, the `warnings` array often carries partial diagnostics (e.g. which import files were skipped and why).
 
 ---
 
 ## Commands
 
-| Command | Key options | Returns |
+| Command | Key options | Returns (`data`) |
 |---|---|---|
-| `help` | — | List of available commands and usage. |
-| `new` | `--out P` | Creates a new empty `.ncproj` at path `P`. |
-| `status` | `--project P` | Project summary: tracks, clips, media, subtitles, duration. |
-| `validate` | `--project P` | Warnings: overlapping clips, out-of-range clips, missing media. |
-| `import` | `--project P` `--files "a,b,c"` | Probes each file and adds it to the media library; returns media ids. |
-| `add` | `--project P` `--media <nameOrId>` `--at <sec>` `[--track video\|audio\|first\|id]` | Places a clip on the timeline; returns the new clip id. |
-| `split` | `--project P` `--clip <id>` `--at <sec>` | Splits a clip at a time; returns the two new clip ids. |
-| `trim` | `--project P` `--clip <id>` `--start <sec>` `--end <sec>` | Trims a clip to a source range. |
-| `move` | `--project P` `--clip <id>` `--to <sec>` `[--track <id>]` | Moves a clip to a new time (and optionally track). |
-| `props` | `--project P` `--clip <id>` `[--speed --volume --opacity --muted --fade-in --fade-out --scale --rotation --x --y --title --title-on --title-size]` | Reads or updates clip properties. |
-| `transition` | `--project P` `--clip <id>` `--type <fade\|fadeblack\|wipeleft\|...\|zoomin>` `[--duration]` | Adds/sets a transition between overlapping clips. |
-| `delete` | `--project P` `--clip <id>` | Removes a clip from the timeline. |
-| `subtitle-import` | `--project P` `--file F.srt\|vtt\|ass` | Imports a subtitle file as cues. |
-| `subtitle-add` | `--project P` `--start` `--end` `--text` | Adds one subtitle cue. |
-| `subtitle-list` | `--project P` | Lists all subtitle cues. |
-| `export` | `--project P` `--out O` `[--format mp4\|mov\|webm\|mp3\|wav]` `[--width --height --fps --quality high\|medium\|low]` | Renders the project to a video/audio file; streams progress to stderr. |
-| `frame` | `--project P` `--at <sec>` `--out PNG` | Renders one preview frame headlessly to a PNG so an agent can visually inspect the result. |
+| `help` | — | Available commands, usage, notes. |
+| `new` | `--out P` `[--no-save]` | `{ out, name, saved }`. Creates a new empty `.ncproj` at `P` (not written with `--no-save`). |
+| `status` | `--project P` | `{ name, width, height, fps, duration, tracks[], clips[], media[], subtitles[], subtitleCount, warnings[] }`. |
+| `validate` | `--project P` | `{ valid, errors[], warnings[] }`. Repairs are reported as warnings; unreadable files exit `2`. |
+| `import` | `--project P` `--files "a,b,c"` | `{ imported: [{ id, name, kind, duration, width, height }], skipped: [{ file, reason }], count }`. Paths are resolved to absolute local paths. |
+| `add` | `--project P` `--media <nameOrId>` `--at <sec>` `[--track video\|audio\|first\|id]` | `{ clipId, start, trackName }`. |
+| `split` | `--project P` `--clip <id>` `--at <sec>` | `{ newClipId, clipIds: [firstId, secondId] }`. |
+| `trim` | `--project P` `--clip <id>` `--start <sec>` `--end <sec>` | `{ clipId, start, duration }` (minimum duration 0.1 s). |
+| `move` | `--project P` `--clip <id>` `--to <sec>` `[--track <id>]` | `{ clipId, start, trackId }`. Incompatible or locked targets exit `2`. |
+| `props` | `--project P` `--clip <id>` `[--speed --volume --opacity --muted --fade-in --fade-out --scale --rotation --x --y --title --title-on --title-size]` | Updated clip properties (`speed, volume, opacity, muted, fadeIn, fadeOut, transform, title`). `--speed` must be > 0. |
+| `transition` | `--project P` `--clip <id>` `--type <fade\|fadeblack\|wipeleft\|...\|zoomin>` `[--duration]` | `{ clipId, transition }`. Type is validated against the 16 supported types; duration is clamped to the available overlap. |
+| `delete` | `--project P` `--clip <id>` | `{ deleted }`. A locked track exits `2` and leaves the clip untouched. |
+| `subtitle-import` | `--project P` `--file F.srt\|vtt\|ass` | `{ file, imported, skipped, subtitleCount }`. |
+| `subtitle-add` | `--project P` `--start` `--end` `--text` | `{ subtitleCount }`. |
+| `subtitle-list` | `--project P` | `{ cues: [{ id, start, end, text }], count }`. |
+| `export` | `--project P` `--out O` `[--format mp4\|mov\|webm\|mp3\|wav]` `[--width --height --fps --quality high\|medium\|low]` | `{ out, seconds, exitCode: 0, warnings[] }`; streams progress to stderr. |
+| `frame` | `--project P` `--at <sec>` `--out PNG` | `{ png, seconds, warnings[] }`. `--out` must end in `.png`; `--at` must be inside the timeline. |
 
 ---
 
@@ -76,7 +82,7 @@ The CLI is designed for a tight feedback loop. A typical agent session:
 ```text
 1. LOAD      status   → understand the current project (tracks, clips, duration)
 2. MUTATE     add / split / transition / props / subtitle-*  → build or refine the edit
-3. VALIDATE   validate → read warnings (overlaps, out-of-range, missing media)
+3. VALIDATE   validate → read valid/errors/warnings (repairs, overlaps, missing media)
 4. PROBE      export a low-quality draft, or render `frame` PNGs at key timestamps
 5. INSPECT    read the JSON feedback and look at the PNG(s)
 6. ADJUST     fix whatever the feedback revealed → go back to 2
@@ -86,16 +92,18 @@ The CLI is designed for a tight feedback loop. A typical agent session:
 ### Concrete Example Session
 
 ```text
-# 1. Start a project and import media
+# 1. Start a project and import media (paths are stored absolute)
 node cli/cli.mjs new --out C:\edit\promo.ncproj
 node cli/cli.mjs import --project C:\edit\promo.ncproj --files "C:\media\intro.mp4,C:\media\product.mp4"
 ```
 
 ```json
 { "ok": true, "command": "import",
-  "data": { "imported": [
-    { "id": "m1", "name": "intro.mp4", "duration": 12.4, "width": 1920, "height": 1080 },
-    { "id": "m2", "name": "product.mp4", "duration": 31.0, "width": 1920, "height": 1080 } ] } }
+  "data": { "count": 2,
+    "imported": [
+      { "id": "m1", "name": "intro.mp4", "kind": "video", "duration": 12.4, "width": 1920, "height": 1080 },
+      { "id": "m2", "name": "product.mp4", "kind": "video", "duration": 31.0, "width": 1920, "height": 1080 } ],
+    "skipped": [] } }
 ```
 
 ```text
@@ -103,28 +111,38 @@ node cli/cli.mjs import --project C:\edit\promo.ncproj --files "C:\media\intro.m
 node cli/cli.mjs add --project C:\edit\promo.ncproj --media intro.mp4 --at 0 --track first
 node cli/cli.mjs trim --project C:\edit\promo.ncproj --clip c1 --start 0 --end 5
 node cli/cli.mjs add --project C:\edit\promo.ncproj --media product.mp4 --at 4.5 --track first
-node cli/cli.mjs transition --project C:\edit\promo.ncproj --clip c2 --type fade --duration 0.5
+node cli/cli.mjs transition --project C:\edit\promo.ncproj --clip c1 --type fade --duration 0.5
 node cli/cli.mjs props --project C:\edit\promo.ncproj --clip c2 --title "NovaCut Promo" --title-on true --title-size 64
 ```
 
 ```text
-# 3. Check the edit is structurally sound
+# 3. Split a clip at 2 s (returns both ids)
+node cli/cli.mjs split --project C:\edit\promo.ncproj --clip c2 --at 2
+```
+
+```json
+{ "ok": true, "command": "split",
+  "data": { "newClipId": "c4", "clipIds": ["c2", "c4"] } }
+```
+
+```text
+# 4. Check the edit is structurally sound
 node cli/cli.mjs validate --project C:\edit\promo.ncproj
 ```
 
 ```json
 { "ok": true, "command": "validate",
-  "data": { "valid": true, "warnings": [] } }
+  "data": { "valid": true, "errors": [], "warnings": [] } }
 ```
 
 ```text
-# 4. Visually inspect a frame at t=6s before committing to a full render
+# 5. Visually inspect a frame at t=6s before committing to a full render
 node cli/cli.mjs frame --project C:\edit\promo.ncproj --at 6 --out C:\edit\check.png
 
-# 5. Draft export at low quality to sanity-check pacing
+# 6. Draft export at low quality to sanity-check pacing
 node cli/cli.mjs export --project C:\edit\promo.ncproj --out C:\edit\draft.mp4 --quality low
 
-# 6. Final export
+# 7. Final export
 node cli/cli.mjs export --project C:\edit\promo.ncproj --out C:\edit\promo.mp4 --format mp4 --quality high --fps 30
 ```
 
@@ -132,20 +150,44 @@ The agent then opens (or feeds to a vision model) `check.png`, sees the title pl
 
 ---
 
+## Limits & validation
+
+Project files are validated and normalized on every load (`renderer/js/validate.js`), in the GUI and the CLI alike. Repairs never crash a load; they are reported as `warnings` (in `validate` output and in `data.warnings` of `status`/`export`/`frame`).
+
+- **Size limits:** ≤ 64 tracks, ≤ 5000 media items, ≤ 5000 clips and ≤ 5000 subtitle cues per project. Exceeding a limit is an error (exit `2`).
+- **Time limit:** times (`start`, `inPoint`, `duration`, `--at`, `--to`, `--start`, `--end`) are clamped to `0 .. 1e7` seconds; a negative or absurd `--at` is rejected (exit `2`).
+- **Media paths must be local and absolute** (`C:\dir\file`, `C:/dir/file`, `\\server\share\file`, `/posix/path`). Remote URLs (`http://`, `rtmp://`, ...), control characters and relative paths are dropped with a warning, and clips referencing dropped media are dropped too. `import` resolves `--files` to absolute paths for you. Media duration must be in `(0, 86400]` seconds.
+- **Clips:** `start >= 0`, `duration > 0`, `speed > 0`, `inPoint >= 0`; numeric strings are coerced, out-of-range values clamped, and clips with non-numeric timing, non-positive duration/speed or an unknown `mediaId` are dropped with a warning. Duration is clamped to the remaining media (`media.duration - inPoint`).
+- **Defaults:** missing `transform`, `title`, fade, volume, opacity, `muted` and `transition` fields are filled in.
+- **Ids:** duplicate or missing ids are regenerated (with a warning); `__proto__`, `constructor` and `prototype` keys are rejected.
+- **Overlaps and transitions:** overlapping clips are reconciled — an overlap of at least 0.1 s becomes a transition whose duration is clamped to `min(overlap, previous.duration, next.duration)`; a smaller overlap pushes the later clip forward. The last clip on a track never carries a transition, and unknown transition types fall back to `fade`.
+- **Subtitles:** cues with non-numeric times are dropped; `end > start` is enforced (inverted cues are repaired with a warning).
+
+### Saves, atomicity and concurrency
+
+- Every modifying command writes `<project>.tmp` and then renames it over the project, so a killed process never leaves a truncated `.ncproj`.
+- Writes are serialized with a `<project>.lock` file and a read-modify-write cycle: two simultaneous CLI invocations (e.g. concurrent `import`s) queue up instead of overwriting each other, so no media is lost. A lock older than 60 s is treated as stale and removed automatically; delete the `.lock` file by hand if a crashed process left one behind.
+- `--no-save` is a boolean flag: `--no-save`, `--no-save true` and `--no-save=true` skip the write; `--no-save false` and `--no-save=false` save. `new` honours `--no-save` too (nothing is created on disk).
+- Failed commands never write: validation happens before the file is touched.
+
+---
+
 ## Exit Codes & Error Handling
 
-- **Exit code 2 (usage/validation error):** the command itself was malformed — wrong flag, nonexistent clip id, bad timestamp. Fix the arguments and retry; retrying the *same* arguments will not help.
-- **Exit code 3 (external tool failure):** FFmpeg or the OS failed — e.g. a source file disappeared, a codec is unsupported, or the output disk is full. Read `error` and the `warnings` array in the JSON, address the underlying condition (re-import missing media, free disk space, pick a different format), then retry.
-- Always parse **stdout as JSON** rather than matching text; stderr is for progress lines only and may be empty.
-- When `ok:false`, the `warnings` array often contains partial diagnostics (e.g. which clips overlap) even though the overall result failed.
+- **Exit code 2 (usage/validation error):** the command itself was malformed — wrong flag, missing value, nonexistent clip/track id, bad timestamp, unknown transition type, `speed`/`fps`/`width`/`height` ≤ 0, `--at` beyond the timeline, a `.png` requirement for `frame`, a locked track on `delete`/`move`/`add`, or an `import` where nothing could be imported. Fix the arguments and retry; retrying the *same* arguments will not help.
+- **Exit code 3 (external tool failure):** FFmpeg or ffprobe failed — e.g. a source file disappeared, a codec is unsupported, or the output disk is full. Read `error` and the `warnings` array, address the underlying condition (re-import missing media, free disk space, pick a different format), then retry.
+- `validate` exits `0` whenever the project file can be read; inspect `data.valid`, `data.errors` and `data.warnings` to decide what to fix. Unparseable JSON or a missing project file exits `2`.
+- When `ok:false`, `warnings` often contains partial diagnostics (e.g. which clips overlap) even though the overall result failed.
 
 ---
 
 ## Notes
 
-- **One codebase, identical output.** The CLI shares the exact same project and export engine as the GUI — there is no separate "headless" implementation. Anything the CLI produces is byte-identical in behavior to GUI output: the same `.ncproj` files, the same encodes, the same transitions and subtitles.
-- **Subtitles and transitions are fully supported headlessly.** You can import `.srt`/`.vtt`/`.ass`, add and list cues, and create every transition type via CLI; they render and burn in exactly as in the GUI.
-- **Voice recording is GUI-only.** It requires a live microphone device, which a headless process cannot provide. Everything else the GUI can do, the CLI can do.
+- **One codebase.** The CLI imports the exact same core modules as the GUI (`renderer/js/store.js`, `exporter.js`, `subtitles.js`, `validate.js`) — there is no separate "headless" implementation. The same `.ncproj` files, encodes, transitions and subtitles are produced, subject to the validation limits above.
+- **Subtitles and transitions are fully supported headlessly.** You can import `.srt`/`.vtt`/`.ass`, add and list cues, and create every transition type via CLI.
+- **Voice recording is GUI-only.** It requires a live microphone device, which a headless process cannot provide.
+- **Large filter graphs** are written to a temporary script file (`-filter_complex_script`) so Windows' 32 767-character command-line limit is never hit, and long titles/subtitles are rendered through temporary UTF-8 text files so apostrophes and quotes survive.
+- **Temporary files** live under `os.tmpdir()` and are deleted when the command finishes.
 
 ---
 

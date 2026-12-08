@@ -10,3 +10,4 @@ tools/*.ncproj
 tools/*.txt
 tools/*.log
 *.part
+tests/.tmp/

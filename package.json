@@ -8,7 +8,11 @@
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win"
+    "dist": "electron-builder --win",
+    "test": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/cli.test.mjs",
+    "test:fast": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs",
+    "check": "node --check main.js && node --check preload.js",
+    "smoke": "node cli/cli.mjs help"
   },
   "build": {
     "appId": "com.novacut.studio",

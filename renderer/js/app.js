@@ -1,7 +1,7 @@
 // app.js - bootstrap and wiring
 import {
   state, on, emit, newProject, getMedia, addTrack,
-  undo, redo, serialize, deserialize, timelineDuration, setPlayhead,
+  undo, redo, deserialize, timelineDuration, setPlayhead,
   splitAtPlayhead, deleteSelection, selectedClip, selectClip, clearSelection,
   addClipToTrack, compatible, getTrack, clipsSorted, setTransition, setClipProp,
   findClipTrack, reconcileTrack, removeMedia, clipEnd, addMediaInfo,
@@ -9,15 +9,44 @@ import {
 } from './store.js';
 import { parseSubtitles, isSubtitleFile } from './subtitles.js';
 
+// ---------- media token (fetched once, reused for every /__media/ URL) ----------
+let mediaToken = '';
+let mediaTokenReady = false;
+let mediaTokenPromise = null;
+function loadMediaToken() {
+  if (!mediaTokenPromise) {
+    const supported = !!(window.api && typeof window.api.mediaToken === 'function');
+    const p = supported ? Promise.resolve(window.api.mediaToken()) : Promise.resolve('');
+    mediaTokenPromise = p
+      .then(t => { mediaToken = t || ''; })
+      .catch(() => { mediaToken = ''; })
+      .finally(() => { mediaTokenReady = true; });
+  }
+  return mediaTokenPromise;
+}
+function withToken(url) {
+  if (!url) return url;
+  let base = url, params = [];
+  const qi = url.indexOf('?');
+  if (qi >= 0) {
+    base = url.slice(0, qi);
+    params = url.slice(qi + 1).split('&').filter(p => p && !/^t=/.test(p));
+  }
+  if (mediaToken) params.push('t=' + encodeURIComponent(mediaToken));
+  return params.length ? base + '?' + params.join('&') : base;
+}
+
 // ---------- media import (GUI bridge: probe + thumbnails) ----------
 async function generateThumb(m) {
   try {
+    await loadMediaToken();
     const ud = await window.api.userData();
     const dir = ud + '\\thumbs';
     const outPath = dir + '\\' + m.id + '.jpg';
     const t = Math.min(1, (m.duration || 1) * 0.25);
     const ok = await window.api.thumb(m.path, t, outPath);
     if (ok) {
+      // token is appended when the URL is used, so saved projects never carry it
       m.thumbUrl = '/__media/' + encodeURIComponent(outPath);
       emit('media');
     }
@@ -25,9 +54,12 @@ async function generateThumb(m) {
 }
 
 async function importMedia(paths) {
+  // Windows paths are case-insensitive and may mix separators: compare normalized
+  // forms so the same file cannot be imported twice (L-12).
+  const normPath = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
   const added = [];
   for (const p of paths) {
-    if (state.project.media.some(m => m.path === p)) continue;
+    if (state.project.media.some(m => normPath(m.path) === normPath(p))) continue;
     try {
       const info = await window.api.probe(p);
       const m = addMediaInfo(info);
@@ -41,7 +73,7 @@ async function importMedia(paths) {
   return added;
 }
 import * as preview from './preview.js';
-import { initTimeline, renderCtxMenu } from './timeline.js';
+import { initTimeline, renderCtxMenu, serializeProject, redrawTimeline } from './timeline.js';
 import { initProps } from './props.js';
 import { runExport, isExporting } from './exporter.js';
 import { fmtTC, fmtDur } from './util.js';
@@ -64,7 +96,7 @@ function renderMediaBin() {
     if (m.thumbUrl) {
       const img = document.createElement('img');
       img.className = 'media-thumb';
-      img.src = m.thumbUrl;
+      img.src = withToken(m.thumbUrl);
       thumb.replaceWith(img);
       item.appendChild(img);
     } else {
@@ -95,7 +127,16 @@ function renderMediaBin() {
         { label: 'Add to Timeline at Playhead', fn: () => addMediaAtPlayhead(m) },
         { label: 'Add to End of Track', fn: () => addMediaAtEnd(m) },
         { sep: true },
-        { label: 'Remove from Library', danger: true, fn: () => { removeMedia(m.id); renderMediaBin(); setStatus(`Removed "${m.name}" from library`); } }
+        { label: 'Remove from Library', danger: true, fn: () => {
+          const n = state.project.tracks.reduce((s, t) => s + t.clips.filter(c => c.mediaId === m.id).length, 0);
+          const msg = n
+            ? `Remove "${m.name}" from the library? This also deletes ${n} clip(s) from the timeline.`
+            : `Remove "${m.name}" from the library?`;
+          if (!confirm(msg)) return;
+          removeMedia(m.id);
+          renderMediaBin();
+          setStatus(`Removed "${m.name}" from library`);
+        } }
       ];
       renderCtxMenu(document.getElementById('ctxmenu'), e.clientX, e.clientY, items);
     });
@@ -108,8 +149,14 @@ function addMediaAtPlayhead(m) {
   let track = state.project.tracks.find(t => t.kind === (m.kind === 'audio' ? 'audio' : 'video') && compatible(t, m) && !t.locked);
   if (!track) track = state.project.tracks.find(t => compatible(t, m) && !t.locked);
   if (!track) { setStatus('No compatible track available'); return; }
+  // L-19: dropping a clip onto a time already covered by another clip silently
+  // creates a transition; tell the user instead of pretending it was a plain add.
+  const eps = 1e-6;
+  const occupied = track.clips.some(c => state.playhead >= c.start - eps && state.playhead < clipEnd(c) - eps);
   addClipToTrack(track.id, m.id, state.playhead);
-  setStatus(`Added "${m.name}" to ${track.name}`);
+  setStatus(occupied
+    ? `Added "${m.name}" to ${track.name} - playhead was occupied, a transition was created`
+    : `Added "${m.name}" to ${track.name}`);
 }
 
 function addMediaAtEnd(m) {
@@ -139,6 +186,7 @@ async function doImport() {
       const ext = sp.slice(sp.lastIndexOf('.'));
       const cues = parseSubtitles(text, ext);
       importSubtitleCues(cues);
+      renderSubs(); // keep the subtitle tab in sync with the imported cues
       setStatus(`Imported ${cues.length} subtitle cues from ${sp.split('\\').pop()}`);
     } catch (e) {
       setStatus('Failed to read subtitles: ' + e.message);
@@ -148,6 +196,7 @@ async function doImport() {
 
 // ---------- subtitles UI ----------
 let subsTab = 'media';
+const MIN_CUE_DURATION = 0.1; // end must stay >= start + 0.1 (L-14)
 
 function switchTab(tab) {
   subsTab = tab;
@@ -176,8 +225,23 @@ function renderSubs() {
     ei.type = 'number'; ei.step = '0.1'; ei.min = '0'; ei.value = Math.round(cue.end * 100) / 100; ei.title = 'End (seconds)';
     const del = document.createElement('button');
     del.className = 'mini sub-del'; del.textContent = '✕'; del.title = 'Delete cue';
-    si.addEventListener('change', () => updateSubtitleCue(cue.id, { start: Math.max(0, parseFloat(si.value) || 0) }));
-    ei.addEventListener('change', () => updateSubtitleCue(cue.id, { end: Math.max(0.1, parseFloat(ei.value) || 0.1) }));
+    si.addEventListener('change', () => {
+      const s = Math.max(0, parseFloat(si.value) || 0);
+      // clamp the other field so end >= start + 0.1 instead of allowing start > end
+      let e = cue.end;
+      if (!(e >= s + MIN_CUE_DURATION)) e = s + MIN_CUE_DURATION;
+      updateSubtitleCue(cue.id, { start: s, end: e });
+      si.value = Math.round(s * 100) / 100;
+      ei.value = Math.round(e * 100) / 100;
+    });
+    ei.addEventListener('change', () => {
+      const e = Math.max(MIN_CUE_DURATION, parseFloat(ei.value) || MIN_CUE_DURATION);
+      let s = cue.start;
+      if (!(e >= s + MIN_CUE_DURATION)) s = Math.max(0, e - MIN_CUE_DURATION);
+      updateSubtitleCue(cue.id, { start: s, end: e });
+      si.value = Math.round(s * 100) / 100;
+      ei.value = Math.round(e * 100) / 100;
+    });
     del.addEventListener('click', () => { removeSubtitleCue(cue.id); renderSubs(); });
     times.append(si, arrow, ei, del);
     const ta = document.createElement('textarea');
@@ -227,6 +291,11 @@ async function toggleRecord() {
   try {
     recorder = new MediaRecorder(recStream, mime ? { mimeType: mime } : undefined);
   } catch (e) {
+    // getUserMedia already succeeded: release the mic or it stays on forever
+    if (recStream) {
+      recStream.getTracks().forEach(t => t.stop());
+      recStream = null;
+    }
     setStatus('Recording not supported: ' + e.message);
     return;
   }
@@ -274,7 +343,7 @@ async function doSave() {
     if (!p) return false;
     state.currentFile = p;
   }
-  await window.api.writeProject(p, serialize());
+  await window.api.writeProject(p, serializeProject());
   state.dirty = false;
   updateTitle();
   setStatus(`Project saved: ${p}`);
@@ -282,8 +351,15 @@ async function doSave() {
 }
 
 async function doSaveAs() {
+  // L-13: keep the previous path so a cancelled dialog does not forget the file
+  const prevFile = state.currentFile;
   state.currentFile = null;
-  return doSave();
+  const saved = await doSave();
+  if (!saved) {
+    state.currentFile = prevFile;
+    updateTitle();
+  }
+  return saved;
 }
 
 async function doOpen() {
@@ -317,8 +393,42 @@ function updateTitle() {
 }
 
 // ---------- export ----------
+const FMT_EXT = { mp4: 'mp4', mov: 'mov', webm: 'webm', mp3: 'mp3', wav: 'wav' };
+const AUDIO_ONLY_FORMATS = new Set(['mp3', 'wav']);
+
+function exportExt() { return FMT_EXT[$('exp-format').value] || 'mp4'; }
+
+// force the chosen output path to the extension the format really produces
+function withExt(path, ext) {
+  if (!path) return path;
+  const slash = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+  const dot = path.lastIndexOf('.');
+  const base = dot > slash ? path.slice(0, dot) : path;
+  return base + '.' + ext;
+}
+
+function syncExportFormatUI() {
+  const audioOnly = AUDIO_ONLY_FORMATS.has($('exp-format').value);
+  const resRow = $('exp-resolution').closest('.prop-row');
+  if (resRow) resRow.classList.toggle('hidden', audioOnly);
+  const qRow = $('exp-quality').closest('.prop-row');
+  if (qRow) qRow.classList.toggle('hidden', audioOnly);
+  if (audioOnly) $('exp-custom-row').classList.add('hidden');
+  else $('exp-custom-row').classList.toggle('hidden', $('exp-resolution').value !== 'custom');
+  const out = $('exp-output');
+  if (out.dataset.path) {
+    const fixed = withExt(out.dataset.path, exportExt());
+    out.textContent = fixed;
+    out.dataset.path = fixed;
+  }
+}
+
+$('exp-format').addEventListener('change', syncExportFormatUI);
+
 function openExportModal() {
+  if (isExporting()) { setStatus('An export is already running'); return; }
   if (timelineDuration() <= 0) { setStatus('Timeline is empty - add clips first'); return; }
+  syncExportFormatUI();
   $('export-modal').classList.remove('hidden');
   $('exp-output').textContent = 'choose…';
   $('exp-output').dataset.path = '';
@@ -329,11 +439,8 @@ $('exp-resolution').addEventListener('change', () => {
   $('exp-custom-row').classList.toggle('hidden', $('exp-resolution').value !== 'custom');
 });
 
-const FMT_EXT = { mp4: 'mp4', mov: 'mov', webm: 'webm', mp3: 'mp3', wav: 'wav' };
-
 $('exp-choose').addEventListener('click', async () => {
-  const ext = FMT_EXT[$('exp-format').value] || 'mp4';
-  const p = await window.api.exportDialog('output.' + ext);
+  const p = await window.api.exportDialog('output.' + exportExt());
   if (p) {
     $('exp-output').textContent = p;
     $('exp-output').dataset.path = p;
@@ -343,8 +450,11 @@ $('exp-choose').addEventListener('click', async () => {
 $('exp-cancel').addEventListener('click', closeExportModal);
 
 $('exp-go').addEventListener('click', async () => {
-  const outPath = $('exp-output').dataset.path;
+  if (isExporting()) { setStatus('An export is already running'); return; }
+  const format = $('exp-format').value;
+  let outPath = $('exp-output').dataset.path;
   if (!outPath) { setStatus('Choose an output file first'); return; }
+  outPath = withExt(outPath, FMT_EXT[format] || 'mp4');
   let width = 1920, height = 1080;
   const res = $('exp-resolution').value;
   if (res === 'custom') {
@@ -353,15 +463,19 @@ $('exp-go').addEventListener('click', async () => {
   } else {
     [width, height] = res.split('x').map(Number);
   }
-  let fps = parseFloat($('exp-fps').value);
+  let fps;
   if ($('exp-fps').value === 'source') {
-    fps = 30;
+    // true source rate: max media fps, rounded and clamped - never floored at 30
+    fps = 0;
     for (const m of state.project.media) {
       if (m.hasVideo && m.fps > 0) fps = Math.max(fps, m.fps);
     }
-    fps = Math.min(60, Math.round(fps));
+    if (!(fps > 0)) fps = state.project.fps || 30;
+    fps = Math.min(120, Math.max(1, Math.round(fps)));
+  } else {
+    fps = parseFloat($('exp-fps').value) || state.project.fps || 30;
   }
-  const settings = { width, height, fps, quality: $('exp-quality').value, format: $('exp-format').value };
+  const settings = { width, height, fps, quality: $('exp-quality').value, format };
   closeExportModal();
   const r = await runExport(settings, outPath);
   if (r.ok) {
@@ -408,11 +522,11 @@ function wireToolbar() {
   });
   $('master-volume').addEventListener('input', e => { state.masterVolume = parseFloat(e.target.value); });
 
-  // zoom sync
-  $('tl-zoom').addEventListener('input', e => { state.zoom = parseFloat(e.target.value); });
-  $('tl-zoom-in').addEventListener('click', () => { state.zoom = Math.min(8, state.zoom * 1.3); $('tl-zoom').value = state.zoom; });
-  $('tl-zoom-out').addEventListener('click', () => { state.zoom = Math.max(0.2, state.zoom / 1.3); $('tl-zoom').value = state.zoom; });
-  $('zoom-select').addEventListener('change', e => { state.zoom = parseFloat(e.target.value); $('tl-zoom').value = state.zoom; });
+  // zoom sync - every control must repaint the timeline (L-10)
+  $('tl-zoom').addEventListener('input', e => { state.zoom = parseFloat(e.target.value); redrawTimeline(); });
+  $('tl-zoom-in').addEventListener('click', () => { state.zoom = Math.min(8, state.zoom * 1.3); $('tl-zoom').value = state.zoom; redrawTimeline(); });
+  $('tl-zoom-out').addEventListener('click', () => { state.zoom = Math.max(0.2, state.zoom / 1.3); $('tl-zoom').value = state.zoom; redrawTimeline(); });
+  $('zoom-select').addEventListener('change', e => { state.zoom = parseFloat(e.target.value); $('tl-zoom').value = state.zoom; redrawTimeline(); });
 
   // close ctx menu on outside click
   document.addEventListener('click', (e) => {
@@ -517,7 +631,8 @@ function setStatus(msg) {
 // ---------- boot ----------
 async function boot() {
   newProject();
-  preview.initPreview();
+  await loadMediaToken(); // every /__media/ URL needs the per-launch token
+  await preview.initPreview();
   initTimeline();
   initProps();
   wireToolbar();
@@ -534,17 +649,21 @@ async function boot() {
   } catch (e) {}
   setStatus('Ready - import media (Ctrl+I) to begin');
 
-  // debug/automation hook (used by automated tests; harmless in production)
-  window.__novacut = {
-    state,
-    newProject, importMedia, addClipToTrack, addTrack, splitAtPlayhead,
-    deleteSelection, setPlayhead, timelineDuration, serialize, deserialize,
-    selectClip, clearSelection, getMedia, getTrack, findClipTrack, clipsSorted,
-    setTransition, setClipProp, reconcileTrack, preview, runExport, isExporting,
-    renderMediaBin,
-    addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
-    switchTab, renderSubs
-  };
+  // debug/automation hooks: only when the page is opened with ?dev=1
+  const devParam = new URLSearchParams(location.search).get('dev') === '1';
+  if (devParam) window.__NC_DEV__ = true;
+  if (window.__NC_DEV__ === true) {
+    window.__novacut = {
+      state,
+      newProject, importMedia, addClipToTrack, addTrack, splitAtPlayhead,
+      deleteSelection, setPlayhead, timelineDuration, serialize: serializeProject, deserialize,
+      selectClip, clearSelection, getMedia, getTrack, findClipTrack, clipsSorted,
+      setTransition, setClipProp, reconcileTrack, preview, runExport, isExporting,
+      renderMediaBin,
+      addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
+      switchTab, renderSubs
+    };
+  }
 }
 
 boot();

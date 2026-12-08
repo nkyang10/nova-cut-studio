@@ -6,7 +6,7 @@ import {
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
   addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION
 } from './store.js';
-import { clamp, snapValue, fmtTC } from './util.js';
+import { clamp, snapValue, fmtTC, TRANSITION_LIST } from './util.js';
 
 const HEADER_W = 176;
 const RULER_H = 30;
@@ -31,14 +31,52 @@ tooltip.id = 'tl-tooltip';
 tooltip.classList.add('hidden');
 document.body.appendChild(tooltip);
 
-function showTooltip(html, x, y) {
-  tooltip.innerHTML = html;
+// Tooltips are built with DOM nodes + textContent only: project/media strings are
+// untrusted data and must never be parsed as HTML.
+function showTooltip(content, x, y) {
+  tooltip.replaceChildren(content);
   tooltip.classList.remove('hidden');
   const w = tooltip.offsetWidth, h = tooltip.offsetHeight;
   tooltip.style.left = Math.min(x + 14, window.innerWidth - w - 6) + 'px';
   tooltip.style.top = Math.min(y + 16, window.innerHeight - h - 6) + 'px';
 }
 function hideTooltip() { tooltip.classList.add('hidden'); }
+
+function tipLine(frag, ...parts) {
+  if (frag.childNodes.length) frag.appendChild(document.createElement('br'));
+  for (const p of parts) frag.appendChild(typeof p === 'string' ? document.createTextNode(p) : p);
+  return frag;
+}
+
+// ---------- media token (cached once) ----------
+let mediaToken = '';
+let mediaTokenRequired = false;
+let mediaTokenReady = false;
+let mediaTokenPromise = null;
+function loadMediaToken() {
+  if (!mediaTokenPromise) {
+    mediaTokenRequired = !!(window.api && typeof window.api.mediaToken === 'function');
+    const p = mediaTokenRequired ? Promise.resolve(window.api.mediaToken()) : Promise.resolve('');
+    mediaTokenPromise = p
+      .then(t => { mediaToken = t || ''; })
+      .catch(() => { mediaToken = ''; })
+      .finally(() => { mediaTokenReady = true; });
+  }
+  return mediaTokenPromise;
+}
+loadMediaToken();
+
+function withToken(url) {
+  if (!url) return url;
+  let base = url, params = [];
+  const qi = url.indexOf('?');
+  if (qi >= 0) {
+    base = url.slice(0, qi);
+    params = url.slice(qi + 1).split('&').filter(p => p && !/^t=/.test(p));
+  }
+  if (mediaToken) params.push('t=' + encodeURIComponent(mediaToken));
+  return params.length ? base + '?' + params.join('&') : base;
+}
 
 const COLORS = {
   bg: '#17181d',
@@ -57,6 +95,16 @@ const COLORS = {
   playhead: '#ff4d4f',
   transition: '#ffd166',
   gridLine: '#26272e'
+};
+
+// Display names for every transition the exporter/model supports (L-17).
+const TRANSITION_NAMES = {
+  fade: 'Cross Dissolve', fadeblack: 'Fade to Black',
+  wipeleft: 'Wipe Left', wiperight: 'Wipe Right', wipeup: 'Wipe Up', wipedown: 'Wipe Down',
+  slideleft: 'Slide Left', slideright: 'Slide Right',
+  smoothleft: 'Smooth Left', smoothright: 'Smooth Right',
+  circleopen: 'Circle Open', radial: 'Radial', pixelize: 'Pixelize',
+  dissolve: 'Dissolve', distance: 'Distance', zoomin: 'Zoom In'
 };
 
 function pxPerSec() { return 50 * state.zoom; }
@@ -89,12 +137,16 @@ function resize() {
 }
 
 // ---------- drawing ----------
+// Coordinate model: one content/canvas space. The canvas is full-size inside
+// #timeline-scroll, so the browser already translates it by -scrollLeft/-scrollTop.
+// Content is therefore drawn at absolute coordinates; only the sticky chrome
+// (headers at x = sl, ruler at y = st) is positioned from the scroll offsets and
+// repainted on scroll.
 function draw() {
   resize();
   const p = state.project;
   if (!p) return;
   const sl = scrollEl.scrollLeft, st = scrollEl.scrollTop;
-  const pps = pxPerSec();
 
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -117,34 +169,34 @@ function draw() {
   for (const track of p.tracks) {
     const ty = trackY(track);
     for (const clip of clipsSorted(track)) {
-      drawClip(clip, track, ty, sl, st);
+      drawClip(clip, track, ty, sl);
     }
     // transitions
     const clips = clipsSorted(track);
     for (let i = 0; i < clips.length - 1; i++) {
       const a = clips[i], b = clips[i + 1];
       if (a.transition && clipEnd(a) > b.start + 0.02) {
-        drawTransition(a, b, ty, sl, st);
+        drawTransition(a, b, ty);
       }
     }
   }
 
   // snap guides during drags
   for (const g of snapGuides) {
-    const gx = timeToX(g) - sl;
-    if (gx < HEADER_W) continue;
+    const gx = timeToX(g);
+    if (gx < sl + HEADER_W) continue;
     ctx.save();
     ctx.strokeStyle = '#4dd0e1';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
-    ctx.moveTo(gx + 0.5, RULER_H - st);
+    ctx.moveTo(gx + 0.5, st + RULER_H);
     ctx.lineTo(gx + 0.5, canvas.height);
     ctx.stroke();
     ctx.restore();
   }
 
-  // marquee rubber band
+  // marquee rubber band (pointer coords are already canvas/content coords)
   if (marquee) {
     const x = Math.min(marquee.x0, marquee.x1), y = Math.min(marquee.y0, marquee.y1);
     const w = Math.abs(marquee.x1 - marquee.x0), h = Math.abs(marquee.y1 - marquee.y0);
@@ -167,23 +219,23 @@ function draw() {
       ctx.strokeStyle = '#8ab4ff';
       ctx.setLineDash([5, 4]);
       ctx.lineWidth = 2;
-      const x = timeToX(dropHint.time) - sl;
-      ctx.strokeRect(x + 0.5, ty - st + 0.5, 3, track.height - 1);
+      const x = timeToX(dropHint.time);
+      ctx.strokeRect(x + 0.5, ty + 0.5, 3, track.height - 1);
       ctx.restore();
     }
   }
 
-  // ruler (pinned vertically)
+  // ruler (sticky vertically: content-space y = st renders at the viewport top)
   drawRuler(sl, st);
-  // headers (pinned horizontally)
+  // headers (sticky horizontally: content-space x = sl renders at viewport x = 0)
   drawHeaders(sl, st);
-  // playhead line (full height)
-  const phx = timeToX(state.playhead) - sl;
-  if (phx >= HEADER_W - 1) {
+  // playhead line (full height, below the pinned ruler)
+  const phx = timeToX(state.playhead);
+  if (phx >= sl + HEADER_W - 1) {
     ctx.strokeStyle = COLORS.playhead;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(phx, RULER_H - st > 0 ? RULER_H - st : 0);
+    ctx.moveTo(phx, st + RULER_H);
     ctx.lineTo(phx, canvas.height);
     ctx.stroke();
   }
@@ -208,12 +260,40 @@ function clipColors(clip) {
   return COLORS.clipVideo;
 }
 
-function drawClip(clip, track, ty, sl, st) {
-  const x = timeToX(clip.start) - sl;
+// ---------- thumbnails (retry capped, transient state kept out of the model) ----------
+const THUMB_MAX_ATTEMPTS = 3;
+const thumbImgs = new Map();      // mediaId -> HTMLImageElement
+const thumbAttempts = new Map();  // mediaId -> attempts made
+const thumbFailed = new Set();    // mediaId permanently failed
+
+function ensureThumb(media, clip) {
+  if (thumbImgs.has(media.id) || thumbFailed.has(media.id)) return;
+  if (mediaTokenRequired && !mediaTokenReady) { loadMediaToken().then(() => draw()); return; }
+  const attempts = thumbAttempts.get(media.id) || 0;
+  if (attempts >= THUMB_MAX_ATTEMPTS) {
+    thumbFailed.add(media.id);
+    clip._thumbFailed = true; // transient marker; stripped by serializeProject()
+    return;
+  }
+  thumbAttempts.set(media.id, attempts + 1);
+  const img = new Image();
+  img.onload = () => { thumbImgs.set(media.id, img); draw(); };
+  img.onerror = () => {
+    if ((thumbAttempts.get(media.id) || 0) >= THUMB_MAX_ATTEMPTS) {
+      thumbFailed.add(media.id);
+      clip._thumbFailed = true;
+    }
+  };
+  img.src = withToken(media.thumbUrl);
+}
+
+function drawClip(clip, track, ty, sl) {
+  const x = timeToX(clip.start);
   const w = clip.duration * pxPerSec();
   const h = track.height - 6;
-  const y = ty - st + 3;
-  if (x + w < HEADER_W || x > canvas.width) return;
+  const y = ty + 3;
+  const headerRight = sl + HEADER_W;
+  if (x + w < headerRight || x > sl + canvas.width) return;
 
   const selected = state.selection.has(clip.id);
   const [c1, c2] = clipColors(clip);
@@ -222,23 +302,18 @@ function drawClip(clip, track, ty, sl, st) {
   grad.addColorStop(1, c2);
 
   ctx.save();
-  roundRect(Math.max(x, HEADER_W + 1), y, w, h, 4);
+  roundRect(Math.max(x, headerRight + 1), y, w, h, 4);
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // thumbnails
+  // thumbnails: Image objects live in a module cache, never on the clip, so they
+  // can never leak into undo snapshots or serialized projects.
   const media = getMedia(clip.mediaId);
-  if (media && media.thumbUrl && media.hasVideo && !clip._thumbImg) {
-    const img = new Image();
-    img.src = media.thumbUrl;
-    img.onload = () => { clip._thumbImg = img; draw(); };
-    img.onerror = () => { clip._thumbImg = null; };
-    clip._thumbPending = true;
-  }
-  const thumb = clip._thumbImg;
-  if (thumb && thumb.complete && x + w > HEADER_W) {
+  if (media && media.thumbUrl && media.hasVideo) ensureThumb(media, clip);
+  const thumb = media ? thumbImgs.get(media.id) : null;
+  if (thumb && thumb.complete && x + w > headerRight) {
     ctx.save();
-    roundRect(Math.max(x, HEADER_W + 1), y, w, h, 4);
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 4);
     ctx.clip();
     const th = Math.min(h, 40);
     const tw = th * (thumb.width / thumb.height);
@@ -255,7 +330,7 @@ function drawClip(clip, track, ty, sl, st) {
   ctx.font = '11px Segoe UI';
   ctx.save();
   ctx.beginPath();
-  ctx.rect(Math.max(x, HEADER_W + 1), y, w, h);
+  ctx.rect(Math.max(x, headerRight + 1), y, w, h);
   ctx.clip();
   const label = media ? media.name : 'clip';
   ctx.fillText(label, x + 6, y + 13);
@@ -272,7 +347,7 @@ function drawClip(clip, track, ty, sl, st) {
   // border
   ctx.lineWidth = selected ? 2 : 1;
   ctx.strokeStyle = selected ? COLORS.selBorder : COLORS.clipBorder;
-  roundRect(Math.max(x, HEADER_W + 1) + 0.5, y + 0.5, w - 1, h - 1, 4);
+  roundRect(Math.max(x, headerRight + 1) + 0.5, y + 0.5, w - 1, h - 1, 4);
   ctx.stroke();
 
   // trim handles
@@ -284,12 +359,12 @@ function drawClip(clip, track, ty, sl, st) {
   ctx.restore();
 }
 
-function drawTransition(a, b, ty, sl, st) {
-  const x0 = timeToX(b.start) - sl;
-  const x1 = timeToX(clipEnd(a)) - sl;
+function drawTransition(a, b, ty) {
+  const x0 = timeToX(b.start);
+  const x1 = timeToX(clipEnd(a));
   const track = findClipTrack(a.id);
   const h = track.height - 6;
-  const y = ty - st + 3;
+  const y = ty + 3;
   const selected = state.selectedTransition === a.id;
   ctx.save();
   // hatch the overlap zone
@@ -335,7 +410,7 @@ function drawRuler(sl, st) {
   const t1 = xToTime(sl + canvas.width);
   ctx.font = '10px Segoe UI';
   for (let t = t0; t <= t1; t += step) {
-    const x = timeToX(t) - sl;
+    const x = timeToX(t);
     ctx.strokeStyle = COLORS.rulerLine;
     ctx.beginPath();
     ctx.moveTo(x + 0.5, st + RULER_H - 8);
@@ -346,7 +421,7 @@ function drawRuler(sl, st) {
     // minor ticks
     const minor = step / 5;
     for (let m = 1; m < 5; m++) {
-      const mx = timeToX(t + m * minor) - sl;
+      const mx = timeToX(t + m * minor);
       ctx.beginPath();
       ctx.moveTo(mx + 0.5, st + RULER_H - 4);
       ctx.lineTo(mx + 0.5, st + RULER_H);
@@ -354,7 +429,7 @@ function drawRuler(sl, st) {
     }
   }
   // playhead handle in ruler
-  const phx = timeToX(state.playhead) - sl;
+  const phx = timeToX(state.playhead);
   ctx.fillStyle = COLORS.playhead;
   ctx.beginPath();
   ctx.moveTo(phx - 6, st + 2);
@@ -368,43 +443,30 @@ const headerHitZones = []; // {x,y,w,h,action,trackId}
 
 function drawHeaders(sl, st) {
   headerHitZones.length = 0;
+  const hx = sl;                 // header column lives at the current content x = sl
+  const hright = sl + HEADER_W;  // its right edge, also the pinned hit boundary
+  // column background behind the per-track rows and the gaps between them
   ctx.fillStyle = COLORS.headerBg;
-  ctx.fillRect(0, st, HEADER_W, canvas.height);
-  ctx.strokeStyle = COLORS.headerBorder;
-  ctx.beginPath();
-  ctx.moveTo(HEADER_W - 0.5, st);
-  ctx.lineTo(HEADER_W - 0.5, canvas.height);
-  ctx.stroke();
-
-  // ruler corner
-  ctx.fillStyle = COLORS.rulerBg;
-  ctx.fillRect(0, st, HEADER_W, RULER_H);
-  ctx.strokeStyle = COLORS.rulerLine;
-  ctx.beginPath();
-  ctx.moveTo(0, RULER_H + st - 0.5);
-  ctx.lineTo(HEADER_W, RULER_H + st - 0.5);
-  ctx.stroke();
-  ctx.fillStyle = COLORS.rulerText;
-  ctx.font = '10px Segoe UI';
-  ctx.fillText('TRACKS', 10, st + 19);
+  ctx.fillRect(hx, st, HEADER_W, canvas.height);
 
   for (const track of state.project.tracks) {
-    const y = trackY(track) - st;
+    // absolute content y: the browser's vertical scroll puts it at the right place
+    const y = trackY(track);
     const h = track.height;
     ctx.fillStyle = COLORS.headerBg;
-    ctx.fillRect(0, y, HEADER_W, h);
+    ctx.fillRect(hx, y, HEADER_W, h);
     ctx.strokeStyle = COLORS.headerBorder;
     ctx.beginPath();
-    ctx.moveTo(0, y + h - 0.5);
-    ctx.lineTo(HEADER_W, y + h - 0.5);
+    ctx.moveTo(hx, y + h - 0.5);
+    ctx.lineTo(hright, y + h - 0.5);
     ctx.stroke();
 
     // kind icon + name
     ctx.fillStyle = track.kind === 'video' ? '#2f6feb' : '#1f9d55';
-    ctx.fillRect(8, y + 8, 4, h - 16);
+    ctx.fillRect(hx + 8, y + 8, 4, h - 16);
     ctx.fillStyle = '#d7dae0';
     ctx.font = '600 12px Segoe UI';
-    ctx.fillText(track.name, 18, y + h / 2 + 4);
+    ctx.fillText(track.name, hx + 18, y + h / 2 + 4);
 
     // buttons: M L 👁
     const btnY = y + h / 2 - 9;
@@ -414,7 +476,7 @@ function drawHeaders(sl, st) {
       { label: '👁', action: 'visible', on: track.visible }
     ];
     zones.forEach((z, i) => {
-      const bx = HEADER_W - 74 + i * 24;
+      const bx = hright - 74 + i * 24;
       ctx.fillStyle = z.on ? '#2f6feb' : '#2e303a';
       roundRect(bx, btnY, 20, 18, 3);
       ctx.fill();
@@ -428,6 +490,25 @@ function drawHeaders(sl, st) {
       headerHitZones.push({ x: bx, y: btnY, w: 20, h: 18, action: z.action, trackId: track.id });
     });
   }
+
+  // pinned ruler corner drawn last so vertically scrolled track rows cannot cover it
+  ctx.fillStyle = COLORS.rulerBg;
+  ctx.fillRect(hx, st, HEADER_W, RULER_H);
+  ctx.strokeStyle = COLORS.rulerLine;
+  ctx.beginPath();
+  ctx.moveTo(hx, RULER_H + st - 0.5);
+  ctx.lineTo(hright, RULER_H + st - 0.5);
+  ctx.stroke();
+  ctx.fillStyle = COLORS.rulerText;
+  ctx.font = '10px Segoe UI';
+  ctx.fillText('TRACKS', hx + 10, st + 19);
+
+  // pinned right edge of the header column
+  ctx.strokeStyle = COLORS.headerBorder;
+  ctx.beginPath();
+  ctx.moveTo(hright - 0.5, st);
+  ctx.lineTo(hright - 0.5, canvas.height);
+  ctx.stroke();
 }
 
 function updateInfo() {
@@ -438,30 +519,34 @@ function updateInfo() {
 }
 
 // ---------- hit testing ----------
+// mx/my are canvas/content coordinates (canvas.getBoundingClientRect() already
+// accounts for the browser's scroll translation), so no scroll offset is added here.
 function hitTest(mx, my) {
   const p = state.project;
-  // header zones (screen coords)
+  const sl = scrollEl.scrollLeft, st = scrollEl.scrollTop;
+  const headerRight = sl + HEADER_W;
+  // header zones (content coords)
   for (const z of headerHitZones) {
     if (mx >= z.x && mx <= z.x + z.w && my >= z.y && my <= z.y + z.h) {
       return { type: 'header', ...z };
     }
   }
-  if (mx < HEADER_W) {
+  if (mx < headerRight) {
     // header body (right-click menu target) - find track under pointer
-    const ty = my + scrollEl.scrollTop;
+    const ty = my;
     for (const track of state.project.tracks) {
       const y0 = trackY(track);
       if (ty >= y0 && ty <= y0 + track.height) return { type: 'header', trackId: track.id, action: null };
     }
     return null;
   }
-  const t = xToTime(mx + scrollEl.scrollLeft);
-  // ruler
-  if (my + scrollEl.scrollTop < RULER_H) return { type: 'ruler' };
+  const t = xToTime(mx);
+  // ruler (sticky at the viewport top: content y = st)
+  if (my < st + RULER_H) return { type: 'ruler' };
   // tracks top-to-bottom
   for (const track of p.tracks) {
     const ty = trackY(track);
-    const yTop = ty - scrollEl.scrollTop;
+    const yTop = ty;
     if (my < yTop || my > yTop + track.height) continue;
     // transition zones first
     const clips = clipsSorted(track);
@@ -474,9 +559,11 @@ function hitTest(mx, my) {
     for (const clip of clips) {
       const x0 = timeToX(clip.start), x1 = timeToX(clipEnd(clip));
       if (t >= xToTime(x0) - 0.001 && t <= xToTime(x1) + 0.001) {
-        const pxEdge = 8 / pxPerSec();
-        if (t < clip.start + pxEdge) return { type: 'clip', id: clip.id, track, edge: 'l', clip };
-        if (t > clipEnd(clip) - pxEdge) return { type: 'clip', id: clip.id, track, edge: 'r', clip };
+        // L-16: the edge grab zone is min(8px, 25% of the clip width) in time
+        // units, so a clip shorter than 16px still has a usable middle body.
+        const edgeTime = Math.min(8 / pxPerSec(), clip.duration * 0.25);
+        if (t < clip.start + edgeTime) return { type: 'clip', id: clip.id, track, edge: 'l', clip };
+        if (t > clipEnd(clip) - edgeTime) return { type: 'clip', id: clip.id, track, edge: 'r', clip };
         return { type: 'clip', id: clip.id, track, edge: null, clip };
       }
     }
@@ -509,6 +596,15 @@ function applySnap(time, excludeClipId) {
 }
 
 // ---------- interactions ----------
+function captureOrigins(ids) {
+  const origins = new Map();
+  for (const id of ids) {
+    const c = getClip(id);
+    if (c) origins.set(id, c.start);
+  }
+  return origins;
+}
+
 canvas.addEventListener('pointerdown', (e) => {
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
@@ -541,7 +637,7 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
-  const time = xToTime(mx + scrollEl.scrollLeft);
+  const time = xToTime(mx);
 
   if (state.tool === 'razor') {
     if (hit.type === 'clip') {
@@ -572,10 +668,10 @@ canvas.addEventListener('pointerdown', (e) => {
       }
       drag = {
         mode: 'move', clip, startX: mx, startY: my,
-        origStart: clip.start, moved: false,
-        ids: [...state.selection]
+        // snapshot starts ONCE; every move computes orig + cumulative dt from these
+        origins: captureOrigins([...state.selection]),
+        moved: false
       };
-      pushHistory();
     }
     return;
   }
@@ -615,7 +711,14 @@ canvas.addEventListener('pointermove', (e) => {
         cursor = 'pointer'; hover = { id: hit.id, type: 'transition' };
         const c = getClip(hit.id);
         if (c && c.transition) {
-          showTooltip(`<b>Transition</b><br>${c.transition.type} · ${c.transition.duration.toFixed(2)}s<br>Right-click to change or delete`, e.clientX, e.clientY);
+          const frag = document.createDocumentFragment();
+          const b = document.createElement('b');
+          b.textContent = 'Transition';
+          frag.appendChild(b);
+          const dur = Number(c.transition.duration);
+          tipLine(frag, `${String(c.transition.type)} · ${Number.isFinite(dur) ? dur.toFixed(2) : '0.00'}s`);
+          tipLine(frag, 'Right-click to change or delete');
+          showTooltip(frag, e.clientX, e.clientY);
         }
       }
       else if (hit.type === 'clip') {
@@ -624,13 +727,17 @@ canvas.addEventListener('pointermove', (e) => {
         const media = getMedia(hit.clip.mediaId);
         if (media) {
           const c = hit.clip;
-          showTooltip(
-            `<b>${media.name}</b><br>` +
-            `Timeline: ${fmtTC(c.start, state.project.fps)} → ${fmtTC(clipEnd(c), state.project.fps)}<br>` +
-            `Source: ${fmtTC(c.inPoint, state.project.fps)} → ${fmtTC(c.inPoint + c.duration * c.speed, state.project.fps)}` +
-            (c.speed !== 1 ? `<br>Speed: ×${c.speed}` : '') +
-            `<br><i>Drag to move · edges to trim · right-click for actions</i>`,
-            e.clientX, e.clientY);
+          const frag = document.createDocumentFragment();
+          const b = document.createElement('b');
+          b.textContent = media.name;
+          frag.appendChild(b);
+          tipLine(frag, `Timeline: ${fmtTC(c.start, state.project.fps)} → ${fmtTC(clipEnd(c), state.project.fps)}`);
+          tipLine(frag, `Source: ${fmtTC(c.inPoint, state.project.fps)} → ${fmtTC(c.inPoint + c.duration * c.speed, state.project.fps)}`);
+          if (c.speed !== 1) tipLine(frag, `Speed: ×${c.speed}`);
+          const hint = document.createElement('i');
+          hint.textContent = 'Drag to move · edges to trim · right-click for actions';
+          tipLine(frag, hint);
+          showTooltip(frag, e.clientX, e.clientY);
         }
       }
     }
@@ -640,7 +747,7 @@ canvas.addEventListener('pointermove', (e) => {
     return;
   }
 
-  const time = xToTime(mx + scrollEl.scrollLeft);
+  const time = xToTime(mx);
 
   if (drag.mode === 'scrub') {
     seekFromEvent(e);
@@ -674,34 +781,36 @@ canvas.addEventListener('pointermove', (e) => {
   }
 
   if (drag.mode === 'move') {
-    drag.moved = true;
-    const dt = (mx - drag.startX) / pxPerSec();
-    // move all selected clips on same track(s)
-    const byTrack = {};
-    for (const id of drag.ids) {
-      const c = getClip(id);
-      if (!c) continue;
-      const tr = findClipTrack(id);
-      (byTrack[tr.id] ||= { track: tr, clips: [] }).clips.push({ clip: c, orig: c.start });
+    const dx = mx - drag.startX, dy = my - drag.startY;
+    if (!drag.moved) {
+      // a plain click must not create history or mark the project dirty
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+      drag.moved = true;
+      pushHistory(); // one entry per gesture, taken before any start changes
     }
-    for (const key in byTrack) {
-      const { track, clips } = byTrack[key];
-      for (const { clip, orig } of clips) {
-        let ns = applySnap(orig + dt, clip.id);
-        clip.start = Math.max(0, ns);
-      }
-      // vertical track change: find track under pointer
-      if (e.buttons) {
-        const hitT = trackAtY(my + scrollEl.scrollTop);
-        const media = getMedia(clips[0].clip.mediaId);
-        if (hitT && hitT.id !== track.id && media && compatible(hitT, media) && !hitT.locked) {
-          for (const { clip } of clips) {
-            track.clips = track.clips.filter(c => c.id !== clip.id);
-            hitT.clips.push(clip);
-          }
-          reconcileTrack(track);
-          reconcileTrack(hitT);
-        }
+    const dt = dx / pxPerSec();
+    // horizontal move: always derive from the pointerdown snapshot (never re-read
+    // the already-moved clip.start, which compounded the delta before)
+    for (const id of drag.origins.keys()) {
+      const clip = getClip(id);
+      if (!clip) continue;
+      const orig = drag.origins.get(id);
+      clip.start = Math.max(0, applySnap(orig + dt, clip.id));
+    }
+    // vertical track move: reuse the same snapshot; the clip object keeps its start
+    const hitT = trackAtY(my);
+    if (hitT && e.buttons) {
+      for (const id of drag.origins.keys()) {
+        const clip = getClip(id);
+        if (!clip) continue;
+        const from = findClipTrack(id);
+        if (!from || from.id === hitT.id) continue;
+        const media = getMedia(clip.mediaId);
+        if (!media || !compatible(hitT, media) || hitT.locked) continue;
+        from.clips = from.clips.filter(c => c.id !== id);
+        hitT.clips.push(clip);
+        reconcileTrack(from);
+        reconcileTrack(hitT);
       }
     }
     if (lastSnap == null) snapGuides = [];
@@ -729,21 +838,25 @@ canvas.addEventListener('pointerup', (e) => {
       // select all clips intersecting the marquee rectangle
       const x0 = Math.min(marquee.x0, marquee.x1), x1 = Math.max(marquee.x0, marquee.x1);
       const y0 = Math.min(marquee.y0, marquee.y1), y1 = Math.max(marquee.y0, marquee.y1);
-      const t0 = xToTime(x0 + scrollEl.scrollLeft), t1 = xToTime(x1 + scrollEl.scrollLeft);
+      const t0 = xToTime(x0), t1 = xToTime(x1);
       const picked = [];
       for (const track of state.project.tracks) {
-        const ty = trackY(track) - scrollEl.scrollTop;
+        const ty = trackY(track);
         if (ty + track.height < y0 || ty > y1) continue;
         for (const clip of track.clips) {
-          const cx0 = timeToX(clip.start) - scrollEl.scrollLeft;
-          const cx1 = timeToX(clipEnd(clip)) - scrollEl.scrollLeft;
+          const cx0 = timeToX(clip.start);
+          const cx1 = timeToX(clipEnd(clip));
           if (cx1 >= x0 && cx0 <= x1 && clipEnd(clip) >= t0 && clip.start <= t1) picked.push(clip.id);
         }
       }
       if (!marquee.additive) clearSelection();
-      for (const id of picked) selectClip(id, true);
+      // additive marquee (Shift/Ctrl) must only ADD: selectClip(id, true) toggles,
+      // which used to deselect clips that were already selected (M-18).
+      for (const id of picked) {
+        if (!state.selection.has(id)) selectClip(id, true);
+      }
       window.__lastMarquee = { picked: picked.length, x0, x1, y0, y1 };
-      setStatus(`${picked.length} clip(s) selected`);
+      setStatus(`${state.selection.size} clip(s) selected`);
     } else if (!marquee.additive) {
       clearSelection();
     }
@@ -752,6 +865,12 @@ canvas.addEventListener('pointerup', (e) => {
     return;
   }
   if (drag) {
+    if (drag.mode === 'move' && !drag.moved) {
+      // plain click: nothing moved, so no reconcile/history/dirty change
+      drag = null;
+      snapGuides = [];
+      return;
+    }
     const tracks = new Set();
     for (const id of [...state.selection]) {
       const t = findClipTrack(id);
@@ -787,14 +906,17 @@ scrollEl.addEventListener('wheel', (e) => {
   if (!e.ctrlKey && !e.altKey) return;
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
-  const mx = e.clientX - rect.left;
-  const timeAtCursor = xToTime(mx + scrollEl.scrollLeft);
+  const sl0 = scrollEl.scrollLeft;
+  const mx = e.clientX - rect.left;       // content coord (already includes sl0)
+  const viewportX = mx - sl0;             // pointer x inside the scroll viewport
+  const timeAtCursor = xToTime(mx);
   const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
   state.zoom = clamp(state.zoom * factor, 0.2, 8);
   document.getElementById('tl-zoom').value = state.zoom;
+  // keep the cursor time anchored: content under the pointer after the zoom must
+  // be timeToX(timeAtCursor), i.e. scrollLeft + viewportX == timeToX(timeAtCursor)
+  scrollEl.scrollLeft = Math.max(0, timeToX(timeAtCursor) - viewportX);
   draw();
-  // keep cursor time anchored
-  scrollEl.scrollLeft = Math.max(0, timeToX(timeAtCursor) - mx);
 }, { passive: false });
 
 // ---------- zoom to fit ----------
@@ -808,12 +930,23 @@ export function zoomFit() {
   setStatus('Zoom to fit');
 }
 
-scrollEl.addEventListener('scroll', () => draw());
+// L-10: zoom controls live in app.js but the canvas is owned here.
+export function redrawTimeline() { draw(); }
+
+// UI-02: sticky chrome is positioned from scrollLeft/scrollTop, so every scroll
+// needs a repaint (rAF-throttled: one paint per frame, not one per event).
+let scrollRaf = 0;
+function scheduleDraw() {
+  if (scrollRaf) return;
+  scrollRaf = requestAnimationFrame(() => { scrollRaf = 0; draw(); });
+}
+
+scrollEl.addEventListener('scroll', scheduleDraw);
 
 function seekFromEvent(e) {
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left;
-  setPlayhead(Math.max(0, xToTime(mx + scrollEl.scrollLeft)));
+  setPlayhead(Math.max(0, xToTime(mx)));
 }
 
 // ---------- drag & drop from media bin ----------
@@ -821,9 +954,9 @@ canvas.addEventListener('dragover', (e) => {
   e.preventDefault();
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-  const track = trackAtY(my + scrollEl.scrollTop);
+  const track = trackAtY(my);
   if (track && track.kind === 'video' || (track && track.kind === 'audio')) {
-    const t = Math.max(0, applySnap(xToTime(mx + scrollEl.scrollLeft), null));
+    const t = Math.max(0, applySnap(xToTime(mx), null));
     dropHint = { trackId: track.id, time: t };
     draw();
   }
@@ -836,9 +969,9 @@ canvas.addEventListener('drop', (e) => {
   if (!mediaId) return;
   const rect = canvas.getBoundingClientRect();
   const my = e.clientY - rect.top;
-  const track = trackAtY(my + scrollEl.scrollTop);
+  const track = trackAtY(my);
   if (!track) return;
-  const t = Math.max(0, applySnap(xToTime(e.clientX - rect.left + scrollEl.scrollLeft), null));
+  const t = Math.max(0, applySnap(xToTime(e.clientX - rect.left), null));
   importDrop(track, mediaId, t);
 });
 
@@ -902,8 +1035,9 @@ function showTimelineContextMenu(x, y, hit) {
     push('Delete Transition', () => { selectTransition(hit.id); deleteSelected(); }, { danger: true });
     sep();
     push('Transition type', null, { labelOnly: true });
-    for (const t of ['fade', 'fadeblack', 'wipeleft', 'wiperight', 'slideleft', 'slideright', 'circleopen', 'dissolve']) {
-      const name = { fade: 'Cross Dissolve', fadeblack: 'Fade to Black', wipeleft: 'Wipe Left', wiperight: 'Wipe Right', slideleft: 'Slide Left', slideright: 'Slide Right', circleopen: 'Circle Open', dissolve: 'Dissolve' }[t];
+    // offer every type the model/exporter supports (L-17), not a hand-picked 8
+    for (const t of TRANSITION_LIST) {
+      const name = TRANSITION_NAMES[t] || t;
       push(`  ${name}${c && c.transition && c.transition.type === t ? ' ✓' : ''}`, () => setTransition(hit.id, { type: t }));
     }
     sep();
@@ -936,14 +1070,18 @@ function showTimelineContextMenu(x, y, hit) {
     const track = getTrack(hit.trackId);
     push('Rename Track…', () => {
       const name = prompt('Track name:', track.name);
-      if (name && name.trim()) { track.name = name.trim(); pushHistory(); emit('change'); }
+      const trimmed = name == null ? '' : name.trim();
+      if (!trimmed || trimmed === track.name) return;
+      pushHistory();          // snapshot BEFORE the name changes
+      track.name = trimmed;
+      emit('change');
     });
     push(track.muted ? 'Unmute Track' : 'Mute Track', () => setTrackProp(track.id, 'muted', !track.muted));
     push(track.locked ? 'Unlock Track' : 'Lock Track', () => setTrackProp(track.id, 'locked', !track.locked));
     push(track.visible ? 'Hide Track' : 'Show Track', () => setTrackProp(track.id, 'visible', !track.visible));
     sep();
     push('Clear Track (remove clips)', () => { if (clearTrack(track.id)) setStatus(`Cleared ${track.name}`); else setStatus('Track is already empty'); });
-    push('Delete Track', () => { if (track.clips.length) removeTrackSafe(track.id); else setStatus('Track is not empty - clear it first'); }, { danger: true });
+    push('Delete Track', () => deleteTrack(track), { danger: true });
   }
 
   if (!items.length) { menu.classList.add('hidden'); return; }
@@ -966,8 +1104,23 @@ function tryMerge(clip) {
   if (!mergeSelected()) setStatus('Cannot merge: clips must be same media and adjacent');
 }
 
-function removeTrackSafe(id) {
-  removeTrack(id);
+function deleteTrack(track) {
+  const name = track.name;
+  if (track.clips.length) {
+    // deleting a non-empty track also discards its clips: ask first
+    if (!confirm(`Delete track "${name}" and its ${track.clips.length} clip(s)?`)) return;
+    if (removeTrack(track.id)) setStatus(`Deleted track "${name}"`);
+    else setStatus(`Could not delete track "${name}"`);
+    return;
+  }
+  // empty tracks are deletable; fall back to the same history path for store
+  // versions that still refuse them
+  if (!removeTrack(track.id)) {
+    pushHistory();
+    state.project.tracks = state.project.tracks.filter(t => t.id !== track.id);
+    emit('change');
+  }
+  setStatus(`Deleted empty track "${name}"`);
 }
 
 function deleteSelected() {
@@ -1012,7 +1165,27 @@ function setStatus(msg) {
 }
 
 // ---------- redraw hooks ----------
-window.__ncTL = { timeToX, trackY, xToTime, HEADER_W, RULER_H, pxPerSec, zoomFit, scrollEl, canvas, hitTest, getMarquee: () => marquee };
+window.__ncTL = {
+  timeToX, trackY, xToTime, HEADER_W, RULER_H, pxPerSec, zoomFit, scrollEl, canvas, hitTest,
+  redraw: redrawTimeline,
+  getMarquee: () => marquee,
+  thumbDebug: () => ({
+    tokenReady: mediaTokenReady, tokenRequired: mediaTokenRequired, hasToken: !!mediaToken,
+    attempts: [...thumbAttempts], failed: [...thumbFailed], loaded: [...thumbImgs.keys()]
+  })
+};
+
+// Project serialization with transient renderer-only fields stripped. Thumbnail
+// Images are never attached to clips, but the failure marker is; never persist it.
+export function serializeProject() {
+  return JSON.stringify({
+    format: 'novacut-project',
+    version: 1,
+    project: state.project
+  }, (key, value) => (
+    key === '_thumbImg' || key === '_thumbPending' || key === '_thumbFailed' ? undefined : value
+  ), 2);
+}
 
 export function initTimeline() {
   on('change', draw);
@@ -1022,6 +1195,7 @@ export function initTimeline() {
   window.addEventListener('resize', draw);
   scrollEl.addEventListener('scroll', () => hideTooltip());
   canvas.addEventListener('pointerleave', () => hideTooltip());
+  loadMediaToken().then(() => draw());
 
   const fitBtn = document.getElementById('tl-fit');
   if (fitBtn) fitBtn.addEventListener('click', () => zoomFit());

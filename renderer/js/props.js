@@ -1,7 +1,8 @@
 // props.js - properties panel bound to the current selection
 import {
   state, on, getClip, getMedia, findClipTrack, clipEnd,
-  setClipProp, setClipDuration, setClipInPoint, setTransition, selectedClip
+  setClipProp, setClipDuration, setClipInPoint, setTransition, selectedClip,
+  pushHistory
 } from './store.js';
 import { fmtDur } from './util.js';
 
@@ -15,12 +16,12 @@ export function initProps() {
   bindNumber('prop-start', v => { const c = selectedClip(); if (c) { setClipProp(c.id, 'start', Math.max(0, v)); } });
   bindNumber('prop-duration', v => { const c = selectedClip(); if (c) setClipDuration(c.id, v); });
   bindNumber('prop-speed', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'speed', clampNum(v, 0.1, 10)); });
-  bindRange('prop-opacity', 'prop-opacity-val', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'opacity', v, false); }, v => `${Math.round(v * 100)}%`, true);
+  bindRange('prop-opacity', 'prop-opacity-val', 'opacity', v => `${Math.round(v * 100)}%`);
   bindNumber('prop-scale', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'transform.scale', clampNum(v, 0.1, 5)); });
   bindNumber('prop-rotation', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'transform.rotation', clampNum(v, -180, 180)); });
   bindNumber('prop-x', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'transform.x', v); });
   bindNumber('prop-y', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'transform.y', v); });
-  bindRange('prop-volume', 'prop-volume-val', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'volume', v, false); }, v => `${Math.round(v * 100)}%`, true);
+  bindRange('prop-volume', 'prop-volume-val', 'volume', v => `${Math.round(v * 100)}%`);
   $('prop-muted').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'muted', e.target.checked); });
   bindNumber('prop-fadein', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'fadeIn', Math.max(0, v)); });
   bindNumber('prop-fadeout', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'fadeOut', Math.max(0, v)); });
@@ -32,11 +33,16 @@ export function initProps() {
   bindNumber('prop-title-x', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { x: v }); });
   bindNumber('prop-title-y', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { y: v }); });
 
+  // The transition controls apply to the selected transition when one is
+  // selected, otherwise to the selected clip's outgoing transition (R16).
+  const transitionTarget = () => (state.selectedTransition ? getClip(state.selectedTransition) : selectedClip());
   $('prop-trans-type').addEventListener('change', e => {
-    if (state.selectedTransition) setTransition(state.selectedTransition, { type: e.target.value });
+    const c = transitionTarget();
+    if (c) setTransition(c.id, { type: e.target.value });
   });
   bindNumber('prop-trans-duration', v => {
-    if (state.selectedTransition) setTransition(state.selectedTransition, { duration: Math.max(0.1, v) });
+    const c = transitionTarget();
+    if (c) setTransition(c.id, { duration: Math.max(0.1, v) });
   });
 
   renderProps();
@@ -51,20 +57,26 @@ function bindNumber(id, setter) {
     setter(parseFloat(el.value));
   });
 }
-function bindRange(id, valId, setter, fmt, commitOnBlur) {
+// Range sliders: push ONE history entry at the start of a gesture, before the
+// first mutation, then mutate live without committing. The dead post-mutation
+// "commit on blur" hack (which always committed key 'volume') is gone.
+function bindRange(id, valId, key, fmt) {
   const el = $(id), val = $(valId);
+  let gesture = false;
+  el.addEventListener('pointerdown', () => { gesture = false; });
+  el.addEventListener('keydown', () => { gesture = false; });
   el.addEventListener('input', () => {
     if (suppress) return;
-    if (val) val.textContent = fmt(parseFloat(el.value));
-    setter(parseFloat(el.value));
+    const c = selectedClip();
+    if (!c) return;
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v)) return;
+    if (!gesture) { pushHistory(); gesture = true; } // snapshot BEFORE the mutation
+    if (val) val.textContent = fmt(v);
+    setClipProp(c.id, key, v, false);
   });
-  if (commitOnBlur) {
-    el.addEventListener('change', () => {
-      if (suppress) return;
-      const c = selectedClip();
-      if (c) { /* force a history point */ setClipProp(c.id, 'volume', c.volume, true); }
-    });
-  }
+  el.addEventListener('change', () => { gesture = false; });
+  el.addEventListener('blur', () => { gesture = false; });
 }
 
 function renderProps() {
