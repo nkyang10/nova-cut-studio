@@ -7,6 +7,7 @@
 [![electron](https://img.shields.io/badge/electron-45-47848f)](https://www.electronjs.org)
 [![ffmpeg](https://img.shields.io/badge/ffmpeg-6.1-007808)](https://ffmpeg.org)
 [![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4)](https://www.microsoft.com/windows)
+[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 ![NovaCut Studio editor](docs/screenshot.png)
 
@@ -290,7 +291,9 @@ node tests/check-syntax.mjs     # parse-check every ESM module (DOM modules incl
 
 ## License
 
-NovaCut Studio is released under the MIT License.
+NovaCut Studio is released under the [MIT License](LICENSE).
+
+The full license text is reproduced below for convenience.
 
 Copyright © NovaCut. Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
