@@ -40,14 +40,37 @@ function startupFailure(message) {
 if (!CORE) startupFailure(`NovaCut core modules not found (looked in: ${CORE_CANDIDATES.join(', ')})`);
 
 let store, exporter, subtitles, util;
+let presets = null, beatLib = null, montageLib = null;
 try {
   store = await import(pathToFileURL(CORE + 'store.js').href);
   exporter = await import(pathToFileURL(CORE + 'exporter.js').href);
   subtitles = await import(pathToFileURL(CORE + 'subtitles.js').href);
   util = await import(pathToFileURL(CORE + 'util.js').href);
+  presets = await import(pathToFileURL(CORE + 'presets.js').href);
+  beatLib = await import(pathToFileURL(CORE + 'beat.js').href);
+  montageLib = await import(pathToFileURL(CORE + 'montage.js').href);
 } catch (e) {
   startupFailure(`failed to load NovaCut core modules from ${CORE}: ${(e && e.message) || e}`);
 }
+
+// OFL display fonts live beside the core modules (renderer/assets/fonts). ffmpeg
+// cannot read inside app.asar, so the packaged app copies them out; here we only
+// need to point drawtext at the real directory.
+function resolveFontDir() {
+  const candidates = [];
+  if (process.env.NOVACUT_FONTS) candidates.push(process.env.NOVACUT_FONTS);
+  candidates.push(nodePath.join(CORE, '..', 'assets', 'fonts'));
+  candidates.push(nodePath.join(CORE, '..', '..', 'renderer', 'assets', 'fonts'));
+  candidates.push(nodePath.join(CORE, 'fonts'));
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(nodePath.join(dir, 'Fredoka.ttf'))) return nodePath.resolve(dir);
+    } catch { /* next */ }
+  }
+  return null;
+}
+const FONT_DIR = resolveFontDir();
+if (FONT_DIR && typeof exporter.setFontDir === 'function') exporter.setFontDir(FONT_DIR);
 
 // ---------- ffmpeg / ffprobe binaries ----------
 const req = createRequire(import.meta.url);
@@ -58,7 +81,8 @@ const FFPROBE = process.env.NOVACUT_FFPROBE || req('ffprobe-static').path;
 const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
-  'subtitle-list', 'export', 'frame'
+  'subtitle-list', 'export', 'frame',
+  'preset', 'marker', 'brand', 'mix', 'beats', 'montage'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -446,12 +470,18 @@ function cmdHelp() {
       'node cli/cli.mjs new --out project.ncproj',
       'node cli/cli.mjs import --project project.ncproj --files "clip.mp4,audio.mp3"',
       'node cli/cli.mjs add --project project.ncproj --media clip.mp4 --at 0 --track video',
-      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --quality high'
+      'node cli/cli.mjs preset --project project.ncproj --name shorts',
+      'node cli/cli.mjs beats --project project.ncproj --media music.mp3',
+      'node cli/cli.mjs montage --project project.ncproj --shot 1.6 --beat --music music.mp3',
+      'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
+      'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
+      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
-      'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE to override module/binary locations.'
+      'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
+      'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).'
     ]
   };
 }
@@ -494,6 +524,11 @@ function cmdStatus(args, command) {
     media: p.media.map(m => ({ id: m.id, name: m.name, path: m.path, kind: m.kind, duration: m.duration, width: m.width ?? null, height: m.height ?? null })),
     subtitles: cues,
     subtitleCount: cues.length,
+    preset: p.preset || null,
+    markers: (p.markers || []).map(m => ({ id: m.id, time: m.time, label: m.label || '' })),
+    brand: p.brand ? { ...p.brand } : null,
+    mix: p.mix ? { ...p.mix } : null,
+    beats: p.beats ? { bpm: p.beats.bpm || null, count: Array.isArray(p.beats.times) ? p.beats.times.length : 0, mediaId: p.beats.mediaId || null } : null,
     warnings: store.state.lastWarnings || []
   };
 }
@@ -772,6 +807,22 @@ function cmdSubtitleList(args, command) {
   return { cues, count: cues.length };
 }
 
+// "out.mp4" + ".shorts" -> "out.shorts.mp4"
+function withSuffix(p, suffix) {
+  if (!suffix) return p;
+  const slash = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
+  const dot = p.lastIndexOf('.');
+  return dot > slash ? p.slice(0, dot) + suffix + p.slice(dot) : p + suffix;
+}
+
+function exportTargetsById() {
+  const map = new Map();
+  if (presets && Array.isArray(presets.EXPORT_TARGETS)) {
+    for (const t of presets.EXPORT_TARGETS) map.set(t.id, t);
+  }
+  return map;
+}
+
 async function cmdExport(args, command) {
   const outPath = need(args, 'out', command);
   const format = args.format && args.format !== true ? String(args.format) : 'mp4';
@@ -780,23 +831,81 @@ async function cmdExport(args, command) {
   if (!QUALITIES.includes(quality)) throw new CliError(`invalid --quality "${quality}" (expected ${QUALITIES.join('|')})`);
   loadProject(args, command);
   const proj = store.state.project;
-  const settings = {
-    width: dimension(args, 'width', proj.width || 1920),
-    height: dimension(args, 'height', proj.height || 1080),
-    fps: fpsArg(args, proj.fps || 30),
+  const base = {
     quality,
     format,
-    videoOnly: false
+    videoOnly: false,
+    loudnorm: args.loudnorm !== undefined ? parseBool(args.loudnorm, '--loudnorm') : undefined,
+    ducking: args.ducking !== undefined ? parseBool(args.ducking, '--ducking') : undefined,
+    fitOverride: args.fit && args.fit !== true ? String(args.fit) : null
   };
-  const warnings = [...(store.state.lastWarnings || [])];
-  const { code, stderr, total, warnings: buildWarnings } = await render(proj, settings, outPath, { videoOnly: false }, command);
-  warnings.push(...buildWarnings);
-  if (code !== 0) {
-    const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
-    throw new CliError(`ffmpeg export failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+  if (base.fitOverride && presets && Array.isArray(presets.FIT_IDS) && !presets.FIT_IDS.includes(base.fitOverride)) {
+    throw new CliError(`invalid --fit "${base.fitOverride}" (expected ${presets.FIT_IDS.join('|')})`);
   }
-  if (!fs.existsSync(outPath)) throw new CliError(`ffmpeg exited 0 but produced no output at ${outPath}`, 3);
-  return { out: outPath, seconds: total, exitCode: 0, warnings };
+  const warnings = [...(store.state.lastWarnings || [])];
+
+  // optional batch: --targets "hd1080,shorts,square" writes one file per size
+  const targetSpec = args.targets && args.targets !== true
+    ? String(args.targets).split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+  const known = exportTargetsById();
+  const outputs = [];
+  const jobs = [{
+    path: outPath,
+    settings: {
+      ...base,
+      width: dimension(args, 'width', proj.width || 1920),
+      height: dimension(args, 'height', proj.height || 1080),
+      fps: fpsArg(args, proj.fps || 30)
+    },
+    label: 'primary'
+  }];
+  const seen = new Set([`${jobs[0].settings.width}x${jobs[0].settings.height}`]);
+  for (const id of targetSpec) {
+    const t = known.get(id);
+    if (!t) throw new CliError(`unknown export target "${id}" (expected ${[...known.keys()].join('|')})`);
+    const key = `${t.width}x${t.height}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const projectAspect = (proj.width || 16) / (proj.height || 9);
+    const differs = Math.abs(t.width / t.height - projectAspect) > 0.02;
+    jobs.push({
+      path: withSuffix(outPath, '.' + t.id),
+      settings: {
+        ...base,
+        width: t.width,
+        height: t.height,
+        fps: t.fps || jobs[0].settings.fps,
+        fitOverride: base.fitOverride || (differs ? 'blur' : null)
+      },
+      label: t.label || t.id
+    });
+  }
+
+  for (const job of jobs) {
+    const { code, stderr, total, warnings: buildWarnings } = await render(proj, job.settings, job.path, { videoOnly: false }, command);
+    warnings.push(...buildWarnings);
+    if (code !== 0) {
+      const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+      throw new CliError(`ffmpeg export failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+    }
+    if (!fs.existsSync(job.path)) throw new CliError(`ffmpeg exited 0 but produced no output at ${job.path}`, 3);
+    outputs.push({
+      out: job.path,
+      label: job.label,
+      width: job.settings.width,
+      height: job.settings.height,
+      fps: job.settings.fps,
+      seconds: total
+    });
+  }
+  return {
+    out: outPath,
+    seconds: outputs[0] ? outputs[0].seconds : 0,
+    exitCode: 0,
+    outputs,
+    warnings
+  };
 }
 
 async function cmdFrame(args, command) {
@@ -851,6 +960,258 @@ async function cmdFrame(args, command) {
   }
 }
 
+// ---------- creator commands ----------
+// Resolve a media reference: exact id, exact file name, or unique basename.
+function resolveMedia(ref, command) {
+  const p = store.state.project;
+  const wanted = String(ref || '').trim();
+  if (!wanted) throw new CliError(`empty media reference for command "${command}"`);
+  const byId = p.media.find(m => m.id === wanted);
+  if (byId) return byId;
+  const byName = p.media.find(m => m.name === wanted);
+  if (byName) return byName;
+  const byBase = p.media.filter(m => normPath(m.path) === normPath(nodePath.resolve(wanted)));
+  if (byBase.length === 1) return byBase[0];
+  throw new CliError(`media not found: ${wanted} (imported: ${p.media.map(m => m.name).join(', ') || 'none'})`);
+}
+
+function pickAudioMedia(args, command) {
+  if (args.media && args.media !== true) return resolveMedia(args.media, command);
+  const audio = store.state.project.media.filter(m => m.kind === 'audio');
+  if (!audio.length) throw new CliError('no audio media imported; pass --media <file> or import music first');
+  return audio[0];
+}
+
+// Decode an audio file to mono float samples with ffmpeg (beat analysis input).
+function decodePcm(p, maxSeconds = 180, sampleRate = 16000) {
+  return new Promise((resolve, reject) => {
+    let child;
+    try {
+      child = spawn(FFMPEG, ['-v', 'quiet', '-i', p, '-t', String(maxSeconds), '-f', 'f32le', '-ac', '1', '-ar', String(sampleRate), '-']);
+    } catch (e) {
+      return reject(new CliError(`ffmpeg failed to start: ${e.message}`, 3));
+    }
+    const chunks = [];
+    let bytes = 0;
+    child.stdout.on('data', d => { chunks.push(d); bytes += d.length; });
+    child.stderr.on('data', () => {});
+    child.on('error', err => reject(new CliError(`ffmpeg failed to start: ${err.message}`, 3)));
+    child.on('close', code => {
+      if (code !== 0) return reject(new CliError(`ffmpeg could not decode audio from ${p} (exit ${code})`, 3));
+      const buf = Buffer.concat(chunks, bytes);
+      const usable = buf.length - (buf.length % 4);
+      const samples = new Float32Array(usable / 4);
+      for (let i = 0; i < samples.length; i++) samples[i] = buf.readFloatLE(i * 4);
+      resolve({ samples, sampleRate });
+    });
+  });
+}
+
+function presetList() {
+  return presets && Array.isArray(presets.PROJECT_PRESETS) ? presets.PROJECT_PRESETS : [];
+}
+
+async function cmdPreset(args, command) {
+  if (bool(args.list)) {
+    return {
+      presets: presetList().map(p => ({ id: p.id, label: p.label, width: p.width, height: p.height, aspect: p.aspect })),
+      targets: presets && Array.isArray(presets.EXPORT_TARGETS)
+        ? presets.EXPORT_TARGETS.map(t => ({ id: t.id, label: t.label, width: t.width, height: t.height }))
+        : []
+    };
+  }
+  if (!presets) throw new CliError('presets module unavailable');
+  return mutateProject(args, command, async () => {
+    if (args.name && args.name !== true) {
+      const id = String(args.name);
+      const known = presetList().map(p => p.id);
+      if (!known.includes(id)) throw new CliError(`unknown preset "${id}" (expected ${known.join('|')})`);
+      store.setProjectPreset(id);
+    } else {
+      const p = store.state.project;
+      const w = dimension(args, 'width', p.width);
+      const h = dimension(args, 'height', p.height);
+      store.setProjectFormat(w, h, fpsArg(args, p.fps));
+    }
+    const p = store.state.project;
+    return {
+      preset: p.preset || null,
+      width: p.width,
+      height: p.height,
+      fps: p.fps,
+      aspect: presets.aspectLabel(p.width, p.height)
+    };
+  });
+}
+
+async function cmdMarker(args, command) {
+  return mutateProject(args, command, async () => {
+    const markers = () => (store.state.project.markers || []).map(m => ({ id: m.id, time: m.time, label: m.label || '' }));
+    if (bool(args.clear)) {
+      store.clearMarkers();
+      return { cleared: true, markers: markers() };
+    }
+    if (args.remove && args.remove !== true) {
+      if (!store.removeMarker(String(args.remove))) throw new CliError(`marker not found: ${args.remove}`);
+      return { removed: String(args.remove), markers: markers() };
+    }
+    if (args.rename && args.rename !== true) {
+      const label = args.label && args.label !== true ? String(args.label) : '';
+      if (!store.updateMarker(String(args.rename), { label })) throw new CliError(`marker not found: ${args.rename}`);
+      return { renamed: String(args.rename), markers: markers() };
+    }
+    if (args.add !== undefined) {
+      const t = timeArg(args, 'add', command);
+      const label = args.label && args.label !== true ? String(args.label) : '';
+      const marker = store.addMarker(t, label);
+      return { added: marker, markers: markers() };
+    }
+    return { markers: markers(), count: markers().length };
+  });
+}
+
+async function cmdBrand(args, command) {
+  return mutateProject(args, command, async () => {
+    const patch = {};
+    if (args.on !== undefined) patch.on = parseBool(args.on, '--on');
+    if (args.media !== undefined) {
+      if (args.media === true) throw new CliError('--media needs a file name, media id, or "none"');
+      const ref = String(args.media);
+      if (ref === 'none' || ref === '') patch.mediaId = null;
+      else {
+        const media = resolveMedia(ref, command);
+        if (media.kind !== 'image') throw new CliError(`brand watermark must be an image (got ${media.kind}: ${media.name})`);
+        patch.mediaId = media.id;
+        patch.on = true;
+      }
+    }
+    if (args.corner !== undefined && args.corner !== true) {
+      const corner = String(args.corner);
+      const corners = presets && Array.isArray(presets.BRAND_CORNERS) ? presets.BRAND_CORNERS : ['br', 'bl', 'tr', 'tl'];
+      const ids = corners.map(c => (typeof c === 'string' ? c : c.id));
+      if (!ids.includes(corner)) throw new CliError(`invalid --corner "${corner}" (expected ${ids.join('|')})`);
+      patch.corner = corner;
+    }
+    if (args.scale !== undefined && args.scale !== true) patch.scale = clamp01(num(args.scale, '--scale'), 0.01, 1);
+    if (args.opacity !== undefined && args.opacity !== true) patch.opacity = clamp01(num(args.opacity, '--opacity'), 0, 1);
+    if (args.margin !== undefined && args.margin !== true) patch.margin = Math.max(0, Math.round(num(args.margin, '--margin')));
+    if (!Object.keys(patch).length) throw new CliError('brand needs at least one of --on/--media/--corner/--scale/--margin/--opacity');
+    store.setBrand(patch);
+    const br = store.state.project.brand || {};
+    const media = br.mediaId ? store.getMedia(br.mediaId) : null;
+    return { ...br, media: media ? media.name : null };
+  });
+}
+
+function clamp01(v, lo, hi) {
+  if (!Number.isFinite(v)) throw new CliError('expected a number');
+  return Math.min(hi, Math.max(lo, v));
+}
+
+async function cmdMix(args, command) {
+  return mutateProject(args, command, async () => {
+    const patch = {};
+    if (args.ducking !== undefined) patch.ducking = parseBool(args.ducking, '--ducking');
+    if (args.loudnorm !== undefined) patch.loudnorm = parseBool(args.loudnorm, '--loudnorm');
+    if (args.music !== undefined && args.music !== true) patch.musicVolume = clamp01(num(args.music, '--music'), 0, 1);
+    if (args.voice !== undefined && args.voice !== true) patch.voiceVolume = clamp01(num(args.voice, '--voice'), 0, 1);
+    if (!Object.keys(patch).length) throw new CliError('mix needs at least one of --ducking/--loudnorm/--music/--voice');
+    store.setMix(patch);
+    return { ...(store.state.project.mix || {}) };
+  });
+}
+
+async function cmdBeats(args, command) {
+  if (!beatLib || typeof beatLib.detectBeats !== 'function') throw new CliError('beat detection module unavailable');
+  return mutateProject(args, command, async () => {
+    const media = pickAudioMedia(args, command);
+    const maxSeconds = args['max-seconds'] !== undefined && args['max-seconds'] !== true
+      ? Math.max(1, num(args['max-seconds'], '--max-seconds'))
+      : Math.min(300, Math.max(1, media.duration || 60));
+    const { samples, sampleRate } = await decodePcm(media.path, maxSeconds);
+    const analysis = beatLib.detectBeats(samples, sampleRate);
+    if (!analysis || !analysis.ok) {
+      throw new CliError(`beat detection failed: ${(analysis && analysis.reason) || 'no usable onsets'}`, 3);
+    }
+    store.setBeats(analysis, media.id);
+    return {
+      media: media.name,
+      bpm: analysis.bpm || null,
+      beats: (analysis.beats || []).length,
+      onsets: (analysis.onsets || []).length,
+      duration: analysis.duration,
+      sampleRate
+    };
+  });
+}
+
+async function cmdMontage(args, command) {
+  if (!montageLib || typeof montageLib.planMontage !== 'function') throw new CliError('montage module unavailable');
+  return mutateProject(args, command, async () => {
+    const p = store.state.project;
+    const spec = args.media && args.media !== true
+      ? String(args.media).split(',').map(s => s.trim()).filter(Boolean)
+      : null;
+    let items = p.media.filter(m => m.kind !== 'audio');
+    if (spec) items = spec.map(ref => resolveMedia(ref, command)).filter(m => m && m.kind !== 'audio');
+    if (!items.length) throw new CliError('no video/photo media available for a montage');
+
+    const shot = args.shot !== undefined && args.shot !== true ? num(args.shot, '--shot') : 2;
+    if (!(shot > 0)) throw new CliError('--shot must be > 0');
+    const transition = args.transition && args.transition !== true ? String(args.transition) : 'fade';
+    if (!TRANSITIONS.has(transition)) throw new CliError(`invalid --transition "${transition}"`);
+    const tdur = args['transition-duration'] !== undefined && args['transition-duration'] !== true
+      ? num(args['transition-duration'], '--transition-duration')
+      : 0.35;
+    const cachedBeats = p.beats && Array.isArray(p.beats.times) ? p.beats.times : [];
+    const useBeats = bool(args.beat) && cachedBeats.length > 1;
+    const musicRef = args.music && args.music !== true ? resolveMedia(args.music, command) : null;
+    if (musicRef && musicRef.kind !== 'audio') throw new CliError(`--music must be an audio file (got ${musicRef.name})`);
+    const musicDur = musicRef && musicRef.duration > 0 ? musicRef.duration : null;
+    const targetDuration = args.duration !== undefined && args.duration !== true
+      ? Math.max(0.4, num(args.duration, '--duration'))
+      : musicDur;
+
+    const plan = montageLib.planMontage({
+      items: items.map(m => ({ mediaId: m.id, kind: m.kind, duration: m.duration, name: m.name })),
+      shotSeconds: shot,
+      beats: useBeats ? cachedBeats : [],
+      beatSync: useBeats,
+      transition,
+      transitionDuration: tdur,
+      duration: targetDuration
+    });
+    if (!plan || !plan.clips.length) throw new CliError('could not plan a montage from those clips');
+
+    const track = store.addTrack('video');
+    if (args['track-name'] && args['track-name'] !== true) track.name = String(args['track-name']).slice(0, 120);
+    const created = store.applyMontage(track.id, plan);
+    if (!created) throw new CliError('could not apply the montage plan');
+
+    let musicOut = null;
+    if (musicRef) {
+      let at = p.tracks.find(t => t.kind === 'audio' && (t.role || 'music') === 'music' && !t.locked)
+        || p.tracks.find(t => t.kind === 'audio' && !t.locked);
+      if (!at) at = store.addTrack('audio');
+      const clip = store.addClipToTrack(at.id, musicRef.id, 0);
+      if (clip) {
+        clip.duration = Math.min(musicRef.duration || plan.total, Math.max(plan.total, shot));
+        store.reconcileTrack(at);
+      }
+      musicOut = { track: at.name, media: musicRef.name };
+    }
+    return {
+      track: track.name,
+      trackId: track.id,
+      shots: plan.shots,
+      total: plan.total,
+      beatSynced: !!plan.beatSynced,
+      clips: plan.clips.length,
+      music: musicOut
+    };
+  });
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -871,6 +1232,12 @@ async function run(command, args) {
     case 'subtitle-list': return cmdSubtitleList(args, command);
     case 'export': return cmdExport(args, command);
     case 'frame': return cmdFrame(args, command);
+    case 'preset': return cmdPreset(args, command);
+    case 'marker': return cmdMarker(args, command);
+    case 'brand': return cmdBrand(args, command);
+    case 'mix': return cmdMix(args, command);
+    case 'beats': return cmdBeats(args, command);
+    case 'montage': return cmdMontage(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

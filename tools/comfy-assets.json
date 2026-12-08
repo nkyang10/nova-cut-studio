@@ -1,0 +1,108 @@
+{
+  "_note": "Final spec for the NovaCut Studio kawaii artwork set. Run with: node tools/comfy-gen.mjs --spec tools/comfy-assets.json  (ComfyUI Z-Image-Turbo 8 steps cfg 1 + BiRefNet cutout). pattern-sparkle is generated at 1024 then background-normalized to #FFF7FB with Pillow (see renderer/assets/MANIFEST.md); re-running this spec writes the raw version.",
+  "jobs": [
+    {
+      "name": "mascot_hero",
+      "out": "renderer/assets/mascot-hero.png",
+      "prompt": "kawaii chibi sticker illustration of a cute girl content creator mascot, long wavy pastel pink hair with soft curls, big sparkly pastel eyes, rosy blush cheeks, small friendly smile, oversized mint green hoodie, short pleated lavender skirt, white sneakers, full body standing pose facing the viewer, holding a smartphone in one small cute hand, a tiny tripod standing beside her feet, a few floating pastel hearts and four point sparkles around her, thick clean rounded dark plum outlines, flat pastel colors, soft cel-shaded anime sticker art, plain pure white background, single character centered, fully inside the frame",
+      "negative": "blurry, low quality, deformed, extra fingers, extra limbs, extra heads, malformed hands, text, watermark, letters, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 832,
+      "height": 1152,
+      "steps": 8,
+      "seed": 771001,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 700
+    },
+    {
+      "name": "mascot_wave",
+      "out": "renderer/assets/mascot-wave.png",
+      "prompt": "kawaii chibi sticker illustration of a cute girl content creator mascot, long wavy pastel pink hair with soft curls, big sparkly pastel eyes, rosy blush cheeks, big cheerful open smile, oversized mint green hoodie, short pleated lavender skirt, white socks and white sneakers, full body standing pose, waving hello with one open hand raised beside her head with fingers spread and palm facing the viewer, the other hand relaxed at her side, small pastel hearts and four point sparkles floating around her, thick clean rounded dark plum outlines, flat pastel colors, soft cel-shaded anime sticker art, plain pure white background, single character centered, fully inside the frame",
+      "negative": "blurry, low quality, deformed, extra fingers, extra limbs, extra heads, malformed hands, clenched fist, text, watermark, letters, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 832,
+      "height": 1024,
+      "steps": 8,
+      "seed": 771042,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 640
+    },
+    {
+      "name": "empty_media",
+      "out": "renderer/assets/empty-media.png",
+      "prompt": "kawaii sticker illustration of a cute pastel pink camera with a heart shaped lens, a curling film strip with heart shaped sprocket holes wrapped around it, tiny four point sparkles and small hearts floating around, thick clean rounded dark plum outlines, flat pastel colors, mint and lavender accents, soft cel-shaded anime sticker art, plain pure white background, single centered object, fully inside the frame",
+      "negative": "blurry, low quality, deformed, text, watermark, letters, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 768,
+      "height": 768,
+      "steps": 8,
+      "seed": 771003,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 560
+    },
+    {
+      "name": "empty_timeline",
+      "out": "renderer/assets/empty-timeline.png",
+      "prompt": "kawaii sticker illustration of a cute lavender movie clapperboard with a hinged striped top bar, tilted at a slight angle, a big blush pink ribbon bow stuck on its corner, a pair of cute pastel pink craft scissors resting in front of it, tiny four point sparkles floating around, thick clean rounded dark plum outlines, flat pastel colors, mint and butter yellow accents, soft cel-shaded anime sticker art, plain pure white background, centered composition, fully inside the frame, blank board with no writing",
+      "negative": "blurry, low quality, deformed, gift box, present, ribbon spool, text, watermark, letters, numbers, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 768,
+      "height": 640,
+      "steps": 8,
+      "seed": 771014,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 520
+    },
+    {
+      "name": "celebrate",
+      "out": "renderer/assets/celebrate.png",
+      "prompt": "kawaii chibi sticker illustration of a cute girl mascot cheering with both arms raised up in a happy victory pose, long wavy pastel pink hair with soft curls, big sparkly pastel eyes, rosy blush cheeks, huge happy smile, oversized mint green hoodie, short pleated lavender skirt, white socks and white sneakers, full body standing, pastel confetti and little butter yellow stars bursting around her, thick clean rounded dark plum outlines, flat pastel colors, soft cel-shaded anime sticker art, plain pure white background, single character centered, fully inside the frame",
+      "negative": "blurry, low quality, deformed, extra fingers, extra limbs, extra heads, malformed hands, bare feet, text, watermark, letters, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 768,
+      "height": 768,
+      "steps": 8,
+      "seed": 771031,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 520
+    },
+    {
+      "name": "pattern_sparkle",
+      "out": "renderer/assets/pattern-sparkle.png",
+      "prompt": "seamless flat vector repeating pattern tile, tiny scattered pastel hearts, four point stars, sparkles, little ribbon bows and dots in blush pink, lavender, mint and butter yellow on a solid very pale pink cream #FFF7FB background, very subtle low contrast, evenly scattered small motifs, minimal kawaii wallpaper, flat 2d illustration, no text, no letters",
+      "negative": "blurry, low quality, text, watermark, letters, logo, photo, 3d render, large motifs, high contrast, dark colors, yellow paper",
+      "width": 1024,
+      "height": 1024,
+      "steps": 8,
+      "seed": 771026,
+      "cutout": false,
+      "resizeTo": 512,
+      "postprocess": "background normalized to #FFF7FB with Pillow (soft mask, keeps motifs) -> tools/comfy-test/pattern-r2-cream.png"
+    },
+    {
+      "name": "icon_app",
+      "out": "renderer/assets/icon-app.png",
+      "prompt": "kawaii app icon, a rounded square tile filling the whole canvas with a soft pastel pink to lavender gradient, a cute white and pink camera with a heart shaped lens in the center, a small blush pink ribbon bow on the camera, tiny four point sparkles around it, thick dark plum outline, flat vector sticker style, centered composition, clean simple background, no text, no letters, no logo",
+      "negative": "blurry, low quality, text, watermark, letters, logo, photo, 3d render, busy background, cropped, out of frame",
+      "width": 1024,
+      "height": 1024,
+      "steps": 8,
+      "seed": 771007,
+      "cutout": false,
+      "resizeTo": 1024
+    },
+    {
+      "name": "mascot_tip",
+      "out": "renderer/assets/mascot-tip.png",
+      "prompt": "kawaii chibi sticker illustration of a cute girl mascot bust portrait, head and shoulders only, long wavy pastel pink hair with soft curls, big sparkly pastel eyes, rosy blush cheeks, cute thinking expression with one small finger on her chin, oversized mint green hoodie, a glowing butter yellow lightbulb floating beside her head, tiny four point sparkles, thick clean rounded dark plum outlines, flat pastel colors, soft cel-shaded anime sticker art, plain pure white background, single character centered, fully inside the frame",
+      "negative": "blurry, low quality, deformed, extra fingers, extra limbs, extra heads, malformed hands, text, watermark, letters, logo, busy background, cropped, out of frame, realistic photo, 3d render, gradient background",
+      "width": 640,
+      "height": 640,
+      "steps": 8,
+      "seed": 771008,
+      "cutout": true,
+      "invertAlpha": true,
+      "resizeTo": 360
+    }
+  ]
+}

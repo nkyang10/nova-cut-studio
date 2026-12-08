@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">
-<title>NovaCut Studio</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>NovaCut Studio — cute edits, happy feeds</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -11,85 +11,197 @@
 
   <!-- ======= TOP TOOLBAR ======= -->
   <header id="toolbar">
-    <div class="tb-group logo-group">
-      <div class="logo">◆ <span>NovaCut <b>Studio</b></span></div>
+    <button id="btn-logo" class="logo" title="Open the start screen">
+      <span class="logo-mark" aria-hidden="true">🌸</span>
+      <span class="logo-text">NovaCut <b>Studio</b></span>
+    </button>
+
+    <div class="tb-group project-group">
+      <input id="project-name" class="proj-name" value="Untitled Project" spellcheck="false" title="Click to rename this project">
+      <span id="dirty-dot" class="dirty-dot hidden" title="Unsaved changes"></span>
     </div>
-    <div class="tb-group">
-      <button id="btn-new" class="tbtn" title="New Project (Ctrl+N)">New</button>
-      <button id="btn-open" class="tbtn" title="Open Project (Ctrl+O)">Open</button>
-      <button id="btn-save" class="tbtn" title="Save Project (Ctrl+S)">Save</button>
-      <button id="btn-import" class="tbtn accent" title="Import Media (Ctrl+I)">＋ Import</button>
-    </div>
+
     <div class="tb-sep"></div>
+
+    <div class="tb-group">
+      <button id="btn-new" class="tbtn" title="New project (Ctrl+N)">New</button>
+      <button id="btn-open" class="tbtn" title="Open project (Ctrl+O)">Open</button>
+      <button id="btn-save" class="tbtn" title="Save project (Ctrl+S)">Save</button>
+      <button id="btn-import" class="tbtn accent" title="Import media (Ctrl+I)">＋ Media</button>
+    </div>
+
+    <div class="tb-sep"></div>
+
     <div class="tb-group tools">
-      <button id="tool-select" class="tbtn tool active" title="Select / Move (V)">➤ Select</button>
-      <button id="tool-razor" class="tbtn tool" title="Razor - Split clips (R)">✂ Razor</button>
-      <button id="btn-split" class="tbtn" title="Split clip at playhead (Ctrl+K)">Split</button>
+      <button id="tool-select" class="tbtn tool active" title="Select / move (V)">➤</button>
+      <button id="tool-razor" class="tbtn tool" title="Razor — split clips (R)">✂</button>
+      <button id="btn-split" class="tbtn" title="Split at playhead (Ctrl+K)">Split</button>
       <button id="btn-delete" class="tbtn" title="Delete selection (Del)">Delete</button>
-      <div class="tb-sep"></div>
       <button id="btn-undo" class="tbtn" title="Undo (Ctrl+Z)">↶</button>
       <button id="btn-redo" class="tbtn" title="Redo (Ctrl+Y)">↷</button>
-      <div class="tb-sep"></div>
       <label class="chk"><input type="checkbox" id="chk-snap" checked> Snap</label>
     </div>
-    <div class="tb-sep"></div>
-    <div class="tb-group">
-      <button id="btn-add-vtrack" class="tbtn" title="Add video track">＋ Video Track</button>
-      <button id="btn-add-atrack" class="tbtn" title="Add audio track">＋ Audio Track</button>
-    </div>
+
     <div class="tb-spacer"></div>
-    <div class="tb-group">
-      <span id="project-name" class="proj-name">Untitled Project</span>
-    </div>
-    <div class="tb-sep"></div>
-    <div class="tb-group">
-      <button id="btn-export" class="tbtn export" title="Export Video (Ctrl+E)">⬆ Export</button>
+
+    <div class="tb-group right-tools">
+      <button id="btn-montage" class="tbtn cute" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
+      <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
+      <button id="btn-safe" class="tbtn icon" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
+      <button id="btn-help" class="tbtn icon" title="Shortcuts &amp; tips (F1)">?</button>
+      <button id="btn-format" class="format-chip" title="Change the video format / aspect ratio">16:9 · YouTube</button>
+      <button id="btn-export" class="tbtn export" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
   </header>
 
   <!-- ======= MIDDLE AREA ======= -->
   <div id="middle">
 
-    <!-- Media bin -->
-    <aside id="media-panel">
+    <!-- Left panel: media / captions / studio -->
+    <aside id="left-panel">
       <div class="panel-tabs">
         <button id="tab-media" class="ptab active">Media</button>
-        <button id="tab-subs" class="ptab">Subtitles</button>
-        <button id="btn-import2" class="mini" title="Import media / subtitles">＋</button>
+        <button id="tab-subs" class="ptab">Captions</button>
+        <button id="tab-project" class="ptab">Studio</button>
       </div>
-      <div id="media-list"></div>
-      <div id="media-empty" class="empty-hint">Drop files here or click ＋ Import</div>
-      <div id="subs-view" class="hidden">
-        <div id="subs-toolbar">
-          <button id="btn-subs-add" class="mini" title="Add cue at playhead" style="width:auto;padding:0 8px;">＋ Cue</button>
-          <span class="subs-hint">Import .srt / .vtt / .ass with ＋</span>
+
+      <!-- MEDIA -->
+      <div id="media-view" class="panel-view">
+        <div class="mini-toolbar">
+          <button id="btn-import2" class="mini pill" title="Import media / subtitles">＋ Add</button>
+          <button id="btn-card2" class="mini pill" title="Generate a title card">✨ Card</button>
+          <button id="btn-montage2" class="mini pill" title="Auto montage">🎬 Montage</button>
         </div>
+        <div id="media-list"></div>
+        <div id="media-empty" class="empty-state">
+          <img class="empty-art" src="assets/empty-media.png" alt="">
+          <div class="empty-title">Drop your clips here</div>
+          <div class="empty-sub">Videos, photos, music and subtitles<br>or press <b>Ctrl+I</b></div>
+        </div>
+      </div>
+
+      <!-- CAPTIONS -->
+      <div id="subs-view" class="panel-view hidden">
+        <div class="mini-toolbar">
+          <button id="btn-subs-add" class="mini pill" title="Add a cue at the playhead">＋ Cue</button>
+          <button id="btn-subs-import" class="mini pill" title="Import .srt / .vtt / .ass">⬆ Import</button>
+          <button id="btn-subs-split" class="mini pill" title="Split long cues into short ones">✂ Split</button>
+        </div>
+        <div id="sub-styles" class="style-row"></div>
         <div id="subs-style">
           <label class="chk"><input type="checkbox" id="sub-on" checked> Burn-in</label>
-          <label>Size <input type="number" id="sub-size" value="48" min="8" max="200"></label>
-          <input type="color" id="sub-color" value="#ffffff" title="Subtitle color">
-          <label>Bottom <input type="number" id="sub-bottom" value="60" min="0" max="500"></label>
+          <label class="chk"><input type="checkbox" id="sub-bg"> Sticker</label>
+          <label class="chk"><input type="checkbox" id="sub-outline" checked> Outline</label>
+          <label class="chk"><input type="checkbox" id="sub-upper"> CAPS</label>
+          <label class="fld">Size <input type="number" id="sub-size" value="48" min="8" max="200"></label>
+          <label class="fld">Bottom <input type="number" id="sub-bottom" value="60" min="0" max="1200"></label>
+          <label class="fld">Text <input type="color" id="sub-color" value="#ffffff"></label>
+          <label class="fld">Sticker <input type="color" id="sub-bgcolor" value="#ff8fc7"></label>
+          <label class="fld">Anim
+            <select id="sub-anim">
+              <option value="fade">Fade</option>
+              <option value="pop">Pop</option>
+              <option value="slideup">Slide up</option>
+              <option value="none">None</option>
+            </select>
+          </label>
         </div>
         <div id="subs-list"></div>
+        <div class="panel-hint" id="subs-hint">Import an .srt / .vtt / .ass file, or add cues at the playhead.</div>
+      </div>
+
+      <!-- STUDIO (project settings + promo helpers) -->
+      <div id="project-view" class="panel-view hidden">
+        <div class="card">
+          <div class="card-head">🎀 Format</div>
+          <div class="fmt-current"><span id="fmt-big">16:9</span><span id="fmt-sub">YouTube · 1920×1080 · 30 fps</span></div>
+          <div id="preset-grid" class="preset-grid"></div>
+          <div class="row-split">
+            <label class="fld">W <input type="number" id="proj-w" min="2" max="16384"></label>
+            <label class="fld">H <input type="number" id="proj-h" min="2" max="16384"></label>
+            <label class="fld">fps <input type="number" id="proj-fps" min="1" max="240"></label>
+            <button id="btn-apply-size" class="mini pill">Apply</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">💗 Brand watermark</div>
+          <label class="chk"><input type="checkbox" id="brand-on"> Show my logo</label>
+          <label class="fld wide">Logo
+            <select id="brand-pick"><option value="">— choose an image from the media bin —</option></select>
+          </label>
+          <div class="row-split">
+            <label class="fld">Corner
+              <select id="brand-corner">
+                <option value="tl">Top left</option>
+                <option value="tc">Top centre</option>
+                <option value="tr">Top right</option>
+                <option value="ml">Middle left</option>
+                <option value="mr">Middle right</option>
+                <option value="bl">Bottom left</option>
+                <option value="bc">Bottom centre</option>
+                <option value="br" selected>Bottom right</option>
+              </select>
+            </label>
+            <label class="fld">Size <input type="range" id="brand-scale" min="0.04" max="0.5" step="0.01" value="0.16"></label>
+          </div>
+          <div class="row-split">
+            <label class="fld">Margin <input type="number" id="brand-margin" min="0" max="600" value="48"></label>
+            <label class="fld">Opacity <input type="range" id="brand-opacity" min="0.1" max="1" step="0.01" value="0.9"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🎚 Sound</div>
+          <label class="chk"><input type="checkbox" id="mix-ducking"> Auto-duck music under voice</label>
+          <label class="chk"><input type="checkbox" id="mix-loudnorm"> Loudness normalise (−14 LUFS)</label>
+          <div class="row-split">
+            <label class="fld">Music <input type="range" id="mix-music" min="0" max="2" step="0.01" value="1"></label>
+            <label class="fld">Voice <input type="range" id="mix-voice" min="0" max="2" step="0.01" value="1"></label>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">🥁 Beat sync</div>
+          <div id="beats-info" class="beats-info">Pick a music track, then analyse its tempo.</div>
+          <div class="row-split">
+            <button id="btn-beats" class="mini pill">Analyse beats</button>
+            <button id="btn-beat-grid" class="mini pill">Beat grid</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">✨ Promo helpers</div>
+          <div class="promo-list">
+            <button class="promo-btn" id="btn-montage3"><b>🎬 Auto montage</b><span>Cut selected clips to the beat</span></button>
+            <button class="promo-btn" id="btn-card3"><b>✨ Title card</b><span>Hook, end card or link-in-bio card</span></button>
+            <button class="promo-btn" id="btn-frame"><b>🖼 Save thumbnail</b><span>Export the current frame as PNG/JPG</span></button>
+            <button class="promo-btn" id="btn-batch"><b>📦 Multi-size export</b><span>YouTube + Shorts + Feed in one go</span></button>
+          </div>
+        </div>
       </div>
     </aside>
 
     <!-- Preview -->
     <section id="preview-area">
       <div id="preview-wrap">
-        <canvas id="preview-canvas" width="1280" height="720"></canvas>
-        <div id="preview-overlay">
-          <div id="preview-title-bar">NOVACUT STUDIO</div>
+        <div id="preview-stage">
+          <canvas id="preview-canvas" width="1280" height="720"></canvas>
+          <div id="preview-empty" class="preview-empty">
+            <img src="assets/mascot-wave.png" alt="">
+            <div class="pe-title">Your stage is ready</div>
+            <div class="pe-sub">Import a clip and drop it on the timeline</div>
+          </div>
         </div>
       </div>
       <div id="transport">
         <div class="transport-left">
-          <button id="tp-start" class="tbtn" title="Go to start">⏮</button>
-          <button id="tp-back" class="tbtn" title="Step back frame">⬴◀</button>
-          <button id="tp-play" class="tbtn play" title="Play/Pause (Space)">▶</button>
-          <button id="tp-fwd" class="tbtn" title="Step forward frame">▶⬴</button>
-          <button id="tp-end" class="tbtn" title="Go to end">⏭</button>
-          <button id="tp-loop" class="tbtn" title="Loop playback">🔁</button>
+          <button id="tp-start" class="tbtn round" title="Go to start (Home)">⏮</button>
+          <button id="tp-back" class="tbtn round" title="Step back one frame (←)">◀◀</button>
+          <button id="tp-play" class="tbtn play" title="Play / pause (Space)">▶</button>
+          <button id="tp-fwd" class="tbtn round" title="Step forward one frame (→)">▶▶</button>
+          <button id="tp-end" class="tbtn round" title="Go to end (End)">⏭</button>
+          <button id="tp-loop" class="tbtn round" title="Loop playback">🔁</button>
         </div>
         <div class="transport-center">
           <span id="time-current">00:00:00:00</span>
@@ -97,7 +209,7 @@
           <span id="time-total">00:00:00:00</span>
         </div>
         <div class="transport-right">
-          <button id="btn-record" class="tbtn rec" title="Record voiceover (microphone)">🎙 Voice</button>
+          <button id="btn-record" class="tbtn rec" title="Record a voiceover">🎙 Voice</button>
           <span class="vol-icon">🔊</span>
           <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" title="Master volume">
           <select id="zoom-select" title="Timeline zoom">
@@ -111,20 +223,33 @@
       </div>
     </section>
 
-    <!-- Properties -->
+    <!-- Inspector -->
     <aside id="props-panel">
-      <div class="panel-title">Properties</div>
+      <div class="panel-title">Inspector</div>
       <div id="props-body">
-        <div class="empty-hint" id="props-empty">Select a clip on the timeline to edit its properties.</div>
+        <div class="empty-state small" id="props-empty">
+          <img class="empty-art" src="assets/mascot-tip.png" alt="">
+          <div class="empty-title">Select a clip</div>
+          <div class="empty-sub">Pick a clip on the timeline to style it here.</div>
+        </div>
         <div id="props-form" class="hidden">
           <div class="prop-section" id="sec-basic">
             <div class="prop-head">Clip</div>
             <div class="prop-row"><label>Name</label><span id="prop-name" class="prop-static"></span></div>
-            <div class="prop-row"><label>Start</label><input type="number" id="prop-start" step="0.1" min="0"></div>
-            <div class="prop-row"><label>Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"></div>
+            <div class="prop-row"><label>Start</label><input type="number" id="prop-start" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label>Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"><span class="unit">s</span></div>
           </div>
+
           <div class="prop-section" id="sec-video">
-            <div class="prop-head">Video</div>
+            <div class="prop-head">Frame</div>
+            <div class="prop-row"><label>Fit</label>
+              <select id="prop-fit">
+                <option value="contain">Fit — whole frame</option>
+                <option value="cover">Fill — crop edges</option>
+                <option value="blur">Blur fill — soft background</option>
+                <option value="stretch">Stretch</option>
+              </select>
+            </div>
             <div class="prop-row"><label>Speed</label><input type="number" id="prop-speed" step="0.05" min="0.1" max="10"><span class="unit">×</span></div>
             <div class="prop-row"><label>Opacity</label><input type="range" id="prop-opacity" min="0" max="1" step="0.01"><span id="prop-opacity-val" class="unit"></span></div>
             <div class="prop-row"><label>Scale</label><input type="number" id="prop-scale" step="0.05" min="0.1" max="5"><span class="unit">×</span></div>
@@ -132,6 +257,7 @@
             <div class="prop-row"><label>Position X</label><input type="number" id="prop-x" step="1"><span class="unit">px</span></div>
             <div class="prop-row"><label>Position Y</label><input type="number" id="prop-y" step="1"><span class="unit">px</span></div>
           </div>
+
           <div class="prop-section" id="sec-audio">
             <div class="prop-head">Audio</div>
             <div class="prop-row"><label>Volume</label><input type="range" id="prop-volume" min="0" max="2" step="0.01"><span id="prop-volume-val" class="unit"></span></div>
@@ -139,17 +265,30 @@
             <div class="prop-row"><label>Fade In</label><input type="number" id="prop-fadein" step="0.1" min="0"><span class="unit">s</span></div>
             <div class="prop-row"><label>Fade Out</label><input type="number" id="prop-fadeout" step="0.1" min="0"><span class="unit">s</span></div>
           </div>
+
           <div class="prop-section" id="sec-title">
-            <div class="prop-head">Title Overlay</div>
+            <div class="prop-head">Title overlay</div>
             <div class="prop-row"><label>Show</label><input type="checkbox" id="prop-title-on"></div>
-            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" placeholder="Enter text..."></textarea></div>
+            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" placeholder="Your hook goes here…"></textarea></div>
             <div class="prop-row"><label>Size</label><input type="number" id="prop-title-size" step="1" min="8" max="300"></div>
-            <div class="prop-row"><label>Color</label><input type="color" id="prop-title-color" value="#ffffff"></div>
+            <div class="prop-row"><label>Colour</label><input type="color" id="prop-title-color" value="#ffffff"></div>
             <div class="prop-row"><label>X</label><input type="number" id="prop-title-x" step="1"><span class="unit">px</span></div>
             <div class="prop-row"><label>Y</label><input type="number" id="prop-title-y" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label>Anim</label>
+              <select id="prop-title-anim">
+                <option value="fade">Fade in</option>
+                <option value="pop">Pop</option>
+                <option value="slideup">Slide up</option>
+                <option value="none">None</option>
+              </select>
+            </div>
+            <div class="prop-row"><label>Sticker</label><input type="checkbox" id="prop-title-bg"></div>
+            <div class="prop-row"><label>Sticker colour</label><input type="color" id="prop-title-bgcolor" value="#ff8fc7"></div>
+            <div class="prop-row"><label>CAPS</label><input type="checkbox" id="prop-title-upper"></div>
           </div>
+
           <div class="prop-section" id="sec-transition">
-            <div class="prop-head">Transition (to next clip)</div>
+            <div class="prop-head">Transition</div>
             <div class="prop-row"><label>Type</label>
               <select id="prop-trans-type">
                 <option value="fade">Cross Dissolve</option>
@@ -171,7 +310,7 @@
               </select>
             </div>
             <div class="prop-row"><label>Duration</label><input type="number" id="prop-trans-duration" step="0.1" min="0.1" max="10"><span class="unit">s</span></div>
-            <div class="prop-hint" id="prop-trans-hint">Drag two clips to overlap on the same track to create a transition.</div>
+            <div class="prop-hint" id="prop-trans-hint">Overlap two clips on the same track to create a transition.</div>
           </div>
         </div>
       </div>
@@ -184,79 +323,147 @@
       <span class="tl-label">Timeline</span>
       <span class="tl-info" id="tl-info"></span>
       <div class="tb-spacer"></div>
-      <button id="tl-fit" class="mini" title="Zoom to fit (Ctrl+0)" style="width:auto;padding:0 8px;">Fit</button>
+      <button id="btn-marker" class="mini pill" title="Add a marker at the playhead (Ctrl+Alt+M)">📍 Marker</button>
+      <button id="btn-close-gap" class="mini pill" title="Close the nearest gap on this track">⇤ Close gap</button>
+      <label class="chk"><input type="checkbox" id="chk-beats"> Beat grid</label>
+      <button id="tl-fit" class="mini pill" title="Zoom to fit (Ctrl+0)">Fit</button>
       <button id="tl-zoom-out" class="mini" title="Zoom out">－</button>
       <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" title="Zoom">
       <button id="tl-zoom-in" class="mini" title="Zoom in">＋</button>
     </div>
     <div id="timeline-scroll">
       <canvas id="timeline-canvas"></canvas>
+      <div id="timeline-empty" class="timeline-empty hidden">
+        <img src="assets/empty-timeline.png" alt="">
+        <div>Drag clips here from the Media panel<br><span>or press <b>Ctrl+M</b> for an instant montage</span></div>
+      </div>
     </div>
   </footer>
 
   <!-- ======= STATUS BAR ======= -->
   <div id="statusbar">
-    <span id="status-msg">Ready</span>
+    <span id="status-msg">Ready ✨</span>
     <span class="tb-spacer"></span>
     <span id="status-export" class="hidden"></span>
     <span id="status-version"></span>
   </div>
 </div>
 
-<!-- context menu -->
-<div id="ctxmenu" class="hidden"></div>
+<!-- ======= START SCREEN ======= -->
+<div id="welcome" class="overlay">
+  <div class="welcome-card">
+    <button id="welcome-close" class="mini close" title="Close (Esc)">✕</button>
+    <div class="welcome-hero">
+      <img class="hero-art" src="assets/mascot-hero.png" alt="NovaCut mascot">
+      <div class="hero-copy">
+        <div class="hero-eyebrow">✨ NovaCut Studio</div>
+        <h1 class="hero-title">Make something<br>worth sharing.</h1>
+        <p class="hero-sub">Vertical Shorts, YouTube videos and Instagram promos — cut, captioned and exported in minutes. Everything stays on your PC.</p>
+        <div class="hero-actions">
+          <button id="welcome-start" class="tbtn accent big">Start creating</button>
+          <button id="welcome-open" class="tbtn big">Open a project</button>
+        </div>
+        <div class="hero-hint">Pick a format on the right, or just start and change it later.</div>
+      </div>
+    </div>
+    <div class="welcome-body">
+      <div class="welcome-section">
+        <div class="welcome-head">1 · What are you making?</div>
+        <div id="preset-cards" class="preset-cards"></div>
+      </div>
+      <div class="welcome-section">
+        <div class="welcome-head">2 · Pick up where you left off</div>
+        <div id="recent-list" class="recent-list"><div class="recent-empty">No recent projects yet — your first edit will appear here.</div></div>
+      </div>
+    </div>
+    <div class="welcome-foot">
+      <img src="assets/mascot-tip.png" alt="" class="foot-art">
+      <div class="foot-text"><b>Tip:</b> <span id="welcome-tip">Press <b>Ctrl+I</b> to import clips, then drag them onto the timeline.</span></div>
+    </div>
+  </div>
+</div>
 
-<!-- export dialog -->
+<!-- ======= SHORTCUTS / TIPS ======= -->
+<div id="help-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-title">Shortcuts &amp; tips <button id="help-close" class="mini close">✕</button></div>
+    <div class="modal-body" id="help-body"></div>
+  </div>
+</div>
+
+<!-- ======= EXPORT ======= -->
 <div id="export-modal" class="modal hidden">
-  <div class="modal-box">
-    <div class="modal-title">Export Video</div>
-    <div class="modal-body">
-      <div class="prop-row"><label>Format</label>
-        <select id="exp-format">
-          <option value="mp4" selected>MP4 (H.264 / AAC)</option>
-          <option value="mov">MOV (H.264 / AAC)</option>
-          <option value="webm">WebM (VP9 / Opus)</option>
-          <option value="mp3">MP3 (audio only)</option>
-          <option value="wav">WAV (audio only)</option>
-        </select>
+  <div class="modal-box wide">
+    <div class="modal-title">Export your video <button id="exp-close" class="mini close">✕</button></div>
+    <div class="modal-body export-body">
+      <div class="export-left">
+        <div class="export-targets-head">Where is it going?</div>
+        <div id="exp-targets" class="export-targets"></div>
+        <label class="chk"><input type="checkbox" id="exp-batch"> Also export the other checked sizes</label>
+        <div class="prop-row"><label>Format</label>
+          <select id="exp-format">
+            <option value="mp4" selected>MP4 (H.264 / AAC)</option>
+            <option value="mov">MOV (H.264 / AAC)</option>
+            <option value="webm">WebM (VP9 / Opus)</option>
+            <option value="mp3">MP3 (audio only)</option>
+            <option value="wav">WAV (audio only)</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>Resolution</label>
+          <select id="exp-resolution">
+            <option value="3840x2160">4K UHD (3840×2160)</option>
+            <option value="1920x1080" selected>Full HD (1920×1080)</option>
+            <option value="1280x720">HD (1280×720)</option>
+            <option value="854x480">SD (854×480)</option>
+            <option value="1080x1920">Vertical (1080×1920)</option>
+            <option value="1080x1080">Square (1080×1080)</option>
+            <option value="1080x1350">Portrait (1080×1350)</option>
+            <option value="custom">Custom…</option>
+          </select>
+        </div>
+        <div class="prop-row hidden" id="exp-custom-row">
+          <label>W × H</label>
+          <input type="number" id="exp-custom-w" value="1920" style="width:80px"> ×
+          <input type="number" id="exp-custom-h" value="1080" style="width:80px">
+        </div>
+        <div class="prop-row"><label>Frame Rate</label>
+          <select id="exp-fps">
+            <option value="24">24 fps</option>
+            <option value="25">25 fps</option>
+            <option value="30" selected>30 fps</option>
+            <option value="60">60 fps</option>
+            <option value="source">Match source</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>Quality</label>
+          <select id="exp-quality">
+            <option value="high">High (CRF 18)</option>
+            <option value="medium" selected>Medium (CRF 21)</option>
+            <option value="low">Small file (CRF 26)</option>
+          </select>
+        </div>
       </div>
-      <div class="prop-row"><label>Resolution</label>
-        <select id="exp-resolution">
-          <option value="3840x2160">4K UHD (3840×2160)</option>
-          <option value="1920x1080" selected>Full HD (1920×1080)</option>
-          <option value="1280x720">HD (1280×720)</option>
-          <option value="854x480">SD (854×480)</option>
-          <option value="1080x1920">Vertical (1080×1920)</option>
-          <option value="custom">Custom…</option>
-        </select>
+      <div class="export-right">
+        <div class="export-targets-head">Finishing touches</div>
+        <label class="chk"><input type="checkbox" id="exp-loudnorm"> Loudness normalise (−14 LUFS)</label>
+        <label class="chk"><input type="checkbox" id="exp-ducking"> Auto-duck music under voice</label>
+        <div class="prop-row"><label>When the frame differs</label>
+          <select id="exp-fit">
+            <option value="">Use each clip's fit mode</option>
+            <option value="blur">Blur fill (recommended)</option>
+            <option value="cover">Fill and crop</option>
+            <option value="contain">Fit with bars</option>
+          </select>
+        </div>
+        <div id="exp-summary" class="export-summary"></div>
+        <div class="prop-row"><label>Output</label><span id="exp-output" class="prop-static">choose…</span></div>
+        <button id="exp-choose" class="tbtn">Choose output file…</button>
+        <div class="export-hint" id="exp-hint">Tip: a thumbnail is just the current frame — use ✨ Save thumbnail in the Studio tab.</div>
       </div>
-      <div class="prop-row hidden" id="exp-custom-row">
-        <label>W × H</label>
-        <input type="number" id="exp-custom-w" value="1920" style="width:80px"> ×
-        <input type="number" id="exp-custom-h" value="1080" style="width:80px">
-      </div>
-      <div class="prop-row"><label>Frame Rate</label>
-        <select id="exp-fps">
-          <option value="24">24 fps</option>
-          <option value="25">25 fps</option>
-          <option value="30" selected>30 fps</option>
-          <option value="60">60 fps</option>
-          <option value="source">Match source</option>
-        </select>
-      </div>
-      <div class="prop-row"><label>Quality</label>
-        <select id="exp-quality">
-          <option value="high">High (CRF 18)</option>
-          <option value="medium" selected>Medium (CRF 21)</option>
-          <option value="low">Small file (CRF 26)</option>
-        </select>
-      </div>
-      <div class="prop-row"><label>Output</label><span id="exp-output" class="prop-static">choose…</span></div>
-      <button id="exp-choose" class="tbtn">Choose output file…</button>
     </div>
     <div class="modal-actions">
       <button id="exp-cancel" class="tbtn">Cancel</button>
-      <button id="exp-go" class="tbtn accent">Start Export</button>
+      <button id="exp-go" class="tbtn accent big">Start export</button>
     </div>
   </div>
 </div>
@@ -268,12 +475,129 @@
     <div class="modal-body">
       <div id="exp-bar-wrap"><div id="exp-bar"></div></div>
       <div id="exp-text">Preparing…</div>
+      <div id="exp-queue" class="exp-queue hidden"></div>
     </div>
     <div class="modal-actions">
-      <button id="exp-stop" class="tbtn danger">Cancel Export</button>
+      <button id="exp-stop" class="tbtn danger">Cancel export</button>
     </div>
   </div>
 </div>
+
+<!-- export success -->
+<div id="export-done" class="modal hidden">
+  <div class="modal-box">
+    <div class="modal-title">Export complete 🎉</div>
+    <div class="modal-body export-done-body">
+      <img src="assets/celebrate.png" alt="" class="done-art">
+      <div id="exp-done-text" class="done-text">Your video is ready!</div>
+      <div id="exp-done-list" class="done-list"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="exp-done-reveal" class="tbtn">Show in folder</button>
+      <button id="exp-done-close" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- auto montage -->
+<div id="montage-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-title">Auto montage 🎬 <button id="mg-close" class="mini close">✕</button></div>
+    <div class="modal-body montage-body">
+      <div class="montage-left">
+        <div class="export-targets-head">Clips to include</div>
+        <div class="mini-toolbar">
+          <button id="mg-all" class="mini pill">All</button>
+          <button id="mg-none" class="mini pill">None</button>
+          <button id="mg-invert" class="mini pill">Invert</button>
+        </div>
+        <div id="mg-list" class="mg-list"></div>
+      </div>
+      <div class="montage-right">
+        <div class="export-targets-head">How it should cut</div>
+        <div class="prop-row"><label>Shot length</label>
+          <input type="range" id="mg-shot" min="0.5" max="6" step="0.1" value="2">
+          <span id="mg-shot-val" class="unit">2.0s</span>
+        </div>
+        <div class="prop-row"><label>Transition</label>
+          <select id="mg-transition">
+            <option value="fade">Cross dissolve</option>
+            <option value="zoomin">Zoom in</option>
+            <option value="wipeleft">Wipe left</option>
+            <option value="slideleft">Slide left</option>
+            <option value="circleopen">Circle open</option>
+            <option value="fadeblack">Fade to black</option>
+          </select>
+        </div>
+        <div class="prop-row"><label>Transition length</label>
+          <input type="number" id="mg-trans-dur" min="0.1" max="2" step="0.05" value="0.35"><span class="unit">s</span>
+        </div>
+        <label class="chk"><input type="checkbox" id="mg-beat"> Snap cuts to the beat</label>
+        <div class="prop-row"><label>Music</label>
+          <select id="mg-music"><option value="">— no music —</option></select>
+        </div>
+        <div class="prop-row"><label>Add music</label><input type="checkbox" id="mg-add-music" checked></div>
+        <div id="mg-summary" class="export-summary"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="mg-cancel" class="tbtn">Cancel</button>
+      <button id="mg-go" class="tbtn accent big">Build montage</button>
+    </div>
+  </div>
+</div>
+
+<!-- title card generator -->
+<div id="card-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-title">Title card ✨ <button id="cd-close" class="mini close">✕</button></div>
+    <div class="modal-body card-body">
+      <div class="card-left">
+        <label class="fld wide">Template
+          <select id="cd-template"></select>
+        </label>
+        <label class="fld wide">Title
+          <input type="text" id="cd-title" maxlength="80" placeholder="wait for it…">
+        </label>
+        <label class="fld wide">Subtitle
+          <input type="text" id="cd-subtitle" maxlength="80" placeholder="link in bio">
+        </label>
+        <div class="fld wide">Colour
+          <div id="cd-styles" class="style-row"></div>
+        </div>
+        <label class="chk"><input type="checkbox" id="cd-insert" checked> Insert on the timeline at the playhead</label>
+        <div class="prop-row"><label>Length</label><input type="number" id="cd-length" min="0.5" max="30" step="0.5" value="3"><span class="unit">s</span></div>
+      </div>
+      <div class="card-right">
+        <canvas id="cd-preview" width="270" height="480"></canvas>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="cd-cancel" class="tbtn">Cancel</button>
+      <button id="cd-go" class="tbtn accent big">Create card</button>
+    </div>
+  </div>
+</div>
+
+<!-- format picker -->
+<div id="format-modal" class="modal hidden">
+  <div class="modal-box wide">
+    <div class="modal-title">Video format <button id="fmt-close" class="mini close">✕</button></div>
+    <div class="modal-body">
+      <div id="format-grid" class="preset-cards"></div>
+      <div class="export-hint">Changing the format re-frames the preview and export. Clips keep their positions; use each clip's <b>Fit</b> mode to choose how footage fills the new frame.</div>
+    </div>
+    <div class="modal-actions">
+      <button id="fmt-cancel" class="tbtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- context menu -->
+<div id="ctxmenu" class="hidden"></div>
+
+<!-- toasts -->
+<div id="toast-wrap"></div>
 
 <script type="module" src="js/app.js"></script>
 </body>

@@ -2,15 +2,27 @@
 // Dependency-free (no node: imports) so it runs in the browser renderer and in Node.
 // normalizeProject(data)  -> normalized deep clone, throws Error on unrepairable input.
 // validateProject(project) -> { valid, errors, warnings } (never throws).
-import { uid, TRANSITION_LIST } from './util.js';
+import { uid, TRANSITION_LIST, FIT_IDS, TITLE_ANIM_IDS, normalizeColor } from './util.js';
+import { presetIdFor, PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
 
 export const MIN_TRANSITION = 0.1;
-export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000 };
+export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500 };
 // Seconds. Guards absurd values (1e308) that would otherwise poison timeline math.
 export const MAX_TIME = 1e7;
 export const MEDIA_MAX_DURATION = 86400;
 export const MAX_WARNINGS = 100;
-export const SUBTITLE_STYLE_DEFAULTS = { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true };
+export const SUBTITLE_STYLE_DEFAULTS = {
+  on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
+  bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9,
+  animation: 'fade', uppercase: false, style: 'classic'
+};
+export const BRAND_DEFAULTS = {
+  on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9
+};
+export const MIX_DEFAULTS = { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1 };
+export const TRACK_ROLES = ['music', 'voice', 'sfx'];
+export const BRAND_CORNERS = ['tl', 'tc', 'tr', 'ml', 'mr', 'bl', 'bc', 'br'];
+export const CAPTION_ANIMATIONS = ['none', 'fade', 'pop', 'slideup'];
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_DEPTH = 32;
@@ -173,6 +185,18 @@ export function normalizeProject(input) {
   project.fps = fps > 0 && fps <= 1000 ? fps : 30;
   if (project.fps !== fps) warn(`Project fps ${fps} is out of range; using ${project.fps}.`);
 
+  // ---- creator format preset (display metadata; width/height stay authoritative) ----
+  const derivedPreset = presetIdFor(project.width, project.height);
+  if (typeof project.preset !== 'string' || !PRESET_IDS.includes(project.preset)) {
+    if (project.preset !== undefined && project.preset !== null && project.preset !== 'custom') {
+      warn(`Unknown project preset "${String(project.preset).slice(0, 40)}"; using "${derivedPreset}".`);
+    }
+    project.preset = derivedPreset;
+  } else if (project.preset !== 'custom' && derivedPreset !== 'custom' && project.preset !== derivedPreset) {
+    // width/height were edited by hand: keep the preset in sync with the frame
+    project.preset = derivedPreset;
+  }
+
   // ---- media library ----
   if (project.media === undefined || project.media === null) {
     project.media = [];
@@ -248,6 +272,17 @@ export function normalizeProject(input) {
     track.height = Math.round(clampNum(h, 24, 240));
     for (const key of ['muted', 'locked', 'visible']) {
       if (typeof track[key] !== 'boolean') track[key] = key === 'visible';
+    }
+    // audio track role drives auto-ducking (music bed vs. voiceover vs. sfx)
+    if (track.kind === 'audio') {
+      if (!TRACK_ROLES.includes(track.role)) {
+        if (track.role !== undefined && track.role !== null) {
+          warn(`Track "${track.name}" has unknown role "${String(track.role).slice(0, 20)}"; using "music".`);
+        }
+        track.role = 'music';
+      }
+    } else if ('role' in track) {
+      delete track.role;
     }
     if (track.clips === undefined || track.clips === null) {
       track.clips = [];
@@ -326,6 +361,19 @@ export function normalizeProject(input) {
         clip.title.size = finiteOr(clip.title.size, 64, null, '');
         if (typeof clip.title.color !== 'string' || !clip.title.color) clip.title.color = '#ffffff';
       }
+      // ---- creator styling added in 1.1 (all optional, defaulted when missing) ----
+      if (!TITLE_ANIM_IDS.includes(clip.title.animation)) clip.title.animation = 'fade';
+      if (typeof clip.title.bg !== 'boolean') clip.title.bg = false;
+      clip.title.bgColor = normalizeColor(clip.title.bgColor, '#FF8FC7');
+      clip.title.bgOpacity = clampNum(finiteOr(clip.title.bgOpacity, 0.9, null, ''), 0, 1);
+      if (typeof clip.title.uppercase !== 'boolean') clip.title.uppercase = false;
+      if (typeof clip.title.font !== 'string' || !clip.title.font) clip.title.font = 'rounded';
+      if (!FIT_IDS.includes(clip.fit)) {
+        if (clip.fit !== undefined && clip.fit !== null) {
+          warn(`Clip ${clip.id}: unknown fit mode "${String(clip.fit).slice(0, 20)}"; using "contain".`);
+        }
+        clip.fit = 'contain';
+      }
       clip.volume = finiteOr(clip.volume, 1, null, '');
       clip.opacity = finiteOr(clip.opacity, 1, null, '');
       if (typeof clip.muted !== 'boolean') clip.muted = false;
@@ -393,9 +441,91 @@ export function normalizeProject(input) {
     }
     st.on = typeof st.on === 'boolean' ? st.on : true;
     st.outline = typeof st.outline === 'boolean' ? st.outline : true;
-    st.size = finiteOr(st.size, 48, null, '');
-    st.bottom = finiteOr(st.bottom, 60, null, '');
+    st.bg = typeof st.bg === 'boolean' ? st.bg : false;
+    st.uppercase = typeof st.uppercase === 'boolean' ? st.uppercase : false;
+    st.size = Math.round(clampNum(finiteOr(st.size, 48, null, ''), 8, 400));
+    st.bottom = Math.round(clampNum(finiteOr(st.bottom, 60, null, ''), 0, 4000));
     if (typeof st.color !== 'string' || !st.color) st.color = '#ffffff';
+    st.color = normalizeColor(st.color, '#ffffff');
+    st.bgColor = normalizeColor(st.bgColor, '#FF8FC7');
+    st.bgOpacity = clampNum(finiteOr(st.bgOpacity, 0.9, null, ''), 0, 1);
+    if (!CAPTION_ANIMATIONS.includes(st.animation)) st.animation = 'fade';
+    if (!CAPTION_STYLE_IDS.includes(st.style)) st.style = 'custom';
+  }
+
+  // ---- markers (ruler flags used to time hooks / chapters) ----
+  if (project.markers === undefined || project.markers === null) {
+    project.markers = [];
+  } else if (!Array.isArray(project.markers)) {
+    throw new Error('Invalid project: "markers" must be an array');
+  }
+  if (project.markers.length > LIMITS.markers) {
+    throw new Error(`Invalid project: too many markers (${project.markers.length} > ${LIMITS.markers})`);
+  }
+  const usedMarkerIds = new Set();
+  const keptMarkers = [];
+  for (const marker of project.markers) {
+    if (!isObj(marker)) { warn('Dropped a marker that is not an object.'); continue; }
+    marker.id = ensureId(marker.id, 'marker', usedMarkerIds, warn);
+    const t = toNum(marker.time);
+    if (!Number.isFinite(t)) { warn(`Dropped marker ${marker.id}: non-numeric time.`); continue; }
+    marker.time = clampNum(t, 0, MAX_TIME);
+    if (typeof marker.label !== 'string') marker.label = marker.label == null ? '' : String(marker.label);
+    marker.label = marker.label.slice(0, 120);
+    keptMarkers.push(marker);
+  }
+  if (keptMarkers.length !== project.markers.length) project.markers = keptMarkers;
+  project.markers.sort((a, b) => a.time - b.time);
+
+  // ---- brand watermark (logo overlay) ----
+  if (!isObj(project.brand)) {
+    project.brand = { ...BRAND_DEFAULTS };
+  } else {
+    const br = project.brand;
+    for (const [key, def] of Object.entries(BRAND_DEFAULTS)) {
+      if (!(key in br)) br[key] = def;
+    }
+    br.on = typeof br.on === 'boolean' ? br.on : false;
+    if (!BRAND_CORNERS.includes(br.corner)) br.corner = 'br';
+    br.margin = Math.round(clampNum(finiteOr(br.margin, 48, null, ''), 0, 2000));
+    br.scale = clampNum(finiteOr(br.scale, 0.16, null, ''), 0.02, 1);
+    br.opacity = clampNum(finiteOr(br.opacity, 0.9, null, ''), 0, 1);
+    if (typeof br.mediaId !== 'string' || !br.mediaId) br.mediaId = null;
+    else {
+      const logo = mediaById.get(br.mediaId);
+      if (!logo) {
+        warn('Brand watermark: the chosen logo is not in the media library; watermark disabled.');
+        br.mediaId = null;
+        br.on = false;
+      }
+    }
+    if (!br.mediaId) br.on = false;
+  }
+
+  // ---- audio mix defaults (ducking / loudness normalisation) ----
+  if (!isObj(project.mix)) {
+    project.mix = { ...MIX_DEFAULTS };
+  } else {
+    const mx = project.mix;
+    for (const [key, def] of Object.entries(MIX_DEFAULTS)) {
+      if (!(key in mx)) mx[key] = def;
+    }
+    mx.ducking = typeof mx.ducking === 'boolean' ? mx.ducking : false;
+    mx.loudnorm = typeof mx.loudnorm === 'boolean' ? mx.loudnorm : false;
+    mx.musicVolume = clampNum(finiteOr(mx.musicVolume, 1, null, ''), 0, 2);
+    mx.voiceVolume = clampNum(finiteOr(mx.voiceVolume, 1, null, ''), 0, 2);
+  }
+
+  // ---- beat analysis cache (music tempo for beat-synced cuts) ----
+  if (!isObj(project.beats)) {
+    project.beats = null;
+  } else {
+    const bt = project.beats;
+    const times = Array.isArray(bt.times) ? bt.times.map(toNum).filter(Number.isFinite) : [];
+    bt.times = times.slice(0, 20000).map(t => clampNum(t, 0, MAX_TIME));
+    bt.bpm = clampNum(finiteOr(bt.bpm, 0, null, ''), 0, 400);
+    if (typeof bt.mediaId !== 'string' || !bt.mediaId) bt.mediaId = null;
+    if (!bt.times.length) project.beats = null;
   }
 
   // ---- track reconciliation (repairs crafted / hand-edited overlaps) ----
@@ -454,6 +584,35 @@ export function validateProject(input) {
   for (const m of project.media) {
     if (!isLocalAbsolutePath(m.path)) warnings.push(`Media "${m.name || m.id}" does not use a local absolute path.`);
     if (!(m.duration > 0) || m.duration > MEDIA_MAX_DURATION) warnings.push(`Media "${m.name || m.id}" duration ${m.duration}s is outside (0, ${MEDIA_MAX_DURATION}].`);
+  }
+  // creator extras
+  const end = (() => {
+    let e = 0;
+    for (const t of project.tracks) for (const c of t.clips) e = Math.max(e, c.start + c.duration);
+    return e;
+  })();
+  if (project.brand && project.brand.on) {
+    if (!project.brand.mediaId) errors.push('Brand watermark is enabled but no logo is selected.');
+    else if (!project.media.some(m => m.id === project.brand.mediaId)) errors.push('Brand watermark points at media that is not in the library.');
+  }
+  for (const marker of project.markers || []) {
+    if (!Number.isFinite(marker.time) || marker.time < 0) errors.push(`Marker ${marker.id} has an invalid time.`);
+    else if (end > 0 && marker.time > end + 0.5) warnings.push(`Marker ${marker.id} sits after the end of the timeline.`);
+  }
+  for (const cue of project.subtitles) {
+    if (!Number.isFinite(cue.start) || !Number.isFinite(cue.end)) errors.push(`Subtitle cue ${cue.id} has non-numeric times.`);
+    else if (!(cue.end > cue.start)) errors.push(`Subtitle cue ${cue.id} ends before it starts.`);
+  }
+  if (project.subtitleStyle) {
+    const st = project.subtitleStyle;
+    if (!(st.size >= 8 && st.size <= 400)) warnings.push(`Subtitle size ${st.size} is outside 8..400.`);
+    if (!(st.bottom >= 0)) warnings.push(`Subtitle bottom margin ${st.bottom} is negative.`);
+  }
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      if (!FIT_IDS.includes(clip.fit)) errors.push(`Clip ${clip.id} has an unknown fit mode "${clip.fit}".`);
+      if (clip.title && !TITLE_ANIM_IDS.includes(clip.title.animation)) errors.push(`Clip ${clip.id} has an unknown title animation "${clip.title.animation}".`);
+    }
   }
   return { valid: errors.length === 0, errors, warnings };
 }

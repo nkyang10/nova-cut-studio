@@ -1,5 +1,5 @@
 // NovaCut Studio - Electron main process
-const { app, BrowserWindow, ipcMain, dialog, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -71,9 +71,14 @@ if (!cliMode) try {
 // optional debug port for automated testing: NC_DEBUG_PORT=9333
 if (process.env.NC_DEBUG_PORT) {
   app.commandLine.appendSwitch('remote-debugging-port', process.env.NC_DEBUG_PORT);
+  // CI / remote-desktop hosts often cannot launch a GPU process at all; run the
+  // compositor inside the browser process so the window still renders.
   app.commandLine.appendSwitch('disable-gpu');
   app.commandLine.appendSwitch('disable-gpu-compositing');
+  app.commandLine.appendSwitch('disable-gpu-sandbox');
+  app.commandLine.appendSwitch('in-process-gpu');
   app.commandLine.appendSwitch('enable-unsafe-swiftshader');
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
 }
 
 let mainWindow = null;
@@ -107,14 +112,22 @@ function createWindow() {
       height: 950,
       minWidth: 1200,
       minHeight: 720,
-      backgroundColor: '#14151a',
+      backgroundColor: '#FFF7FB',
       title: 'NovaCut Studio',
-      icon: path.join(__dirname, 'build', 'icon.png'),
+      icon: (() => {
+        // prefer the cute generated icon when present, fall back to the packaged ico/png
+        const cute = path.join(__dirname, 'renderer', 'assets', 'icon-app.png');
+        try { if (fs.existsSync(cute)) return cute; } catch (e) { /* fall through */ }
+        return path.join(__dirname, 'build', 'icon.png');
+      })(),
       webPreferences: {
         preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
-        sandbox: false
+        sandbox: false,
+        // keep the preview compositor animating when the window is partly
+        // covered (rAF is otherwise throttled and the canvas freezes)
+        backgroundThrottling: false
       }
     });
     mainWindow.setMenu(buildMenu());
@@ -163,7 +176,8 @@ const MIME = {
   '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
   '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
   '.avi': 'video/x-msvideo', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.aac': 'audio/aac',
-  '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.woff': 'font/woff', '.woff2': 'font/woff2'
+  '.m4a': 'audio/mp4', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.woff': 'font/woff', '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf', '.otf': 'font/otf'
 };
 
 const NOSNIFF = { 'X-Content-Type-Options': 'nosniff' };
@@ -201,7 +215,11 @@ function startServer(cb) {
     }
 
     const isMedia = urlPath.startsWith('/__media/');
-    const extraHeaders = isMedia ? { ...NOSNIFF, ...MEDIA_CSP } : NOSNIFF;
+    // Renderer assets are read from disk on every launch (and can be replaced by
+    // an app update); never let Chromium serve a stale copy from its disk cache.
+    const extraHeaders = isMedia
+      ? { ...NOSNIFF, ...MEDIA_CSP }
+      : { ...NOSNIFF, 'Cache-Control': 'no-store, max-age=0' };
     let filePath;
     if (isMedia) {
       if (parsed.searchParams.get('t') !== MEDIA_TOKEN) {
@@ -291,6 +309,17 @@ function buildMenu() {
       ]
     },
     {
+      label: 'Insert',
+      submenu: [
+        { label: 'Title Card…', accelerator: 'CmdOrCtrl+T', click: () => send('menu:titleCard') },
+        { label: 'Auto Montage…', accelerator: 'CmdOrCtrl+M', click: () => send('menu:montage') },
+        { type: 'separator' },
+        { label: 'Add Marker', accelerator: 'CmdOrCtrl+Alt+M', click: () => send('menu:marker') },
+        { label: 'Brand Watermark…', click: () => send('menu:brand') },
+        { label: 'Safe Zone Guides', accelerator: 'CmdOrCtrl+Shift+G', click: () => send('menu:safeZones') }
+      ]
+    },
+    {
       label: 'Playback',
       submenu: [
         { label: 'Play/Pause', accelerator: 'Space', click: () => send('menu:playPause') },
@@ -303,9 +332,19 @@ function buildMenu() {
     {
       label: 'View',
       submenu: [
+        { label: 'Start Screen', accelerator: 'CmdOrCtrl+Shift+W', click: () => send('menu:welcome') },
+        { label: 'Shortcuts & Tips', accelerator: 'F1', click: () => send('menu:help') },
+        { type: 'separator' },
         { role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },
         { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { type: 'separator' },
         { role: 'togglefullscreen' }
+      ]
+    },
+    {
+      label: 'Help',
+      submenu: [
+        { label: 'Shortcuts & Tips', accelerator: 'CmdOrCtrl+/', click: () => send('menu:help') },
+        { label: 'Save Frame as Image…', accelerator: 'CmdOrCtrl+Shift+E', click: () => send('menu:frame') }
       ]
     }
   ];
@@ -409,7 +448,12 @@ handle('dialog:openProject', async () => {
 });
 
 handle('project:read', async (_e, p) => fs.promises.readFile(p, 'utf8'));
-handle('project:write', async (_e, { p, data }) => { await fs.promises.writeFile(p, data, 'utf8'); return true; });
+handle('project:write', async (_e, { p, data }) => {
+  // autosave/session files live in directories the app may not have created yet
+  await fs.promises.mkdir(path.dirname(path.resolve(String(p))), { recursive: true });
+  await fs.promises.writeFile(p, data, 'utf8');
+  return true;
+});
 
 handle('dialog:exportVideo', async (_e, defaultName) => {
   const filters = [
@@ -669,6 +713,145 @@ handle('record:save', async (_e, { data, ext }) => {
   const p = path.join(dir, `voice-${Date.now()}.${safeExt}`);
   await fs.promises.writeFile(p, Buffer.from(data));
   return p;
+});
+
+// ---------- creator extras: bundled fonts, stills, cards, waveforms, session ----------
+const BUNDLED_FONTS = ['Fredoka.ttf', 'Sniglet-ExtraBold.ttf', 'Nunito.ttf'];
+
+// ffmpeg cannot read inside app.asar, so the OFL fonts are copied to userData
+// on first use and every filter graph points at that plain directory.
+handle('app:fontDir', async () => {
+  try {
+    const src = path.join(__dirname, 'renderer', 'assets', 'fonts');
+    const dest = path.join(app.getPath('userData'), 'fonts');
+    fs.mkdirSync(dest, { recursive: true });
+    for (const file of BUNDLED_FONTS) {
+      const from = path.join(src, file);
+      const to = path.join(dest, file);
+      try {
+        const a = fs.statSync(from);
+        const b = fs.existsSync(to) ? fs.statSync(to) : null;
+        if (!b || b.size !== a.size) fs.copyFileSync(from, to);
+      } catch (e) { /* a missing font just falls back to Arial */ }
+    }
+    return dest;
+  } catch (e) {
+    return null;
+  }
+});
+
+// Save the current preview frame (thumbnail / cover art).
+handle('dialog:saveFrame', async (_e, defaultName) => {
+  const r = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save Frame / Thumbnail',
+    defaultPath: defaultName || 'thumbnail.png',
+    filters: [
+      { name: 'PNG image', extensions: ['png'] },
+      { name: 'JPEG image', extensions: ['jpg', 'jpeg'] }
+    ]
+  });
+  if (r.canceled || !r.filePaths[0]) return null;
+  return r.filePaths[0];
+});
+
+handle('frame:write', async (_e, { p, data }) => {
+  if (typeof p !== 'string' || !p) throw new Error('frame:write requires a path');
+  const buf = Buffer.from(String(data || '').replace(/^data:image\/[a-z+]+;base64,/, ''), 'base64');
+  if (!buf.length) throw new Error('frame:write received no image data');
+  await fs.promises.writeFile(p, buf);
+  return true;
+});
+
+// Generated title cards (intro / outro / link-in-bio cards) become normal media.
+handle('media:saveCard', async (_e, { data, name }) => {
+  const dir = path.join(app.getPath('userData'), 'cards');
+  fs.mkdirSync(dir, { recursive: true });
+  const safe = String(name || 'card').replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'card';
+  const p = path.join(dir, `${safe}-${Date.now()}.png`);
+  const buf = Buffer.from(String(data || '').replace(/^data:image\/[a-z+]+;base64,/, ''), 'base64');
+  if (!buf.length) throw new Error('media:saveCard received no image data');
+  await fs.promises.writeFile(p, buf);
+  return p;
+});
+
+// Audio waveform picture for the timeline (cached per media id).
+handle('media:waveform', async (_e, { src, mediaId }) => {
+  if (typeof src !== 'string' || !src) return null;
+  const dir = path.join(app.getPath('userData'), 'waves');
+  fs.mkdirSync(dir, { recursive: true });
+  const safe = String(mediaId || '').replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 80) || crypto.randomBytes(6).toString('hex');
+  const outPath = path.join(dir, safe + '.png');
+  try {
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 200) return outPath;
+  } catch (e) { /* regenerate */ }
+  const args = ['-v', 'error', '-i', src, '-filter_complex', '[0:a]showwavespic=s=1200x160:colors=#ffffff[v]', '-map', '[v]', '-frames:v', '1', '-y', outPath];
+  const { code } = await runProcess(ffmpegPath, args);
+  return code === 0 ? outPath : null;
+});
+
+// ---------- session: recent projects + crash recovery pointer ----------
+function sessionPath() { return path.join(app.getPath('userData'), 'session.json'); }
+
+function sanitizeRecent(list) {
+  const out = [];
+  for (const item of Array.isArray(list) ? list : []) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.path !== 'string' || !path.isAbsolute(item.path)) continue;
+    out.push({
+      path: item.path,
+      name: String(item.name || path.basename(item.path)).slice(0, 120),
+      at: Number(item.at) || Date.now(),
+      width: Math.round(Number(item.width) || 0),
+      height: Math.round(Number(item.height) || 0),
+      duration: Number(item.duration) || 0
+    });
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+handle('session:get', async () => {
+  let data = { recent: [], autosave: null };
+  try {
+    const raw = JSON.parse(await fs.promises.readFile(sessionPath(), 'utf8'));
+    if (raw && typeof raw === 'object') data = raw;
+  } catch (e) { /* first run */ }
+  const autosave = data.autosave && typeof data.autosave === 'object' && typeof data.autosave.path === 'string'
+    ? { path: data.autosave.path, at: Number(data.autosave.at) || 0, name: String(data.autosave.name || 'Autosave').slice(0, 120), project: String(data.autosave.project || '') }
+    : null;
+  return { recent: sanitizeRecent(data.recent), autosave };
+});
+
+handle('session:set', async (_e, patch) => {
+  const current = await (async () => {
+    try { return JSON.parse(await fs.promises.readFile(sessionPath(), 'utf8')) || {}; } catch (e) { return {}; }
+  })();
+  const next = { ...current };
+  if (patch && typeof patch === 'object') {
+    if ('recent' in patch) next.recent = sanitizeRecent(patch.recent);
+    if ('autosave' in patch) {
+      const a = patch.autosave;
+      next.autosave = a && typeof a === 'object' && typeof a.path === 'string'
+        ? { path: a.path, at: Number(a.at) || Date.now(), name: String(a.name || 'Autosave').slice(0, 120), project: String(a.project || '') }
+        : null;
+    }
+  }
+  try {
+    fs.writeFileSync(sessionPath(), JSON.stringify(next), 'utf8');
+    return true;
+  } catch (e) {
+    return false;
+  }
+});
+
+handle('app:reveal', (_e, p) => {
+  try {
+    if (typeof p !== 'string' || !p) return false;
+    shell.showItemInFolder(p);
+    return true;
+  } catch (e) {
+    return false;
+  }
 });
 
 function runProcess(bin, args) {

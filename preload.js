@@ -44,6 +44,15 @@ contextBridge.exposeInMainWorld('api', {
   version: () => ipcRenderer.invoke('app:version'),
   userData: () => ipcRenderer.invoke('paths:userData'),
   saveRecording: (buffer, ext) => ipcRenderer.invoke('record:save', { data: buffer, ext }),
+  // creator extras
+  fontDir: () => ipcRenderer.invoke('app:fontDir'),
+  saveFrameDialog: (name) => ipcRenderer.invoke('dialog:saveFrame', name),
+  writeFrame: (p, data) => ipcRenderer.invoke('frame:write', { p, data }),
+  saveCard: (data, name) => ipcRenderer.invoke('media:saveCard', { data, name }),
+  waveform: (src, mediaId) => ipcRenderer.invoke('media:waveform', { src, mediaId }),
+  sessionGet: () => ipcRenderer.invoke('session:get'),
+  sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),
+  reveal: (p) => ipcRenderer.invoke('app:reveal', p),
   onExportProgress: (cb) => {
     if (typeof cb !== 'function') return () => {};
     exportProgressListeners.add(cb);

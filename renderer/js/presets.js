@@ -1,0 +1,188 @@
+// presets.js - creator-facing presets: project formats, export targets,
+// caption styles, title-card styles and safe-zone guides.
+// Pure data + helpers (no DOM, no imports) so the CLI and tests can reuse it.
+
+export const PROJECT_PRESETS = [
+  {
+    id: 'youtube',
+    label: 'YouTube',
+    emoji: '▶️',
+    aspect: '16:9',
+    width: 1920, height: 1080, fps: 30,
+    blurb: 'Long-form videos, vlogs, tutorials',
+    tag: 'YouTube · 1080p',
+    safe: 'youtube'
+  },
+  {
+    id: 'shorts',
+    label: 'Shorts & Reels',
+    emoji: '📱',
+    aspect: '9:16',
+    width: 1080, height: 1920, fps: 30,
+    blurb: 'TikTok, Reels, YouTube Shorts',
+    tag: 'Vertical · 1080×1920',
+    safe: 'vertical'
+  },
+  {
+    id: 'square',
+    label: 'IG Feed',
+    emoji: '🖼️',
+    aspect: '1:1',
+    width: 1080, height: 1080, fps: 30,
+    blurb: 'Square grid posts & carousels',
+    tag: 'Square · 1080×1080',
+    safe: 'square'
+  },
+  {
+    id: 'portrait',
+    label: 'IG Portrait',
+    emoji: '💗',
+    aspect: '4:5',
+    width: 1080, height: 1350, fps: 30,
+    blurb: 'Tall feed posts that fill the phone',
+    tag: 'Portrait · 1080×1350',
+    safe: 'portrait'
+  },
+  {
+    id: 'landscape720',
+    label: 'Quick HD',
+    emoji: '✨',
+    aspect: '16:9',
+    width: 1280, height: 720, fps: 30,
+    blurb: 'Fast drafts and previews',
+    tag: 'HD · 1280×720',
+    safe: 'youtube'
+  }
+];
+
+export const PRESET_IDS = PROJECT_PRESETS.map(p => p.id);
+
+export function getPreset(id) {
+  return PROJECT_PRESETS.find(p => p.id === id) || null;
+}
+
+// Closest preset for an arbitrary frame size (used when loading old projects).
+export function presetIdFor(width, height) {
+  const w = Number(width) || 0, h = Number(height) || 0;
+  if (!(w > 0 && h > 0)) return 'custom';
+  let best = 'custom', bestErr = Infinity;
+  for (const p of PROJECT_PRESETS) {
+    const err = Math.abs(Math.log((w / h) / (p.width / p.height)));
+    if (err < bestErr) { bestErr = err; best = p.id; }
+  }
+  return bestErr <= 0.02 ? best : 'custom';
+}
+
+export function aspectLabel(width, height) {
+  const w = Number(width) || 0, h = Number(height) || 0;
+  if (!(w > 0 && h > 0)) return '—';
+  const g = gcd(Math.round(w), Math.round(h)) || 1;
+  const aw = Math.round(w / g), ah = Math.round(h / g);
+  // collapse to the usual broadcast ratios when close enough
+  const ratio = w / h;
+  const known = [[16, 9], [9, 16], [4, 3], [3, 4], [1, 1], [4, 5], [5, 4], [21, 9], [2, 1]];
+  for (const [kw, kh] of known) {
+    if (Math.abs(ratio - kw / kh) < 0.012) return `${kw}:${kh}`;
+  }
+  return aw > 40 || ah > 40 ? ratio.toFixed(2) + ':1' : `${aw}:${ah}`;
+}
+
+function gcd(a, b) { a = Math.abs(a); b = Math.abs(b); while (b) { const t = b; b = a % b; a = t; } return a; }
+
+// Where the same edit can be delivered in one batch export.
+export const EXPORT_TARGETS = [
+  { id: 'youtube', label: 'YouTube 1080p', emoji: '▶️', width: 1920, height: 1080, fps: 30, ext: '' },
+  { id: 'shorts', label: 'Shorts / Reels 9:16', emoji: '📱', width: 1080, height: 1920, fps: 30, ext: '_shorts' },
+  { id: 'square', label: 'IG Feed 1:1', emoji: '🖼️', width: 1080, height: 1080, fps: 30, ext: '_square' },
+  { id: 'portrait', label: 'IG Portrait 4:5', emoji: '💗', width: 1080, height: 1350, fps: 30, ext: '_portrait' },
+  { id: 'hd720', label: 'HD 720p', emoji: '✨', width: 1280, height: 720, fps: 30, ext: '_720p' }
+];
+
+// Caption looks. `patch` is applied to project.subtitleStyle.
+export const CAPTION_STYLES = [
+  {
+    id: 'classic', label: 'Classic', swatch: ['#FFFFFF', '#4A3B52'],
+    patch: { size: 48, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.75, animation: 'fade', uppercase: false }
+  },
+  {
+    id: 'bubble', label: 'Bubble', swatch: ['#FF8FC7', '#FFFFFF'],
+    patch: { size: 44, color: '#ffffff', outline: false, bg: true, bgColor: '#FF8FC7', bgOpacity: 0.92, animation: 'pop', uppercase: false }
+  },
+  {
+    id: 'bold', label: 'Bold Pop', swatch: ['#FFE9A8', '#4A3B52'],
+    patch: { size: 58, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'pop', uppercase: true }
+  },
+  {
+    id: 'highlight', label: 'Highlight', swatch: ['#FFE9A8', '#4A3B52'],
+    patch: { size: 50, color: '#4A3B52', outline: false, bg: true, bgColor: '#FFE9A8', bgOpacity: 0.95, animation: 'slideup', uppercase: false }
+  },
+  {
+    id: 'candy', label: 'Candy', swatch: ['#FF5C93', '#FFFFFF'],
+    patch: { size: 52, color: '#ffffff', outline: true, bg: true, bgColor: '#FF5C93', bgOpacity: 0.85, animation: 'pop', uppercase: false }
+  },
+  {
+    id: 'clean', label: 'Clean', swatch: ['#FFFFFF', '#8A7B93'],
+    patch: { size: 46, color: '#ffffff', outline: false, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'fade', uppercase: false }
+  }
+];
+
+export const CAPTION_STYLE_IDS = CAPTION_STYLES.map(s => s.id);
+
+export function captionStyle(id) {
+  return CAPTION_STYLES.find(s => s.id === id) || null;
+}
+
+// Title-card / end-card looks for the in-app card generator (canvas drawing).
+export const CARD_STYLES = [
+  { id: 'blush', label: 'Blush', from: '#FFE1EF', to: '#FFB3D9', ink: '#4A3B52', accent: '#FF5C93' },
+  { id: 'mint', label: 'Mint', from: '#D7F7EE', to: '#9FE8D2', ink: '#3F5B53', accent: '#2FA98A' },
+  { id: 'lavender', label: 'Lavender', from: '#E9DDFF', to: '#CDB4FF', ink: '#443A63', accent: '#8B6BFF' },
+  { id: 'butter', label: 'Butter', from: '#FFF4D1', to: '#FFE9A8', ink: '#5A4A2E', accent: '#E0A63A' },
+  { id: 'sky', label: 'Sky', from: '#DDEEFF', to: '#A9D4FF', ink: '#33465E', accent: '#3D8BE0' }
+];
+
+// Ready-to-use card copy for promos.
+export const CARD_TEMPLATES = [
+  { id: 'hook', label: 'Hook', title: 'wait for it…', subtitle: 'stay till the end 💗' },
+  { id: 'new', label: 'New video', title: 'NEW VIDEO!', subtitle: 'link in bio' },
+  { id: 'follow', label: 'Follow me', title: 'follow for more', subtitle: '@yourhandle' },
+  { id: 'outro', label: 'Outro', title: 'thanks for watching', subtitle: 'see you next time ✨' },
+  { id: 'sale', label: 'Promo', title: 'SALE 20% OFF', subtitle: 'use code CUTE20' }
+];
+
+// Safe-zone guides, as fractions of the frame. Each zone is a band where the
+// platform UI covers the video, so creators keep text out of it.
+export const SAFE_ZONES = {
+  youtube: [
+    { x: 0, y: 0.9, w: 1, h: 0.1, label: 'player controls' }
+  ],
+  vertical: [
+    { x: 0, y: 0, w: 1, h: 0.09, label: 'top UI' },
+    { x: 0, y: 0.78, w: 1, h: 0.22, label: 'caption + actions' },
+    { x: 0.78, y: 0.45, w: 0.22, h: 0.33, label: 'side buttons' }
+  ],
+  square: [
+    { x: 0, y: 0.85, w: 1, h: 0.15, label: 'caption area' }
+  ],
+  portrait: [
+    { x: 0, y: 0.85, w: 1, h: 0.15, label: 'caption area' }
+  ],
+  custom: []
+};
+
+export function safeZonesFor(width, height) {
+  const id = presetIdFor(width, height);
+  const p = getPreset(id);
+  const key = p ? p.safe : (width >= height ? 'youtube' : 'vertical');
+  return SAFE_ZONES[key] || [];
+}
+
+// Default export settings that match a project format (used by the export
+// dialog and the batch exporter).
+export function exportDefaultsFor(width, height, fps) {
+  return {
+    width: Math.round(Number(width) || 1920),
+    height: Math.round(Number(height) || 1080),
+    fps: Math.round(Number(fps) || 30)
+  };
+}

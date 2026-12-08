@@ -1,17 +1,17 @@
 {
   "name": "novacut-studio",
   "productName": "NovaCut Studio",
-  "version": "1.0.0",
-  "description": "NovaCut Studio - Professional video editing software for Windows",
+  "version": "1.1.0",
+  "description": "NovaCut Studio - a bright, friendly video editor for creators (Shorts, Reels, YouTube, IG promos)",
   "main": "main.js",
   "author": "NovaCut",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "test": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/cli.test.mjs",
-    "test:fast": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs",
-    "check": "node --check main.js && node --check preload.js",
+    "test": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/cli.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs",
+    "test:fast": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs",
+    "check": "node --check main.js && node --check preload.js && node tests/check-syntax.mjs",
     "smoke": "node cli/cli.mjs help"
   },
   "build": {
@@ -30,8 +30,18 @@
       "package.json"
     ],
     "extraFiles": [
-      { "from": "cli", "to": "cli" },
-      { "from": "renderer/js", "to": "cli/core" }
+      {
+        "from": "cli",
+        "to": "cli"
+      },
+      {
+        "from": "renderer/js",
+        "to": "cli/core"
+      },
+      {
+        "from": "renderer/assets/fonts",
+        "to": "cli/assets/fonts"
+      }
     ],
     "asarUnpack": [
       "**/node_modules/ffmpeg-static/**",

@@ -59,7 +59,7 @@ The CLI accepts the same commands and options in both forms. All project files a
 |---|---|---|
 | `help` | — | Available commands, usage, notes. |
 | `new` | `--out P` `[--no-save]` | `{ out, name, saved }`. Creates a new empty `.ncproj` at `P` (not written with `--no-save`). |
-| `status` | `--project P` | `{ name, width, height, fps, duration, tracks[], clips[], media[], subtitles[], subtitleCount, warnings[] }`. |
+| `status` | `--project P` | `{ name, width, height, fps, duration, tracks[], clips[], media[], subtitles[], subtitleCount, preset, markers[], brand, mix, beats, warnings[] }`. |
 | `validate` | `--project P` | `{ valid, errors[], warnings[] }`. Repairs are reported as warnings; unreadable files exit `2`. |
 | `import` | `--project P` `--files "a,b,c"` | `{ imported: [{ id, name, kind, duration, width, height }], skipped: [{ file, reason }], count }`. Paths are resolved to absolute local paths. |
 | `add` | `--project P` `--media <nameOrId>` `--at <sec>` `[--track video\|audio\|first\|id]` | `{ clipId, start, trackName }`. |
@@ -72,8 +72,14 @@ The CLI accepts the same commands and options in both forms. All project files a
 | `subtitle-import` | `--project P` `--file F.srt\|vtt\|ass` | `{ file, imported, skipped, subtitleCount }`. |
 | `subtitle-add` | `--project P` `--start` `--end` `--text` | `{ subtitleCount }`. |
 | `subtitle-list` | `--project P` | `{ cues: [{ id, start, end, text }], count }`. |
-| `export` | `--project P` `--out O` `[--format mp4\|mov\|webm\|mp3\|wav]` `[--width --height --fps --quality high\|medium\|low]` | `{ out, seconds, exitCode: 0, warnings[] }`; streams progress to stderr. |
+| `export` | `--project P` `--out O` `[--format mp4\|mov\|webm\|mp3\|wav]` `[--width --height --fps --quality high\|medium\|low]` `[--targets "youtube,shorts,square"]` `[--loudnorm true\|false]` `[--ducking true\|false]` `[--fit contain\|cover\|blur\|stretch]` | `{ out, seconds, exitCode: 0, outputs: [{ out, label, width, height, fps, seconds }], warnings[] }`; streams progress to stderr. Batch targets write `<name>.<targetId>.mp4` and use `blur` fit when the aspect ratio changes. |
 | `frame` | `--project P` `--at <sec>` `--out PNG` | `{ png, seconds, warnings[] }`. `--out` must end in `.png`; `--at` must be inside the timeline. |
+| `preset` | `--project P` `--name <youtube\|shorts\|square\|portrait\|landscape720>` **or** `[--width --height --fps]`; `--list` without `--project` | `{ preset, width, height, fps, aspect }`. Titles, captions and watermark margins are re-scaled to the new frame. `--list` returns `{ presets[], targets[] }`. |
+| `marker` | `--project P` `--add <sec> [--label text]` \| `--rename <id> [--label]` \| `--remove <id>` \| `--clear` | `{ added?, removed?, renamed?, markers: [{ id, time, label }], count }`. |
+| `brand` | `--project P` `[--on true\|false] [--media <nameOrId\|none>] [--corner br\|bl\|tr\|tl] [--scale 0..1] [--margin px] [--opacity 0..1]` | The stored `brand` object plus the resolved `media` name. `--media` must be an image; setting it turns the watermark on. |
+| `mix` | `--project P` `[--ducking true\|false] [--loudnorm true\|false] [--music 0..1] [--voice 0..1]` | The stored `mix` object. |
+| `beats` | `--project P` `[--media <nameOrId>] [--max-seconds N]` | `{ media, bpm, beats, onsets, duration, sampleRate }`. Decodes the audio with FFmpeg and caches the grid in the project so `montage --beat` can use it. |
+| `montage` | `--project P` `[--media "a,b,c"]` `[--shot 2]` `[--transition fade]` `[--transition-duration 0.35]` `[--beat]` `[--music <nameOrId>]` `[--duration sec]` `[--track-name "Promo"]` | `{ track, trackId, shots, total, beatSynced, clips, music }`. Builds a new video track of shots (optionally cut exactly on the cached beat grid) and drops the music bed underneath. Without `--duration` the montage fills the music length, otherwise one pass over the clips. |
 
 ---
 
@@ -150,6 +156,28 @@ node cli/cli.mjs export --project C:\edit\promo.ncproj --out C:\edit\promo.mp4 -
 
 The agent then opens (or feeds to a vision model) `check.png`, sees the title placement is wrong, fixes it with `props ... --x 960 --y 540`, re-renders the frame, and only then runs the final export.
 
+### Creator promo session (vertical + beat-synced)
+
+```text
+# 1. Vertical project, import the shoot + the music, add a logo
+node cli/cli.mjs new    --out C:\edit\reel.ncproj
+node cli/cli.mjs preset --project C:\edit\reel.ncproj --name shorts
+node cli/cli.mjs import --project C:\edit\reel.ncproj --files "C:\footage\a.mp4,C:\footage\b.mp4,C:\footage\logo.png,C:\music\track.mp3"
+
+# 2. Tempo + beat grid, then a montage cut on those beats with the music underneath
+node cli/cli.mjs beats   --project C:\edit\reel.ncproj --media track.mp3
+node cli/cli.mjs montage --project C:\edit\reel.ncproj --shot 1.5 --beat --music track.mp3 --track-name "Reel cut"
+
+# 3. Finishing touches: captions style, watermark, markers, ducking + loudness
+node cli/cli.mjs subtitle-import --project C:\edit\reel.ncproj --file C:\footage\captions.srt
+node cli/cli.mjs brand  --project C:\edit\reel.ncproj --media logo.png --corner tr --scale 0.12 --opacity 0.85
+node cli/cli.mjs marker --project C:\edit\reel.ncproj --add 0.5 --label hook
+node cli/cli.mjs mix    --project C:\edit\reel.ncproj --ducking true --loudnorm true --music 0.4
+
+# 4. One render for every platform
+node cli/cli.mjs export --project C:\edit\reel.ncproj --out C:\edit\reel.mp4 --targets "youtube,square" --quality high
+```
+
 ---
 
 ## Limits & validation
@@ -185,8 +213,10 @@ Project files are validated and normalized on every load (`renderer/js/validate.
 
 ## Notes
 
-- **One codebase.** The CLI imports the exact same core modules as the GUI (`renderer/js/store.js`, `exporter.js`, `subtitles.js`, `validate.js`) — there is no separate "headless" implementation. The same `.ncproj` files, encodes, transitions and subtitles are produced, subject to the validation limits above.
-- **Subtitles and transitions are fully supported headlessly.** You can import `.srt`/`.vtt`/`.ass`, add and list cues, and create every transition type via CLI.
+- **One codebase.** The CLI imports the exact same core modules as the GUI (`renderer/js/store.js`, `exporter.js`, `subtitles.js`, `validate.js`, `presets.js`, `beat.js`, `montage.js`) — there is no separate "headless" implementation. The same `.ncproj` files, encodes, transitions and subtitles are produced, subject to the validation limits above.
+- **Fonts for burned-in text.** The rounded OFL fonts live in `renderer/assets/fonts`; the CLI points FFmpeg's `drawtext` at them automatically. Override the directory with `NOVACUT_FONTS` if you deploy the CLI elsewhere (the packaged build ships them as `cli/assets/fonts`).
+- **Subtitles, transitions and creator settings are fully supported headlessly.** Import `.srt`/`.vtt`/`.ass`, add and list cues, create every transition type, set the format preset, detect beats, plan a montage, pin a watermark and tune the mix.
+- **Beat detection** decodes the track to mono 16 kHz PCM with FFmpeg (first 300 s by default; `--max-seconds` overrides) and caches `{ bpm, times, mediaId }` in the project, so `montage --beat` works offline afterwards.
 - **Voice recording is GUI-only.** It requires a live microphone device, which a headless process cannot provide.
 - **Large filter graphs** are written to a temporary script file (`-filter_complex_script`) so Windows' 32 767-character command-line limit is never hit, and long titles/subtitles are rendered through temporary UTF-8 text files so apostrophes and quotes survive.
 - **Temporary files** live under `os.tmpdir()` and are deleted when the command finishes.

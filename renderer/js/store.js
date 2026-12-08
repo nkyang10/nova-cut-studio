@@ -1,5 +1,6 @@
 // store.js - central project state, mutations, undo/redo
-import { uid, clamp, TRANSITION_LIST } from './util.js';
+import { uid, clamp, TRANSITION_LIST, FIT_IDS } from './util.js';
+import { getPreset, presetIdFor } from './presets.js';
 import { normalizeProject, reconcileClips, MIN_TRANSITION } from './validate.js';
 
 export { MIN_TRANSITION };
@@ -22,20 +23,39 @@ export const state = {
   zoom: 1,                    // px per sec multiplier
   currentFile: null,          // loaded .ncproj path
   dirty: false,
-  lastWarnings: []            // repairs/warnings produced by the last deserialize()
+  lastWarnings: [],           // repairs/warnings produced by the last deserialize()
+  beats: null,                // { bpm, beats:[], onsets:[], duration } for the analysed music
+  beatSource: null,           // media id the beat grid came from
+  showBeats: false,           // beat grid overlay on the timeline
+  safeZones: false,           // platform safe-zone guides in the preview
+  welcomeOpen: true,          // start screen visibility
+  lastAutosave: 0
 };
 
-export function newProject() {
+export function newProject(preset = null) {
+  const spec = typeof preset === 'string' ? getPreset(preset) : preset;
+  const base = spec && spec.width > 0
+    ? { width: Math.round(spec.width), height: Math.round(spec.height), fps: Number(spec.fps) || 30 }
+    : { width: 1920, height: 1080, fps: 30 };
   state.project = {
     name: 'Untitled Project',
-    width: 1920, height: 1080, fps: 30,
+    width: base.width, height: base.height, fps: base.fps,
+    preset: spec && spec.id ? spec.id : (base.width === 1920 && base.height === 1080 ? 'youtube' : 'custom'),
     tracks: [
       { id: uid(), kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true, clips: [] },
-      { id: uid(), kind: 'audio', name: 'Audio 1', height: 48, muted: false, locked: false, visible: true, clips: [] }
+      { id: uid(), kind: 'audio', name: 'Music', role: 'music', height: 48, muted: false, locked: false, visible: true, clips: [] }
     ],
     media: [],
     subtitles: [],
-    subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true }
+    markers: [],
+    brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+    mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1 },
+    beats: null,
+    subtitleStyle: {
+      on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
+      bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9,
+      animation: 'fade', uppercase: false, style: 'classic'
+    }
   };
   state.selection.clear();
   state.selectedTransition = null;
@@ -43,9 +63,11 @@ export function newProject() {
   state.currentFile = null;
   state.dirty = false;
   state.lastWarnings = [];
+  state.beats = null;
+  state.beatSource = null;
   history.length = 0; future.length = 0;
   historyBytes = 0; futureBytes = 0;
-  emit('change'); emit('selection'); emit('playhead');
+  emit('change'); emit('selection'); emit('playhead'); emit('preset');
 }
 
 // ---------- history ----------
@@ -169,9 +191,13 @@ export function makeClip(media, start, inPoint = 0) {
     inPoint,
     duration: maxDur,
     speed: 1, volume: 1, opacity: 1, muted: false,
+    fit: 'contain',
     transform: { x: 0, y: 0, scale: 1, rotation: 0 },
     fadeIn: 0, fadeOut: 0,
-    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' },
+    title: {
+      on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
+      animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded'
+    },
     transition: null
   };
 }
@@ -514,6 +540,23 @@ export function setSubtitleStyle(patch) {
   emit('change');
 }
 
+// Replace the whole cue list in one history step (used by "split long cues").
+export function replaceSubtitleCues(cues) {
+  const list = (Array.isArray(cues) ? cues : [])
+    .filter(c => c && Number.isFinite(Number(c.start)) && Number.isFinite(Number(c.end)))
+    .map(c => ({
+      id: c.id || uid(),
+      start: Math.max(0, Number(c.start)),
+      end: Math.max(Number(c.start) + 0.05, Number(c.end)),
+      text: String(c.text == null ? '' : c.text)
+    }))
+    .sort((a, b) => a.start - b.start);
+  pushHistory();
+  state.project.subtitles = list;
+  emit('change');
+  return list.length;
+}
+
 export function removeMedia(mediaId) {
   const media = getMedia(mediaId);
   if (!media) return false;
@@ -568,6 +611,7 @@ export function addTrack(kind) {
     height: kind === 'video' ? 64 : 48, muted: false, locked: false, visible: true,
     clips: []
   };
+  if (kind === 'audio') track.role = 'music';
   if (kind === 'video') state.project.tracks.splice(1, 0, track);
   else state.project.tracks.push(track);
   emit('change');
@@ -634,10 +678,319 @@ export function deserialize(json) {
   state.selection.clear();
   state.selectedTransition = null;
   state.playhead = 0;
+  state.beats = null;
+  state.beatSource = null;
   history.length = 0; future.length = 0;
   historyBytes = 0; futureBytes = 0;
   state.dirty = false;
-  emit('change'); emit('selection'); emit('playhead'); emit('media');
+  emit('change'); emit('selection'); emit('playhead'); emit('media'); emit('preset');
   if (state.lastWarnings.length) emit('warnings', state.lastWarnings);
   return state.lastWarnings;
+}
+
+// ---------- project format / creator presets ----------
+// When the frame changes, text anchors and caption metrics are re-scaled so a
+// title that sat centred (or a caption 60px from the bottom) stays where the
+// creator put it instead of jumping off-screen.
+function rescaleProjectElements(oldW, oldH, newW, newH) {
+  const ow = Number(oldW), oh = Number(oldH), nw = Number(newW), nh = Number(newH);
+  if (!(ow > 0 && oh > 0 && nw > 0 && nh > 0)) return;
+  const sx = nw / ow, sy = nh / oh, s = Math.min(sx, sy);
+  if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6) return;
+  for (const track of state.project.tracks || []) {
+    for (const clip of track.clips || []) {
+      const title = clip.title;
+      if (title && title.on) {
+        title.x = Math.round((Number(title.x) || 0) * sx);
+        title.y = Math.round((Number(title.y) || 0) * sy);
+        title.size = Math.max(8, Math.round((Number(title.size) || 64) * s));
+      }
+      if (clip.transform && (clip.transform.x || clip.transform.y)) {
+        clip.transform.x = Math.round((Number(clip.transform.x) || 0) * sx);
+        clip.transform.y = Math.round((Number(clip.transform.y) || 0) * sy);
+      }
+    }
+  }
+  const st = state.project.subtitleStyle;
+  if (st) {
+    st.size = Math.max(8, Math.round((Number(st.size) || 48) * s));
+    st.bottom = Math.max(0, Math.round((Number(st.bottom) || 0) * sy));
+  }
+  const br = state.project.brand;
+  if (br) br.margin = Math.max(0, Math.round((Number(br.margin) || 0) * s));
+}
+
+export function setProjectPreset(preset) {
+  const p = typeof preset === 'string' ? getPreset(preset) : preset;
+  if (!p || !(p.width > 0) || !(p.height > 0)) return false;
+  pushHistory();
+  rescaleProjectElements(state.project.width, state.project.height, p.width, p.height);
+  state.project.width = Math.round(p.width);
+  state.project.height = Math.round(p.height);
+  if (p.fps > 0) state.project.fps = Number(p.fps);
+  state.project.preset = p.id;
+  emit('change'); emit('preset');
+  return true;
+}
+
+export function setProjectFormat(width, height, fps) {
+  const w = Number(width), h = Number(height);
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w < 2 || h < 2) return false;
+  const nextW = Math.round(clamp(w, 2, 16384));
+  const nextH = Math.round(clamp(h, 2, 16384));
+  pushHistory();
+  rescaleProjectElements(state.project.width, state.project.height, nextW, nextH);
+  state.project.width = nextW;
+  state.project.height = nextH;
+  if (Number.isFinite(Number(fps)) && Number(fps) > 0) state.project.fps = clamp(Number(fps), 1, 240);
+  state.project.preset = presetIdFor(state.project.width, state.project.height);
+  emit('change'); emit('preset');
+  return true;
+}
+
+export function setProjectName(name) {
+  const n = String(name == null ? '' : name).trim().slice(0, 120);
+  if (!n || n === state.project.name) return false;
+  pushHistory();
+  state.project.name = n;
+  emit('change');
+  return true;
+}
+
+// ---------- markers ----------
+export function addMarker(time, label = '') {
+  const t = Math.max(0, Number(time) || 0);
+  pushHistory();
+  const marker = { id: uid(), time: Math.round(t * 1000) / 1000, label: String(label || '').slice(0, 120) };
+  state.project.markers.push(marker);
+  state.project.markers.sort((a, b) => a.time - b.time);
+  emit('change');
+  return marker;
+}
+
+export function updateMarker(id, patch) {
+  const marker = (state.project.markers || []).find(m => m.id === id);
+  if (!marker) return false;
+  pushHistory();
+  if (patch && Number.isFinite(Number(patch.time))) marker.time = Math.max(0, Math.round(Number(patch.time) * 1000) / 1000);
+  if (patch && typeof patch.label === 'string') marker.label = patch.label.slice(0, 120);
+  state.project.markers.sort((a, b) => a.time - b.time);
+  emit('change');
+  return true;
+}
+
+export function removeMarker(id) {
+  const before = state.project.markers.length;
+  if (!before) return false;
+  pushHistory();
+  state.project.markers = state.project.markers.filter(m => m.id !== id);
+  emit('change');
+  return state.project.markers.length !== before;
+}
+
+export function clearMarkers() {
+  if (!state.project.markers.length) return false;
+  pushHistory();
+  state.project.markers = [];
+  emit('change');
+  return true;
+}
+
+// ---------- brand watermark ----------
+export function setBrand(patch, commit = true) {
+  if (!patch || typeof patch !== 'object') return false;
+  if (commit) pushHistory();
+  const br = state.project.brand || (state.project.brand = {});
+  Object.assign(br, patch);
+  if (br.mediaId) {
+    const media = getMedia(br.mediaId);
+    if (!media) { br.mediaId = null; br.on = false; }
+    else if ('on' in patch && patch.on) br.on = true;
+  }
+  if (commit) emit('change');
+  return true;
+}
+
+// ---------- audio mix ----------
+export function setMix(patch, commit = true) {
+  if (!patch || typeof patch !== 'object') return false;
+  if (commit) pushHistory();
+  const mix = state.project.mix || (state.project.mix = {});
+  Object.assign(mix, patch);
+  if (commit) emit('change');
+  return true;
+}
+
+export function setTrackRole(trackId, role) {
+  const track = getTrack(trackId);
+  if (!track || track.kind !== 'audio') return false;
+  if (!['music', 'voice', 'sfx'].includes(role)) return false;
+  pushHistory();
+  track.role = role;
+  emit('change');
+  return true;
+}
+
+// ---------- clip fit mode (aspect handling) ----------
+export function setClipFit(clipId, fit) {
+  if (!FIT_IDS.includes(fit)) return false;
+  const clip = getClip(clipId);
+  if (!clip) return false;
+  pushHistory();
+  clip.fit = fit;
+  emit('change');
+  return true;
+}
+
+// ---------- captions ----------
+export function applyCaptionStyle(patch, styleId = null) {
+  if (!patch || typeof patch !== 'object') return false;
+  pushHistory();
+  Object.assign(state.project.subtitleStyle, patch);
+  if (styleId) state.project.subtitleStyle.style = styleId;
+  emit('change');
+  return true;
+}
+
+// ---------- beat grid ----------
+export function setBeats(analysis, mediaId = null) {
+  state.beats = analysis && Array.isArray(analysis.beats) ? analysis : null;
+  state.beatSource = mediaId;
+  if (state.beats) {
+    state.project.beats = {
+      mediaId,
+      bpm: Math.round((Number(analysis.bpm) || 0) * 10) / 10,
+      times: state.beats.beats.slice(0, 20000)
+    };
+  }
+  emit('beats');
+  emit('change');
+  return state.beats;
+}
+
+export function toggleBeatGrid(on = null) {
+  state.showBeats = on == null ? !state.showBeats : !!on;
+  emit('beats');
+  return state.showBeats;
+}
+
+// ---------- ripple delete / close gap ----------
+// Delete the selection and pull the rest of each track left by the removed span.
+export function rippleDelete() {
+  if (!state.selection.size) return false;
+  const byTrack = new Map();
+  for (const id of state.selection) {
+    const track = findClipTrack(id);
+    const clip = getClip(id);
+    if (!track || !clip || track.locked) continue;
+    if (!byTrack.has(track.id)) byTrack.set(track.id, []);
+    byTrack.get(track.id).push(clip);
+  }
+  if (!byTrack.size) return false;
+  pushHistory();
+  for (const [trackId, removed] of byTrack) {
+    const track = getTrack(trackId);
+    const removedIds = new Set(removed.map(c => c.id));
+    track.clips = track.clips.filter(c => !removedIds.has(c.id));
+    // shift later clips left by the total removed span that ends before them
+    for (const clip of track.clips) {
+      let shift = 0;
+      for (const r of removed) {
+        const rEnd = clipEnd(r);
+        if (r.start >= clip.start - 1e-9) continue; // only spans before this clip matter
+        shift += Math.min(rEnd, clip.start) - r.start;
+      }
+      if (shift > 0) clip.start = Math.max(0, Math.round((clip.start - shift) * 1000) / 1000);
+    }
+    reconcileTrack(track);
+  }
+  state.selection.clear();
+  state.selectedTransition = null;
+  emit('change'); emit('selection');
+  return true;
+}
+
+// Close the empty gap nearest to `time` on a track (or every track).
+export function closeGap(trackId, time = state.playhead) {
+  const tracks = trackId ? [getTrack(trackId)].filter(Boolean) : state.project.tracks.slice();
+  let changed = false;
+  for (const track of tracks) {
+    if (!track || track.locked) continue;
+    const clips = clipsSorted(track);
+    if (clips.length < 2) continue;
+    // find the gap that contains (or is nearest to) the playhead
+    let best = null, bestD = Infinity;
+    let cursor = 0;
+    for (const clip of clips) {
+      const gap = clip.start - cursor;
+      if (gap > 0.02) {
+        const mid = cursor + gap / 2;
+        const d = Math.abs(mid - time);
+        if (d < bestD) { bestD = d; best = { from: cursor, to: clip.start, gap }; }
+      }
+      cursor = Math.max(cursor, clipEnd(clip));
+    }
+    if (!best) continue;
+    if (!changed) pushHistory();
+    for (const clip of clips) {
+      if (clip.start >= best.to - 1e-6) clip.start = Math.max(0, Math.round((clip.start - best.gap) * 1000) / 1000);
+    }
+    reconcileTrack(track);
+    changed = true;
+  }
+  if (changed) emit('change');
+  return changed;
+}
+
+// ---------- montage / template insertion ----------
+// plan.clips comes from montage.js: { mediaId, start, inPoint, duration, transition }
+export function applyMontage(trackId, plan, opts = {}) {
+  const track = getTrack(trackId);
+  if (!track || track.locked || !plan || !Array.isArray(plan.clips) || !plan.clips.length) return null;
+  pushHistory();
+  const created = [];
+  for (const item of plan.clips) {
+    const media = getMedia(item.mediaId);
+    if (!media || !compatible(track, media)) continue;
+    const clip = makeClip(media, Math.max(0, Number(item.start) || 0), Math.max(0, Number(item.inPoint) || 0));
+    const maxDur = media.kind === 'image' ? Infinity : Math.max(0.1, media.duration - clip.inPoint);
+    clip.duration = Math.min(Math.max(0.1, Number(item.duration) || 1), maxDur);
+    if (item.fit && FIT_IDS.includes(item.fit)) clip.fit = item.fit;
+    if (item.title && typeof item.title === 'object') Object.assign(clip.title, item.title);
+    clip.transition = null;
+    track.clips.push(clip);
+    created.push(clip);
+  }
+  if (!created.length) return null;
+  // apply outgoing transitions after every clip exists
+  plan.clips.forEach((item, i) => {
+    const clip = created[i];
+    if (!clip) return;
+    if (item.transition && i < created.length - 1) clip.transition = { ...item.transition };
+  });
+  reconcileTrack(track);
+  state.selection.clear();
+  for (const c of created) state.selection.add(c.id);
+  emit('change'); emit('selection');
+  return created;
+}
+
+// Insert a generated title card (already imported as image media) on a video track.
+export function insertCard(mediaId, at = state.playhead, duration = 3, opts = {}) {
+  const media = getMedia(mediaId);
+  if (!media) return null;
+  const track = state.project.tracks.find(t => t.kind === 'video' && !t.locked) || null;
+  if (!track) return null;
+  pushHistory();
+  const clip = makeClip(media, Math.max(0, Number(at) || 0));
+  clip.duration = Math.max(0.5, Number(duration) || 3);
+  if (opts.fit && FIT_IDS.includes(opts.fit)) clip.fit = opts.fit;
+  clip.fadeIn = opts.fadeIn != null ? Math.max(0, Number(opts.fadeIn)) : 0;
+  clip.fadeOut = opts.fadeOut != null ? Math.max(0, Number(opts.fadeOut)) : 0;
+  track.clips.push(clip);
+  reconcileTrack(track);
+  state.selection.clear();
+  state.selection.add(clip.id);
+  emit('change'); emit('selection');
+  return clip;
 }

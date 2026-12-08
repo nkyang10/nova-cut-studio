@@ -1,10 +1,10 @@
-// props.js - properties panel bound to the current selection
+// props.js - inspector bound to the current selection
 import {
   state, on, getClip, getMedia, findClipTrack, clipEnd,
   setClipProp, setClipDuration, setClipInPoint, setTransition, selectedClip,
-  pushHistory
+  setClipFit, rippleDelete, deleteSelection, pushHistory
 } from './store.js';
-import { fmtDur } from './util.js';
+import { FIT_MODES } from './util.js';
 
 const $ = (id) => document.getElementById(id);
 let suppress = false; // avoid feedback loops when programmatically setting inputs
@@ -26,12 +26,24 @@ export function initProps() {
   bindNumber('prop-fadein', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'fadeIn', Math.max(0, v)); });
   bindNumber('prop-fadeout', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'fadeOut', Math.max(0, v)); });
 
+  // frame fit mode
+  $('prop-fit').addEventListener('change', e => {
+    if (suppress) return;
+    const c = selectedClip();
+    if (c) setClipFit(c.id, e.target.value);
+  });
+
+  // title overlay
   $('prop-title-on').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { on: e.target.checked }); });
   $('prop-title-text').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { text: e.target.value }); });
   bindNumber('prop-title-size', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { size: clampNum(v, 8, 300) }); });
   $('prop-title-color').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { color: e.target.value }); });
   bindNumber('prop-title-x', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { x: v }); });
   bindNumber('prop-title-y', v => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { y: v }); });
+  $('prop-title-anim').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { animation: e.target.value }); });
+  $('prop-title-bg').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { bg: e.target.checked }); });
+  $('prop-title-bgcolor').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { bgColor: e.target.value }); });
+  $('prop-title-upper').addEventListener('change', e => { const c = selectedClip(); if (c) setClipProp(c.id, 'title', { uppercase: e.target.checked }); });
 
   // The transition controls apply to the selected transition when one is
   // selected, otherwise to the selected clip's outgoing transition (R16).
@@ -52,16 +64,17 @@ function clampNum(v, lo, hi) { return Math.max(lo, Math.min(hi, isNaN(v) ? lo : 
 
 function bindNumber(id, setter) {
   const el = $(id);
+  if (!el) return;
   el.addEventListener('change', () => {
     if (suppress) return;
     setter(parseFloat(el.value));
   });
 }
 // Range sliders: push ONE history entry at the start of a gesture, before the
-// first mutation, then mutate live without committing. The dead post-mutation
-// "commit on blur" hack (which always committed key 'volume') is gone.
+// first mutation, then mutate live without committing.
 function bindRange(id, valId, key, fmt) {
   const el = $(id), val = $(valId);
+  if (!el) return;
   let gesture = false;
   el.addEventListener('pointerdown', () => { gesture = false; });
   el.addEventListener('keydown', () => { gesture = false; });
@@ -79,10 +92,89 @@ function bindRange(id, valId, key, fmt) {
   el.addEventListener('blur', () => { gesture = false; });
 }
 
+// ---------- multi-selection helper panel (created on demand) ----------
+let multiPanel = null;
+function ensureMultiPanel() {
+  if (multiPanel) return multiPanel;
+  const host = $('props-body');
+  const panel = document.createElement('div');
+  panel.className = 'prop-section';
+  panel.id = 'sec-multi';
+  const head = document.createElement('div');
+  head.className = 'prop-head';
+  head.textContent = 'Selection';
+  const count = document.createElement('div');
+  count.className = 'prop-row';
+  const countLabel = document.createElement('label');
+  countLabel.textContent = 'Clips';
+  const countVal = document.createElement('span');
+  countVal.className = 'prop-static';
+  countVal.id = 'multi-count';
+  count.append(countLabel, countVal);
+  const fitRow = document.createElement('div');
+  fitRow.className = 'prop-row';
+  const fitLabel = document.createElement('label');
+  fitLabel.textContent = 'Fit all';
+  const fitWrap = document.createElement('div');
+  fitWrap.className = 'mini-toolbar';
+  fitWrap.style.padding = '0';
+  fitWrap.style.border = 'none';
+  fitWrap.style.flex = '1';
+  for (const f of FIT_MODES) {
+    const b = document.createElement('button');
+    b.className = 'mini pill';
+    b.textContent = f.label;
+    b.title = f.hint;
+    b.addEventListener('click', () => {
+      const ids = [...state.selection];
+      if (!ids.length) return;
+      pushHistory();
+      for (const id of ids) setClipFit(id, f.id);
+    });
+    fitWrap.appendChild(b);
+  }
+  fitRow.append(fitLabel, fitWrap);
+  const actions = document.createElement('div');
+  actions.className = 'mini-toolbar';
+  actions.style.padding = '0';
+  actions.style.border = 'none';
+  const del = document.createElement('button');
+  del.className = 'mini pill';
+  del.textContent = 'Delete';
+  del.addEventListener('click', () => { deleteSelection(); });
+  const ripple = document.createElement('button');
+  ripple.className = 'mini pill';
+  ripple.textContent = 'Ripple delete';
+  ripple.addEventListener('click', () => { if (rippleDelete()) setStatus('Ripple deleted'); });
+  actions.append(del, ripple);
+  panel.append(head, count, fitRow, actions);
+  host.appendChild(panel);
+  multiPanel = panel;
+  return panel;
+}
+
+function setStatus(msg) {
+  const el = document.getElementById('status-msg');
+  if (el) el.textContent = msg;
+}
+
 function renderProps() {
   const clip = selectedClip();
   const transClip = state.selectedTransition ? getClip(state.selectedTransition) : null;
   const empty = $('props-empty'), form = $('props-form');
+  const selCount = state.selection.size;
+
+  // multi-selection gets its own little panel
+  const multi = ensureMultiPanel();
+  if (selCount > 1) {
+    multi.classList.remove('hidden');
+    const c = $('multi-count');
+    if (c) c.textContent = `${selCount} clips`;
+    empty.classList.add('hidden');
+    form.classList.add('hidden');
+    return;
+  }
+  multi.classList.add('hidden');
 
   if (!clip && !transClip) {
     empty.classList.remove('hidden');
@@ -98,11 +190,12 @@ function renderProps() {
     $('sec-basic').classList.remove('hidden');
     $('sec-video').classList.toggle('hidden', !(media && media.hasVideo));
     $('sec-audio').classList.toggle('hidden', !(media && media.hasAudio));
-    $('sec-title').classList.remove('hidden');
+    $('sec-title').classList.toggle('hidden', !(media && media.hasVideo));
 
     $('prop-name').textContent = media ? media.name : '?';
     $('prop-start').value = round2(clip.start);
     $('prop-duration').value = round2(clip.duration);
+    $('prop-fit').value = clip.fit || 'contain';
     $('prop-speed').value = clip.speed;
     $('prop-opacity').value = clip.opacity;
     $('prop-opacity-val').textContent = `${Math.round(clip.opacity * 100)}%`;
@@ -115,12 +208,18 @@ function renderProps() {
     $('prop-muted').checked = !!clip.muted;
     $('prop-fadein').value = clip.fadeIn;
     $('prop-fadeout').value = clip.fadeOut;
-    $('prop-title-on').checked = !!clip.title.on;
-    $('prop-title-text').value = clip.title.text || '';
-    $('prop-title-size').value = clip.title.size;
-    $('prop-title-color').value = clip.title.color;
-    $('prop-title-x').value = clip.title.x;
-    $('prop-title-y').value = clip.title.y;
+
+    const title = clip.title || {};
+    $('prop-title-on').checked = !!title.on;
+    $('prop-title-text').value = title.text || '';
+    $('prop-title-size').value = title.size || 64;
+    $('prop-title-color').value = /^#[0-9a-fA-F]{6}$/.test(title.color || '') ? title.color : '#ffffff';
+    $('prop-title-x').value = Math.round(title.x == null ? state.project.width / 2 : title.x);
+    $('prop-title-y').value = Math.round(title.y == null ? state.project.height / 2 : title.y);
+    $('prop-title-anim').value = title.animation || 'fade';
+    $('prop-title-bg').checked = !!title.bg;
+    $('prop-title-bgcolor').value = /^#[0-9a-fA-F]{6}$/.test(title.bgColor || '') ? title.bgColor : '#ff8fc7';
+    $('prop-title-upper').checked = !!title.uppercase;
 
     // transition section: show if this clip has an outgoing transition
     const hasTrans = !!clip.transition;
@@ -131,7 +230,6 @@ function renderProps() {
       $('prop-trans-hint').textContent = 'Adjust the overlap on the timeline to change transition length.';
     }
   } else if (transClip) {
-    // transition-only selection
     $('sec-basic').classList.add('hidden');
     $('sec-video').classList.add('hidden');
     $('sec-audio').classList.add('hidden');

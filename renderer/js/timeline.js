@@ -1,16 +1,18 @@
-// timeline.js - canvas timeline: ruler, tracks, clips, transitions, interactions
+// timeline.js - canvas timeline: ruler, tracks, clips, transitions, markers,
+// waveforms, beat grid and every pointer interaction.
 import {
   state, on, emit, getMedia, getClip, getTrack, findClipTrack, clipsSorted,
   clipEnd, timelineDuration, selectClip, clearSelection, selectTransition,
   setPlayhead, splitClipAt, reconcileTrack, pushHistory, setClipProp,
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
-  addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION
+  addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION,
+  setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker
 } from './store.js';
-import { clamp, snapValue, fmtTC, TRANSITION_LIST } from './util.js';
+import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
 
-const HEADER_W = 176;
-const RULER_H = 30;
-const TRACK_GAP = 4;
+const HEADER_W = 186;
+const RULER_H = 34;
+const TRACK_GAP = 6;
 
 const scrollEl = document.getElementById('timeline-scroll');
 const canvas = document.getElementById('timeline-canvas');
@@ -79,32 +81,28 @@ function withToken(url) {
 }
 
 const COLORS = {
-  bg: '#17181d',
-  rulerBg: '#1e1f26',
-  rulerLine: '#3a3b44',
-  rulerText: '#8a8d96',
-  headerBg: '#22232b',
-  headerBorder: '#0c0d10',
-  trackBg: '#1b1c22',
-  trackAlt: '#1e1f26',
-  clipVideo: ['#2f6feb', '#2456b8'],
-  clipAudio: ['#1f9d55', '#177a41'],
-  clipImage: ['#8b5cf6', '#6d43d4'],
-  clipBorder: '#0c0d10',
-  selBorder: '#ffd166',
-  playhead: '#ff4d4f',
-  transition: '#ffd166',
-  gridLine: '#26272e'
-};
-
-// Display names for every transition the exporter/model supports (L-17).
-const TRANSITION_NAMES = {
-  fade: 'Cross Dissolve', fadeblack: 'Fade to Black',
-  wipeleft: 'Wipe Left', wiperight: 'Wipe Right', wipeup: 'Wipe Up', wipedown: 'Wipe Down',
-  slideleft: 'Slide Left', slideright: 'Slide Right',
-  smoothleft: 'Smooth Left', smoothright: 'Smooth Right',
-  circleopen: 'Circle Open', radial: 'Radial', pixelize: 'Pixelize',
-  dissolve: 'Dissolve', distance: 'Distance', zoomin: 'Zoom In'
+  bg: '#FFF9FC',
+  lane: '#FFF7FB',
+  laneAlt: '#FFF1F7',
+  rulerBg: '#FFFFFF',
+  rulerLine: '#FFD3E4',
+  rulerText: '#8A7B93',
+  headerBg: '#FFFFFF',
+  headerBorder: '#FFE1EF',
+  clipVideo: ['#FFC2E0', '#FF9ACB'],
+  clipAudio: ['#B8F0E0', '#7FDCBE'],
+  clipImage: ['#DCCBFF', '#BCA2FF'],
+  clipText: '#4A3B52',
+  clipSub: 'rgba(74,59,82,.72)',
+  clipBorder: 'rgba(255,255,255,.9)',
+  selBorder: '#FF3D7F',
+  playhead: '#FF5C93',
+  transition: '#FFC94D',
+  transitionStroke: '#E0A63A',
+  gridLine: '#FFE9F2',
+  beat: '#CDB4FF',
+  marker: '#6FB3F2',
+  drop: '#FF5C93'
 };
 
 function pxPerSec() { return 50 * state.zoom; }
@@ -122,7 +120,7 @@ function trackY(track) {
 function totalHeight() {
   let h = RULER_H;
   for (const t of state.project.tracks) h += t.height + TRACK_GAP;
-  return h + 30;
+  return h + 34;
 }
 
 // ---------- sizing ----------
@@ -154,16 +152,36 @@ function draw() {
   // track lanes
   let y = RULER_H;
   p.tracks.forEach((track, i) => {
-    ctx.fillStyle = i % 2 ? COLORS.trackAlt : COLORS.trackBg;
+    ctx.fillStyle = i % 2 ? COLORS.laneAlt : COLORS.lane;
     ctx.fillRect(HEADER_W, y, canvas.width - HEADER_W, track.height);
-    // lane border
-    ctx.strokeStyle = '#0c0d10';
+    ctx.strokeStyle = COLORS.gridLine;
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(HEADER_W, y + track.height + 0.5);
     ctx.lineTo(canvas.width, y + track.height + 0.5);
     ctx.stroke();
     y += track.height + TRACK_GAP;
   });
+
+  // beat grid
+  if (state.showBeats && state.beats && state.beats.beats && state.beats.beats.length) {
+    ctx.save();
+    ctx.strokeStyle = COLORS.beat;
+    ctx.globalAlpha = 0.5;
+    ctx.setLineDash([2, 5]);
+    ctx.lineWidth = 1;
+    const beats = state.beats.beats;
+    const t0 = xToTime(sl + HEADER_W), t1 = xToTime(sl + canvas.width);
+    for (const b of beats) {
+      if (b < t0 - 1 || b > t1 + 1) continue;
+      const bx = timeToX(b);
+      ctx.beginPath();
+      ctx.moveTo(bx + 0.5, st + RULER_H);
+      ctx.lineTo(bx + 0.5, canvas.height);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // clips
   for (const track of p.tracks) {
@@ -181,12 +199,29 @@ function draw() {
     }
   }
 
+  // markers (vertical guides)
+  for (const marker of state.project.markers || []) {
+    const mx = timeToX(marker.time);
+    if (mx < sl + HEADER_W - 1 || mx > sl + canvas.width) continue;
+    ctx.save();
+    ctx.strokeStyle = COLORS.marker;
+    ctx.globalAlpha = 0.5;
+    ctx.setLineDash([4, 6]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(mx + 0.5, st + RULER_H);
+    ctx.lineTo(mx + 0.5, canvas.height);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   // snap guides during drags
   for (const g of snapGuides) {
     const gx = timeToX(g);
     if (gx < sl + HEADER_W) continue;
     ctx.save();
-    ctx.strokeStyle = '#4dd0e1';
+    ctx.strokeStyle = '#FF5C93';
+    ctx.globalAlpha = 0.7;
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();
@@ -198,15 +233,15 @@ function draw() {
 
   // marquee rubber band (pointer coords are already canvas/content coords)
   if (marquee) {
-    const x = Math.min(marquee.x0, marquee.x1), y = Math.min(marquee.y0, marquee.y1);
+    const x = Math.min(marquee.x0, marquee.x1), y0 = Math.min(marquee.y0, marquee.y1);
     const w = Math.abs(marquee.x1 - marquee.x0), h = Math.abs(marquee.y1 - marquee.y0);
     ctx.save();
-    ctx.fillStyle = 'rgba(79,140,255,.22)';
-    ctx.strokeStyle = '#4f8cff';
+    ctx.fillStyle = 'rgba(255,143,199,.16)';
+    ctx.strokeStyle = COLORS.playhead;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([5, 3]);
-    ctx.fillRect(x, y, w, h);
-    ctx.strokeRect(x + 0.5, y + 0.5, w, h);
+    ctx.fillRect(x, y0, w, h);
+    ctx.strokeRect(x + 0.5, y0 + 0.5, w, h);
     ctx.restore();
   }
 
@@ -216,11 +251,11 @@ function draw() {
     if (track) {
       const ty = trackY(track);
       ctx.save();
-      ctx.strokeStyle = '#8ab4ff';
+      ctx.strokeStyle = COLORS.drop;
       ctx.setLineDash([5, 4]);
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 2.5;
       const x = timeToX(dropHint.time);
-      ctx.strokeRect(x + 0.5, ty + 0.5, 3, track.height - 1);
+      ctx.strokeRect(x + 0.5, ty + 2.5, 3, track.height - 5);
       ctx.restore();
     }
   }
@@ -233,7 +268,7 @@ function draw() {
   const phx = timeToX(state.playhead);
   if (phx >= sl + HEADER_W - 1) {
     ctx.strokeStyle = COLORS.playhead;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(phx, st + RULER_H);
     ctx.lineTo(phx, canvas.height);
@@ -243,28 +278,31 @@ function draw() {
 }
 
 function roundRect(x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, Math.min(w, h) / 2));
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
   ctx.closePath();
 }
 
 function clipColors(clip) {
   const media = getMedia(clip.mediaId);
-  if (!media) return [COLORS.clipVideo[0], COLORS.clipVideo[1]];
+  if (!media) return COLORS.clipVideo;
   if (media.kind === 'image') return COLORS.clipImage;
   if (media.kind === 'audio') return COLORS.clipAudio;
   return COLORS.clipVideo;
 }
 
-// ---------- thumbnails (retry capped, transient state kept out of the model) ----------
+// ---------- thumbnails & waveforms (capped retries, cache never in the model) ----------
 const THUMB_MAX_ATTEMPTS = 3;
 const thumbImgs = new Map();      // mediaId -> HTMLImageElement
 const thumbAttempts = new Map();  // mediaId -> attempts made
 const thumbFailed = new Set();    // mediaId permanently failed
+const waveImgs = new Map();       // mediaId -> HTMLImageElement
+const waveRequested = new Set();
 
 function ensureThumb(media, clip) {
   if (thumbImgs.has(media.id) || thumbFailed.has(media.id)) return;
@@ -287,95 +325,147 @@ function ensureThumb(media, clip) {
   img.src = withToken(media.thumbUrl);
 }
 
+// ffmpeg renders a waveform picture once per audio media; it is cached in
+// userData/waves and served through the same token-protected media route.
+function ensureWaveform(media) {
+  if (waveImgs.has(media.id) || waveRequested.has(media.id)) return;
+  if (!window.api || typeof window.api.waveform !== 'function') return;
+  waveRequested.add(media.id);
+  window.api.waveform(media.path, media.id)
+    .then((outPath) => {
+      if (!outPath) return;
+      const img = new Image();
+      img.onload = () => { waveImgs.set(media.id, img); draw(); };
+      img.src = withToken('/__media/' + encodeURIComponent(outPath));
+    })
+    .catch(() => {});
+}
+
 function drawClip(clip, track, ty, sl) {
   const x = timeToX(clip.start);
   const w = clip.duration * pxPerSec();
-  const h = track.height - 6;
-  const y = ty + 3;
+  const h = track.height - 8;
+  const y = ty + 4;
   const headerRight = sl + HEADER_W;
   if (x + w < headerRight || x > sl + canvas.width) return;
 
   const selected = state.selection.has(clip.id);
   const [c1, c2] = clipColors(clip);
+  const media = getMedia(clip.mediaId);
+
+  ctx.save();
+  // soft sticker shadow under selected clips
+  if (selected) {
+    ctx.shadowColor = 'rgba(255,61,127,.35)';
+    ctx.shadowBlur = 10;
+  }
+  roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
   const grad = ctx.createLinearGradient(0, y, 0, y + h);
   grad.addColorStop(0, c1);
   grad.addColorStop(1, c2);
-
-  ctx.save();
-  roundRect(Math.max(x, headerRight + 1), y, w, h, 4);
   ctx.fillStyle = grad;
   ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.restore();
 
-  // thumbnails: Image objects live in a module cache, never on the clip, so they
-  // can never leak into undo snapshots or serialized projects.
-  const media = getMedia(clip.mediaId);
-  if (media && media.thumbUrl && media.hasVideo) ensureThumb(media, clip);
+  // thumbnails / waveforms
+  if (media) {
+    if (media.hasVideo && media.thumbUrl) ensureThumb(media, clip);
+    if (media.kind === 'audio') ensureWaveform(media);
+  }
   const thumb = media ? thumbImgs.get(media.id) : null;
+  const wave = media ? waveImgs.get(media.id) : null;
+  ctx.save();
+  roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+  ctx.clip();
   if (thumb && thumb.complete && x + w > headerRight) {
-    ctx.save();
-    roundRect(Math.max(x, headerRight + 1), y, w, h, 4);
-    ctx.clip();
-    const th = Math.min(h, 40);
-    const tw = th * (thumb.width / thumb.height);
-    for (let tx = x; tx < x + w; tx += tw) {
-      ctx.globalAlpha = 0.55;
-      ctx.drawImage(thumb, tx, y + (h - th) / 2, tw, th);
+    const startAt = Math.max(x, headerRight + 1);
+    ctx.globalAlpha = 0.55;
+    if (media.kind === 'image') {
+      // a still fills the whole clip, cover-cropped so it never stretches
+      const scale = Math.max(w / thumb.width, h / thumb.height);
+      const dw = thumb.width * scale, dh = thumb.height * scale;
+      ctx.drawImage(thumb, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    } else {
+      // filmstrip: tiles are offset by the clip's in-point so the strip really
+      // shows the footage at that part of the clip
+      const th = h;
+      const tw = Math.max(8, th * (thumb.width / Math.max(1, thumb.height)));
+      const srcDur = Math.max(0.001, media.duration || 1);
+      const offset = ((clip.inPoint || 0) / srcDur) * tw;
+      for (let tx = startAt - (offset % tw); tx < x + w; tx += tw) {
+        ctx.drawImage(thumb, tx, y, tw, th);
+      }
     }
     ctx.globalAlpha = 1;
-    ctx.restore();
+    // pastel wash keeps the name/badges readable over busy footage
+    const wash = ctx.createLinearGradient(0, y, 0, y + h);
+    wash.addColorStop(0, 'rgba(255,255,255,.22)');
+    wash.addColorStop(1, 'rgba(255,255,255,.06)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(startAt, y, w, h);
+  } else if (wave && wave.complete) {
+    ctx.globalAlpha = 0.75;
+    const wh = h - 8;
+    ctx.drawImage(wave, x, y + 4, Math.max(4, w), wh);
+    ctx.globalAlpha = 1;
   }
+  ctx.restore();
 
-  // label
-  ctx.fillStyle = '#fff';
-  ctx.font = '11px Segoe UI';
+  // label chip
   ctx.save();
   ctx.beginPath();
   ctx.rect(Math.max(x, headerRight + 1), y, w, h);
   ctx.clip();
   const label = media ? media.name : 'clip';
-  ctx.fillText(label, x + 6, y + 13);
-  if (clip.speed !== 1) {
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    ctx.fillText(`×${clip.speed}`, x + 6, y + h - 6);
-  }
-  if (clip.muted) {
-    ctx.fillStyle = 'rgba(255,255,255,.85)';
-    ctx.fillText('🔇', x + w - 20, y + 13);
+  ctx.font = "600 11.5px Fredoka, Nunito, 'Segoe UI', sans-serif";
+  ctx.fillStyle = COLORS.clipText;
+  ctx.fillText(label, x + 9, y + 15);
+
+  const badges = [];
+  if (clip.speed !== 1) badges.push(`×${clip.speed}`);
+  if (clip.title && clip.title.on) badges.push('T');
+  if (clip.fit && clip.fit !== 'contain') badges.push(clip.fit === 'blur' ? 'BLUR' : clip.fit === 'cover' ? 'FILL' : 'STRETCH');
+  if (clip.muted) badges.push('🔇');
+  if (badges.length) {
+    ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
+    ctx.fillStyle = COLORS.clipSub;
+    ctx.fillText(badges.join(' · '), x + 9, y + h - 7);
   }
   ctx.restore();
 
   // border
-  ctx.lineWidth = selected ? 2 : 1;
+  ctx.lineWidth = selected ? 2.5 : 1.5;
   ctx.strokeStyle = selected ? COLORS.selBorder : COLORS.clipBorder;
-  roundRect(Math.max(x, headerRight + 1) + 0.5, y + 0.5, w - 1, h - 1, 4);
+  roundRect(Math.max(x, headerRight + 1) + 0.75, y + 0.75, w - 1.5, h - 1.5, 9);
   ctx.stroke();
 
   // trim handles
-  if (selected || hover && hover.id === clip.id && (hover.type === 'edge-l' || hover.type === 'edge-r')) {
+  if (selected || (hover && hover.id === clip.id && (hover.type === 'edge-l' || hover.type === 'edge-r'))) {
     ctx.fillStyle = COLORS.selBorder;
-    ctx.fillRect(x + 1, y + 2, 4, h - 4);
-    ctx.fillRect(x + w - 5, y + 2, 4, h - 4);
+    roundRect(x + 2, y + 4, 4, h - 8, 2);
+    ctx.fill();
+    roundRect(x + w - 6, y + 4, 4, h - 8, 2);
+    ctx.fill();
   }
-  ctx.restore();
 }
 
 function drawTransition(a, b, ty) {
   const x0 = timeToX(b.start);
   const x1 = timeToX(clipEnd(a));
   const track = findClipTrack(a.id);
-  const h = track.height - 6;
-  const y = ty + 3;
+  const h = track.height - 8;
+  const y = ty + 4;
   const selected = state.selectedTransition === a.id;
   ctx.save();
-  // hatch the overlap zone
   ctx.beginPath();
-  ctx.rect(x0, y, x1 - x0, h);
+  roundRect(x0, y, Math.max(2, x1 - x0), h, 8);
   ctx.clip();
-  ctx.fillStyle = selected ? 'rgba(255,209,102,.35)' : 'rgba(255,209,102,.18)';
+  ctx.fillStyle = selected ? 'rgba(255,201,77,.55)' : 'rgba(255,201,77,.34)';
   ctx.fillRect(x0, y, x1 - x0, h);
-  ctx.strokeStyle = 'rgba(255,209,102,.5)';
-  ctx.lineWidth = 1;
-  for (let x = x0 - h; x < x1; x += 8) {
+  ctx.strokeStyle = 'rgba(224,166,58,.55)';
+  ctx.lineWidth = 1.5;
+  for (let x = x0 - h; x < x1; x += 9) {
     ctx.beginPath();
     ctx.moveTo(x, y + h);
     ctx.lineTo(x + h, y);
@@ -388,16 +478,18 @@ function drawTransition(a, b, ty) {
   ctx.translate(cx, cy);
   ctx.rotate(Math.PI / 4);
   ctx.fillStyle = selected ? '#fff' : COLORS.transition;
-  ctx.strokeStyle = '#0c0d10';
-  ctx.fillRect(-5, -5, 10, 10);
-  ctx.strokeRect(-5, -5, 10, 10);
+  ctx.strokeStyle = COLORS.transitionStroke;
+  ctx.lineWidth = 1.5;
+  ctx.fillRect(-5.5, -5.5, 11, 11);
+  ctx.strokeRect(-5.5, -5.5, 11, 11);
   ctx.restore();
 }
 
 function drawRuler(sl, st) {
   ctx.fillStyle = COLORS.rulerBg;
   ctx.fillRect(0, st, canvas.width, RULER_H);
-  ctx.strokeStyle = COLORS.headerBorder;
+  ctx.strokeStyle = COLORS.rulerLine;
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(0, RULER_H + st - 0.5);
   ctx.lineTo(canvas.width, RULER_H + st - 0.5);
@@ -408,18 +500,21 @@ function drawRuler(sl, st) {
   let step = steps.find(s => s * pps >= 70) || 3600;
   const t0 = Math.floor(xToTime(sl + HEADER_W) / step) * step;
   const t1 = xToTime(sl + canvas.width);
-  ctx.font = '10px Segoe UI';
+  ctx.font = "700 10px Nunito, 'Segoe UI', sans-serif";
   for (let t = t0; t <= t1; t += step) {
     const x = timeToX(t);
     ctx.strokeStyle = COLORS.rulerLine;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(x + 0.5, st + RULER_H - 8);
+    ctx.moveTo(x + 0.5, st + RULER_H - 9);
     ctx.lineTo(x + 0.5, st + RULER_H);
     ctx.stroke();
     ctx.fillStyle = COLORS.rulerText;
-    ctx.fillText(fmtTC(t, state.project.fps).slice(3), x + 3, st + 12);
+    ctx.fillText(fmtTC(t, state.project.fps).slice(3), x + 4, st + 13);
     // minor ticks
     const minor = step / 5;
+    ctx.strokeStyle = '#FFECF4';
+    ctx.lineWidth = 1;
     for (let m = 1; m < 5; m++) {
       const mx = timeToX(t + m * minor);
       ctx.beginPath();
@@ -428,83 +523,140 @@ function drawRuler(sl, st) {
       ctx.stroke();
     }
   }
+
+  // markers on the ruler
+  for (const marker of state.project.markers || []) {
+    const mx = timeToX(marker.time);
+    if (mx < sl + HEADER_W - 40 || mx > sl + canvas.width) continue;
+    ctx.save();
+    ctx.fillStyle = COLORS.marker;
+    ctx.beginPath();
+    ctx.moveTo(mx - 5, st + RULER_H - 16);
+    ctx.lineTo(mx + 5, st + RULER_H - 16);
+    ctx.lineTo(mx + 5, st + RULER_H - 6);
+    ctx.lineTo(mx, st + RULER_H - 1);
+    ctx.lineTo(mx - 5, st + RULER_H - 6);
+    ctx.closePath();
+    ctx.fill();
+    if (marker.label) {
+      ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
+      const tw = ctx.measureText(marker.label).width;
+      ctx.fillStyle = 'rgba(111,179,242,.16)';
+      roundRect(mx + 7, st + 3, Math.min(150, tw + 12), 15, 7);
+      ctx.fill();
+      ctx.fillStyle = '#3E7BB8';
+      ctx.fillText(marker.label.slice(0, 24), mx + 13, st + 14);
+    }
+    ctx.restore();
+  }
+
   // playhead handle in ruler
   const phx = timeToX(state.playhead);
   ctx.fillStyle = COLORS.playhead;
   ctx.beginPath();
-  ctx.moveTo(phx - 6, st + 2);
-  ctx.lineTo(phx + 6, st + 2);
-  ctx.lineTo(phx, st + 12);
+  ctx.moveTo(phx - 7, st + 2);
+  ctx.lineTo(phx + 7, st + 2);
+  ctx.lineTo(phx + 7, st + 13);
+  ctx.lineTo(phx, st + 20);
+  ctx.lineTo(phx - 7, st + 13);
   ctx.closePath();
   ctx.fill();
 }
 
 const headerHitZones = []; // {x,y,w,h,action,trackId}
+const ROLE_LABEL = { music: '🎵', voice: '🎤', sfx: '✨' };
 
 function drawHeaders(sl, st) {
   headerHitZones.length = 0;
   const hx = sl;                 // header column lives at the current content x = sl
   const hright = sl + HEADER_W;  // its right edge, also the pinned hit boundary
-  // column background behind the per-track rows and the gaps between them
   ctx.fillStyle = COLORS.headerBg;
   ctx.fillRect(hx, st, HEADER_W, canvas.height);
 
   for (const track of state.project.tracks) {
-    // absolute content y: the browser's vertical scroll puts it at the right place
     const y = trackY(track);
     const h = track.height;
     ctx.fillStyle = COLORS.headerBg;
     ctx.fillRect(hx, y, HEADER_W, h);
     ctx.strokeStyle = COLORS.headerBorder;
+    ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(hx, y + h - 0.5);
     ctx.lineTo(hright, y + h - 0.5);
     ctx.stroke();
 
-    // kind icon + name
-    ctx.fillStyle = track.kind === 'video' ? '#2f6feb' : '#1f9d55';
-    ctx.fillRect(hx + 8, y + 8, 4, h - 16);
-    ctx.fillStyle = '#d7dae0';
-    ctx.font = '600 12px Segoe UI';
-    ctx.fillText(track.name, hx + 18, y + h / 2 + 4);
+    // kind chip
+    const chipColor = track.kind === 'video' ? COLORS.clipVideo[1] : COLORS.clipAudio[1];
+    ctx.fillStyle = chipColor;
+    roundRect(hx + 9, y + h / 2 - 13, 26, 26, 9);
+    ctx.fill();
+    ctx.fillStyle = '#fff';
+    ctx.font = "700 12px Nunito, 'Segoe UI', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.fillText(track.kind === 'video' ? '🎬' : '🎧', hx + 22, y + h / 2 + 4);
+    ctx.textAlign = 'left';
 
-    // buttons: M L 👁
+    // name
+    ctx.fillStyle = COLORS.clipText;
+    ctx.font = "600 12.5px Fredoka, Nunito, 'Segoe UI', sans-serif";
+    const name = track.name.length > 13 ? track.name.slice(0, 12) + '…' : track.name;
+    ctx.fillText(name, hx + 42, y + h / 2 + 4);
+
+    // buttons: mute / lock / eye (+ role for audio)
     const btnY = y + h / 2 - 9;
     const zones = [
       { label: 'M', action: 'mute', on: track.muted },
       { label: 'L', action: 'lock', on: track.locked },
-      { label: '👁', action: 'visible', on: track.visible }
+      { label: '👁', action: 'visible', on: track.visible !== false }
     ];
     zones.forEach((z, i) => {
-      const bx = hright - 74 + i * 24;
-      ctx.fillStyle = z.on ? '#2f6feb' : '#2e303a';
-      roundRect(bx, btnY, 20, 18, 3);
+      const bx = hright - 78 + i * 24;
+      ctx.fillStyle = z.on ? COLORS.selBorder : '#FFF3F8';
+      roundRect(bx, btnY, 20, 18, 6);
       ctx.fill();
-      ctx.strokeStyle = '#3a3b44';
+      ctx.strokeStyle = z.on ? COLORS.selBorder : COLORS.headerBorder;
+      ctx.lineWidth = 1.2;
       ctx.stroke();
-      ctx.fillStyle = z.on ? '#fff' : '#8a8d96';
-      ctx.font = '10px Segoe UI';
+      ctx.fillStyle = z.on ? '#fff' : COLORS.rulerText;
+      ctx.font = "700 10px Nunito, 'Segoe UI', sans-serif";
       ctx.textAlign = 'center';
       ctx.fillText(z.label, bx + 10, btnY + 13);
       ctx.textAlign = 'left';
       headerHitZones.push({ x: bx, y: btnY, w: 20, h: 18, action: z.action, trackId: track.id });
     });
+
+    if (track.kind === 'audio') {
+      const bx = hright - 78 + 3 * 24;
+      const role = track.role || 'music';
+      ctx.fillStyle = '#F4EEFF';
+      roundRect(bx, btnY, 20, 18, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#E4D6FF';
+      ctx.stroke();
+      ctx.font = "700 10px Nunito, 'Segoe UI', sans-serif";
+      ctx.textAlign = 'center';
+      ctx.fillText(ROLE_LABEL[role] || '🎵', bx + 10, btnY + 13);
+      ctx.textAlign = 'left';
+      headerHitZones.push({ x: bx, y: btnY, w: 20, h: 18, action: 'role', trackId: track.id });
+    }
   }
 
   // pinned ruler corner drawn last so vertically scrolled track rows cannot cover it
   ctx.fillStyle = COLORS.rulerBg;
   ctx.fillRect(hx, st, HEADER_W, RULER_H);
   ctx.strokeStyle = COLORS.rulerLine;
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(hx, RULER_H + st - 0.5);
   ctx.lineTo(hright, RULER_H + st - 0.5);
   ctx.stroke();
   ctx.fillStyle = COLORS.rulerText;
-  ctx.font = '10px Segoe UI';
-  ctx.fillText('TRACKS', hx + 10, st + 19);
+  ctx.font = "800 9.5px Nunito, 'Segoe UI', sans-serif";
+  ctx.fillText('TRACKS', hx + 12, st + 21);
 
   // pinned right edge of the header column
   ctx.strokeStyle = COLORS.headerBorder;
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(hright - 0.5, st);
   ctx.lineTo(hright - 0.5, canvas.height);
@@ -515,7 +667,8 @@ function updateInfo() {
   const info = document.getElementById('tl-info');
   if (!info) return;
   const n = state.project.tracks.reduce((s, t) => s + t.clips.length, 0);
-  info.textContent = `${n} clips · ${fmtTC(timelineDuration(), state.project.fps)}`;
+  const markers = (state.project.markers || []).length;
+  info.textContent = `${n} clips · ${markers} marker${markers === 1 ? '' : 's'} · ${fmtTC(timelineDuration(), state.project.fps)}`;
 }
 
 // ---------- hit testing ----------
@@ -532,7 +685,6 @@ function hitTest(mx, my) {
     }
   }
   if (mx < headerRight) {
-    // header body (right-click menu target) - find track under pointer
     const ty = my;
     for (const track of state.project.tracks) {
       const y0 = trackY(track);
@@ -542,7 +694,16 @@ function hitTest(mx, my) {
   }
   const t = xToTime(mx);
   // ruler (sticky at the viewport top: content y = st)
-  if (my < st + RULER_H) return { type: 'ruler' };
+  if (my < st + RULER_H) {
+    // marker flags
+    for (const marker of p.markers || []) {
+      const mxx = timeToX(marker.time);
+      if (Math.abs(mx - mxx) <= 7 && my >= st + RULER_H - 18) {
+        return { type: 'marker', id: marker.id, marker };
+      }
+    }
+    return { type: 'ruler' };
+  }
   // tracks top-to-bottom
   for (const track of p.tracks) {
     const ty = trackY(track);
@@ -581,6 +742,10 @@ function snapTargets(excludeClipId) {
       targets.push(c.start, clipEnd(c));
     }
   }
+  for (const m of state.project.markers || []) targets.push(m.time);
+  if (state.showBeats && state.beats && state.beats.beats) {
+    for (const b of state.beats.beats) targets.push(b);
+  }
   return targets;
 }
 function applySnap(time, excludeClipId) {
@@ -605,6 +770,8 @@ function captureOrigins(ids) {
   return origins;
 }
 
+const ROLE_CYCLE = { music: 'voice', voice: 'sfx', sfx: 'music' };
+
 canvas.addEventListener('pointerdown', (e) => {
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
@@ -625,9 +792,16 @@ canvas.addEventListener('pointerdown', (e) => {
 
   if (hit.type === 'header') {
     const track = getTrack(hit.trackId);
+    if (!track) return;
     if (hit.action === 'mute') setTrackProp(track.id, 'muted', !track.muted);
     if (hit.action === 'lock') setTrackProp(track.id, 'locked', !track.locked);
     if (hit.action === 'visible') setTrackProp(track.id, 'visible', !track.visible);
+    if (hit.action === 'role') setTrackRole(track.id, ROLE_CYCLE[track.role || 'music']);
+    return;
+  }
+
+  if (hit.type === 'marker') {
+    setPlayhead(hit.marker.time);
     return;
   }
 
@@ -657,7 +831,6 @@ canvas.addEventListener('pointerdown', (e) => {
   if (hit.type === 'clip') {
     const clip = hit.clip;
     if (hit.edge) {
-      // trim
       drag = { mode: 'trim', edge: hit.edge, clip, startX: mx, origStart: clip.start, origDur: clip.duration, origIn: clip.inPoint };
       pushHistory();
     } else {
@@ -668,7 +841,6 @@ canvas.addEventListener('pointerdown', (e) => {
       }
       drag = {
         mode: 'move', clip, startX: mx, startY: my,
-        // snapshot starts ONCE; every move computes orig + cumulative dt from these
         origins: captureOrigins([...state.selection]),
         moved: false
       };
@@ -677,7 +849,6 @@ canvas.addEventListener('pointerdown', (e) => {
   }
 
   if (hit.type === 'empty') {
-    // start rubber-band marquee; a click without movement clears selection
     marquee = { x0: mx, y0: my, x1: mx, y1: my, moved: false, additive: e.shiftKey || e.ctrlKey || e.metaKey };
   }
 });
@@ -706,6 +877,7 @@ canvas.addEventListener('pointermove', (e) => {
     hover = null;
     if (hit) {
       if (hit.type === 'ruler') cursor = 'col-resize';
+      else if (hit.type === 'marker') { cursor = 'pointer'; hover = { type: 'marker', id: hit.id }; }
       else if (hit.type === 'header') cursor = 'pointer';
       else if (hit.type === 'transition') {
         cursor = 'pointer'; hover = { id: hit.id, type: 'transition' };
@@ -713,11 +885,10 @@ canvas.addEventListener('pointermove', (e) => {
         if (c && c.transition) {
           const frag = document.createDocumentFragment();
           const b = document.createElement('b');
-          b.textContent = 'Transition';
+          b.textContent = TRANSITION_NAMES[c.transition.type] || c.transition.type;
           frag.appendChild(b);
           const dur = Number(c.transition.duration);
-          tipLine(frag, `${String(c.transition.type)} · ${Number.isFinite(dur) ? dur.toFixed(2) : '0.00'}s`);
-          tipLine(frag, 'Right-click to change or delete');
+          tipLine(frag, `${Number.isFinite(dur) ? dur.toFixed(2) : '0.00'}s · right-click to change`);
           showTooltip(frag, e.clientX, e.clientY);
         }
       }
@@ -733,7 +904,11 @@ canvas.addEventListener('pointermove', (e) => {
           frag.appendChild(b);
           tipLine(frag, `Timeline: ${fmtTC(c.start, state.project.fps)} → ${fmtTC(clipEnd(c), state.project.fps)}`);
           tipLine(frag, `Source: ${fmtTC(c.inPoint, state.project.fps)} → ${fmtTC(c.inPoint + c.duration * c.speed, state.project.fps)}`);
-          if (c.speed !== 1) tipLine(frag, `Speed: ×${c.speed}`);
+          const bits = [];
+          if (c.speed !== 1) bits.push(`Speed ×${c.speed}`);
+          if (c.fit && c.fit !== 'contain') bits.push(`Fit: ${FIT_MODES.find(f => f.id === c.fit)?.label || c.fit}`);
+          if (c.title && c.title.on) bits.push('Title overlay');
+          if (bits.length) tipLine(frag, bits.join(' · '));
           const hint = document.createElement('i');
           hint.textContent = 'Drag to move · edges to trim · right-click for actions';
           tipLine(frag, hint);
@@ -835,7 +1010,6 @@ canvas.addEventListener('pointerup', (e) => {
   }
   if (marquee) {
     if (marquee.moved) {
-      // select all clips intersecting the marquee rectangle
       const x0 = Math.min(marquee.x0, marquee.x1), x1 = Math.max(marquee.x0, marquee.x1);
       const y0 = Math.min(marquee.y0, marquee.y1), y1 = Math.max(marquee.y0, marquee.y1);
       const t0 = xToTime(x0), t1 = xToTime(x1);
@@ -850,8 +1024,7 @@ canvas.addEventListener('pointerup', (e) => {
         }
       }
       if (!marquee.additive) clearSelection();
-      // additive marquee (Shift/Ctrl) must only ADD: selectClip(id, true) toggles,
-      // which used to deselect clips that were already selected (M-18).
+      // additive marquee (Shift/Ctrl) must only ADD
       for (const id of picked) {
         if (!state.selection.has(id)) selectClip(id, true);
       }
@@ -866,7 +1039,6 @@ canvas.addEventListener('pointerup', (e) => {
   }
   if (drag) {
     if (drag.mode === 'move' && !drag.moved) {
-      // plain click: nothing moved, so no reconcile/history/dirty change
       drag = null;
       snapGuides = [];
       return;
@@ -887,6 +1059,7 @@ canvas.addEventListener('dblclick', (e) => {
   const rect = canvas.getBoundingClientRect();
   const hit = hitTest(e.clientX - rect.left, e.clientY - rect.top);
   if (hit && hit.type === 'transition') selectTransition(hit.id);
+  if (hit && hit.type === 'clip') selectClip(hit.clip.id);
 });
 
 canvas.addEventListener('contextmenu', (e) => {
@@ -913,8 +1086,6 @@ scrollEl.addEventListener('wheel', (e) => {
   const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
   state.zoom = clamp(state.zoom * factor, 0.2, 8);
   document.getElementById('tl-zoom').value = state.zoom;
-  // keep the cursor time anchored: content under the pointer after the zoom must
-  // be timeToX(timeAtCursor), i.e. scrollLeft + viewportX == timeToX(timeAtCursor)
   scrollEl.scrollLeft = Math.max(0, timeToX(timeAtCursor) - viewportX);
   draw();
 }, { passive: false });
@@ -955,7 +1126,7 @@ canvas.addEventListener('dragover', (e) => {
   const rect = canvas.getBoundingClientRect();
   const mx = e.clientX - rect.left, my = e.clientY - rect.top;
   const track = trackAtY(my);
-  if (track && track.kind === 'video' || (track && track.kind === 'audio')) {
+  if (track && (track.kind === 'video' || track.kind === 'audio')) {
     const t = Math.max(0, applySnap(xToTime(mx), null));
     dropHint = { trackId: track.id, time: t };
     draw();
@@ -995,6 +1166,7 @@ function showTimelineContextMenu(x, y, hit) {
   // --- multi-selection actions take priority ---
   if (selCount > 1 && hit && (hit.type === 'clip' || hit.type === 'empty')) {
     push(`Delete ${selCount} clips`, () => deleteSelected(), { danger: true, accel: 'Del' });
+    push(`Ripple delete ${selCount} clips`, () => { if (rippleDelete()) setStatus('Ripple deleted'); }, { danger: true });
     push('Clear selection', () => clearSelection());
     sep();
   }
@@ -1005,6 +1177,11 @@ function showTimelineContextMenu(x, y, hit) {
     push('Merge with Next', () => tryMerge(clip));
     push('Duplicate', () => { const c = duplicateClip(clip.id); if (c) setStatus('Clip duplicated'); });
     sep();
+    push('Fit mode', null, { labelOnly: true });
+    for (const f of FIT_MODES) {
+      push(`  ${f.icon} ${f.label}${clip.fit === f.id ? ' ✓' : ''}`, () => { if (setClipFit(clip.id, f.id)) setStatus(`Fit: ${f.label}`); });
+    }
+    sep();
     push('Speed', null, { labelOnly: true });
     push('  Speed ×0.5', () => setClipProp(clip.id, 'speed', 0.5));
     push('  Speed ×1', () => setClipProp(clip.id, 'speed', 1));
@@ -1014,8 +1191,13 @@ function showTimelineContextMenu(x, y, hit) {
     push('Add Fade In (1s)', () => setClipProp(clip.id, 'fadeIn', 1));
     push('Add Fade Out (1s)', () => setClipProp(clip.id, 'fadeOut', 1));
     push('Add Title Overlay', () => {
-      setClipProp(clip.id, 'title', { on: true, text: clip.title.text || 'Your title', x: state.project.width / 2, y: state.project.height / 2 });
-      setStatus('Title added - edit it in the Properties panel');
+      setClipProp(clip.id, 'title', {
+        on: true,
+        text: clip.title.text || 'Your title',
+        x: Math.round(state.project.width / 2),
+        y: Math.round(state.project.height / 2)
+      });
+      setStatus('Title added — edit it in the Inspector');
     });
     sep();
     push(clip.muted ? 'Unmute Clip' : 'Mute Clip', () => setClipProp(clip.id, 'muted', !clip.muted));
@@ -1027,6 +1209,7 @@ function showTimelineContextMenu(x, y, hit) {
     push('Go to Clip Start', () => setPlayhead(clip.start));
     push('Go to Clip End', () => setPlayhead(clipEnd(clip)));
     sep();
+    push('Ripple Delete', () => { selectClip(clip.id); if (rippleDelete()) setStatus('Ripple deleted'); }, { danger: true });
     push('Delete', () => { selectClip(clip.id); deleteSelected(); }, { danger: true, accel: 'Del' });
   }
 
@@ -1035,16 +1218,29 @@ function showTimelineContextMenu(x, y, hit) {
     push('Delete Transition', () => { selectTransition(hit.id); deleteSelected(); }, { danger: true });
     sep();
     push('Transition type', null, { labelOnly: true });
-    // offer every type the model/exporter supports (L-17), not a hand-picked 8
     for (const t of TRANSITION_LIST) {
       const name = TRANSITION_NAMES[t] || t;
       push(`  ${name}${c && c.transition && c.transition.type === t ? ' ✓' : ''}`, () => setTransition(hit.id, { type: t }));
     }
     sep();
-    push('Edit Duration & Type in Properties →', () => { selectTransition(hit.id); });
+    push('Edit Duration & Type in Inspector →', () => { selectTransition(hit.id); });
+  }
+
+  if (hit && hit.type === 'marker') {
+    push('Rename Marker…', () => {
+      const marker = hit.marker;
+      const next = prompt('Marker label:', marker.label || '');
+      if (next == null) return;
+      updateMarker(marker.id, { label: next });
+    });
+    push('Delete Marker', () => { removeMarker(hit.id); setStatus('Marker removed'); }, { danger: true });
+    sep();
   }
 
   if (hit && hit.type === 'empty') {
+    push('Add Marker at Playhead', () => { addMarker(state.playhead, 'marker'); setStatus('Marker added'); });
+    push('Close Gap on This Track', () => { if (closeGap(hit.track.id)) setStatus('Gap closed'); else setStatus('No gap to close'); });
+    sep();
     push('Select All Clips', () => {
       clearSelection();
       for (const t of state.project.tracks) for (const c of t.clips) selectClip(c.id, true);
@@ -1060,6 +1256,8 @@ function showTimelineContextMenu(x, y, hit) {
   }
 
   if (hit && hit.type === 'ruler') {
+    push('Add Marker at Playhead', () => { addMarker(state.playhead, 'marker'); setStatus('Marker added'); });
+    sep();
     push('Go to Start', () => setPlayhead(0), { accel: 'Home' });
     push('Go to End', () => setPlayhead(timelineDuration()), { accel: 'End' });
     sep();
@@ -1076,6 +1274,12 @@ function showTimelineContextMenu(x, y, hit) {
       track.name = trimmed;
       emit('change');
     });
+    if (track.kind === 'audio') {
+      push('Track role', null, { labelOnly: true });
+      for (const [role, label] of [['music', '🎵 Music bed'], ['voice', '🎤 Voiceover'], ['sfx', '✨ Sound effects']]) {
+        push(`  ${label}${(track.role || 'music') === role ? ' ✓' : ''}`, () => setTrackRole(track.id, role));
+      }
+    }
     push(track.muted ? 'Unmute Track' : 'Mute Track', () => setTrackProp(track.id, 'muted', !track.muted));
     push(track.locked ? 'Unlock Track' : 'Lock Track', () => setTrackProp(track.id, 'locked', !track.locked));
     push(track.visible ? 'Hide Track' : 'Show Track', () => setTrackProp(track.id, 'visible', !track.visible));
@@ -1107,14 +1311,11 @@ function tryMerge(clip) {
 function deleteTrack(track) {
   const name = track.name;
   if (track.clips.length) {
-    // deleting a non-empty track also discards its clips: ask first
     if (!confirm(`Delete track "${name}" and its ${track.clips.length} clip(s)?`)) return;
     if (removeTrack(track.id)) setStatus(`Deleted track "${name}"`);
     else setStatus(`Could not delete track "${name}"`);
     return;
   }
-  // empty tracks are deletable; fall back to the same history path for store
-  // versions that still refuse them
   if (!removeTrack(track.id)) {
     pushHistory();
     state.project.tracks = state.project.tracks.filter(t => t.id !== track.id);
@@ -1180,7 +1381,7 @@ window.__ncTL = {
 export function serializeProject() {
   return JSON.stringify({
     format: 'novacut-project',
-    version: 1,
+    version: 2,
     project: state.project
   }, (key, value) => (
     key === '_thumbImg' || key === '_thumbPending' || key === '_thumbFailed' ? undefined : value
@@ -1192,6 +1393,8 @@ export function initTimeline() {
   on('selection', draw);
   on('playhead', draw);
   on('media', draw);
+  on('beats', draw);
+  on('preset', draw);
   window.addEventListener('resize', draw);
   scrollEl.addEventListener('scroll', () => hideTooltip());
   canvas.addEventListener('pointerleave', () => hideTooltip());

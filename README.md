@@ -1,6 +1,6 @@
 # NovaCut Studio
 
-**Edit with precision. Export with confidence.**
+**Make something worth sharing.** 🌸
 
 [![ci](https://github.com/nkyang10/nova-cut-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/nkyang10/nova-cut-studio/actions/workflows/ci.yml)
 [![node](https://img.shields.io/badge/node-24-3c873a)](https://nodejs.org)
@@ -11,13 +11,26 @@
 
 ![NovaCut Studio editor](docs/screenshot.png)
 
-NovaCut Studio is a professional desktop video editor for Windows that feels like a real editing suite without the learning curve of broadcast software. A multi-track timeline, 16 real transitions, frame-accurate trimming, subtitles, voiceover and one-click MP4/WebM/MP3 export are all powered by a bundled FFmpeg engine — **entirely on your machine, with no subscriptions and no uploads.**
+NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, cute title cards, styled captions, a brand watermark, safe-zone guides, auto-ducking + loudness normalisation and batch export in every aspect ratio** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
 
-It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, render preview frames and export finished videos without opening a window.
+It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, analyse beats, plan montages, render preview frames and export finished videos without opening a window.
 
 ---
 
 ## Features
+
+### Creator toolkit
+- **Format presets** for **YouTube (16:9)**, **Shorts & Reels (9:16)**, **IG Feed (1:1)**, **IG Portrait (4:5)** and **Quick HD**, plus custom width/height/fps. Switching format **re-scales your titles, captions and watermark margins** so nothing jumps off-screen.
+- **One-click reframing** — every clip has a *fit* mode: **whole frame** (letterbox), **fill** (cover-crop), **blur fill** (soft blurred background, the classic vertical-video look) or **stretch**. Change it per clip or for the whole selection.
+- **Beat-synced auto montage** — analyse your music (BPM + beat grid), pick the clips you want and NovaCut builds a cut-on-the-beat promo montage with transitions in one click (`Ctrl+M`).
+- **Title card generator** — pastel gradient cards with confetti, stickers and your own text; saved as a PNG and dropped on the timeline at the playhead (`Ctrl+T`).
+- **Styled captions** — six one-click styles (classic, bubble, bold, highlight, candy, clean), pop/fade/slide-in animation, sticker background, uppercase, size and position; **✂ Split** breaks long cues into short punchy ones.
+- **Brand watermark** — pin a logo to any corner with size, margin and opacity, burned into the export.
+- **Safe-zone guides** (`Ctrl+Shift+G`) for platform UI overlays, drawn in the preview and never exported.
+- **Auto-ducking** (music dips under your voiceover via a sidechain compressor) and optional **loudness normalisation to −14 LUFS** for social platforms.
+- **Batch export** — render the same edit at several sizes at once (e.g. YouTube + Shorts + square) with automatic blur-fill for aspect changes.
+- **Thumbnail / frame export** (`Ctrl+Shift+E`) — save the current preview frame as a PNG/JPG cover.
+- **Markers** (`M`), **ripple delete**, **close gap**, **beat grid**, **waveforms**, **autosave + recent projects** and a **start screen** that remembers where you left off.
 
 ### Multi-Track Timeline
 - **Video and audio tracks** arranged on a shared, zoomable timeline
@@ -66,22 +79,26 @@ Transitions are created simply by **overlapping two clips** on the same track �
 
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
+- **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV use H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
-- **Resolution presets** including **4K UHD** and **vertical 9:16** for social media
+- **Creator sizes** — YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p, 4K, plus custom width × height
+- **Batch export** — tick extra sizes and NovaCut renders every one in a row, applying **blur-fill** automatically when the aspect ratio changes
 - **Quality presets** (Low / Medium / High) applied to every format — H.264 CRF for MP4/MOV, VP9 CRF for WebM, and bitrate for MP3
 - **Frame rate options**: 24, 25, 30, 60 fps, or match source
+- **Finishing touches** in the export dialog: loudness normalisation (−14 LUFS), auto-ducking, and a per-export fit override
 - **Export progress bar** with **cancel** support — cancelling or a failed encode discards the partial file and never overwrites an existing output
+- **Confetti when it's done** 🎉 — plus a *Show in folder* button
 
-### Subtitles
-- Import **.srt, .vtt, .ass** subtitle files alongside your media — they appear in the **Subtitles tab** of the left panel
+### Captions
+- Import **.srt, .vtt, .ass** subtitle files alongside your media — they appear in the **Captions tab** of the left panel
 - Editable **cue list** with per-cue start/end times and text
-- **"+ Cue"** button adds a new cue at the playhead; each cue can be deleted individually
-- **Style controls**: burn-in on/off, font size, color, and bottom margin
-- Subtitles **render live in the preview** and are **burned into the exported video** (with automatic word-wrap)
+- **"+ Cue"** adds a cue at the playhead, **⬆ Import** loads a subtitle file, **✂ Split** breaks long cues into short punchy ones
+- **One-click styles** (classic, bubble, bold, highlight, candy, clean) plus **pop / fade / slide-in animation**, sticker background colour and opacity, uppercase, outline, size and bottom margin
+- Captions **render live in the preview** and are **burned into the exported video** (with automatic word-wrap and typographic-safe text handling)
 
 ### Voiceover Recording
 - Click the **🎙 Voice** button in the transport bar to **record directly from your microphone** — a timer shows elapsed recording time; click again to stop
-- The recording is saved automatically and **added as a new clip at the end of the first audio track**
+- The recording is saved automatically and **added as a clip on the voiceover track** (created on demand, so ducking can find it)
 - Requires microphone permission
 
 ---
@@ -122,14 +139,16 @@ FFmpeg is bundled with NovaCut Studio, so no additional media codecs or dependen
 
 ## Getting Started
 
-Create your first edit in six steps:
+![NovaCut Studio start screen](docs/welcome.png)
 
-1. **Import** your media — drag files onto the window or press `Ctrl+I`.
-2. **Drag clips to the timeline** — place them on video and audio tracks.
-3. **Trim and split** — drag clip edges to trim, use the razor tool (`R`) or `Ctrl+K` to cut.
-4. **Add a transition** — drag two clips on the same track so they overlap by at least 0.1 seconds; a transition is created automatically.
-5. **Adjust properties** — set speed, volume, opacity, position, and add title text.
-6. **Export** — press `Ctrl+E`, choose your output settings, and render your video as MP4.
+Create your first promo in six steps:
+
+1. **Pick a format** on the start screen — Shorts/Reels for vertical, YouTube for 16:9 — or press the format chip later to change it (titles and captions re-scale automatically).
+2. **Import** your media — drag files onto the window or press `Ctrl+I`.
+3. **Drag clips to the timeline** — place them on video and music tracks. Choose a **fit** mode per clip (whole frame / fill / blur fill) so landscape footage sits nicely in a vertical frame.
+4. **Make it move** — add transitions by overlapping clips, or press `Ctrl+M` for a **beat-synced montage**, and `Ctrl+T` for a **title card**.
+5. **Dress it up** — captions (style + animation), a brand watermark, markers and safe-zone guides.
+6. **Export** — `Ctrl+E`, tick extra sizes if you post in several places, and render.
 
 ---
 
@@ -138,22 +157,32 @@ Create your first edit in six steps:
 | Shortcut | Action |
 |---|---|
 | `Space` | Play / Pause |
+| `J` / `K` / `L` | Rewind 1s / pause / play |
 | `Ctrl+I` | Import media |
 | `Ctrl+S` | Save project |
 | `Ctrl+Shift+S` | Save project as |
 | `Ctrl+O` | Open project |
 | `Ctrl+N` | New project |
 | `Ctrl+E` | Export video |
+| `Ctrl+Shift+E` | Save the current frame (thumbnail / cover) |
 | `Ctrl+K` | Split at playhead |
+| `Ctrl+M` | Auto montage |
+| `Ctrl+T` | Title card |
+| `M` | Add a marker at the playhead |
+| `Ctrl+Shift+G` | Toggle safe-zone guides |
+| `Ctrl+/` or `F1` | Shortcut cheat-sheet |
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` | Redo |
 | `Del` | Delete selection |
 | `V` | Select tool |
 | `R` | Razor (split) tool |
+| `F` | Cycle the selected clip's fit mode |
+| `Ctrl+A` | Select every clip |
 | `←` / `→` | Step one frame (`Shift` = 10 frames) |
 | `Home` / `End` | Jump to start / end |
 | `Ctrl` / `Alt` + Wheel | Zoom timeline at cursor |
 | `Ctrl+0` | Zoom timeline to fit |
+| `Ctrl+Shift+W` | Start screen |
 
 ---
 
@@ -219,10 +248,12 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 1. Press `Ctrl+E` or choose **Export**.
 2. Choose the **output file location** and name.
 3. Choose the **format** from the Format dropdown: **MP4, MOV, WebM** (video), or **MP3 / WAV** (audio only — the video encoder is skipped entirely, so audio-only exports are fast).
-4. Select a **resolution preset** — including 4K UHD and vertical 9:16 for Shorts/Reels/TikTok (not applicable to audio-only formats).
-5. Select a **frame rate**: 24, 25, 30, or 60 fps, or **match source** to your footage.
-6. Select a **quality preset** (Low / Medium / High / Custom).
-7. Click **Export** and watch the progress bar; you can cancel at any time.
+4. Pick a **resolution**: the creator sizes (YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p), 4K, or a custom width × height (not applicable to audio-only formats).
+5. Tick **“Also export the other checked sizes”** and select extra sizes to render the same edit for several platforms in one go — aspect changes use **blur fill** automatically.
+6. Select a **frame rate**: 24, 25, 30, or 60 fps, or **match source** to your footage.
+7. Select a **quality preset** (Low / Medium / High / Custom).
+8. Optionally enable **loudness normalisation (−14 LUFS)** and **auto-ducking**, and force a **fit** mode for this render.
+9. Click **Start export** and watch the progress bar; you can cancel at any time.
 
 > **Note:** Render time depends on project length, resolution, and your computer's performance. A 1080p project typically renders faster than a 4K project. For fastest results, use **High** or **Medium** quality and export at the resolution your audience needs.
 
@@ -236,12 +267,14 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 | Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, simply **re-import** them or relink via the media panel. |
 | Export fails | Check that your **destination disk has enough free space** and that you have write permission to the folder. |
 | No audio during playback | Make sure the **master volume** is not muted and the track's **mute** button is off. |
+| Vertical video looks tiny in the middle | Set the clip's **Fit** to **Blur fill** (or press `F`) to fill the frame with a soft blurred background. |
+| Preview is silent on a remote desktop | Some virtual machines have no audio output device; NovaCut keeps previewing silently instead of showing a black frame. |
 
 ---
 
 ## Automation CLI
 
-NovaCut Studio includes a headless **automation CLI** so AI agents and scripts can operate the full editor without the GUI — import media, build timelines, add transitions and subtitles, render preview frames, and export — using the exact same project and export engine as the GUI, so CLI output is identical to what the GUI produces. Subtitles and transitions are fully supported headlessly; only voice recording is GUI-only (it needs a microphone).
+NovaCut Studio includes a headless **automation CLI** so AI agents and scripts can operate the full editor without the GUI — import media, build timelines, add transitions and subtitles, set the project format, analyse beats, plan beat-synced montages, add markers/brand/mix settings, render preview frames, and export (including multi-size batches) — using the exact same project and export engine as the GUI, so CLI output is identical to what the GUI produces. Subtitles, transitions, captions styles and creator settings are fully supported headlessly; only voice recording is GUI-only (it needs a microphone).
 
 ```text
 # From source
@@ -255,10 +288,16 @@ node cli/cli.mjs <command> [options]
 
 Most useful commands:
 
-- `status --project P` — project summary: tracks, clips, media, subtitles, duration
+- `status --project P` — project summary: tracks, clips, media, subtitles, markers, brand, mix, beats, duration
 - `add --project P --media <nameOrId> --at <sec>` — place a clip on the timeline
+- `preset --project P --name shorts` — set the project format (or `--width/--height/--fps`, or `--list`)
 - `transition --project P --clip <id> --type <fade|wipeleft|...> [--duration]` — add a transition
-- `export --project P --out O [--format mp4|...] [--quality high|medium|low]` — render the final video
+- `beats --project P --media music.mp3` — detect tempo + beat grid and cache it in the project
+- `montage --project P --shot 1.5 --beat --music music.mp3` — build a beat-synced promo montage track
+- `marker --project P --add 3.5 --label hook` — add / rename / remove / clear timeline markers
+- `brand --project P --media logo.png --corner br --scale 0.14` — pin a watermark logo
+- `mix --project P --ducking true --loudnorm true --music 0.4` — finishing audio settings
+- `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"]` — render the final video (one file per target)
 - `frame --project P --at <sec> --out PNG` — render one preview frame headlessly for visual inspection
 
 **Output contract:** exactly one JSON object on stdout (`{ok:true, command, data}` or `{ok:false, command, error, warnings:[...]}`); progress on stderr as JSON lines. Exit codes: `0` ok, `2` usage/validation error, `3` external tool failure. Projects use the native `.ncproj` format and modifying commands auto-save unless `--no-save`. The CLI runs locally with your permissions and never opens network ports.
@@ -284,9 +323,19 @@ The app also runs a hardened shell:
 Run the automated suites (Node 24, no extra dependencies):
 
 ```powershell
-npm test                        # store, validation, export-graph and CLI-contract suites
-npm run check                   # syntax-check the Electron main/preload processes
+npm test                        # store, validation, export-graph, CLI-contract, creator and UI-wiring suites
+npm run check                   # syntax-check main/preload plus every ESM module
 node tests/check-syntax.mjs     # parse-check every ESM module (DOM modules included)
+node tools/export-smoke.mjs     # render 9 real exports (fit modes, titles, captions, ducking, brand)
+```
+
+The UI itself can be exercised without a human: start the app with a debug port and drive it over CDP
+(`?dev=1` exposes `window.__novacut`).
+
+```powershell
+$env:NC_DEBUG_PORT='9333'; npx electron .
+node tools/ui-flow.mjs 9333     # montage, title card, project round-trip and a real export
+node tools/ui-shot.mjs 9333     # writes screenshots of every screen to tools/shots-ui/
 ```
 
 ## License

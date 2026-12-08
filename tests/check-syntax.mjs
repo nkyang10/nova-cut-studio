@@ -9,7 +9,8 @@ fs.mkdirSync(TMP, { recursive: true });
 const files = [
   'renderer/js/util.js', 'renderer/js/store.js', 'renderer/js/subtitles.js', 'renderer/js/exporter.js',
   'renderer/js/preview.js', 'renderer/js/timeline.js', 'renderer/js/props.js', 'renderer/js/app.js',
-  'renderer/js/validate.js', 'cli/cli.mjs',
+  'renderer/js/validate.js', 'renderer/js/presets.js', 'renderer/js/beat.js', 'renderer/js/montage.js',
+  'renderer/js/cards.js', 'cli/cli.mjs',
 ];
 let bad = 0;
 for (const rel of files) {
