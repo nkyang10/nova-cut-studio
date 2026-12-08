@@ -1,0 +1,12 @@
+﻿node_modules/
+dist/
+review/backups/
+review/artifacts/
+tools/*.png
+tools/*.mp4
+tools/*.webm
+tools/*.mp3
+tools/*.ncproj
+tools/*.txt
+tools/*.log
+*.part
