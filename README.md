@@ -240,6 +240,8 @@ node cli/cli.mjs <command> [options]
 & "C:\Program Files\NovaCut Studio\NovaCut Studio.exe" --cli <command> [options]
 ```
 
+> The single-file **portable** build does not forward command-line arguments or stdout — use the installed build (or `node cli/cli.mjs` from source) for scripted automation.
+
 Most useful commands:
 
 - `status --project P` — project summary: tracks, clips, media, subtitles, duration

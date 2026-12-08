@@ -136,3 +136,12 @@ node review/artifacts/model/model-fuzz.mjs # data-model invariants (see NOTES fo
 #   node review/artifacts/fix/verify-integration.mjs <port>
 #   node review/artifacts/fix/verify-scroll.mjs <port>
 ```
+
+## Packaging & CI
+
+- `dist/win-unpacked` and the NSIS installer/portable were rebuilt from the fixed sources. `pkg-cli-check.mjs` verifies
+  the packaged CLI contract (help/status/validate exit 0; missing project and bad transition exit 2), and `cli/core/*.js`
+  is byte-identical to `renderer/js/*.js`.
+- `.github/workflows/ci.yml` runs `npm ci` (Electron binary download skipped), `npm run check`, the ESM parse check and
+  `npm test` on `windows-latest` for every push/PR.
+- The portable single-file build does not forward argv/stdout; scripted automation should use the installed build.

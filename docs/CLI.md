@@ -29,6 +29,8 @@ The CLI accepts the same commands and options in both forms. All project files a
 
 > Development note: launching the GUI executable with `--cli` from a source checkout (`electron . --cli ...`) depends on the main process choosing the source paths; use `node cli/cli.mjs ...` in development.
 
+> Packaged builds: the **installed** app and `dist/win-unpacked` forward arguments and stdout, so `"NovaCut Studio.exe" --cli <command>` behaves exactly like the dev CLI (verified exit codes 0/2). The single-file **portable** build does not forward argv/stdout; use the installed build for scripted automation.
+
 ---
 
 ## Output Contract
