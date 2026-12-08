@@ -2,7 +2,17 @@
 
 **Edit with precision. Export with confidence.**
 
-NovaCut Studio is a professional desktop video editing application for Windows, built for creators who need the full power of a real editing suite without the learning curve of broadcast software. With a multi-track timeline, an advanced transition system, frame-accurate trimming, and one-click MP4 export powered by a bundled FFmpeg engine, NovaCut Studio takes you from raw footage to polished video — entirely on your machine, with no subscriptions and no uploads.
+[![ci](https://github.com/nkyang10/nova-cut-studio/actions/workflows/ci.yml/badge.svg)](https://github.com/nkyang10/nova-cut-studio/actions/workflows/ci.yml)
+[![node](https://img.shields.io/badge/node-24-3c873a)](https://nodejs.org)
+[![electron](https://img.shields.io/badge/electron-45-47848f)](https://www.electronjs.org)
+[![ffmpeg](https://img.shields.io/badge/ffmpeg-6.1-007808)](https://ffmpeg.org)
+[![platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d4)](https://www.microsoft.com/windows)
+
+![NovaCut Studio editor](docs/screenshot.png)
+
+NovaCut Studio is a professional desktop video editor for Windows that feels like a real editing suite without the learning curve of broadcast software. A multi-track timeline, 16 real transitions, frame-accurate trimming, subtitles, voiceover and one-click MP4/WebM/MP3 export are all powered by a bundled FFmpeg engine — **entirely on your machine, with no subscriptions and no uploads.**
+
+It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, render preview frames and export finished videos without opening a window.
 
 ---
 
