@@ -391,6 +391,34 @@
           <div id="pvc-status" class="pvc-status" aria-live="polite"></div>
         </div>
 
+        <!-- Sprint 93B (task-159): "🔌 MCP automation" - the FIRST GUI of
+             phase 12 (Extensibility): the pinned mirror of the stdio MCP
+             server's 24-tool catalogue, presented HONESTLY AS DOCUMENTATION
+             (the renderer has no seam to tools/mcp-server.mjs - main.js/
+             preload.js carry zero MCP wiring, the server script is not
+             import-safe - so NO live status indicator exists; the status
+             line states the documentation stance). The catalogue rows
+             (title + tool id + annotation chips + the description VERBATIM
+             as engine data) render into #mcp-catalog from app.js's
+             MCP_CATALOG; the safety + deferral blocks are static markup.
+             SURFACE DECISION (documented): a Studio panel card after
+             ⚡ Preview cache - the help modal stays shortcut-only. -->
+        <div class="card" id="mcp-card">
+          <div class="card-head" data-i18n="mcp.title">🔌 MCP automation</div>
+          <div id="mcp-status" class="mcp-status"></div>
+          <div id="mcp-count" class="mcp-count"></div>
+          <div id="mcp-catalog" class="mcp-catalog"></div>
+          <div class="mcp-notes">
+            <div class="mcp-notes-head" data-i18n="mcp.safety.head">Safety notes</div>
+            <div class="mcp-note mcp-note-dest" data-i18n="mcp.safety.line">Tools marked destructive mutate your project or library files — the worst-mode annotation covers every mode the tool can run. Preview with the tool's dry-run options first.</div>
+            <div class="mcp-notes-head" data-i18n="mcp.deferred.head">Deferred — an MCP integration cannot do these headlessly yet</div>
+            <div class="mcp-note" data-i18n="mcp.deferred.macro">Macro record/play: the recorder stays GUI-side; no MCP tool replays macros.</div>
+            <div class="mcp-note" data-i18n="mcp.deferred.queue">Queue/batch operations: the export queue is GUI-side; MCP emits job specs, the GUI executes them.</div>
+            <div class="mcp-note" data-i18n="mcp.deferred.reports">Report reads (health/scale/memory/startup): the phase-11 diagnostics stay in the Project health dialog.</div>
+            <div class="panel-hint" data-i18n="mcp.docs.hint">Full protocol + tool details: docs/AGENT-MCP.md and docs/CLI.md; the catalogue contract lives in tools/mcp-server.mjs. Tool titles and descriptions above are engine data, rendered verbatim.</div>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.brand">💗 Brand watermark</div>
           <label class="chk"><input type="checkbox" id="brand-on"> <span data-i18n="studio.brand.show">Show my logo</span></label>

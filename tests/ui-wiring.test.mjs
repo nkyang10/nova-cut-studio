@@ -11467,3 +11467,209 @@ test('S91: the census bands + hook adjacency survive the audit round unchanged (
   assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
   assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/); // the last key stays last
 });
+
+// ============================ Sprint 93B (task-159) ============================
+
+const mcpServerJs = read('tools/mcp-server.mjs');
+
+test('S93-B: the section exists and writes NOTHING (zero setClipProp + zero pushHistory)', () => {
+  const marker = '// ---------- Sprint 93B (task-159): MCP automation catalogue (Studio card) ----------';
+  const start = appJs.indexOf(marker);
+  assert.ok(start > 0, 'the S93B section marker must exist');
+  assert.equal(appJs.split(marker).length - 1, 1, 'the S93B marker must be unique');
+  const next = appJs.indexOf('// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------', start);
+  assert.ok(next > start, 'the S93B section rides directly above the S90B marker (newest on top)');
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const code = strip(appJs.slice(start, next));
+  assert.equal((code.match(/setClipProp\(/g) || []).length, 0, 'the S93B section carries ZERO setClipProp (the census bands do not move)');
+  assert.equal((code.match(/pushHistory\(/g) || []).length, 0, 'the S93B section carries ZERO pushHistory');
+  // the data-source decision is documented in the section head (static mirror,
+  // no live seam - the main.js/preload.js evidence)
+  assert.ok(appJs.slice(start, next).includes('tools/mcp-server.mjs'), 'the section head documents the mirror source');
+  assert.ok(appJs.slice(start, next).includes('main.js'), 'the section head carries the no-seam evidence (main.js/preload.js)');
+});
+
+test('S93-B: the catalogue mirror is contract-identical to the server (24 tools, titles, annotations)', () => {
+  // extract the mirror block
+  const start = appJs.indexOf('const MCP_CATALOG = Object.freeze([');
+  assert.ok(start > 0, 'MCP_CATALOG must exist');
+  const end = appJs.indexOf('\n]);', start);
+  assert.ok(end > start, 'the MCP_CATALOG block must close');
+  const block = appJs.slice(start, end);
+  // the mirror's rows (name / title / klass / readOnlyHint per line)
+  const rows = [];
+  for (const line of block.split('\n')) {
+    const m = /\{ name: '([^']+)', title: '([^']+)', klass: '([a-z]+)', description: '[\s\S]*?readOnlyHint: (true|false), destructiveHint: (true|false), openWorldHint: (true|false)/.exec(line);
+    if (m) rows.push({ name: m[1], title: m[2], klass: m[3], readOnly: m[4] === 'true', destructive: m[5] === 'true', openWorld: m[6] === 'true' });
+  }
+  assert.equal(rows.length, 24, 'the mirror carries exactly 24 tools');
+  // the SERVER's contract, extracted read-only from tools/mcp-server.mjs
+  const titlesSrc = /const TOOL_TITLES = \{([\s\S]*?)\n\};/.exec(mcpServerJs);
+  assert.ok(titlesSrc, 'the server TOOL_TITLES must be parseable');
+  const serverTitles = new Map([...titlesSrc[1].matchAll(/(?:'([^']+)'|(\w+)): '([^']+)'/g)].map((m) => [m[1] || m[2], m[3]]));
+  assert.equal(serverTitles.size, 24, 'the server catalogue is 24 tools');
+  const readOnlySrc = /const READ_ONLY_TOOLS = new Set\(\[([^\]]+)\]\)/.exec(mcpServerJs);
+  assert.ok(readOnlySrc, 'the server READ_ONLY_TOOLS must be parseable');
+  const serverReadOnly = new Set([...readOnlySrc[1].matchAll(/'([^']+)'/g)].map((m) => m[1]));
+  // the mirror rides the server's names + titles VERBATIM (engine data)
+  const mirrorNames = rows.map((r) => r.name);
+  assert.deepEqual(new Set(mirrorNames), new Set(serverTitles.keys()), 'the mirror tool set equals the server catalogue');
+  assert.equal(new Set(mirrorNames).size, 24, 'no duplicate tool names in the mirror');
+  for (const r of rows) {
+    assert.equal(r.title, serverTitles.get(r.name), `the mirror title for ${r.name} rides the server's string verbatim`);
+  }
+  // the annotation derivation: the eight READ_ONLY_TOOLS names are the
+  // readOnly rows; every other tool is destructive; openWorldHint:false across
+  const mirrorReadOnly = new Set(rows.filter((r) => r.readOnly).map((r) => r.name));
+  assert.deepEqual(mirrorReadOnly, serverReadOnly, 'the readOnly set equals the server READ_ONLY_TOOLS');
+  assert.equal(mirrorReadOnly.size, 8, 'eight read-only tools');
+  for (const r of rows) {
+    assert.equal(r.destructive, !r.readOnly, `${r.name}: destructiveHint is the worst-mode complement`);
+    assert.equal(r.openWorld, false, `${r.name}: openWorldHint stays false (every tool rides the local CLI)`);
+  }
+  // the six classes partition the catalogue (11 + 7 + 1 + 2 + 2 + 1 = 24)
+  const klassCount = {};
+  for (const r of rows) klassCount[r.klass] = (klassCount[r.klass] || 0) + 1;
+  assert.deepEqual(klassCount, { project: 11, analysis: 7, export: 1, library: 2, bundle: 2, help: 1 }, 'the class grouping partitions the 24 tools');
+  // the class keys + deferral vocabulary exist in app.js
+  assert.match(appJs, /const MCP_CLASS_ORDER = Object\.freeze\(\['project', 'analysis', 'export', 'library', 'bundle', 'help'\]\);/);
+  assert.match(appJs, /const MCP_DEFERRALS = Object\.freeze\(\['macro', 'queue', 'reports'\]\);/);
+  // the mirror documents its stance (no live seam - documentation only)
+  assert.match(appJs, /source: 'static-mirror:tools\/mcp-server\.mjs'/);
+  assert.match(appJs, /liveSeam: false/);
+});
+
+test('S93-B: the card + the notes are wired (markup, boot wiring, render path)', () => {
+  for (const id of ['mcp-card', 'mcp-status', 'mcp-count', 'mcp-catalog']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the card rides the Studio panel between the ⚡ Preview cache card and the
+  // 💗 Brand watermark card (the documented surface decision)
+  assert.match(html, /id="pvc-card"[\s\S]{0,3000}?id="mcp-card"[\s\S]{0,3000}?data-i18n="studio\.brand"/);
+  assert.match(html, /data-i18n="mcp\.title"/);
+  // the safety + deferral + docs blocks are static markup (the i18n walker owns them)
+  for (const key of ['mcp.safety.head', 'mcp.safety.line', 'mcp.deferred.head', 'mcp.deferred.macro', 'mcp.deferred.queue', 'mcp.deferred.reports', 'mcp.docs.hint']) {
+    assert.ok(html.includes(`data-i18n="${key}"`), `the ${key} block must ride the card markup`);
+  }
+  // the render + wire + session functions exist; the wire rides boot()
+  assert.match(appJs, /function mcpCatalogSession\(\) \{/);
+  assert.match(appJs, /function renderMcpCatalog\(\) \{/);
+  assert.match(appJs, /function wireMcpCatalog\(\) \{/);
+  assert.match(appJs, /wireMcpCatalog\(\); \/\/ Sprint 93B \(task-159\)/);
+  // the rows render the engine data VERBATIM (textContent - no innerHTML path)
+  assert.match(appJs, /name\.textContent = tool\.title; \/\/ engine data, verbatim/);
+  assert.match(appJs, /desc\.textContent = tool\.description; \/\/ engine data, verbatim/);
+  // the library-apply row rides the S93-C matrix-refusal note
+  assert.match(appJs, /if \(tool\.name === 'library-apply'\) \{/);
+  assert.match(appJs, /note\.textContent = t\('mcp\.row\.note\.library'\); \/\/ the S93-C matrix refusal/);
+  // the locale switch re-renders the catalog keys (the engine data stays verbatim)
+  assert.match(appJs, /onLocaleChange\(\(\) => renderMcpCatalog\(\)\);/);
+});
+
+test('S93-B: the mcp i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every mcp.* literal key in app.js + every data-i18n mcp.* key in index.html
+  const keys = new Set([...appJs.matchAll(/'(mcp\.[^']+)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title|-aria|-ph)?="(mcp\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 18, `expected the mcp family across app.js + index.html, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'mcp keys missing from the catalogs');
+  // the deferral notes name all three deferred classes in BOTH catalogs
+  // (en rides the literal class words; zh rides the product Chinese)
+  assert.match(I18N.CATALOGS.en['mcp.deferred.macro'], /macro/i);
+  assert.match(I18N.CATALOGS.en['mcp.deferred.queue'], /queue/i);
+  assert.match(I18N.CATALOGS.en['mcp.deferred.reports'], /report/i);
+  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.macro'], /宏/);
+  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.queue'], /队列/);
+  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.reports'], /报告/);
+  // the honest stance: the status line states the documentation stance
+  assert.match(en['mcp.status.doc'], /tools\/mcp-server\.mjs/);
+  assert.match(zh['mcp.status.doc'], /tools\/mcp-server\.mjs/);
+  // the help row pair (the house pattern: every surface carries help rows)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.mcp', 'help.row.mcp.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the lane row (the S90B precedent)
+  assert.match(appJs, /\[t\('help\.row\.lane'\), t\('help\.row\.lane\.keys'\)\],\r?\n\s*\/\/ Sprint 93B \(task-159\)[\s\S]{0,220}?\[t\('help\.row\.mcp'\), t\('help\.row\.mcp\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint/task tokens (BOTH catalogs - the S87-B..S90-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const DQ = String.fromCharCode(8220); // the house rides 「」/（）/——, never curly
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (zh[k].includes(DQ)) offenders.push(`curly:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S93-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S93-B: the dev hook rides above ingestLoudnessMeasure (the measured span-budget placement) and every older pin stands', () => {
+  // the hook exists exactly once and rides directly above the S80B block -
+  // the MEASURED judgment: the newest-on-top slot (above S90B) would push the
+  // S86-B tlySetLayoutNow->getCacheSession pin (2934 pre-change, 3000 budget)
+  // over its line, so the block rides above S80B instead (no pin exists
+  // between the S79B and S80B blocks)
+  // the hook KEY rides exactly once (the section head's mention of the hook
+  // name is prose, not a second key)
+  assert.equal(appJs.split('getMcpCatalogSession: () => mcpCatalogSession(),').length - 1, 1, 'the getMcpCatalogSession hook key must be unique');
+  assert.match(appJs, /getMcpCatalogSession: \(\) => mcpCatalogSession\(\),\r?\n\s*\/\/ Sprint 80B \(task-138\)/);
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 93B (task-159): MCP catalogue session');
+  const hookEnd = appJs.indexOf('// Sprint 80B (task-138): Title Layout & Positioning GUI - session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the MCP hook carries no setClipProp');
+  // every older span budget stands UNCHANGED (the tly->X spans are untouched
+  // by the placement; the S86-B budget stays at its pre-change 2934)
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getCacheSession/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getMemorySession/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getStartupLedger/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getProxyPolicySession/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getLaneSession/, 'the S90-B pin stands');
+  assert.match(appJs, /getLaneSession[\s\S]{0,1500}?getProxyPolicySession/);
+  assert.match(appJs, /getProxyPolicySession[\s\S]{0,2000}?getStartupLedger/);
+  assert.match(appJs, /getStartupLedger[\s\S]{0,1000}?getMemorySession/);
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S93-B: the .mcp-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 93B');
+  assert.ok(start > 0, 'the S93B CSS block must be appended');
+  assert.ok(start > css.indexOf('/* ---------- Sprint 90B'), 'the S93B block rides at EOF, above nothing');
+  // the collision census (the S47+ convention): .mcp-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.mcp-'), 'the .mcp-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.mcp-row \{/);
+  assert.match(stripped, /\.mcp-chip-dest \{/);
+  // the other owners' namespaces stay theirs
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-', '.ppx-', '.lane-']) {
+    assert.ok(!stripped.includes(ns), `the S93-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S93-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S93-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S93-B block adds no keyframes');
+});

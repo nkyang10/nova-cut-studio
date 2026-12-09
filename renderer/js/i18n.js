@@ -3708,7 +3708,30 @@ export const CATALOGS = {
     'lane.nav.nonext': 'No clip after this one.',
     'lane.nav.noprev': 'No clip before this one.',
     'help.row.lane': '🧭 Lane navigation + mini-map — the timeline overview strip (drag to scroll, click to seek) plus [ / ] clip stepping that stays fast at extreme clip counts',
-    'help.row.lane.keys': 'Timeline · 🧭 Overview strip · [ / ] Previous / next clip'
+    'help.row.lane.keys': 'Timeline · 🧭 Overview strip · [ / ] Previous / next clip',
+    // ----- Sprint 93B (task-159): MCP automation catalogue -----
+    'mcp.title': '🔌 MCP automation',
+    'mcp.status.doc': 'Catalogue documentation — the server runs headless via tools/mcp-server.mjs; this GUI has no live connection to it. The rows below show what an MCP client would find through tools/list.',
+    'mcp.count.line': 'Catalogue: {n} tools · {c} classes',
+    'mcp.group.project': 'Project operations',
+    'mcp.group.analysis': 'Media analysis & planning',
+    'mcp.group.export': 'Export',
+    'mcp.group.library': 'Library operations',
+    'mcp.group.bundle': 'Bundle interchange',
+    'mcp.group.help': 'Docs & help',
+    'mcp.chip.readonly': 'read-only',
+    'mcp.chip.destructive': 'destructive',
+    'mcp.chip.local': 'local-only',
+    'mcp.row.note.library': 'The apply matrix refuses the templates engine (engine-owned placement-plan references — no headless project-apply semantics); every refusal carries its reason.',
+    'mcp.safety.head': 'Safety notes',
+    'mcp.safety.line': 'Tools marked destructive mutate your project or library files — the worst-mode annotation covers every mode the tool can run. Preview with the tool\'s dry-run options first.',
+    'mcp.deferred.head': 'Deferred — an MCP integration cannot do these headlessly yet',
+    'mcp.deferred.macro': 'Macro record/play: the recorder stays GUI-side; no MCP tool replays macros.',
+    'mcp.deferred.queue': 'Queue/batch operations: the export queue is GUI-side; MCP emits job specs, the GUI executes them.',
+    'mcp.deferred.reports': 'Report reads (health/scale/memory/startup): the phase-11 diagnostics stay in the Project health dialog.',
+    'mcp.docs.hint': 'Full protocol + tool details: docs/AGENT-MCP.md and docs/CLI.md; the catalogue contract lives in tools/mcp-server.mjs. Tool titles and descriptions above are engine data, rendered verbatim.',
+    'help.row.mcp': '🔌 MCP automation — the 24-tool MCP catalogue as documentation: six classes, read-only / destructive / local-only chips, safety + deferral notes (Studio panel)',
+    'help.row.mcp.keys': 'Studio panel · 🔌 MCP automation'
   },
 
   'zh-CN': {
@@ -7361,7 +7384,30 @@ export const CATALOGS = {
     'lane.nav.nonext': '这个片段之后没有别的片段了。',
     'lane.nav.noprev': '这个片段之前没有别的片段了。',
     'help.row.lane': '🧭 轨道总览与片段导航 —— 时间线总览条（拖动滚动、点击跳转），加上 [ / ] 逐步片段导航，在超多片段的时间线上依然流畅',
-    'help.row.lane.keys': '时间线 · 🧭 总览条 · [ / ] 上一个 / 下一个片段'
+    'help.row.lane.keys': '时间线 · 🧭 总览条 · [ / ] 上一个 / 下一个片段',
+    // ----- Sprint 93B (task-159): MCP automation catalogue -----
+    'mcp.title': '🔌 MCP 自动化',
+    'mcp.status.doc': '目录文档 —— 服务器经由 tools/mcp-server.mjs 无头运行，本图形界面与它没有实时连接。下方的行展示 MCP 客户端通过 tools/list 会发现的内容。',
+    'mcp.count.line': '目录：{n} 个工具 · {c} 个类别',
+    'mcp.group.project': '项目操作',
+    'mcp.group.analysis': '媒体分析与规划',
+    'mcp.group.export': '导出',
+    'mcp.group.library': '素材库操作',
+    'mcp.group.bundle': '预设包交换',
+    'mcp.group.help': '文档与帮助',
+    'mcp.chip.readonly': '只读',
+    'mcp.chip.destructive': '破坏性',
+    'mcp.chip.local': '仅本地',
+    'mcp.row.note.library': '应用矩阵拒绝「模板」引擎（引擎自有的放置方案引用 —— 没有无头项目应用语义）；每次拒绝都携带理由。',
+    'mcp.safety.head': '安全须知',
+    'mcp.safety.line': '标记为破坏性的工具会修改你的项目或素材库文件 —— 最坏模式标注覆盖该工具可运行的所有模式。请先用工具的 dry-run 选项预览。',
+    'mcp.deferred.head': '已推迟 —— MCP 集成尚无法无头完成这些操作',
+    'mcp.deferred.macro': '宏录制与回放：录制器保持在图形界面侧；没有 MCP 工具可以回放宏。',
+    'mcp.deferred.queue': '队列与批量操作：导出队列在图形界面侧；MCP 只发出作业规格，由图形界面执行。',
+    'mcp.deferred.reports': '报告读取（健康、规模、内存、启动）：阶段 11 诊断仍留在项目健康对话框中。',
+    'mcp.docs.hint': '完整协议与工具细节：docs/AGENT-MCP.md 与 docs/CLI.md；目录契约位于 tools/mcp-server.mjs。上方的工具标题与描述是引擎数据，按原样渲染。',
+    'help.row.mcp': '🔌 MCP 自动化 —— 24 个工具的 MCP 目录文档：六个类别分组、只读、破坏性与仅本地标注、安全与推迟须知（工作室面板）',
+    'help.row.mcp.keys': '工作室面板 → 🔌 MCP 自动化'
   }
 };
 

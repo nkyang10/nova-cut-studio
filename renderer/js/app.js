@@ -17400,6 +17400,8 @@ function openHelp() {
       [t('help.row.proxy-policy'), t('help.row.proxy-policy.keys')],
       // Sprint 90B (task-153): Lane virtualization + mini-map GUI (extreme-N timeline paint + the overview strip + [ / ] clip navigation)
       [t('help.row.lane'), t('help.row.lane.keys')],
+      // Sprint 93B (task-159): MCP automation catalogue (the Studio panel's 🔌 card - the 24-tool MCP catalogue as documentation: six classes + annotation chips + safety/deferral notes; the FIRST GUI of phase 12)
+      [t('help.row.mcp'), t('help.row.mcp.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22722,6 +22724,208 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 93B (task-159): MCP automation catalogue (Studio card) ----------
+// The FIRST GUI of phase 12 (Extensibility): the Studio panel grows a 🔌 MCP
+// automation card presenting the stdio MCP server's tool catalogue.
+//
+// THE CATALOGUE DATA SOURCE (documented decision - static mirror, NOT a live
+// seam): the renderer has NO path to tools/mcp-server.mjs - main.js and
+// preload.js carry ZERO MCP wiring (no spawn, no IPC channel, no status
+// source), and the server script itself exports NOTHING (it is a stdio
+// server that boots on import - not import-safe for the renderer, and it
+// lives Node-side while the renderer is sandboxed Chromium). So the card
+// ships a PINNED MIRROR of the catalogue (MCP_CATALOG below, one entry per
+// tool in the server's TOOLS order) and presents it HONESTLY AS
+// DOCUMENTATION: what an MCP client would find through tools/list. The
+// mirror reproduces the server's publicTool shape (name / title /
+// description / annotations { readOnlyHint, destructiveHint, openWorldHint }
+// - the S93-A metadata plane, 24 tools: the legacy 20 + the S93-C library/
+// bundle four) and the S93-A/S93-C annotation derivation (the eight
+// READ_ONLY_TOOLS names; every other tool carries its WORST-mode
+// destructive annotation; openWorldHint:false across the board - every tool
+// rides the local CLI). NO fake "server running" indicator exists: the
+// status line states the documentation stance verbatim. The mirror is data,
+// not code - it calls nothing and can never diverge into a behaviour.
+//
+// THE ENGLISH VERBATIM STANCE: the catalogue's own titles + descriptions
+// are ENGINE DATA (the server's strings - the contract an MCP client sees).
+// They render VERBATIM (never translated, never reworded); every SURROUNDING
+// label / header / hint / chip is an i18n catalog key (the mcp.* family,
+// both catalogs). The card hint says so.
+//
+// SURFACE DECISION (documented): a Studio panel card (the phase-8..11 card
+// precedent) riding AFTER the ⚡ Preview cache card - the Studio panel is
+// the app's one card stack and the MCP surface is a utility surface; the
+// help modal stays shortcut-only (24 tool rows would drown it) and no
+// settings-style panel exists for it. The help row pair rides the creator
+// group (the automation rows - macro/chain/batch/proxy-policy - live there).
+//
+// GROUPING (documented): six classes - project ops (11), media analysis &
+// planning (7: the analysis-driven builders ride here - autocut/
+// transcript-clean/montage/shorts plan FROM analysis; covers is the
+// project-free deterministic planner), export (1), library ops (2), bundle
+// interchange (2), docs & help (1). 11+7+1+2+2+1 = the 24-tool catalogue.
+//
+// SAFETY NOTES: every destructive tool carries a visible caution chip (the
+// server's worst-mode derivation); the library-apply row's note rides the
+// S93-C matrix refusal (the templates engine REFUSES - engine-owned
+// placement-plan references, no headless project-apply semantics). The
+// deferral block states what an MCP integration CANNOT do headlessly yet
+// (macro record/play, queue/batch ops, report reads - the S93-A/S93-C
+// deferred classes, kept honest).
+//
+// This section writes NO clips: ZERO setClipProp AND zero pushHistory call
+// sites (the census bands do not move; the surface renders static data). The
+// ?dev=1 hook getMcpCatalogSession rides ABOVE ingestLoudnessMeasure; its
+// slot is the MEASURED span-budget judgment (the hook block's own comment
+// carries the record - the newest-on-top slot would break the S86-B pin).
+const MCP_CLASS_ORDER = Object.freeze(['project', 'analysis', 'export', 'library', 'bundle', 'help']);
+// The six classes mapped 1:1 onto catalog keys (the surface never invents
+// a group label; the order rides MCP_CLASS_ORDER).
+const MCP_CLASS_KEYS = Object.freeze({
+  project: 'mcp.group.project',
+  analysis: 'mcp.group.analysis',
+  export: 'mcp.group.export',
+  library: 'mcp.group.library',
+  bundle: 'mcp.group.bundle',
+  help: 'mcp.group.help'
+});
+// The pinned catalogue mirror - the server's publicTool rows (name / title /
+// description / annotations), in the server's TOOLS order, with the class
+// grouping the card renders. Titles + descriptions are the server's strings
+// VERBATIM (engine data - the S93-A/S93-C contract); annotations reproduce
+// the server's derivation (readOnlyHint for the eight READ_ONLY_TOOLS names,
+// destructiveHint for every other tool's worst mode, openWorldHint:false
+// across the board).
+const MCP_CATALOG = Object.freeze([
+  { name: 'help', title: 'CLI help', klass: 'help', description: 'NovaCut CLI help: usage line, every command, example invocations and notes. No arguments.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'new', title: 'New project', klass: 'project', description: 'Create a new empty NovaCut project (.ncproj) at the given path. Modifying commands auto-save unless noSave is true.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'status', title: 'Project status', klass: 'project', description: 'Read-only project summary: name, width, height, fps, duration, tracks with clips, media list, subtitles, preset, markers, brand, mix, beats, warnings.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'validate', title: 'Validate project', klass: 'project', description: 'Validate a project file: { valid, errors[], warnings[] }. Exits 0 whenever the file is readable - inspect data.valid; repairs are reported as warnings.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'import', title: 'Import media', klass: 'project', description: 'Import local media files into the project. Paths are resolved to absolute local paths; unreachable/unsupported files are reported under data.skipped.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'add', title: 'Add clip', klass: 'project', description: 'Add a media item as a clip on the timeline. Overlapping clips are reconciled into transitions automatically.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'preset', title: 'Format preset', klass: 'project', description: 'Set the project format preset (rescales titles/captions/watermark margins) or an explicit width/height/fps. list:true returns the preset + export-target catalogue (project is then ignored).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'marker', title: 'Timeline markers', klass: 'project', description: 'Timeline markers. Exactly one mode: add (seconds + optional label), rename (id + new label), remove (id), or clear. With no mode, lists the current markers.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'brand', title: 'Brand watermark', klass: 'project', description: 'Brand watermark settings. At least one of on/media/corner/scale/margin/opacity is required. Setting media (an image) turns the watermark on; "none" clears it.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'mix', title: 'Audio mix', klass: 'project', description: 'Audio mix / finishing settings. At least one flag is required. music/voice gains may reach 2 (the CLI clamps 0..2).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'silence', title: 'Silence analysis', klass: 'analysis', description: 'Read-only FFmpeg silencedetect analysis of one media file. Times are source seconds. Never writes the project.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'autocut', title: 'Auto-cut silences', klass: 'analysis', description: 'Talking-head cleanup: detect silences in every clip media, plan ripple trims (cut clips become contiguous fragments) and apply them. dryRun:true previews the plan without writing. Uses FFmpeg.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'transcript-clean', title: 'Transcript cleanup', klass: 'analysis', description: 'Text-based transcript cleanup (Sprint 21A): build the transcript model from the caption cues, detect filler words and long pauses, and cut them out of the timeline like autocut cuts silences. FFmpeg-free. Needs subtitle cues with words (exit 2 otherwise); locked tracks stay untouched. dryRun:true previews the plan without writing.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'scenes', title: 'Scene detection', klass: 'analysis', description: 'Read-only scene-change detection over one media file (FFmpeg select scene scoring). time is source seconds; score may be null on FFmpeg builds without scene scores.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'montage', title: 'Montage builder', klass: 'analysis', description: 'Build a new video track of shots from media (optionally cut exactly on the cached beat grid) and drop a music bed underneath.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'shorts', title: 'Shorts planner', klass: 'analysis', description: 'Highlight scoring (markers, scene density, beat alignment, silence penalties) planning non-overlapping Shorts. Fast + FFmpeg-free by default; scenes/silences true re-run detection. materialize:true applies each planned short to the project as its own new 9:16 reframe video track (fit: blur|cover overrides the default); exportQueue:true emits per-short export job specs in data.jobs (queue execution stays GUI-side). Plain planning never writes the project; --out writes the plan JSON.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'export', title: 'Export render', klass: 'export', description: 'RENDER the project to a final video/audio file. This is a REAL, potentially minutes-long render - there is no dry run. Streams progress (forwarded as MCP progress notifications when the client supplies _meta.progressToken). Batch targets write one extra file per size (out.<targetId>.mp4).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'recipe', title: 'Automation recipe', klass: 'project', description: 'Automation recipes (.ncrecipe JSON, Sprint 16-A). Modes (exactly one): list (built-in packs + schema), check (validate one recipe file), run (replay a recipe on a project; dryRun previews against a throwaway copy).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'feedback-import', title: 'Import review feedback', klass: 'project', description: 'Ingest a Review & Feedback Lite file (JSON, format "novacut-review", version 1): comments are clamped to the timeline and attached twice - as jump markers labelled with the author/text AND as full-fidelity project.comments entries (deduped on re-import, skipped duplicates counted in data.commentsSkipped). dryRun previews without writing.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'covers', title: 'Cover plans', klass: 'analysis', description: 'Build cover/thumbnail plans with the Cover Studio engine - pure, deterministic and PROJECT-FREE (no project argument): a cover plan JSON (template layout blocks + safe zone + export filename), or a deterministic A/B variant set with variants (1..5). Covers are DELIVERABLES, not project state: nothing is ever written. template: bold-banner|face-circle|arrow-callout|split-compare|big-number; size: youtube|shorts|igSquare|igPortrait; palette: candy|mint|sunset|ocean|grape|midnight or a {from,to,accent,ink} JSON object.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'library-list', title: 'Library listing', klass: 'library', description: 'List the entries of one NovaCut library engine (Sprint 93-C library surface). engine: looks | luts | textTemplates | textPresets | gradeRecipes | chains | recipes | templates | presets. The six creator-data engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains) read their GUI userData library file from libraryDir (--library-dir / NOVACUT_LIBRARY_DIR; the CLI never guesses - a missing dir or file is a usage error). templates/presets/recipes are engine-owned catalogs (no file; data.source "engine-catalog"). READ-ONLY: nothing is ever written. data { engine, source, dir?, file?, entries[], count, warnings[] }.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'library-apply', title: 'Apply library entry', klass: 'library', description: 'Apply one library entry to a project (Sprint 93-C action plane). Per-engine support matrix (honest - the CLI never fakes an apply): looks/luts/textTemplates/textPresets/gradeRecipes ride the engines\' group-apply functions through the mutateProject discipline (clip.color / clip.title / per-cue stylePatch); chains compose via chainToPatch and replay through the recipe execution path (the GUI\'s CHAIN_UNSUPPORTED_OPS boundary refuses whole chains carrying autocut/filler-clean/shorts-materialize/cover-generate/broll-suggest); recipes replay the built-in packs; presets applies a caption style as the project-level subtitleStyle patch. templates REFUSES (engine-owned placement-plan references; no headless project-apply semantics). targets: clip ids (default: every clip on unlocked tracks; locked tracks stay untouched with a warning). dryRun previews without writing. Mutates the project unless dryRun/noSave.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
+  { name: 'bundle-export', title: 'Export preset bundle', klass: 'bundle', description: 'Export the creator-data libraries from libraryDir into ONE interchange bundle file (Sprint 93-C, riding presetio.js: per-entry validation on the way out + the accept/reject report; the no-local-paths rule refuses machine-specific paths with a reason). Engines: the six file engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains); engines restricts; a missing library file is skipped WITH a warning, a corrupt file is a usage error. Writes ONLY the --out deliverable (atomic) - never a project or an existing library (read-only worst-mode annotation). data { out, libraryDir, engines[], manifest, report { ok, accepted, rejected[], warnings[] } }.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'bundle-import', title: 'Import preset bundle', klass: 'bundle', description: 'Import an interchange bundle file (Sprint 93-C, riding presetio.js validatePresetBundle: per-entry validation through each engine\'s own normalizer, never half-loaded, the rejection report never silent). DEFAULT mode is the REPORT (data.report { ok, errors, warnings, accepted[], rejected[] } - nothing is written; structural breakage is a usage error). apply:true LANDS the accepted entries into the libraryDir library files - all-or-nothing per engine (existing identities are skipped + reported, re-imports never overwrite; every serialization is pre-computed before the first write). Engine-owned catalog engines (templates/presets/recipes) carry reference entries - reported under data.notLanded with a precise reason. Writes library files when apply:true (destructive).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) }
+]);
+// The deferred tool classes (the S93-A/S93-C deferrals, kept honest): what
+// an MCP integration CANNOT do headlessly yet - the card's deferral block
+// states each one; the keys are i18n catalog keys (mcp.deferred.*).
+const MCP_DEFERRALS = Object.freeze(['macro', 'queue', 'reports']);
+const MCP_DEFERRAL_KEYS = Object.freeze({
+  macro: 'mcp.deferred.macro',
+  queue: 'mcp.deferred.queue',
+  reports: 'mcp.deferred.reports'
+});
+
+// The ?dev=1 session payload (JSON-serializable): the mirror's stance + the
+// full 24-row catalogue (name / title / class / annotations) + the deferral
+// list. liveSeam:false is the honest statement that the GUI has no
+// connection to the server (the card says the same).
+function mcpCatalogSession() {
+  return {
+    source: 'static-mirror:tools/mcp-server.mjs',
+    liveSeam: false,
+    count: MCP_CATALOG.length,
+    classes: MCP_CLASS_ORDER.slice(),
+    readOnlyCount: MCP_CATALOG.filter((t) => t.annotations.readOnlyHint === true).length,
+    destructiveCount: MCP_CATALOG.filter((t) => t.annotations.destructiveHint === true).length,
+    deferrals: MCP_DEFERRALS.slice(),
+    tools: MCP_CATALOG.map((t) => ({
+      name: t.name, title: t.title, klass: t.klass,
+      annotations: { readOnlyHint: t.annotations.readOnlyHint, destructiveHint: t.annotations.destructiveHint, openWorldHint: t.annotations.openWorldHint }
+    }))
+  };
+}
+
+// One chip: the annotation's visible label (the catalog key per hint; the
+// destructive chip carries the caution class - the safety-notes shape).
+function mcpChip(kind) {
+  const s = document.createElement('span');
+  const keys = { readonly: 'mcp.chip.readonly', destructive: 'mcp.chip.destructive', local: 'mcp.chip.local' };
+  s.className = 'mcp-chip' + (kind === 'destructive' ? ' mcp-chip-dest' : '');
+  s.textContent = t(keys[kind]);
+  return s;
+}
+
+// Renders the catalogue: one group per class (MCP_CLASS_ORDER), one row per
+// tool (the server's title + name code + the annotation chips + the
+// description VERBATIM as engine data). The library-apply row rides the
+// S93-C matrix-refusal note. Returns the row count.
+function renderMcpCatalog() {
+  const host = $('mcp-catalog');
+  const status = $('mcp-status');
+  const count = $('mcp-count');
+  if (!host) return 0;
+  if (status) status.textContent = t('mcp.status.doc');
+  if (count) count.textContent = t('mcp.count.line', { n: MCP_CATALOG.length, c: MCP_CLASS_ORDER.length });
+  host.textContent = '';
+  let rows = 0;
+  for (const klass of MCP_CLASS_ORDER) {
+    const tools = MCP_CATALOG.filter((tool) => tool.klass === klass);
+    if (!tools.length) continue;
+    const g = document.createElement('div');
+    g.className = 'mcp-group';
+    const head = document.createElement('div');
+    head.className = 'mcp-group-head';
+    head.textContent = t(MCP_CLASS_KEYS[klass]);
+    g.appendChild(head);
+    for (const tool of tools) {
+      const row = document.createElement('div');
+      row.className = 'mcp-row' + (tool.annotations.destructiveHint ? ' mcp-row-dest' : '');
+      const rowHead = document.createElement('div');
+      rowHead.className = 'mcp-row-head';
+      const name = document.createElement('b');
+      name.className = 'mcp-tool-name';
+      name.textContent = tool.title; // engine data, verbatim
+      const code = document.createElement('code');
+      code.className = 'mcp-tool-code';
+      code.textContent = tool.name; // the tool id an MCP client calls
+      const chips = document.createElement('span');
+      chips.className = 'mcp-chips';
+      chips.appendChild(mcpChip(tool.annotations.readOnlyHint ? 'readonly' : 'destructive'));
+      chips.appendChild(mcpChip('local')); // openWorldHint:false - every tool
+      rowHead.append(name, code, chips);
+      const desc = document.createElement('div');
+      desc.className = 'mcp-row-desc';
+      desc.textContent = tool.description; // engine data, verbatim
+      row.append(rowHead, desc);
+      if (tool.name === 'library-apply') {
+        const note = document.createElement('div');
+        note.className = 'mcp-row-note';
+        note.textContent = t('mcp.row.note.library'); // the S93-C matrix refusal
+        row.appendChild(note);
+      }
+      g.appendChild(row);
+      rows += 1;
+    }
+    host.appendChild(g);
+  }
+  return rows;
+}
+
+function wireMcpCatalog() {
+  const host = $('mcp-catalog');
+  if (!host) return;
+  renderMcpCatalog();
+  onLocaleChange(() => renderMcpCatalog()); // the catalog keys re-render; the engine data stays verbatim
+}
+
 // ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------
 // The LAST GUI of phase 11 (Performance & Scale): the timeline surfaces grow
 // on the S90-A virtual-lane engine (renderer/js/lanemodel.js, commit c6947e3,
@@ -23759,6 +23963,7 @@ async function stDeferredBoot() {
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
   wireProxyPolicy(); // Sprint 89B (task-152): Proxy policy card (Studio panel - the S89-A proxy-policy planning surface: per-source plan rows + target control + thresholds-as-data + opt-in auto-proxy-on-import + 💧 generate into the S53-B funnel; the pump routes proxy heads to the S8A executor)
   wirePreviewCache(); // Sprint 86B (task-149): Preview cache card (Studio panel - the S86-A frame-cache executor surface: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed + the 1s stats tick)
+  wireMcpCatalog(); // Sprint 93B (task-159): MCP automation card (Studio panel - the pinned 24-tool MCP catalogue as documentation: six classes, annotation chips, the library-apply refusal note, safety + deferral blocks; static data only - no server seam exists)
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
   wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
@@ -31957,6 +32162,18 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 93B (task-159): MCP catalogue session - the rendered mirror's
+      // data (the stance + the 24-tool catalogue + the annotation counts +
+      // the deferral list) for automation parity. Rides ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands). The
+      // PLACEMENT is the measured span-budget judgment (the S89-B/S90-B
+      // precedent): the newest-on-top slot (above S90B) would push the
+      // S86-B tlySetLayoutNow->getCacheSession pin (2934 chars pre-change,
+      // 3000 budget) over its line, so the block rides ABOVE the S80B block
+      // instead - every tly->X span below stays byte-identical and no pin
+      // exists between the S79B and S80B blocks. The hook line carries no
+      // setClipProp.
+      getMcpCatalogSession: () => mcpCatalogSession(),
       // Sprint 80B (task-138): Title Layout & Positioning GUI - session
       // inspection + the layout write entry point for automation parity (the
       // S80-A engine stays a pure import; the card state is the GUI's). The
