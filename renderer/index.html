@@ -258,6 +258,41 @@
           </div>
         </div>
 
+        <!-- Sprint 39B (task-78): Retention & Pacing Toolkit - verdict badge +
+             hints, windowSec control, DOM cut-density histogram and the
+             suggestion list. SURFACE DECISION (documented): the histogram is a
+             DOM bar strip in this card (the canvas geometry is fixed
+             per-track; a bar strip stays readable at any zoom without touching
+             timeline.js layout), while the timeline hold shading + suggestion
+             markers ride timeline.js paint appends gated by the #chk-pacing
+             overlay checkbox in the timeline toolbar. -->
+        <div class="card">
+          <div class="card-head" data-i18n="studio.pacing">📈 Pacing</div>
+          <div id="pacing-hint" class="beats-info" data-i18n="pacing.hint">Cut-density map, static holds and pattern-interrupt suggestions for your timeline — the retention craft: fast explanation micro-cuts (10–15s apart) vs slow-focus holds (up to 40s).</div>
+          <div class="row-split">
+            <button id="btn-pacing-analyse" class="mini pill" data-i18n="pacing.analyse" data-i18n-title="pacing.analyse.title" title="Build the cut-density map, holds and suggestions">📈 Analyse pacing</button>
+            <label class="fld"><span data-i18n="pacing.window">Window</span>
+              <select id="pacing-window" data-i18n-title="pacing.window.title" title="Histogram window length in seconds">
+                <option value="5">5s</option>
+                <option value="10" selected>10s</option>
+                <option value="15">15s</option>
+                <option value="20">20s</option>
+                <option value="30">30s</option>
+              </select>
+            </label>
+          </div>
+          <div id="pacing-silence" class="beats-info" aria-live="polite"></div>
+          <div id="pacing-verdict-row" class="pacing-verdict-row hidden">
+            <span id="pacing-verdict-badge" class="pacing-badge"></span>
+            <span id="pacing-verdict-text" class="pacing-verdict-text"></span>
+          </div>
+          <div id="pacing-hints" class="pacing-hints"></div>
+          <div id="pacing-histogram" class="pacing-histogram hidden" role="img" data-i18n-aria="pacing.histogram.aria" aria-label="Cut-density histogram"></div>
+          <div id="pacing-suggestions-head" class="pacing-sugg-head hidden" data-i18n="pacing.suggestions.head">Pattern-interrupt suggestions</div>
+          <div id="pacing-suggestions" class="pacing-suggestions" role="list"></div>
+          <div id="pacing-empty" class="beats-info" data-i18n="pacing.empty">No pacing analysis yet — press Analyse to map cut density, static holds and pattern-interrupt suggestions.</div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.promo">✨ Promo helpers</div>
           <div class="promo-list">
@@ -418,6 +453,8 @@
       <!-- Sprint 38B (task-77): snap the selected clips' cut points onto the music beat grid (preview + one undo step) -->
       <button id="btn-snapbeats" class="mini pill" data-i18n="timeline.snapbeats" data-i18n-title="timeline.snapbeats.title" title="Move the selected clips' cut points onto the nearest music beats">🥁 Snap to beats</button>
       <label class="chk"><input type="checkbox" id="chk-beats"> <span data-i18n="timeline.beatgrid">Beat grid</span></label>
+      <!-- Sprint 39B (task-78): pacing overlay - hold shading + suggestion diamonds -->
+      <label class="chk"><input type="checkbox" id="chk-pacing"> <span data-i18n="pacing.overlay">Pacing overlay</span></label>
       <button id="tl-fit" class="mini pill" data-i18n="timeline.fit" data-i18n-title="timeline.fit.title" title="Zoom to fit (Ctrl+0)">Fit</button>
       <button id="tl-zoom-out" class="mini" data-i18n-aria="timeline.zoomout.aria" data-i18n-title="timeline.zoomout.title" aria-label="Zoom timeline out" title="Zoom out">－</button>
       <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" data-i18n-aria="timeline.zoom.aria" data-i18n-title="timeline.zoom.title" aria-label="Timeline zoom level" title="Zoom">

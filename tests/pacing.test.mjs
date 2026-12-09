@@ -345,3 +345,111 @@ test('purity: frozen inputs are never mutated; outputs deep-equal a double run',
   assert.ok(verdict.mode === 'fast' || verdict.mode === 'slow' || verdict.mode === 'mixed');
   assert.ok(Array.isArray(sugs));
 });
+
+// =====================================================================
+// Sprint 39B (task-78) - the pure GUI session helpers appended to pacing.js
+// (analysePacing / pacingSilenceTargets / resolveSuggestionTarget). Same
+// hermetic pattern as the engine tests above: synthetic projects inline,
+// no DOM, no files touched.
+// =====================================================================
+
+const { analysePacing, pacingSilenceTargets, resolveSuggestionTarget } = P;
+
+test('S39-B analysePacing: composes map + holds + suggestions + verdict in one call', () => {
+  // c1 [0,30) is a 30s hold (>= longHoldSec -> broll); c2 [30,40) is a 10s
+  // hold (candidate -> cut-in); the hook markers at 45/47 sit outside every
+  // clip (no hold splits) but only 2s apart -> a graphic suggestion @ 46.
+  const proj = project(
+    [{ id: 'v1', kind: 'video', clips: [clip('c1', 'm1', 0, 30), clip('c2', 'm2', 30, 10)] }],
+    { markers: [marker('h1', 45, 'hook'), marker('h2', 47, 'hook two')] }
+  );
+  const res = analysePacing(proj, { windowSec: 10 });
+  // every field equals the matching engine call run by hand
+  assert.deepEqual(res.map, cutDensityMap(proj, { windowSec: 10 }));
+  assert.deepEqual(res.holds, holdAnalysis(proj));
+  assert.deepEqual(res.suggestions, patternInterruptSuggestions(res.holds, proj.markers));
+  assert.deepEqual(res.verdict, pacingVerdict(res.map));
+  assert.ok(Array.isArray(res.warnings));
+  // the fixture's expected shapes
+  assert.ok(res.holds.some(h => h.clipId === 'c1' && h.durationSec === 30));
+  assert.ok(res.holds.some(h => h.clipId === 'c2' && h.durationSec === 10));
+  const types = res.suggestions.map(s => s.type);
+  assert.ok(types.includes('broll'), `expected a broll suggestion, got ${JSON.stringify(types)}`);
+  assert.ok(types.includes('graphic'), `expected the hook-spacing graphic, got ${JSON.stringify(types)}`);
+});
+
+test('S39-B analysePacing: junk project degrades to the engines\' empty outputs, never throws', () => {
+  const warnings = [];
+  const res = analysePacing(null, { warnings });
+  assert.deepEqual(res.map, []);
+  assert.deepEqual(res.holds, []);
+  assert.deepEqual(res.suggestions, []);
+  assert.equal(res.verdict.mode, 'mixed'); // the engine's no-data verdict
+  assert.match(res.verdict.verdict, /no cut data/);
+  assert.ok(warnings.length >= 1, 'the composition collects the engines\' warnings');
+  assert.deepEqual(res.warnings, warnings); // the caller's array is the collected one
+  // junk variants never throw either
+  assert.equal(analysePacing('junk').verdict.mode, 'mixed');
+  assert.equal(analysePacing({ tracks: [{ kind: 'video', clips: 'nope' }] }).verdict.mode, 'mixed');
+});
+
+test('S39-B pacingSilenceTargets: unique video-track media, images + unknown ids drop, sorted', () => {
+  const proj = project(
+    [
+      { id: 'v1', kind: 'video', clips: [
+        clip('c1', 'm1', 0, 10), clip('c2', 'm2', 10, 10),
+        clip('c3', 'img', 20, 5), clip('c4', 'ghost', 25, 5) // image + unknown media
+      ] },
+      { id: 'a1', kind: 'audio', clips: [clip('a1c', 'music', 0, 30)] } // audio tracks are not detection targets
+    ],
+    { media: [
+      { id: 'm2', kind: 'video' }, { id: 'm1', kind: 'video' },
+      { id: 'img', kind: 'image' }, { id: 'music', kind: 'audio' }
+    ] }
+  );
+  assert.deepEqual(pacingSilenceTargets(proj), ['m1', 'm2']); // sorted, deduped, no img/ghost/music
+  assert.deepEqual(pacingSilenceTargets(null), []);
+  assert.deepEqual(pacingSilenceTargets({ tracks: 'junk' }), []);
+});
+
+test('S39-B resolveSuggestionTarget: video-track precedence, hold containment, locked flag', () => {
+  const proj = {
+    tracks: [
+      { id: 'a1', kind: 'audio', clips: [clip('a1c', 'music', 0, 40)] }, // overlaps the suggestion time
+      { id: 'v1', kind: 'video', clips: [clip('c1', 'm1', 0, 20), clip('c2', 'm2', 20, 20)] }
+    ]
+  };
+  const holds = [{ clipId: 'c1', start: 10, end: 18, durationSec: 8, hasMotionMarker: false }];
+  // time 15: the video clip wins over the overlapping audio clip; the hold contains it
+  const t1 = resolveSuggestionTarget({ time: 15 }, proj, holds);
+  assert.equal(t1.clip.id, 'c1');
+  assert.equal(t1.trackId, 'v1');
+  assert.equal(t1.locked, false);
+  assert.deepEqual(t1.hold, { start: 10, end: 18 });
+  // time 25: c2 has no hold -> hold null
+  const t2 = resolveSuggestionTarget({ time: 25 }, proj, holds);
+  assert.equal(t2.clip.id, 'c2');
+  assert.equal(t2.hold, null);
+  // locked tracks are reported, never filtered
+  const lockedProj = JSON.parse(JSON.stringify(proj));
+  lockedProj.tracks.find(tr => tr.id === 'v1').locked = true;
+  assert.equal(resolveSuggestionTarget({ time: 15 }, lockedProj, holds).locked, true);
+  // junk: no cover / non-finite time / junk suggestion
+  assert.equal(resolveSuggestionTarget({ time: 999 }, proj, holds).clip, null);
+  assert.equal(resolveSuggestionTarget({ time: 'junk' }, proj, holds).clip, null);
+  assert.equal(resolveSuggestionTarget(null, proj, holds).clip, null);
+});
+
+test('S39-B resolveSuggestionTarget: purity - frozen inputs are never mutated', () => {
+  const proj = deepFreeze({
+    tracks: [{ id: 'v1', kind: 'video', clips: [clip('c1', 'm1', 0, 20)] }]
+  });
+  const holds = deepFreeze([{ clipId: 'c1', start: 2, end: 12, durationSec: 10 }]);
+  const before = JSON.stringify(proj);
+  const r = resolveSuggestionTarget({ time: 6 }, proj, holds);
+  assert.equal(JSON.stringify(proj), before, 'input project was mutated');
+  assert.equal(r.clip.id, 'c1');
+  assert.deepEqual(r.hold, { start: 2, end: 12 });
+  // a deterministic double run deep-equals
+  assert.deepEqual(resolveSuggestionTarget({ time: 6 }, proj, holds), r);
+});

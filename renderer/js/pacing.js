@@ -567,3 +567,135 @@ export function pacingVerdict(map, opts = {}) {
 
   return { mode, verdict, hints };
 }
+
+// ============================================================================
+// SPRINT 39B (task-78) - Retention & Pacing Toolkit GUI: pure session helpers.
+// Extracted from the GUI (renderer/js/app.js) so the analysis composition, the
+// silence-target decision and the suggestion targeting are unit-tested
+// hermetically (tests/pacing.test.mjs) without a DOM - the S38-B beat.js
+// precedent (snapClipBoundaries/beatCoverage). Same contract family as the
+// engine above: pure, deterministic, junk-tolerant (never throws), inputs are
+// never mutated.
+// ============================================================================
+
+/**
+ * analysePacing - the one-call GUI analysis composition.
+ *
+ * Runs the four engine calls over the same project/opts and returns the whole
+ * session snapshot the GUI caches in state.pacing:
+ *   cutDensityMap(project, opts) -> holdAnalysis(project, opts) ->
+ *   patternInterruptSuggestions(holds, project.markers, opts) ->
+ *   pacingVerdict(map, opts)
+ * Every opts field forwards to the matching engine call (windowSec,
+ * holdThresholdSec, nearbySec, minSuggestSec, longHoldSec, hookMinGapSec,
+ * fastBand, slowBandMax, silencesByMedia). A warnings array is created when
+ * the caller does not supply one and handed to every call, so the composition
+ * reports the engines' fallbacks in one place. Junk projects degrade to the
+ * engines' empty outputs (empty map -> mixed/no-data verdict) - never throw.
+ *
+ * @param {object} project  the project model (never mutated)
+ * @param {object} [opts]   forwarded engine opts
+ * @returns {{map:Array, holds:Array, suggestions:Array, verdict:object, warnings:string[]}}
+ */
+export function analysePacing(project, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const warnings = Array.isArray(o.warnings) ? o.warnings : [];
+  const merged = { ...o, warnings };
+  const map = cutDensityMap(project, merged);
+  const holds = holdAnalysis(project, o);
+  const suggestions = patternInterruptSuggestions(
+    holds,
+    (project && typeof project === 'object') ? project.markers : [],
+    merged
+  );
+  const verdict = pacingVerdict(map, merged);
+  return { map, holds, suggestions, verdict, warnings };
+}
+
+/**
+ * pacingSilenceTargets - the media ids the pacing analysis wants silence data
+ * for, in the order the GUI walks them.
+ *
+ * One entry per UNIQUE media bound to a usable clip of a VIDEO track (the
+ * autoCutTargets precedence - video tracks are where silence detection runs),
+ * cross-checked against the project's media list: unknown ids drop (nothing
+ * to detect) and image media drop (stills carry no detectable audio). Sorted
+ * by id for determinism. Junk projects -> [].
+ *
+ * @param {object} projectLike  the project model (never mutated)
+ * @returns {string[]}  unique media ids, sorted
+ */
+export function pacingSilenceTargets(projectLike) {
+  const p = (projectLike && typeof projectLike === 'object') ? projectLike : {};
+  const mediaById = {};
+  for (const m of Array.isArray(p.media) ? p.media : []) {
+    if (m && typeof m === 'object' && m.id !== undefined && m.id !== null && m.id !== '') {
+      mediaById[String(m.id)] = m;
+    }
+  }
+  const out = new Set();
+  for (const track of Array.isArray(p.tracks) ? p.tracks : []) {
+    if (!track || typeof track !== 'object' || track.kind !== 'video') continue;
+    for (const clip of Array.isArray(track.clips) ? track.clips : []) {
+      const c = normClip(clip);
+      if (!c || !c.mediaId) continue;
+      const m = mediaById[c.mediaId];
+      if (!m) continue; // unknown media: there is no file to detect on
+      if (m.kind === 'image') continue; // stills carry no audio
+      out.add(c.mediaId);
+    }
+  }
+  return [...out].sort();
+}
+
+/**
+ * resolveSuggestionTarget - which clip (and hold) a suggestion points at.
+ *
+ * The clip is the one COVERING suggestion.time (start <= t < start + duration,
+ * EPS-inclusive): VIDEO tracks first (B-roll/main footage lives there - the
+ * clipAtPlayhead precedence), then any other track; on equal precedence the
+ * first match wins. The hold is the entry whose clipId matches AND that
+ * contains the time (inclusive edges) - suggestions are hold midpoints, so
+ * this is how the zoom-in apply finds its punch-in window. Locked tracks are
+ * REPORTED (locked: true), never filtered - the caller decides. The returned
+ * clip is the normClip snapshot; the GUI re-fetches the live clip by id before
+ * mutating anything. Junk inputs -> { clip: null, ... }, never throws.
+ *
+ * @param {{time:number}} suggestion  a patternInterruptSuggestions entry
+ * @param {object} projectLike  the project model (never mutated)
+ * @param {Array} [holds]  holdAnalysis output (entries without a finite span drop)
+ * @returns {{clip:object|null, trackId:string|null, locked:boolean, hold:{start:number, end:number}|null}}
+ */
+export function resolveSuggestionTarget(suggestion, projectLike, holds = []) {
+  const empty = { clip: null, trackId: null, locked: false, hold: null };
+  const s = (suggestion && typeof suggestion === 'object') ? suggestion : {};
+  const time = Number(s.time);
+  if (!Number.isFinite(time)) return empty;
+  const p = (projectLike && typeof projectLike === 'object') ? projectLike : {};
+
+  let best = null; // { clip, track, pass } - pass 0 = video track, 1 = any other
+  for (const track of Array.isArray(p.tracks) ? p.tracks : []) {
+    if (!track || typeof track !== 'object') continue;
+    const pass = track.kind === 'video' ? 0 : 1;
+    for (const clipRaw of Array.isArray(track.clips) ? track.clips : []) {
+      const c = normClip(clipRaw);
+      if (!c) continue;
+      if (!(time >= c.start - EPS && time < c.start + c.duration + EPS)) continue;
+      if (!best || pass < best.pass) best = { clip: c, track, pass };
+    }
+  }
+  if (!best) return empty;
+
+  let hold = null;
+  for (const h of Array.isArray(holds) ? holds : []) {
+    if (!h || typeof h !== 'object') continue;
+    if (String(h.clipId) !== String(best.clip.id)) continue;
+    const hs = Number(h.start);
+    const he = Number(h.end);
+    if (!Number.isFinite(hs) || !Number.isFinite(he) || !(he > hs)) continue;
+    if (time >= hs - EPS && time <= he + EPS) { hold = { start: r3(hs), end: r3(he) }; break; }
+  }
+
+  const trackId = best.track.id === undefined || best.track.id === null ? null : String(best.track.id);
+  return { clip: best.clip, trackId, locked: best.track.locked === true, hold };
+}

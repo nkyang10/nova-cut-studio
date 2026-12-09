@@ -1283,3 +1283,117 @@ test('S38-B: bs.* + help key family resolves in both catalogs + dev hooks + help
   assert.match(appJs, /\$\('bs-snap-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/, 'the Esc sweep closes the snap dialog');
   assert.match(appJs, /\$\('bs-montage-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/, 'the Esc sweep closes the montage dialog');
 });
+
+// =====================================================================
+// Sprint 39B (task-78): Retention & Pacing Toolkit GUI wiring pins.
+//  - the 📈 Pacing Studio card + the toolbar overlay checkbox ids exist
+//  - timeline.js paint appends: hold shading behind detail.stripes + the
+//    state.pacing.show gate; suggestion diamonds behind the comment-pin LOD
+//    gate (lodTierNow <= 1) + the show gate; the type->colour map
+//  - app.js: the pure pacing helpers imported; the silence-source decision
+//    (autoCut cache first, window.api.silences on demand, the cache is NEVER
+//    written by the pacing pass); the apply wirings (kenBurnsPunchIn +
+//    setClipProp keyframes; splitClipAt + transform.scale commit=false;
+//    setPlayhead + openFindMoment/openTemplates); clearPacing on open/new;
+//    the marker click + popover; ?dev=1 hooks; help rows; Esc close; boot
+//  - the pacing.* + studio.pacing + help key family resolves in BOTH catalogs
+// =====================================================================
+
+test('S39-B: pacing surface - ids + timeline paint gates', () => {
+  for (const id of [
+    'btn-pacing-analyse', 'pacing-window', 'pacing-silence', 'pacing-verdict-row',
+    'pacing-verdict-badge', 'pacing-verdict-text', 'pacing-hints',
+    'pacing-histogram', 'pacing-suggestions-head', 'pacing-suggestions',
+    'pacing-empty', 'chk-pacing'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the hold shading reads the session cache per clip, behind the stripes gate
+  assert.match(timelineJs, /const pcHolds = detail\.stripes && state\.pacing && state\.pacing\.show && Array\.isArray\(state\.pacing\.holds\)/, 'the hold shading rides the stripes gate + the overlay checkbox');
+  assert.match(timelineJs, /state\.pacing\.holds\.filter\(h => h && h\.clipId === clip\.id\)/, 'the shading filters the session holds per clip');
+  // the suggestion diamonds ride the comment-pin LOD gate + the overlay gate
+  assert.match(timelineJs, /if \(lodTierNow <= 1 && state\.pacing && state\.pacing\.show && Array\.isArray\(state\.pacing\.suggestions\)\)/, 'the diamonds ride the comment-pin gate');
+  assert.match(timelineJs, /PACING_SUGG_COLORS\[s\.type\] \|\| COLORS\.suggGraphic/, 'the diamonds are type-coloured');
+  assert.match(timelineJs, /holdShade: 'rgba\(129,140,248,\.32\)'/, 'the hold shading colour is registered in COLORS');
+});
+
+test('S39-B: analysis flow - pure helpers + the silence-source decision', () => {
+  assert.match(appJs, /import \{ PACING_DEFAULTS, analysePacing, pacingSilenceTargets, resolveSuggestionTarget \} from '\.\/pacing\.js';/, 'the pure helpers are imported');
+  assert.match(appJs, /if \(!state\.pacing\) state\.pacing = pacingFreshSession\(\);/, 'the session cache initializes on state (beatGrids precedent)');
+  assert.match(appJs, /const targets = pacingSilenceTargets\(state\.project\); \/\/ pure helper \(pacing\.js\)/, 'the silence targets ride the pure helper');
+  assert.match(appJs, /const sil = state\.autoCut && state\.autoCut\.byMedia \? state\.autoCut\.byMedia\[id\] : null;/, 'the Auto Cut cache is the first silence source');
+  assert.match(appJs, /const det = await pacingDetectSilences\(missing\);/, 'missing media get the on-demand detection run');
+  assert.match(appJs, /const res = await window\.api\.silences\(m\.path, \{/, 'detection rides the existing window.api.silences IPC');
+  assert.match(appJs, /const res = analysePacing\(state\.project, \{ windowSec, silencesByMedia \}\); \/\/ pure helper \(pacing\.js\)/, 'the analysis is the pure composition');
+  // the documented decision: the pacing pass NEVER writes the Auto Cut cache
+  const secStart = appJs.indexOf('// ---------- Sprint 39B (task-78)');
+  const secEnd = appJs.indexOf('// ---------- auto cut (silence / dead air removal) ----------');
+  assert.ok(secStart > 0 && secEnd > secStart, 'the S39-B section is delimited');
+  const sec = appJs.slice(secStart, secEnd);
+  assert.ok(!/setAutoCutSilences/.test(sec), 'the pacing section never writes the Auto Cut cache');
+});
+
+test('S39-B: apply wirings - every suggestion type rides an existing mechanism', () => {
+  assert.match(appJs, /import \{ KEYFRAME_PROPS, addKeyframe, resolveTransform, kenBurnsPunchIn \} from '\.\/keyframes\.js';/, 'the punch-in builder is imported');
+  // zoom-in: the S9 keyframe commit path (the props.js preset precedent)
+  assert.match(appJs, /const r = kenBurnsPunchIn\(\{ duration: span, width, height \}\);/, 'the punch-in rides the shipped builder');
+  assert.match(appJs, /if \(setClipProp\(clip\.id, 'keyframes', kept\.concat\(keys\)\)\) \{/, 'the keys commit through setClipProp (ONE undo step)');
+  // cut-in: split+scale in ONE undo step (the S38-B batch pattern)
+  assert.match(appJs, /const second = splitClipAt\(clip, time\);/, 'the cut-in splits with the razor API');
+  assert.match(appJs, /setClipProp\(second\.id, 'transform\.scale', 1\.15, false\);/, 'the scale rides commit=false (no second history step)');
+  // broll/graphic: jump-to-time + the relevant dialog
+  assert.match(appJs, /setPlayhead\(Math\.max\(0, Number\(s\.time\)\)\);\r?\n    openFindMoment\(\);/, 'broll jumps + opens Find moment');
+  assert.match(appJs, /setPlayhead\(Math\.max\(0, Number\(s\.time\)\)\);\r?\n    openTemplates\(\);/, 'graphic jumps + opens Templates');
+  // targeting: the pure helper resolves clip + hold
+  assert.match(appJs, /const target = resolveSuggestionTarget\(s, state\.project, state\.pacing \? state\.pacing\.holds : \[\]\); \/\/ pure helper \(pacing\.js\)/, 'the apply targeting rides the pure helper');
+});
+
+test('S39-B: session lifecycle + marker click + popover + dev hooks', () => {
+  assert.match(appJs, /clearPacing\(\); \/\/ Sprint 39B: the pacing session is session-local to the old project/, 'project open clears the session');
+  assert.match(appJs, /clearPacing\(\); \/\/ Sprint 39B: a new project has no pacing session yet/, 'new project clears the session');
+  assert.match(appJs, /bsScheduleLaneScan\(\); pacingRescanPure\(\); \}\);/, 'every edit re-runs the pure pacing analysis');
+  assert.match(appJs, /canvasEl\.addEventListener\('click', \(e\) => \{/, 'the suggestion marker click rides the canvas');
+  assert.match(appJs, /if \(moved > 5\) return;/, 'a ruler scrub never pops the popover');
+  assert.match(appJs, /openPacingPopover\(s, e\.clientX, e\.clientY\); return;/, 'a diamond hit opens the detail popover');
+  assert.match(appJs, /if \(pacingPopover\) closePacingPopover\(\);/, 'Esc closes the popover');
+  // ?dev=1 automation hooks
+  assert.match(appJs, /runPacingAnalysis,/, 'the dev hooks expose the analysis run');
+  assert.match(appJs, /getPacingSession: \(\) => state\.pacing,/, 'the dev hooks expose the session cache');
+  assert.match(appJs, /pacingApplySuggestion,/, 'the dev hooks expose the apply entry point');
+  // boot wires the section
+  assert.match(appJs, /wirePacing\(\);\s*\/\/ Sprint 39B/, 'boot() wires the pacing section');
+});
+
+test('S39-B: pacing key family resolves in both catalogs + help rows', () => {
+  const keys = [
+    'studio.pacing', 'pacing.hint', 'pacing.window', 'pacing.window.title',
+    'pacing.analyse', 'pacing.analyse.title', 'pacing.overlay', 'pacing.overlay.title',
+    'pacing.verdict.fast', 'pacing.verdict.slow', 'pacing.verdict.mixed',
+    'pacing.empty', 'pacing.silence.cache', 'pacing.silence.detected',
+    'pacing.silence.none', 'pacing.silence.unavailable', 'pacing.detecting',
+    'pacing.medfail', 'pacing.histogram.aria', 'pacing.histogram.head',
+    'pacing.histogram.window', 'pacing.histogram.cuts', 'pacing.histogram.silences',
+    'pacing.suggestions.head', 'pacing.suggestions.none',
+    'pacing.type.zoomin', 'pacing.type.cutin', 'pacing.type.broll', 'pacing.type.graphic',
+    'pacing.apply', 'pacing.jump', 'pacing.apply.zoomin', 'pacing.apply.cutin',
+    'pacing.apply.broll', 'pacing.apply.graphic', 'pacing.done.zoomin',
+    'pacing.done.cutin', 'pacing.done.broll', 'pacing.done.graphic',
+    'pacing.noclip', 'pacing.locked', 'pacing.nosplit', 'pacing.analysed',
+    'pacing.status', 'pacing.popover.close.aria',
+    'help.row.pacing', 'help.row.pacing.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S39-B keys missing from the catalogs');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['studio.pacing'], '📈 节奏');
+  assert.equal(I18N.CATALOGS['zh-CN']['pacing.type.broll'], '空镜');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['pacing.analysed'], 'Pacing analysed — {windows} windows · {holds} holds · {suggestions} suggestions');
+  // the help row is in the creator group
+  assert.match(appJs, /\[t\('help\.row\.pacing'\), t\('help\.row\.pacing\.keys'\)\],/, 'the pacing help row exists');
+});

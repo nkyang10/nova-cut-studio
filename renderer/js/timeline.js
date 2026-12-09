@@ -111,7 +111,23 @@ const COLORS = {
   comment: '#B06FE0',
   commentInk: '#7C3FB8',
   kfDim: 'rgba(74,59,82,.5)',
-  drop: '#FF5C93'
+  drop: '#FF5C93',
+  // Sprint 39B (task-78): pacing palette - hold shading + one hue per
+  // pattern-interrupt suggestion type (the DOM badges in style.css carry the
+  // same hues, so the ruler diamonds and the panel chips read as one family).
+  holdShade: 'rgba(129,140,248,.32)', // soft indigo - distinct from the teal protected / dark silence stripes
+  suggZoomIn: '#FF8A3D',
+  suggCutIn: '#5B8DEF',
+  suggBroll: '#3BA776',
+  suggGraphic: '#8E66D6'
+};
+
+// Sprint 39B (task-78): suggestion type -> ruler diamond colour.
+const PACING_SUGG_COLORS = {
+  'zoom-in': COLORS.suggZoomIn,
+  'cut-in': COLORS.suggCutIn,
+  'broll': COLORS.suggBroll,
+  'graphic': COLORS.suggGraphic
 };
 
 function pxPerSec() { return 50 * state.zoom; }
@@ -764,6 +780,36 @@ function drawClip(clip, track, ty, sl) {
     ctx.restore();
   }
 
+  // Static holds (Sprint 39B, task-78): shade this clip's hold regions - the
+  // S39-A engine's holdAnalysis output, cached session-wide by app.js in
+  // state.pacing.holds (the state.beatGrids/state.autoCut.byMedia precedent,
+  // cleared on project change). Holds carry TIMELINE start/end already (the
+  // engine's time base), so no source conversion is needed - the interval is
+  // clamped to the clip span and painted like the stripes above. Long
+  // cut-free stretches read as "attention here" against the dark silence
+  // stripes; the soft indigo keeps the three stripe languages apart.
+  // (LOD: rides the stripes gate - per-hold fillRects scale with the analysed
+  // hold count and are decoration, like the silence stripes; the whole pacing
+  // paint also rides the overlay checkbox, state.pacing.show.)
+  const pcHolds = detail.stripes && state.pacing && state.pacing.show && Array.isArray(state.pacing.holds)
+    ? state.pacing.holds.filter(h => h && h.clipId === clip.id) : null;
+  if (pcHolds && pcHolds.length) {
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    ctx.fillStyle = COLORS.holdShade;
+    const pcEnd = clip.start + clip.duration;
+    for (const hd of pcHolds) {
+      const hs = Number(hd.start);
+      const he = Number(hd.end);
+      if (!Number.isFinite(hs) || !Number.isFinite(he)) continue;
+      const x0 = timeToX(Math.max(hs, clip.start));
+      const x1 = timeToX(Math.min(he, pcEnd));
+      if (x1 - x0 > 0.5) ctx.fillRect(x0, y, x1 - x0, h);
+    }
+    ctx.restore();
+  }
+
   // Beat-grid lane (Sprint 38B, task-77): music clips carry the detected
   // beat grid - ticks along the clip's bottom edge + a bpm/confidence chip.
   // The grid itself is filled lazily by app.js (the S33-B getWordAudio PCM
@@ -1172,6 +1218,37 @@ function drawRuler(sl, st) {
       }
     }
     ctx.restore();
+  }
+
+  // Pacing suggestion markers (Sprint 39B, task-78): type-coloured diamonds in
+  // the ruler's bottom band, one per pattern-interrupt suggestion from the
+  // session pacing analysis (state.pacing, filled by app.js - the
+  // state.beatGrids precedent). Clicking one is handled in app.js (the canvas
+  // click listener opens the detail popover), so timeline.js stays paint-only.
+  // LOD DECISION: the diamonds ride the comment-pin gate (tier <= 1) - they
+  // are decoration AND click targets, and an invisible click target at tier 2
+  // would be a lie (the comment-pin precedent: the hit-test drops them too).
+  // The overlay checkbox (state.pacing.show) gates the whole pacing paint.
+  if (lodTierNow <= 1 && state.pacing && state.pacing.show && Array.isArray(state.pacing.suggestions)) {
+    for (const s of state.pacing.suggestions) {
+      if (!s || !Number.isFinite(Number(s.time))) continue;
+      const sx = timeToX(Number(s.time));
+      if (sx < sl + HEADER_W - 8 || sx > sl + canvas.width) continue;
+      const dcy = st + RULER_H - 5;
+      ctx.save();
+      ctx.fillStyle = PACING_SUGG_COLORS[s.type] || COLORS.suggGraphic;
+      ctx.beginPath();
+      ctx.moveTo(sx, dcy - 4.5);
+      ctx.lineTo(sx + 4.5, dcy);
+      ctx.lineTo(sx, dcy + 4.5);
+      ctx.lineTo(sx - 4.5, dcy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.9)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.restore();
+    }
   }
 
   // playhead handle in ruler

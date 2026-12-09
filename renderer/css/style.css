@@ -2536,3 +2536,76 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 @media (prefers-reduced-motion: reduce) { .fm-flash { animation: none; box-shadow: 0 0 0 2px var(--nc-accent); } }
 
 @media (max-width: 900px) { .fm-body { grid-template-columns: 1fr; } }
+
+/* ===== Sprint 39B (task-78): Retention & Pacing Toolkit GUI ===== */
+/* Studio card: verdict badge row + hints, DOM cut-density histogram,
+   suggestion list. The popover is runtime-built (fixed positioning, the
+   tl-tooltip placement convention). Badge colours match the timeline
+   suggestion-diamond colours in timeline.js COLORS (one hue per type). */
+.pacing-verdict-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px; flex-wrap: wrap; }
+.pacing-badge {
+  padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 800;
+  background: rgba(74, 59, 82, .10); color: var(--nc-text-muted); white-space: nowrap;
+}
+.pacing-badge.fast { background: rgba(255, 92, 147, .16); color: #d63d72; }
+.pacing-badge.slow { background: rgba(38, 166, 154, .16); color: #1d7a6e; }
+.pacing-badge.mixed { background: rgba(255, 201, 77, .28); color: #96690a; }
+.pacing-badge-zoom-in { background: rgba(255, 138, 61, .18); color: #b85a12; }
+.pacing-badge-cut-in { background: rgba(91, 141, 239, .18); color: #2f5fc0; }
+.pacing-badge-broll { background: rgba(59, 167, 118, .18); color: #1f7a50; }
+.pacing-badge-graphic { background: rgba(142, 102, 214, .18); color: #6a3fc0; }
+.pacing-verdict-text { font-size: 12px; font-weight: 700; color: var(--nc-text); line-height: 1.4; }
+.pacing-hints { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }
+.pacing-hints div { font-size: 11.5px; color: var(--nc-text-muted); line-height: 1.45; }
+.pacing-histogram { margin: 6px 0 8px; }
+.pacing-hist-head {
+  font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--nc-text-muted); margin-bottom: 4px;
+}
+.pacing-hist-bars {
+  display: flex; align-items: flex-end; gap: 2px; height: 56px;
+  background: var(--blush-50); border-radius: var(--r-sm); padding: 4px;
+}
+.pacing-hist-bar {
+  position: relative; flex: 1 1 0; min-width: 3px; height: 100%;
+  display: flex; align-items: flex-end; cursor: default;
+}
+.pacing-hist-fill {
+  width: 100%; border-radius: 3px 3px 0 0;
+  background: linear-gradient(180deg, #FF9ACB, #FF5C93);
+}
+/* a silence in the window rides as a dark dot under the bar (the same dark
+   the Auto Cut silence stripes use - one visual language) */
+.pacing-hist-sil {
+  position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+  width: 4px; height: 4px; border-radius: 50%; background: rgba(24, 12, 38, .65);
+}
+.pacing-sugg-head {
+  font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--nc-text-muted); margin: 8px 0 4px;
+}
+.pacing-suggestions {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 220px; overflow-y: auto; padding-right: 4px;
+}
+.pacing-sugg-row {
+  display: grid; grid-template-columns: auto auto 1fr auto auto; gap: 7px;
+  align-items: center; padding: 5px 8px; font-size: 11.5px;
+  background: var(--blush-50); border-radius: var(--r-sm);
+}
+.pacing-sugg-row:nth-child(even) { background: var(--nc-surface); }
+.pacing-sugg-tc { font-variant-numeric: tabular-nums; font-weight: 800; }
+.pacing-sugg-reason { color: var(--nc-text-muted); line-height: 1.35; }
+.pacing-sugg-none { font-size: 11.5px; color: var(--nc-text-muted); line-height: 1.45; }
+.pacing-popover {
+  position: fixed; z-index: 90; width: 300px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 10px 12px;
+}
+.pacing-pop-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pacing-pop-tc { font-size: 12px; font-weight: 800; font-variant-numeric: tabular-nums; flex: 1; }
+.pacing-pop-reason { font-size: 11.5px; color: var(--nc-text-muted); line-height: 1.45; margin-bottom: 8px; }
+.pacing-pop-actions { display: flex; gap: 6px; justify-content: flex-end; }
+.pacing-pop-actions .mini.pill.accent {
+  background: var(--nc-accent); border-color: var(--nc-accent-deep); color: #fff;
+}

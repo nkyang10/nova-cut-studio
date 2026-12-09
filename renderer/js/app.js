@@ -54,6 +54,12 @@ import {
 // helpers extracted into beat.js; montageToBeats is the S38-A planner the
 // ⚡ Auto-montage to beat dialog rides.
 import { detectBeats, snapClipBoundaries, beatCoverage } from './beat.js';
+// Sprint 39B (task-78): the S39-A pacing engine (commit c421aa3) + the pure
+// GUI session helpers appended to it in S39-B (analysePacing - the one-call
+// composition; pacingSilenceTargets - the silence-target decision;
+// resolveSuggestionTarget - the clip/hold a suggestion points at). Pure ESM
+// (zero dependencies), so the same module serves the renderer and the tests.
+import { PACING_DEFAULTS, analysePacing, pacingSilenceTargets, resolveSuggestionTarget } from './pacing.js';
 import { planMontage, shotLengthForBpm, montageToBeats } from './montage.js';
 // Sprint 29B (task-64): the S29-A review engine (reviewAutoCutPlan + the pure
 // acceptAll/rejectAll/toggleItem verdict helpers) + the sensitivity presets.
@@ -148,7 +154,7 @@ import {
 import { chaptersFromProject, descriptionSkeleton, SPONSOR_MARKER_PREFIX } from './uploadmeta.js';
 import { listSfx } from './sfx.js';
 import { TTS_MAX_CHARS, sanitizeTtsText, clampRate, clampPitch } from './tts.js';
-import { KEYFRAME_PROPS, addKeyframe, resolveTransform } from './keyframes.js';
+import { KEYFRAME_PROPS, addKeyframe, resolveTransform, kenBurnsPunchIn } from './keyframes.js'; // Sprint 39B: kenBurnsPunchIn is the shipped punch-in builder the zoom-in suggestion rides
 import * as preview from './preview.js';
 import { initTimeline, renderCtxMenu, serializeProject, redrawTimeline, zoomFit } from './timeline.js';
 import { initProps, keyAt } from './props.js';
@@ -2191,6 +2197,7 @@ async function openProjectPath(p) {
     clearSceneData(); // the scene cache is session-local to the old project's media
     clearWordAudioCache(); // decoded audio for word timing is session-local too
     clearBeatGrids(); // Sprint 38B: the beat-grid lane cache is session-local too
+    clearPacing(); // Sprint 39B: the pacing session is session-local to the old project
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2218,6 +2225,7 @@ function doNew(preset = null) {
   clearSceneData(); // a new project has no analyzed media yet
   clearWordAudioCache(); // a new project has no decoded audio yet
   clearBeatGrids(); // Sprint 38B: a new project has no beat grids yet
+  clearPacing(); // Sprint 39B: a new project has no pacing session yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -4559,6 +4567,533 @@ function wireBeatSync() {
   $('bs-go').addEventListener('click', buildBeatMontage);
   // the lane scan kicks off with the first project state
   bsScheduleLaneScan();
+}
+
+// ---------- Sprint 39B (task-78): Retention & Pacing Toolkit GUI ----------
+// The GUI surface on top of the S39-A engine (pacing.js cutDensityMap /
+// holdAnalysis / patternInterruptSuggestions / pacingVerdict, commit c421aa3).
+// Phase-5 research signal N23 (2027 retention-editing craft): fast explanation
+// micro-cuts every 10-15s vs slow-focus holds up to 40s, pattern interrupts
+// and dynamic cutting.
+//
+// SURFACE DECISION (documented): a Studio-PANEL surface (the 📈 Pacing card:
+// verdict badge + hints, windowSec control, DOM cut-density histogram,
+// suggestion list) PLUS timeline paint appends (hold shading per clip behind
+// the S29 stripes LOD gate, type-coloured suggestion diamonds in the ruler
+// band behind the comment-pin gate - both in timeline.js). The histogram lives
+// in the panel, NOT the canvas: the canvas geometry (trackY/totalHeight) is
+// fixed per-track, and a DOM bar strip stays readable at any zoom without
+// touching timeline.js layout. The suggestion markers ARE canvas paint
+// (drawRuler append); their click handling lives HERE (the canvas click
+// listener in wirePacing) so timeline.js stays paint-only.
+//
+// SILENCE SOURCE DECISION (documented): cutDensityMap takes opts.silencesByMedia
+// (SOURCE seconds, the autocut byMedia shape). The analysis passes the S29
+// Auto Cut cache (state.autoCut.byMedia) whenever it carries entries for the
+// project's video media (pacingSilenceTargets decides the target set); every
+// media still missing gets an ON-DEMAND detection run through the existing
+// window.api.silences path (the exact runAutoCutAnalysis IPC + options). COST
+// (documented): one ffmpeg silencedetect pass per unique missing media -
+// decode-bound, the same pass the Auto Cut dialog runs - sequential, with
+// progress in the status line. Detections stay in the pacing session
+// (state.pacing.silencesByMedia); the Auto Cut cache is NEVER written, so Auto
+// Cut's own behaviour is untouched.
+//
+// SUGGESTION APPLY WIRING (documented, every path is an EXISTING mechanism):
+//   zoom-in -> S9 keyframe path: the shipped punch-in builder
+//     (keyframes.js kenBurnsPunchIn - the MOTION_PRESETS 'kenburns' build)
+//     across the hold window (shifted to the hold's clip-relative position;
+//     whole clip when no hold resolves), merged into clip.keyframes and
+//     committed through setClipProp('keyframes') - the props.js
+//     applyMotionPreset/◆-key commit path (ONE undo step). Existing scale
+//     keys inside the covered window are dropped first (the punch-in owns the
+//     hold's scale ramp; a colliding key at the same t would fight it).
+//   cut-in  -> split+scale path: the razor's splitClipAt(clip, time) (store.js,
+//     ONE pushHistory + emit inside) + setClipProp(second.id,
+//     'transform.scale', 1.15, commit=false) + ONE emit('change') - the split
+//     and the scale land in ONE undo step (the S38-B snap batch pattern).
+//   broll   -> jump-to-time (setPlayhead) + open the 🔍 Find moment dialog
+//     (openFindMoment - the spoken-word footage search carries the B-roll
+//     suggestions); the footage drop itself stays a human pick.
+//   graphic -> jump-to-time + open the Templates dialog (openTemplates - the
+//     overlay graphics live there).
+//   Every popover row also carries a plain Jump button; the engine's reason
+//   string rides verbatim (numbers only - the house untrusted-data rule).
+//
+// SESSION STATE (documented): state.pacing = {analysed, show, windowSec, map,
+// holds, suggestions, verdict, warnings, silencesByMedia, silencesSource} -
+// session-only (the state.beatGrids precedent), cleared on project open/new
+// (clearPacing), never persisted. After the first analysis every edit re-runs
+// the PURE analysis (map/holds/suggestions/verdict) on 'change' with the
+// stored silencesByMedia (no re-detection), so shading + markers + panel stay
+// in sync with the timeline.
+if (!state.pacing) state.pacing = pacingFreshSession();
+let pacingBusy = false;      // guards the analysis run + the rescan re-entry
+let pacingPopover = null;    // runtime-built detail popover (module ref, not $())
+let pacingDownPt = null;     // pointerdown sample for the click-vs-drag guard
+
+// Static key maps: the i18n static scanner reads only whole quoted keys, so
+// dynamic type/verdict lookups resolve through literal-key maps (the S32-B
+// chip-family precedent).
+const PACING_TYPE_KEYS = Object.freeze({
+  'zoom-in': 'pacing.type.zoomin',
+  'cut-in': 'pacing.type.cutin',
+  'broll': 'pacing.type.broll',
+  'graphic': 'pacing.type.graphic'
+});
+const PACING_TYPE_TITLE_KEYS = Object.freeze({
+  'zoom-in': 'pacing.apply.zoomin',
+  'cut-in': 'pacing.apply.cutin',
+  'broll': 'pacing.apply.broll',
+  'graphic': 'pacing.apply.graphic'
+});
+const PACING_VERDICT_KEYS = Object.freeze({
+  fast: 'pacing.verdict.fast',
+  slow: 'pacing.verdict.slow',
+  mixed: 'pacing.verdict.mixed'
+});
+
+function pacingFreshSession() {
+  return {
+    analysed: false, show: false, windowSec: PACING_DEFAULTS.windowSec,
+    map: [], holds: [], suggestions: [], verdict: null, warnings: [],
+    silencesByMedia: {}, silencesSource: 'none'
+  };
+}
+
+function clearPacing() {
+  state.pacing = pacingFreshSession();
+  closePacingPopover();
+  const chk = $('chk-pacing');
+  if (chk) chk.checked = false;
+  renderPacingPanel();
+}
+
+function pacingWindowSec() {
+  const el = $('pacing-window');
+  const v = el ? parseFloat(el.value) : NaN;
+  return Number.isFinite(v) && v > 0 ? v : PACING_DEFAULTS.windowSec;
+}
+
+// On-demand silence detection for the media the cache does not cover: the
+// EXACT runAutoCutAnalysis IPC + options (window.api.silences, the Auto Cut
+// threshold/min-length state), sequential with per-media progress. A failed
+// media warns once and counts cuts only - the analysis never blocks on it.
+async function pacingDetectSilences(mediaIds) {
+  const out = {};
+  const total = mediaIds.length;
+  let done = 0;
+  for (const id of mediaIds) {
+    const m = getMedia(id);
+    if (!m || !m.path) { done++; continue; }
+    try {
+      const res = await window.api.silences(m.path, {
+        thresholdDb: state.autoCut.thresholdDb,
+        minSilenceSec: state.autoCut.minSilenceSec,
+        mediaDuration: Number.isFinite(m.duration) ? m.duration : undefined
+      });
+      out[id] = (res && res.silences) || [];
+    } catch (e) {
+      out[id] = [];
+      toast(t('pacing.medfail', { name: m.name }), 'warn', 4600);
+    }
+    done++;
+    setStatus(t('pacing.detecting', { done, total }));
+  }
+  return out;
+}
+
+async function runPacingAnalysis() {
+  if (pacingBusy) return;
+  pacingBusy = true;
+  try {
+    const windowSec = pacingWindowSec();
+    // SILENCE SOURCE DECISION: the S29 Auto Cut cache first (state.autoCut.byMedia),
+    // on-demand ffmpeg detection for every media still missing (documented cost).
+    const targets = pacingSilenceTargets(state.project); // pure helper (pacing.js)
+    const silencesByMedia = {};
+    const missing = [];
+    for (const id of targets) {
+      const sil = state.autoCut && state.autoCut.byMedia ? state.autoCut.byMedia[id] : null;
+      if (Array.isArray(sil) && sil.length) silencesByMedia[id] = sil;
+      else missing.push(id);
+    }
+    let source = 'none';
+    if (missing.length && window.api && typeof window.api.silences === 'function') {
+      const det = await pacingDetectSilences(missing);
+      for (const [id, sil] of Object.entries(det)) {
+        if (sil && sil.length) silencesByMedia[id] = sil;
+      }
+      source = 'detected';
+    } else if (Object.keys(silencesByMedia).length) {
+      source = 'cache';
+    } else if (missing.length) {
+      source = 'unavailable'; // no cache and no detection IPC: cuts-only windows
+    }
+    const res = analysePacing(state.project, { windowSec, silencesByMedia }); // pure helper (pacing.js)
+    state.pacing = {
+      analysed: true, show: true, windowSec,
+      map: res.map, holds: res.holds, suggestions: res.suggestions,
+      verdict: res.verdict, warnings: res.warnings,
+      silencesByMedia, silencesSource: source
+    };
+    const chk = $('chk-pacing');
+    if (chk) chk.checked = true; // the analysis turns the overlay on
+    emit('change'); // the timeline repaints: hold shading + suggestion diamonds
+    renderPacingPanel();
+    toast(t('pacing.analysed', {
+      windows: res.map.length, holds: res.holds.length, suggestions: res.suggestions.length
+    }), 'good', 4200);
+    setStatus(t('pacing.status'));
+  } finally {
+    pacingBusy = false;
+  }
+}
+
+// Pure re-analysis after an edit (the stored silences ride - no re-detection).
+// Repaints only when the map/holds/suggestions actually changed, so the common
+// no-op edit does not double-paint the timeline.
+function pacingRescanPure() {
+  if (!state.pacing || !state.pacing.analysed || pacingBusy) return;
+  const before = JSON.stringify([state.pacing.map, state.pacing.holds, state.pacing.suggestions]);
+  const res = analysePacing(state.project, {
+    windowSec: state.pacing.windowSec,
+    silencesByMedia: state.pacing.silencesByMedia
+  });
+  state.pacing.map = res.map;
+  state.pacing.holds = res.holds;
+  state.pacing.suggestions = res.suggestions;
+  state.pacing.verdict = res.verdict;
+  state.pacing.warnings = res.warnings;
+  renderPacingPanel();
+  const after = JSON.stringify([res.map, res.holds, res.suggestions]);
+  if (after !== before) redrawTimeline();
+}
+
+// ---------- panel rendering (DOM nodes + textContent only) ----------
+
+function renderPacingPanel() {
+  const pc = state.pacing;
+  const empty = $('pacing-empty');
+  const hist = $('pacing-histogram');
+  const suggHead = $('pacing-suggestions-head');
+  const suggHost = $('pacing-suggestions');
+  const badgeRow = $('pacing-verdict-row');
+  const hints = $('pacing-hints');
+  const silLine = $('pacing-silence');
+  if (!empty || !hist) return;
+  if (!pc || !pc.analysed) {
+    empty.classList.remove('hidden');
+    hist.classList.add('hidden');
+    if (suggHead) suggHead.classList.add('hidden');
+    if (suggHost) suggHost.textContent = '';
+    if (badgeRow) badgeRow.classList.add('hidden');
+    if (hints) hints.textContent = '';
+    if (silLine) silLine.textContent = '';
+    return;
+  }
+  empty.classList.add('hidden');
+
+  // silence-source line (the documented cache-vs-detected decision)
+  if (silLine) {
+    const n = Object.keys(pc.silencesByMedia || {}).length;
+    if (pc.silencesSource === 'cache') silLine.textContent = t('pacing.silence.cache', { n });
+    else if (pc.silencesSource === 'detected') silLine.textContent = t('pacing.silence.detected', { n });
+    else if (pc.silencesSource === 'unavailable') silLine.textContent = t('pacing.silence.unavailable');
+    else silLine.textContent = t('pacing.silence.none');
+  }
+
+  // verdict badge + engine verdict text + hints (engine strings ride verbatim)
+  if (badgeRow) {
+    const mode = pc.verdict && pc.verdict.mode ? pc.verdict.mode : 'mixed';
+    const badge = $('pacing-verdict-badge');
+    if (badge) {
+      badge.className = 'pacing-badge ' + mode;
+      badge.textContent = t(PACING_VERDICT_KEYS[mode] || 'pacing.verdict.mixed');
+    }
+    const vtext = $('pacing-verdict-text');
+    if (vtext) vtext.textContent = (pc.verdict && pc.verdict.verdict) || '';
+    badgeRow.classList.remove('hidden');
+  }
+  if (hints) {
+    hints.textContent = '';
+    for (const h of (pc.verdict && Array.isArray(pc.verdict.hints) ? pc.verdict.hints : [])) {
+      const line = document.createElement('div');
+      line.textContent = '· ' + h;
+      hints.appendChild(line);
+    }
+  }
+
+  renderPacingHistogram(hist, pc);
+  renderPacingSuggestionList(suggHost, suggHead, pc);
+}
+
+// Cut-density histogram: one DOM bar per cutDensityMap window, height ∝ cut
+// count (a zero-cut window keeps a 2% stub so the strip reads as a lane), a
+// dark dot under bars whose window holds silences (the Auto Cut stripe hue).
+// Per-bar title carries the window range + both counts (t()-built strings).
+function renderPacingHistogram(host, pc) {
+  host.textContent = '';
+  const map = Array.isArray(pc.map) ? pc.map : [];
+  if (!map.length) { host.classList.add('hidden'); return; }
+  host.classList.remove('hidden');
+  const head = document.createElement('div');
+  head.className = 'pacing-hist-head';
+  head.textContent = t('pacing.histogram.head');
+  host.appendChild(head);
+  let maxCuts = 0;
+  for (const w of map) maxCuts = Math.max(maxCuts, Math.max(0, Number(w.cuts) || 0));
+  const bars = document.createElement('div');
+  bars.className = 'pacing-hist-bars';
+  for (const w of map) {
+    const cuts = Math.max(0, Number(w.cuts) || 0);
+    const sil = Math.max(0, Number(w.silences) || 0);
+    const bar = document.createElement('div');
+    bar.className = 'pacing-hist-bar';
+    bar.title = [
+      t('pacing.histogram.window', { from: Number(w.start) || 0, to: Number(w.end) || 0 }),
+      t('pacing.histogram.cuts', { n: cuts }),
+      t('pacing.histogram.silences', { n: sil })
+    ].join(' · ');
+    const fill = document.createElement('div');
+    fill.className = 'pacing-hist-fill';
+    fill.style.height = (cuts > 0 ? Math.max(8, Math.round((cuts / maxCuts) * 100)) : 2) + '%';
+    bar.appendChild(fill);
+    if (sil > 0) {
+      const dot = document.createElement('div');
+      dot.className = 'pacing-hist-sil';
+      bar.appendChild(dot);
+    }
+    bars.appendChild(bar);
+  }
+  host.appendChild(bars);
+}
+
+// Suggestion list: the readable surface next to the timeline diamonds (the
+// 💬 comment-pin precedent - the list is where the reasons are readable).
+// One row per suggestion: timecode, type badge, engine reason (verbatim),
+// Jump + Apply.
+function renderPacingSuggestionList(host, head, pc) {
+  if (!host) return;
+  host.textContent = '';
+  const list = Array.isArray(pc.suggestions) ? pc.suggestions : [];
+  if (head) head.classList.toggle('hidden', !list.length);
+  if (!list.length) {
+    const none = document.createElement('div');
+    none.className = 'pacing-sugg-none';
+    none.textContent = t('pacing.suggestions.none');
+    host.appendChild(none);
+    return;
+  }
+  for (const s of list) {
+    const row = document.createElement('div');
+    row.className = 'pacing-sugg-row';
+    row.setAttribute('role', 'listitem');
+    const tc = document.createElement('span');
+    tc.className = 'pacing-sugg-tc';
+    tc.textContent = fmtTC(Number(s.time), state.project.fps);
+    const badge = document.createElement('span');
+    badge.className = 'pacing-badge pacing-badge-' + s.type;
+    badge.textContent = t(PACING_TYPE_KEYS[s.type] || 'pacing.type.graphic');
+    const reason = document.createElement('span');
+    reason.className = 'pacing-sugg-reason';
+    reason.textContent = s.reason || '';
+    const jump = document.createElement('button');
+    jump.className = 'mini pill';
+    jump.type = 'button';
+    jump.textContent = t('pacing.jump');
+    jump.addEventListener('click', () => {
+      setPlayhead(Math.max(0, Number(s.time)));
+      closePacingPopover();
+    });
+    const apply = document.createElement('button');
+    apply.className = 'mini pill accent';
+    apply.type = 'button';
+    apply.textContent = t('pacing.apply');
+    apply.title = t(PACING_TYPE_TITLE_KEYS[s.type] || 'pacing.apply.graphic');
+    apply.addEventListener('click', () => pacingApplySuggestion(s));
+    row.append(tc, badge, reason, jump, apply);
+    host.appendChild(row);
+  }
+}
+
+// ---------- suggestion detail popover (runtime-built; module ref, not $()) ----------
+
+function openPacingPopover(s, clientX, clientY) {
+  closePacingPopover();
+  const root = document.createElement('div');
+  root.className = 'pacing-popover';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-label', t(PACING_TYPE_KEYS[s.type] || 'pacing.type.graphic'));
+  const head = document.createElement('div');
+  head.className = 'pacing-pop-head';
+  const badge = document.createElement('span');
+  badge.className = 'pacing-badge pacing-badge-' + s.type;
+  badge.textContent = t(PACING_TYPE_KEYS[s.type] || 'pacing.type.graphic');
+  const tc = document.createElement('span');
+  tc.className = 'pacing-pop-tc';
+  tc.textContent = fmtTC(Number(s.time), state.project.fps);
+  const close = document.createElement('button');
+  close.className = 'mini close';
+  close.type = 'button';
+  close.textContent = '✕';
+  close.setAttribute('aria-label', t('pacing.popover.close.aria'));
+  close.addEventListener('click', closePacingPopover);
+  head.append(badge, tc, close);
+  const reason = document.createElement('div');
+  reason.className = 'pacing-pop-reason';
+  reason.textContent = s.reason || '';
+  const actions = document.createElement('div');
+  actions.className = 'pacing-pop-actions';
+  const jump = document.createElement('button');
+  jump.className = 'mini pill';
+  jump.type = 'button';
+  jump.textContent = t('pacing.jump');
+  jump.addEventListener('click', () => {
+    setPlayhead(Math.max(0, Number(s.time)));
+    closePacingPopover();
+  });
+  const apply = document.createElement('button');
+  apply.className = 'mini pill accent';
+  apply.type = 'button';
+  apply.textContent = t('pacing.apply');
+  apply.title = t(PACING_TYPE_TITLE_KEYS[s.type] || 'pacing.apply.graphic');
+  apply.addEventListener('click', () => pacingApplySuggestion(s));
+  actions.append(jump, apply);
+  root.append(head, reason, actions);
+  document.body.appendChild(root);
+  // the tl-tooltip placement convention: clamp into the viewport
+  const w = root.offsetWidth, h = root.offsetHeight;
+  root.style.left = Math.min(clientX + 12, window.innerWidth - w - 8) + 'px';
+  root.style.top = Math.min(clientY + 14, window.innerHeight - h - 8) + 'px';
+  pacingPopover = root;
+}
+
+function closePacingPopover() {
+  if (pacingPopover) { pacingPopover.remove(); pacingPopover = null; }
+}
+
+// ---------- suggestion apply (every path is an EXISTING mechanism) ----------
+
+function pacingApplySuggestion(s) {
+  if (!s || !Number.isFinite(Number(s.time))) return;
+  const target = resolveSuggestionTarget(s, state.project, state.pacing ? state.pacing.holds : []); // pure helper (pacing.js)
+  closePacingPopover();
+  if (!target || !target.clip) { toast(t('pacing.noclip'), 'warn'); return; }
+  const track = findClipTrack(target.clip.id);
+  if (target.locked || (track && track.locked)) { toast(t('pacing.locked'), 'warn'); return; }
+  const clip = getClip(target.clip.id);
+  if (!clip) { toast(t('pacing.noclip'), 'warn'); return; }
+  if (s.type === 'zoom-in') {
+    pacingApplyZoomIn(clip, target.hold);
+  } else if (s.type === 'cut-in') {
+    pacingApplyCutIn(clip, Number(s.time));
+  } else if (s.type === 'broll') {
+    // jump-to-time + open the Find moment dialog (the B-roll suggestion surface)
+    setPlayhead(Math.max(0, Number(s.time)));
+    openFindMoment();
+    toast(t('pacing.done.broll', { tc: fmtTC(Number(s.time), state.project.fps) }), 'good', 4200);
+    setStatus(t('pacing.status'));
+  } else {
+    // graphic: jump-to-time + open the Templates dialog (overlay graphics)
+    setPlayhead(Math.max(0, Number(s.time)));
+    openTemplates();
+    toast(t('pacing.done.graphic', { tc: fmtTC(Number(s.time), state.project.fps) }), 'good', 4200);
+    setStatus(t('pacing.status'));
+  }
+}
+
+// zoom-in: the S9 keyframe path - kenBurnsPunchIn (the shipped 'kenburns'
+// preset builder) across the hold window, shifted to the hold's clip-relative
+// position (whole clip when no hold resolves), merged + committed through
+// setClipProp('keyframes') = ONE undo step (the props.js preset path).
+function pacingApplyZoomIn(clip, hold) {
+  const width = Number(state.project.width) || 1920;
+  const height = Number(state.project.height) || 1080;
+  let keys;
+  if (hold && Number.isFinite(Number(hold.start)) && Number.isFinite(Number(hold.end)) && Number(hold.end) > Number(hold.start)) {
+    const span = Math.max(0.5, Number(hold.end) - Number(hold.start));
+    const r = kenBurnsPunchIn({ duration: span, width, height });
+    const off = Math.max(0, Number(hold.start) - clip.start); // clip-relative hold start
+    keys = r.keyframes.map(k => ({ ...k, t: Math.round((k.t + off) * 1000) / 1000 }));
+  } else {
+    const r = kenBurnsPunchIn({ duration: Math.max(0.5, clip.duration), width, height });
+    keys = r.keyframes;
+  }
+  // the punch-in owns the covered window's scale ramp: drop existing scale
+  // keys inside it (a colliding key at the same t would fight the ramp)
+  const t0 = Math.min(...keys.map(k => k.t));
+  const t1 = Math.max(...keys.map(k => k.t));
+  const existing = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  const kept = existing.filter(k => !(k && k.prop === 'scale' && Number.isFinite(Number(k.t))
+    && Number(k.t) >= t0 - 1e-6 && Number(k.t) <= t1 + 1e-6));
+  if (setClipProp(clip.id, 'keyframes', kept.concat(keys))) {
+    selectClip(clip.id); // the Motion section shows the new keys
+    toast(t('pacing.done.zoomin'), 'good');
+    setStatus(t('pacing.status'));
+  }
+}
+
+// cut-in: split+scale path - splitClipAt carries ONE pushHistory + emit; the
+// scale rides commit=false so both land in ONE undo step (S38-B batch pattern).
+function pacingApplyCutIn(clip, time) {
+  const second = splitClipAt(clip, time);
+  if (!second) { toast(t('pacing.nosplit'), 'warn'); return; }
+  setClipProp(second.id, 'transform.scale', 1.15, false);
+  emit('change');
+  toast(t('pacing.done.cutin'), 'good');
+  setStatus(t('pacing.status'));
+}
+
+function wirePacing() {
+  $('btn-pacing-analyse').addEventListener('click', () => { void runPacingAnalysis(); });
+  // windowSec control: re-analyse the pure pass when a session exists
+  $('pacing-window').addEventListener('change', () => {
+    if (state.pacing && state.pacing.analysed && !pacingBusy) {
+      state.pacing.windowSec = pacingWindowSec();
+      pacingRescanPure();
+    }
+  });
+  $('chk-pacing').addEventListener('change', (e) => {
+    state.pacing.show = !!e.target.checked;
+    redrawTimeline();
+  });
+  // Suggestion-marker click: the canvas is owned by timeline.js (paint-only),
+  // so the hit test rides a click listener HERE. pointerdown samples the press
+  // point; the click only counts when the pointer barely moved (a ruler scrub
+  // that ends near a diamond must not pop the popover). Geometry mirrors
+  // timeline.js: content coords via getBoundingClientRect (its comment at the
+  // hit-test), RULER_H = 34, HEADER_W = 186, pxPerSec = 50 * zoom, |dx| <= 7
+  // (the marker-flag hit radius).
+  const canvasEl = $('timeline-canvas');
+  canvasEl.addEventListener('pointerdown', (e) => {
+    pacingDownPt = (e.button === 0) ? { x: e.clientX, y: e.clientY } : null;
+  });
+  canvasEl.addEventListener('click', (e) => {
+    if (!pacingDownPt) return;
+    const moved = Math.abs(e.clientX - pacingDownPt.x) + Math.abs(e.clientY - pacingDownPt.y);
+    pacingDownPt = null;
+    if (moved > 5) return;
+    const pc = state.pacing;
+    if (!pc || !pc.analysed || !pc.show || !Array.isArray(pc.suggestions) || !pc.suggestions.length) return;
+    const rect = canvasEl.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top; // content coords
+    const scrollHost = $('timeline-scroll');
+    const st = scrollHost ? scrollHost.scrollTop : 0;
+    if (my < st + 34 - 13 || my > st + 34 + 5) return; // the ruler band only
+    const pps = 50 * (Number(state.zoom) || 1);
+    for (const s of pc.suggestions) {
+      if (!s || !Number.isFinite(Number(s.time))) continue;
+      const sx = 186 + Number(s.time) * pps;
+      if (Math.abs(mx - sx) <= 7) { openPacingPopover(s, e.clientX, e.clientY); return; }
+    }
+  });
+  // outside click closes the popover (the pointerdown runs BEFORE the click
+  // that would open a new one, so re-clicking a diamond re-opens cleanly)
+  document.addEventListener('pointerdown', (e) => {
+    if (pacingPopover && !pacingPopover.contains(e.target)) closePacingPopover();
+  });
+  renderPacingPanel(); // the empty state rides the data-i18n defaults until analysis
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -11846,6 +12381,8 @@ function openHelp() {
       // Sprint 38B: beat-synced cutting GUI (snap-to-beats + auto-montage to beat)
       [t('help.row.snapbeats'), t('help.row.snapbeats.keys')],
       [t('help.row.bsmontage'), t('help.row.bsmontage.keys')],
+      // Sprint 39B: Retention & Pacing Toolkit GUI (density histogram + holds + suggestions)
+      [t('help.row.pacing'), t('help.row.pacing.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -12677,6 +13214,8 @@ function wireKeys() {
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
       // task-59: same for the runtime-built project health dialog.
       if (healthDlg && !healthDlg.root.classList.contains('hidden')) closeProjectHealth();
+      // Sprint 39B: same for the runtime-built pacing suggestion popover.
+      if (pacingPopover) closePacingPopover();
       return;
     }
     if (isTyping(e)) return;
@@ -12992,6 +13531,7 @@ async function boot() {
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
+  wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireCard();
   wireTemplates();
   wireSfx();
@@ -13029,7 +13569,7 @@ async function boot() {
   updateTitle();
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
-  on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); }); // Sprint 38B: ... and re-scans after edits
+  on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
   on('selection', () => refreshPreviewEmpty());
   on('preset', () => { updateFormatChip(); renderStudio(); });
   on('beats', () => { renderBeatsInfo(); renderStudio(); });
@@ -13109,6 +13649,11 @@ async function boot() {
       getBeatGrids: () => state.beatGrids,
       getSnapPreview: () => bsSnapRows,
       getBeatMontagePlan: () => bsMontagePlan,
+      // Sprint 39B (task-78): pacing GUI - the analysis run + session inspection
+      // (the session cache, the suggestion apply entry point) for automation parity
+      runPacingAnalysis,
+      getPacingSession: () => state.pacing,
+      pacingApplySuggestion,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,
