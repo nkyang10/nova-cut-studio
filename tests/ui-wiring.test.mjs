@@ -2882,3 +2882,179 @@ test('S53-B: ?dev=1 hooks expose the scheduler session for automation parity', (
   assert.match(dev[1], /enqueueExports, getExportQueue, cancelExportJob, cancelAllExports, clearFinishedExports,/,
     'the raw exporter hooks stay');
 });
+
+// ---------- Sprint 54B (task-97): Macro recorder GUI ----------
+// Pins for the S54-B surface on top of the S54-A engine (macro.js stays
+// READ-ONLY): the Studio macro card, wrapper routing of the user editing
+// actions, literal + batch replay with toast-surfaced refusals, the ui-prefs
+// library, i18n + help row + README bullet and the ?dev=1 hooks.
+
+test('S54-B: the macro card rides the Studio panel with record/stop controls', () => {
+  // the fixed containers exist (the rows are runtime-built, the S40-B precedent)
+  for (const id of ['macro-card', 'macro-record', 'macro-stop', 'macro-state', 'macro-list', 'macro-empty']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // SURFACE DECISION (documented): the card sits inside #project-view (the
+  // Studio panel), between the pacing card and the promo-helpers card
+  const pv = html.indexOf('id="project-view"');
+  const mc = html.indexOf('id="macro-card"');
+  const promo = html.indexOf('data-i18n="studio.promo"');
+  assert.ok(pv > 0 && pv < mc && mc < promo, 'the macro card rides the Studio panel');
+  // a11y: the list announces as a list, the recording state announces live
+  assert.match(html, /id="macro-list" class="macro-list" role="list"/, 'the list announces as a list');
+  assert.match(html, /id="macro-state" class="macro-state" aria-live="polite"/, 'the recording state announces');
+  // the state span is t()-at-render (dynamic recording text): NO data-i18n
+  const stateTag = html.match(/<span id="macro-state"([^>]*)>/);
+  assert.ok(stateTag && !stateTag[1].includes('data-i18n='), '#macro-state is t()-at-render');
+  // css: the recording button state, the rows, the reduced-motion guard
+  assert.match(css, /#macro-record\.recording \{/, 'the recording button state is styled');
+  assert.match(css, /\.macro-row \{/, 'the macro rows are styled');
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ #macro-record\.recording \{ animation: none; \} \}/,
+    'the pulse respects reduced motion');
+});
+
+test('S54-B: app.js imports the S54-A engine + routes the user edits through its wrappers', () => {
+  // the namespace import (the wrapper names collide with the store's named imports)
+  assert.match(appJs, /import \* as macro from '\.\/macro\.js';/, 'the engine import must stand');
+  // the routed call sites: macro.X at every user-editing path in this file
+  assert.match(appJs, /macro\.addClipToTrack\(track\.id, m\.id, state\.playhead\);/, 'add-at-playhead rides the wrapper');
+  assert.match(appJs, /macro\.addClipToTrack\(track\.id, m\.id, end\);/, 'add-at-end rides the wrapper');
+  assert.match(appJs, /macro\.setClipProp\(clip\.id, 'keyframes', list\);/, 'Ctrl+Shift+K keyframes ride the wrapper');
+  // the pacing zoom-in keeps the S39-B golden bare-commit shape and captures
+  // through the engine's programmatic recordOp after the commit
+  assert.match(appJs, /macro\.recordOp\('setClipProp', \{ clipId: clip\.id, key: 'keyframes', value: kept\.concat\(keys\) \}\)/,
+    'the pacing zoom-in captures via recordOp (the S39-B pin owns the commit shape)');
+  assert.match(appJs, /macro\.setClipFit\(c\.id, next\);/, 'the fit cycle rides the wrapper');
+  assert.match(appJs, /macro\.replaceSegmentWithAudio\(p\.clipId, p\.start, p\.end, m\.id,/, 'the destructive replace rides the wrapper');
+  // the delete routing: single-clip deletes ride macro.deleteClip while recording;
+  // everything else keeps the store's selection-driven deleteSelection
+  assert.match(appJs, /function deleteSelectionRouted\(\) \{/, 'the delete-routing helper exists');
+  assert.match(appJs, /if \(sel\) return macro\.deleteClip\(sel\.id\);/, 'single-selection deletes ride macro.deleteClip');
+  assert.match(appJs, /return deleteSelection\(\);/, 'everything else keeps the store delete');
+  assert.ok((appJs.match(/deleteSelectionRouted\(\)/g) || []).length >= 5,
+    'the router rides btn-delete + the shortcut case + Backspace + menu:delete + the helper');
+  // the capture boundary is documented in the code (the engine's scope guard)
+  assert.match(appJs, /NOT captured \(documented boundary/, 'the capture boundary is documented');
+  // the feature/bulk paths stay OUT of the routing (they compose several
+  // store calls or mutate directly) - spot-pin the untouched bulk move
+  assert.match(appJs, /if \(setClipProp\(r\.clipId, 'start', r\.newTime, false\)\) moved\+\+;/,
+    'the beat-snap bulk move keeps the store commit=false path (not captured)');
+});
+
+test('S54-B: record/stop + literal/batch replay controls with toast-surfaced refusals', () => {
+  // record: the shared rename dialog names the session; the single selected
+  // clip at start becomes the macro's anchor (batch retargets it)
+  assert.match(appJs, /function openMacroNameDialog\(\) \{/, 'the record entry point exists');
+  assert.match(appJs, /openRenameDialog\('macroNew', \{ id: 'macro-new', name: t\('macro\.name\.default', \{ n: macroLibrary\.length \+ 1 \}\) \}\);/,
+    'the name dialog rides the shared rename dialog');
+  assert.match(appJs, /macro\.startRecording\(name, anchorClip \? \{ anchorClipId: anchorClip\.id \} : \{\}\);/,
+    'the single selection becomes the anchor');
+  // stop: freeze -> save; an empty capture never enters the library
+  assert.match(appJs, /function stopMacroRecording\(\) \{/, 'the stop entry point exists');
+  assert.match(appJs, /try \{ m = macro\.stopRecording\(\); \}/, 'stop rides the engine');
+  assert.match(appJs, /if \(!m\.ops\.length\) \{/, 'an empty capture is refused');
+  // replay: literal + batch; the engine's refusal/rollback surfaces as a toast
+  assert.match(appJs, /const res = macro\.replay\(entry\.macro\);/, 'literal replay rides the engine');
+  assert.match(appJs, /macro\.replay\(entry\.macro, \{ mode: 'batch', targets \}\)/, 'batch replay rides the engine');
+  assert.match(appJs, /const targets = \[\.\.\.state\.selection\];/, 'the batch targets = the timeline selection');
+  assert.match(appJs, /toast\(t\('macro\.replay\.fail', \{ message: e\.message \}\), 'bad', 9000\);/,
+    'the refusal/rollback message surfaces as a toast');
+  // the replay guards: never mid-session; batch needs an anchor + targets
+  assert.match(appJs, /if \(macro\.isRecording\(\)\) \{ toast\(t\('macro\.replay\.while\.recording'\), 'warn'\); return; \}/,
+    'replay refuses while recording');
+  assert.match(appJs, /if \(!entry\.macro\.anchor\) \{ toast\(t\('macro\.batch\.noanchor'\), 'warn', 5200\); return; \}/,
+    'batch needs the recorded anchor');
+});
+
+test('S54-B: the macro list renders per row + the live state subscribers', () => {
+  // the row builder: play + batch + rename + delete per macro, disabled mid-session
+  assert.match(appJs, /function buildMacroRow\(entry, recording\) \{/, 'the row builder exists');
+  assert.match(appJs, /mkBtn\(t\('macro\.play'\)/, 'every row carries ▶ Play');
+  assert.match(appJs, /mkBtn\(t\('macro\.batch'\)/, 'every row carries ⧉ Batch');
+  assert.match(appJs, /openRenameDialog\('macro', \{ id: entry\.id, name: entry\.name \}\)/, 'every row carries ✎ rename');
+  assert.match(appJs, /deleteMacroEntry\(entry\.id\)/, 'every row carries 🗑 delete');
+  assert.match(appJs, /badge\.textContent = '⚓';/, 'anchored macros carry the anchor badge');
+  // the list renderer + the empty-state toggle
+  assert.match(appJs, /function renderMacroList\(\) \{/, 'the list renderer exists');
+  assert.match(appJs, /empty\.classList\.toggle\('hidden', macroLibrary\.length > 0\);/, 'the empty state toggles with the library');
+  // the live subscribers: the op count rides 'change', the batch buttons follow the selection
+  assert.match(appJs, /on\('change', \(\) => \{ if \(macro\.isRecording\(\)\) renderMacroCardState\(\); \}\);/,
+    'the op count rides the change event');
+  assert.match(appJs, /on\('selection', \(\) => \{ if \(\$\('macro-list'\)\) renderMacroList\(\); \}\);/,
+    'the batch buttons follow the selection');
+  // the card state text: recording count + anchor hint; idle library count
+  assert.match(appJs, /el\.textContent = t\('macro\.recording\.count', \{ n \}\)/, 'the recording state names the op count');
+  assert.match(appJs, /el\.textContent = t\('macro\.idle', \{ n: macroLibrary\.length \}\);/, 'the idle state names the library size');
+});
+
+test('S54-B: the library rides ui-prefs with serialize/parse + cap + boot restore', () => {
+  // load: parseMacro validation per entry, junk drops (lenient read), cap trim
+  assert.match(appJs, /function loadMacroLibrary\(\) \{/, 'the loader exists');
+  assert.match(appJs, /const m = macro\.parseMacro\(entry\.json\);/, 'entries load through the engine parser');
+  assert.match(appJs, /macroLibrary\.slice\(-MACROS_MAX\)/, 'the cap trims to the newest');
+  // save: stop serializes through the engine + persists under ui-prefs.macros
+  assert.match(appJs, /macroLibrary\.push\(\{ id: 'mx-' \+ uid\(\), name: m\.name, json: macro\.serializeMacro\(m\), macro: m \}\);/,
+    'stop saves the serialized macro');
+  assert.match(appJs, /writeUiPrefs\(\{ macros: macroLibrary\.map\(e => \(\{ id: e\.id, name: e\.name, json: e\.json \}\)\) \}\);/,
+    'the library persists under ui-prefs.macros');
+  // the cap gate: recording refuses to start on a full library
+  assert.match(appJs, /if \(macroLibrary\.length >= MACROS_MAX\) \{ toast\(t\('macro\.library\.full', \{ max: MACROS_MAX \}\), 'warn', 5200\); return; \}/,
+    'a full library refuses to start recording');
+  // rename re-serializes under the new name; delete is the house direct pattern
+  assert.match(appJs, /entry\.json = macro\.serializeMacro\(\{ \.\.\.entry\.macro, name: entry\.name \}\);/, 'rename re-serializes');
+  assert.match(appJs, /function deleteMacroEntry\(id\) \{/, 'delete exists');
+  // the rename dialog modes: copy map + apply branches + the engine name cap
+  assert.match(appJs, /macroNew: \{ title: 'macro\.new\.title', label: 'macro\.name\.label' \}/, 'the macroNew copy rides RENAME_COPY');
+  assert.match(appJs, /if \(d\.mode === 'macroNew'\) \{[\s\S]*?beginMacroRecording\(name\);/, 'macroNew confirm starts the session');
+  assert.match(appJs, /if \(d\.mode === 'macro'\) \{[\s\S]*?renameMacroEntry\(d\.targetId, next\.slice\(0, MACRO_NAME_MAX_UI\)\);/, 'macro confirm renames the entry');
+  assert.match(appJs, /d\.input\.maxLength = MACRO_NAME_MAX_UI;/, 'the macro inputs cap at the engine name max');
+  // boot: the library restores before the first card render; the card wires
+  assert.match(appJs, /try \{ await loadMacroLibrary\(\); \} catch/, 'the library restores at boot');
+  assert.match(appJs, /wireMacroRecorder\(\);/, 'the card wires at boot');
+  // the locale switch re-renders the t()-driven rows (house subscriber)
+  assert.match(appJs, /renderMacroList\(\);\r?\n  \}\);\r?\n  applyLocaleDom\(\);/, 'the locale switch re-renders the macro list');
+});
+
+test('S54-B: i18n - the macro keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'macro.title', 'macro.hint', 'macro.record', 'macro.record.title', 'macro.stop', 'macro.stop.title',
+    'macro.idle', 'macro.recording.label', 'macro.recording.count', 'macro.recording.started',
+    'macro.recording.status', 'macro.recording.empty', 'macro.already.recording',
+    'macro.anchor.on', 'macro.anchor.off', 'macro.name.default', 'macro.start.fail', 'macro.stop.fail',
+    'macro.saved', 'macro.saved.status', 'macro.library.full', 'macro.play', 'macro.play.title',
+    'macro.batch', 'macro.batch.title', 'macro.batch.noanchor', 'macro.batch.needtarget',
+    'macro.batch.done', 'macro.batch.done.status', 'macro.replay.while.recording', 'macro.replay.done',
+    'macro.replay.done.status', 'macro.replay.fail', 'macro.replay.fail.status', 'macro.rename.title',
+    'macro.delete.title', 'macro.rename.done', 'macro.rename.fail', 'macro.deleted', 'macro.row.actions',
+    'macro.row.anchor.title', 'macro.empty', 'macro.new.title', 'macro.name.label',
+    'help.row.macro', 'help.row.macro.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'macro\.recording\.count': '● 录制中 —— 已捕获 \{n\} 个操作'/);
+  assert.match(i18nJs, /'macro\.batch\.noanchor': '该宏没有锚点片段 —— 录制时先选中一个片段才能批量应用'/);
+  assert.notEqual(i18nJs.match(/'macro\.play': '([^']+)'/g)[1], "'macro.play': '▶ Play'");
+  // the help modal grows the macro row
+  assert.match(appJs, /\[t\('help\.row\.macro'\), t\('help\.row\.macro\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Macro recorder \(S54-B\)/, 'the README bullet stands');
+});
+
+test('S54-B: ?dev=1 hooks expose the engine session + the library for automation parity', () => {
+  // the hooks live inside the __novacut block (the devParam gate above it)
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  // the S54-A report's hook list rides the block
+  for (const h of ['isRecording', 'startRecording', 'stopRecording', 'resetRecording', 'recordingOps', 'OP_NAMES', 'parseMacro', 'serializeMacro']) {
+    assert.ok(dev[1].includes(h + ':'), `the ${h} hook must ride the block`);
+  }
+  // the GUI entry points + the library/anchor session reads
+  assert.match(dev[1], /openMacroNameDialog, beginMacroRecording, stopMacroRecording,/, 'the GUI entry points ride');
+  assert.match(dev[1], /replayMacroLiteral, replayMacroBatch, renameMacroEntry, deleteMacroEntry,/, 'the replay + library entry points ride');
+  assert.match(dev[1], /getMacroLibrary: \(\) => macroLibrary\.map/, 'the library read hook rides');
+  assert.match(dev[1], /getMacroRecordingAnchor: \(\) =>/, 'the anchor snapshot hook rides');
+});

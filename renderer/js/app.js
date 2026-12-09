@@ -57,6 +57,13 @@ import {
   bulkTimingTargets, runBulkEstimation, hitsToCueIndexes
 } from './transcript.js';
 import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
+// Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
+// - the GUI routes the user's editing actions through its strict wrappers while
+// a recording session is active and drives record/stop/replay from the Studio
+// macro card. Namespace import on purpose: the wrapper names (setClipProp,
+// addClipToTrack, ...) collide with the store's named imports above, so every
+// routed call site says macro.X explicitly.
+import * as macro from './macro.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
   BRAND_PALETTES,
@@ -965,7 +972,9 @@ function addMediaAtPlayhead(m) {
   if (!track) { toast(t('toast.notrack'), 'warn'); return; }
   const eps = 1e-6;
   const occupied = track.clips.some(c => state.playhead >= c.start - eps && state.playhead < clipEnd(c) - eps);
-  addClipToTrack(track.id, m.id, state.playhead);
+  // S54-B: rides the macro wrapper (captured while a recording session is
+  // active; pure pass-through with the store's return value outside one).
+  macro.addClipToTrack(track.id, m.id, state.playhead);
   setStatus(occupied
     ? t('status.media.added.transition', { name: m.name, track: track.name })
     : t('status.media.added', { name: m.name, track: track.name }));
@@ -977,7 +986,7 @@ function addMediaAtEnd(m) {
   if (!track) { toast(t('toast.notrack'), 'warn'); return; }
   let end = 0;
   for (const c of track.clips) end = Math.max(end, clipEnd(c));
-  addClipToTrack(track.id, m.id, end);
+  macro.addClipToTrack(track.id, m.id, end); // S54-B: rides the macro wrapper (see addMediaAtPlayhead)
   setStatus(t('status.media.addedend', { name: m.name, track: track.name }));
   refreshPreviewEmpty();
 }
@@ -3408,6 +3417,9 @@ function wireLocale() {
     // Sprint 53B (task-96): the queue dock rows (priority selects, dep
     // chips, waiting hints, cycle banner) are t()-driven JS-built DOM too.
     if (!$('export-queue').classList.contains('hidden')) renderQueueDock();
+    // Sprint 54B (task-97): the macro card's list rows + state text are
+    // t()-driven JS-built DOM too - re-render them on locale switch.
+    renderMacroList();
   });
   applyLocaleDom();
 }
@@ -3580,7 +3592,7 @@ function addKeyframesAtPlayhead() {
     added++;
   }
   if (!added) { toast(t('toast.keyframe.allkeyed'), 'info', 2200); return; }
-  setClipProp(clip.id, 'keyframes', list); // one history step
+  macro.setClipProp(clip.id, 'keyframes', list); // one history step (S54-B: rides the macro wrapper)
   const tc = fmtTC(state.playhead, state.project.fps);
   // English needs singular/plural variants; Chinese does not - the catalog
   // carries both forms per locale and t() interpolates what each uses.
@@ -3620,7 +3632,9 @@ function wireToolbar() {
   $('tool-select').addEventListener('click', () => setTool('select'));
   $('tool-razor').addEventListener('click', () => setTool('razor'));
   $('btn-split').addEventListener('click', () => { if (splitAtPlayhead().length) setStatus(t('status.split')); else setStatus(t('status.split.none')); });
-  $('btn-delete').addEventListener('click', () => { if (deleteSelection()) setStatus(t('status.deleted')); refreshPreviewEmpty(); });
+  // S54-B: delete rides deleteSelectionRouted (single-selection deletes are
+  // captured while a macro session is active; everything else unchanged).
+  $('btn-delete').addEventListener('click', () => { if (deleteSelectionRouted()) setStatus(t('status.deleted')); refreshPreviewEmpty(); });
   $('btn-undo').addEventListener('click', () => { if (!undo()) setStatus(t('status.undo.none')); refreshPreviewEmpty(); });
   $('btn-redo').addEventListener('click', () => { if (!redo()) setStatus(t('status.redo.none')); refreshPreviewEmpty(); });
   $('chk-snap').addEventListener('change', e => { state.snap = e.target.checked; });
@@ -6150,6 +6164,14 @@ function pacingApplyZoomIn(clip, hold) {
   const kept = existing.filter(k => !(k && k.prop === 'scale' && Number.isFinite(Number(k.t))
     && Number(k.t) >= t0 - 1e-6 && Number(k.t) <= t1 + 1e-6));
   if (setClipProp(clip.id, 'keyframes', kept.concat(keys))) {
+    // S54-B: capture the committed keyframes while a macro session is active.
+    // The bare setClipProp commit shape above stays byte-identical (the S39-B
+    // golden pin owns it), so the capture rides the engine's programmatic
+    // recordOp after the commit - op-identical to a wrapper capture (no
+    // created ids are involved). Capture must never block the commit.
+    if (macro.isRecording()) {
+      try { macro.recordOp('setClipProp', { clipId: clip.id, key: 'keyframes', value: kept.concat(keys) }); } catch (e) { /* capture is best-effort */ }
+    }
     selectClip(clip.id); // the Motion section shows the new keys
     toast(t('pacing.done.zoomin'), 'good');
     setStatus(t('pacing.status'));
@@ -11571,7 +11593,13 @@ function buildRenameDialog() {
 // the catalog on every open, so a locale switch is picked up next time.
 const RENAME_COPY = {
   marker: { title: 'rename.marker.title', label: 'rename.marker.label' },
-  track: { title: 'rename.track.title', label: 'rename.track.label' }
+  track: { title: 'rename.track.title', label: 'rename.track.label' },
+  // Sprint 54B (task-97): macroNew names a recording session at ● Record
+  // (prefilled, confirm = start); macro renames a library entry. The copy
+  // keys ride the macro.* namespace - the task-45 rename.* drift guard owns
+  // the documented rename key set.
+  macroNew: { title: 'macro.new.title', label: 'macro.name.label' },
+  macro: { title: 'macro.rename.title', label: 'macro.name.label' }
 };
 
 function openRenameDialog(mode, payload) {
@@ -11593,6 +11621,9 @@ function openRenameDialog(mode, payload) {
   // cap (removeAttribute, so no maxLength ambiguity in either mode)
   if (isMarker) d.input.maxLength = RENAME_MARKER_LABEL_MAX;
   else d.input.removeAttribute('maxlength');
+  // Sprint 54B (task-97): the macro modes cap at the engine's MACRO_NAME_MAX
+  // (the pair above stays byte-identical - the task-45 pin owns that shape).
+  if (mode === 'macroNew' || mode === 'macro') d.input.maxLength = MACRO_NAME_MAX_UI;
   d.input.value = String((isMarker ? payload.label : payload.name) || '');
   d.root.classList.remove('hidden');
   // The S19-B focus manager moves focus to [data-autofocus] on open (next
@@ -11617,6 +11648,20 @@ function applyRenameDialog() {
     if (!current) { closeRenameDialog(); return; } // gone while the dialog was open
     const label = next.slice(0, RENAME_MARKER_LABEL_MAX);
     if (label !== current.label) updateMarker(d.targetId, { label }); // store: pushHistory + emit('change')
+    closeRenameDialog();
+    return;
+  }
+  // Sprint 54B (task-97): macroNew starts a recording session under the typed
+  // name (the engine validates + throws on junk; the start path toasts);
+  // macro renames a library entry. The input already carries maxLength.
+  if (d.mode === 'macroNew') {
+    const name = next.slice(0, MACRO_NAME_MAX_UI);
+    closeRenameDialog();
+    beginMacroRecording(name);
+    return;
+  }
+  if (d.mode === 'macro') {
+    renameMacroEntry(d.targetId, next.slice(0, MACRO_NAME_MAX_UI));
     closeRenameDialog();
     return;
   }
@@ -14387,6 +14432,8 @@ function openHelp() {
       [t('help.row.pacing'), t('help.row.pacing.keys')],
       // Sprint 40B: Audio Chain Builder GUI (per-track processing chains)
       [t('help.row.acb'), t('help.row.acb.keys')],
+      // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
+      [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -15179,7 +15226,8 @@ async function trApplyDestructiveReplace() {
       m = state.project.media.find(x => norm(x.path) === norm(res.outPath));
     }
     if (!m) throw new Error('the generated voice could not be imported');
-    const out = replaceSegmentWithAudio(p.clipId, p.start, p.end, m.id, { overdubTrackName: OVERDUB_TRACK_NAME });
+    // S54-B: rides the macro wrapper (captured while recording; pass-through outside)
+    const out = macro.replaceSegmentWithAudio(p.clipId, p.start, p.end, m.id, { overdubTrackName: OVERDUB_TRACK_NAME });
     if (!out) {
       // the window vanished from under the clip between confirm and apply
       // (an undo, a re-edit): nothing was replaced, no history burned - the
@@ -15704,7 +15752,7 @@ function runShortcutAction(action, e) {
     case 'playPause': e.preventDefault(); preview.togglePlay(); return true;
     case 'deleteSelection':
       e.preventDefault();
-      if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); }
+      if (deleteSelectionRouted()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } // S54-B: delete routing
       return true;
     case 'stepBack': e.preventDefault(); preview.stepFrame(e.shiftKey ? -10 : -1); return true;
     case 'stepFwd': e.preventDefault(); preview.stepFrame(e.shiftKey ? 10 : 1); return true;
@@ -15830,7 +15878,7 @@ function wireKeys() {
     // Shift+arrows fine-step - the plain arrows are mapped - J/K/L transport,
     // F fit-cycle).
     switch (e.key) {
-      case 'Backspace': e.preventDefault(); if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return;
+      case 'Backspace': e.preventDefault(); if (deleteSelectionRouted()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return; // S54-B: delete routing
       case 'ArrowLeft': e.preventDefault(); preview.stepFrame(-10); return;
       case 'ArrowRight': e.preventDefault(); preview.stepFrame(10); return;
       case 'j': case 'J': preview.seek(Math.max(0, state.playhead - 1)); return;
@@ -15850,7 +15898,7 @@ function cycleFit() {
   for (const c of clips) {
     const idx = order.indexOf(c.fit || 'contain');
     const next = order[(idx + 1) % order.length];
-    setClipFit(c.id, next);
+    macro.setClipFit(c.id, next); // S54-B: rides the macro wrapper (captured while recording)
   }
   const first = clips[0];
   toast(t('fit.set', { mode: FIT_MODES.find(f => f.id === first.fit)?.label || first.fit }), 'info', 1800);
@@ -15868,7 +15916,7 @@ function wireMenus() {
     'menu:undo': () => undo(),
     'menu:redo': () => redo(),
     'menu:split': () => splitAtPlayhead(),
-    'menu:delete': () => deleteSelection(),
+    'menu:delete': () => deleteSelectionRouted(), // S54-B: delete routing
     'menu:playPause': () => preview.togglePlay(),
     'menu:goStart': () => preview.stop(),
     'menu:goEnd': () => preview.seek(timelineDuration()),
@@ -16054,6 +16102,309 @@ function wireCtxMenu() {
   }).observe(menu, { attributes: true, attributeFilter: ['class'], childList: true });
 }
 
+// ---------- Sprint 54B (task-97): Macro recorder GUI ----------
+// The Photoshop-"Actions"-style NLE surface (research N33) on top of the
+// S54-A engine (renderer/js/macro.js - READ-ONLY this sprint). Three jobs:
+//
+//  1. WRAPPER ROUTING - while a recording session is active, the user's normal
+//     editing actions ride the engine's strict wrappers (macro.addClipToTrack,
+//     macro.setClipProp, ...), so every mutating call is captured as a JSON
+//     op. Outside a session the wrappers are pure pass-throughs (store-
+//     identical return values), so the routed call sites behave EXACTLY as
+//     before - there is no isRecording() branch at the call sites.
+//     ROUTED (user-initiated single-clip edits in this file):
+//       - addMediaAtPlayhead / addMediaAtEnd (media double-click, context
+//         menu, card buttons, drag-to-timeline) -> macro.addClipToTrack
+//       - addKeyframesAtPlayhead (Ctrl+Shift+K)      -> macro.setClipProp('keyframes')
+//       - pacingApplyZoomIn (pacing suggestion)      -> the bare setClipProp
+//         commit (the S39-B golden pin owns that call shape) + a
+//         macro.recordOp('setClipProp', ...) capture after the commit - the
+//         engine's programmatic capture API, op-identical to a wrapper capture
+//       - cycleFit (F)                               -> macro.setClipFit
+//       - delete (toolbar btn / menu / Del / Backspace) -> deleteSelectionRouted:
+//         single-selection deletes ride macro.deleteClip (the engine's
+//         deterministic per-clip delete); multi-selection + transition-only
+//         deletes keep the store's deleteSelection and are NOT captured
+//       - trApplyDestructiveReplace (S47)            -> macro.replaceSegmentWithAudio
+//     NOT captured (documented boundary - the engine's own scope guard):
+//       - feature/bulk flows that compose several store calls or mutate
+//         directly (VO/TTS/SFX placement, the montage + beat-montage music
+//         beds, the beat-snap bulk move, dropBrollAt's post-place duration
+//         trim, scene jump-cuts, the overlay/sponsor title patches, the
+//         cut-in commit=false pair, the overdub overlay's direct-build
+//         branch);
+//       - the playhead/selection-driven APIs the engine deliberately
+//         excludes (splitAtPlayhead, insertCard, rippleDelete, ...);
+//       - every mutator call inside timeline.js / props.js (the canvas
+//         context menus, the Properties panel, drag-move, the track-header
+//         controls) - those modules import the store directly and are
+//         outside this sprint's write scope.
+//
+//  2. THE MACRO CARD (Studio panel - SURFACE DECISION documented in
+//     index.html): a recording session must stay visible while the user
+//     edits, so a modal is wrong. ● Record (name dialog; the single selected
+//     clip at start becomes the macro's ANCHOR - batch-apply retargets it),
+//     ■ Stop (freeze + save to the library; an empty capture is never
+//     saved), per-row ▶ Play (literal replay), ⧉ Batch (batch over the
+//     selection), ✎ rename, 🗑 delete. The engine's refusal/rollback
+//     messages surface as toasts - a refused replay NEVER half-applies (the
+//     engine's two-tier atomicity: pre-pass refusal + exact rollback).
+//
+//  3. LIBRARY PERSISTENCE (documented choice): the house ui-prefs file
+//     (userData/ui-prefs.json, 'macros' key) - the same app-level pattern as
+//     smart albums / publish-pack presets / the export queue, NEVER inside
+//     the .ncproj. Entry shape: { id, name, json } where json is the
+//     engine's serializeMacro output; load validates every entry through
+//     parseMacro and drops junk (the house lenient-read pattern). Cap:
+//     MACROS_MAX - recording refuses to start on a full library.
+//     Discard-mid-session (macro.resetRecording) is a ?dev=1 hook only: the
+//     empty-capture guard already makes an accidental session harmless.
+
+const MACROS_MAX = 64;
+const MACRO_NAME_MAX_UI = 120; // mirrors macro.js MACRO_NAME_MAX (the engine enforces)
+
+let macroLibrary = []; // [{ id, name, json, macro }] - oldest first, cap MACROS_MAX
+let macroRecordingAnchor = null; // { clipId, label } snapshot taken at record start
+
+async function loadMacroLibrary() {
+  macroLibrary = [];
+  let raw = [];
+  try {
+    const prefs = await readUiPrefs();
+    raw = Array.isArray(prefs.macros) ? prefs.macros : [];
+  } catch (e) { raw = []; } // first run / unreadable file: empty library
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const id = typeof entry.id === 'string' && entry.id ? entry.id : null;
+    if (!id) continue;
+    try {
+      const m = macro.parseMacro(entry.json); // strict validation; junk drops (lenient read)
+      const name = typeof entry.name === 'string' && entry.name.trim()
+        ? entry.name.trim().slice(0, MACRO_NAME_MAX_UI)
+        : m.name;
+      macroLibrary.push({ id, name, json: typeof entry.json === 'string' ? entry.json : macro.serializeMacro(m), macro: m });
+    } catch (e) { /* junk entry: dropped */ }
+  }
+  // cap: a hand-edited file may carry more - keep the newest MACROS_MAX
+  if (macroLibrary.length > MACROS_MAX) macroLibrary = macroLibrary.slice(-MACROS_MAX);
+}
+
+async function persistMacroLibrary() {
+  await writeUiPrefs({ macros: macroLibrary.map(e => ({ id: e.id, name: e.name, json: e.json })) });
+}
+
+function buildMacroRow(entry, recording) {
+  const row = document.createElement('div');
+  row.className = 'macro-row';
+  row.setAttribute('role', 'listitem');
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const name = document.createElement('span');
+  name.className = 'macro-row-name';
+  name.textContent = entry.name;
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = t('macro.row.actions', { n: entry.macro.ops.length });
+  info.append(name, meta);
+  if (entry.macro.anchor) {
+    const badge = document.createElement('span');
+    badge.className = 'macro-row-anchor';
+    badge.textContent = '⚓';
+    badge.title = t('macro.row.anchor.title');
+    info.appendChild(badge);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick, disabled) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.disabled = !!disabled;
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  // the engine refuses replay mid-session; the card disables + explains instead
+  actions.appendChild(mkBtn(t('macro.play'), recording ? t('macro.replay.while.recording') : t('macro.play.title', { name: entry.name }), () => replayMacroLiteral(entry), recording));
+  const hasAnchor = !!entry.macro.anchor;
+  const hasTargets = state.selection.size > 0;
+  const batchTitle = recording ? t('macro.replay.while.recording')
+    : !hasAnchor ? t('macro.batch.noanchor')
+      : !hasTargets ? t('macro.batch.needtarget')
+        : t('macro.batch.title', { name: entry.name });
+  actions.appendChild(mkBtn(t('macro.batch'), batchTitle, () => replayMacroBatch(entry), recording || !hasAnchor || !hasTargets));
+  actions.appendChild(mkBtn('✎', t('macro.rename.title'), () => openRenameDialog('macro', { id: entry.id, name: entry.name }), recording));
+  actions.appendChild(mkBtn('🗑', t('macro.delete.title'), () => deleteMacroEntry(entry.id), recording));
+
+  row.append(info, actions);
+  return row;
+}
+
+function renderMacroList() {
+  const host = $('macro-list');
+  const empty = $('macro-empty');
+  if (!host || !empty) return;
+  host.innerHTML = '';
+  empty.classList.toggle('hidden', macroLibrary.length > 0);
+  const recording = macro.isRecording();
+  for (const entry of macroLibrary) host.appendChild(buildMacroRow(entry, recording));
+  renderMacroCardState();
+}
+
+function renderMacroCardState() {
+  const rec = $('macro-record');
+  const stop = $('macro-stop');
+  const el = $('macro-state');
+  if (!rec || !stop || !el) return;
+  const recording = macro.isRecording();
+  rec.disabled = recording;
+  rec.classList.toggle('recording', recording);
+  rec.textContent = recording ? t('macro.recording.label') : t('macro.record');
+  stop.classList.toggle('hidden', !recording);
+  if (recording) {
+    const ops = macro.recordingOps(); // deep-cloned live view; null never (session active)
+    const n = ops ? ops.length : 0;
+    el.textContent = t('macro.recording.count', { n }) + ' · ' + (macroRecordingAnchor ? t('macro.anchor.on') : t('macro.anchor.off'));
+    el.classList.add('rec');
+  } else {
+    el.textContent = t('macro.idle', { n: macroLibrary.length });
+    el.classList.remove('rec');
+  }
+}
+
+function openMacroNameDialog() {
+  if (macro.isRecording()) { toast(t('macro.already.recording'), 'warn'); return; }
+  if (macroLibrary.length >= MACROS_MAX) { toast(t('macro.library.full', { max: MACROS_MAX }), 'warn', 5200); return; }
+  openRenameDialog('macroNew', { id: 'macro-new', name: t('macro.name.default', { n: macroLibrary.length + 1 }) });
+}
+
+function beginMacroRecording(name) {
+  // ANCHOR DECISION (documented): the single clip selected at record start
+  // becomes the macro's anchor - batch-apply retargets it onto each selected
+  // target clip (time params shift with each target). No selection -> no
+  // anchor -> the ⧉ button explains itself on hover.
+  const anchorClip = selectedClip(); // non-null ONLY for a single-clip selection
+  try {
+    macro.startRecording(name, anchorClip ? { anchorClipId: anchorClip.id } : {});
+  } catch (e) {
+    toast(t('macro.start.fail', { message: e.message }), 'bad', 5200);
+    return;
+  }
+  macroRecordingAnchor = anchorClip
+    ? { clipId: anchorClip.id, label: fmtTC(anchorClip.start, state.project.fps) }
+    : null;
+  renderMacroList();
+  toast(t('macro.recording.started', { name }), 'info', 4200);
+  setStatus(t('macro.recording.status', { name }));
+}
+
+function stopMacroRecording() {
+  let m;
+  try { m = macro.stopRecording(); } catch (e) { toast(t('macro.stop.fail', { message: e.message }), 'bad'); return; }
+  macroRecordingAnchor = null;
+  if (!m.ops.length) {
+    // an accidental/empty capture never enters the library (the engine froze
+    // the session already; the macro simply is not persisted)
+    toast(t('macro.recording.empty'), 'warn', 4200);
+    renderMacroList();
+    return;
+  }
+  macroLibrary.push({ id: 'mx-' + uid(), name: m.name, json: macro.serializeMacro(m), macro: m });
+  void persistMacroLibrary();
+  renderMacroList();
+  toast(t('macro.saved', { name: m.name, n: m.ops.length }), 'good', 4600);
+  setStatus(t('macro.saved.status', { name: m.name }));
+}
+
+function replayMacroLiteral(entry) {
+  if (macro.isRecording()) { toast(t('macro.replay.while.recording'), 'warn'); return; }
+  try {
+    const res = macro.replay(entry.macro); // literal: re-apply onto the current project
+    toast(t('macro.replay.done', { name: entry.name, n: res.applied }), 'good', 5200);
+    setStatus(t('macro.replay.done.status', { name: entry.name }));
+  } catch (e) {
+    // refusal/rollback: the engine message states the restore contract
+    toast(t('macro.replay.fail', { message: e.message }), 'bad', 9000);
+    setStatus(t('macro.replay.fail.status'));
+  }
+}
+
+function replayMacroBatch(entry) {
+  if (macro.isRecording()) { toast(t('macro.replay.while.recording'), 'warn'); return; }
+  const targets = [...state.selection]; // the batch targets = the timeline selection
+  if (!targets.length) { toast(t('macro.batch.needtarget'), 'warn'); return; }
+  if (!entry.macro.anchor) { toast(t('macro.batch.noanchor'), 'warn', 5200); return; } // GUI guard; the engine refuses too
+  try {
+    const res = macro.replay(entry.macro, { mode: 'batch', targets });
+    toast(t('macro.batch.done', { name: entry.name, n: res.applied, targets: targets.length }), 'good', 6000);
+    setStatus(t('macro.batch.done.status', { name: entry.name, targets: targets.length }));
+  } catch (e) {
+    toast(t('macro.replay.fail', { message: e.message }), 'bad', 9000);
+    setStatus(t('macro.replay.fail.status'));
+  }
+}
+
+function renameMacroEntry(id, name) {
+  const entry = macroLibrary.find(e => e.id === id);
+  if (!entry) return;
+  const clean = String(name || '').trim();
+  if (!clean) { toast(t('rename.empty'), 'warn'); return; } // the dialog guards; belt-and-braces
+  if (clean === entry.name) return;
+  entry.name = clean.slice(0, MACRO_NAME_MAX_UI);
+  try {
+    // re-serialize under the new name (the engine owns the envelope)
+    entry.json = macro.serializeMacro({ ...entry.macro, name: entry.name });
+  } catch (e) {
+    toast(t('macro.rename.fail', { message: e.message }), 'bad');
+    return;
+  }
+  void persistMacroLibrary();
+  renderMacroList();
+  toast(t('macro.rename.done', { name: entry.name }), 'good');
+}
+
+function deleteMacroEntry(id) {
+  // house pattern (deleteSmartAlbum): direct delete + toast, no confirm
+  const idx = macroLibrary.findIndex(e => e.id === id);
+  if (idx < 0) return;
+  const [entry] = macroLibrary.splice(idx, 1);
+  void persistMacroLibrary();
+  renderMacroList();
+  toast(t('macro.deleted', { name: entry.name }), 'info', 2200);
+}
+
+// S54-B delete routing: while a recording session is active, a single-clip
+// delete rides macro.deleteClip (the engine's deterministic per-clip delete:
+// clear + select + delete - captured). Everything else keeps the store's
+// selection-driven deleteSelection and is NOT captured (documented boundary:
+// multi-selection deletes + transition-only deletes).
+function deleteSelectionRouted() {
+  if (macro.isRecording()) {
+    const sel = selectedClip(); // non-null ONLY for a single-clip selection
+    if (sel) return macro.deleteClip(sel.id);
+  }
+  return deleteSelection();
+}
+
+function wireMacroRecorder() {
+  const rec = $('macro-record');
+  const stop = $('macro-stop');
+  if (rec) rec.addEventListener('click', openMacroNameDialog);
+  if (stop) stop.addEventListener('click', stopMacroRecording);
+  // live op count while recording: every captured wrapper op rides a store
+  // 'change' emit (the mutators emit per op), so the card re-reads the
+  // session view then.
+  on('change', () => { if (macro.isRecording()) renderMacroCardState(); });
+  // batch targets = the timeline selection: keep the ⧉ buttons' enabled
+  // state honest while the user selects/deselects clips.
+  on('selection', () => { if ($('macro-list')) renderMacroList(); });
+  renderMacroCardState();
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -16095,6 +16446,7 @@ async function boot() {
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
+  wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -16138,6 +16490,9 @@ async function boot() {
   // junk degrades to Off) BEFORE the first bin render, so the initial paint
   // already honours the saved mode + collapsed groups.
   try { await loadMediaGroupPrefs(); } catch (e) { /* defaults: Off */ }
+  // Sprint 54B (task-97): restore the macro library from ui-prefs BEFORE the
+  // first card render so the list paints loaded (junk degrades to dropped).
+  try { await loadMacroLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -16145,6 +16500,7 @@ async function boot() {
   renderBrandPicker();
   refreshPreviewEmpty();
   updateTitle();
+  renderMacroList(); // Sprint 54B: the macro card's list + idle state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -16288,7 +16644,22 @@ async function boot() {
         pending: schedPending.map(p => ({ ...p, dependsOn: p.dependsOn.slice() })),
         cycle: queueCycle ? { error: queueCycle.error, cycle: (queueCycle.cycle || []).slice() } : null
       }),
-      getQueueOrder: () => schedResolve().order.map(j => j.id)
+      getQueueOrder: () => schedResolve().order.map(j => j.id),
+      // Sprint 54B (task-97): macro recorder GUI - the S54-A engine session +
+      // the library surface for automation parity (the S54-A report's hook
+      // list: isRecording/startRecording/stopRecording/resetRecording/
+      // recordingOps/OP_NAMES/parseMacro/serializeMacro) + the GUI entry
+      // points. resetRecording is the discard-mid-session hook (the GUI has
+      // no discard button: the empty-capture guard makes an accidental
+      // session harmless).
+      isRecording: macro.isRecording, startRecording: macro.startRecording,
+      stopRecording: macro.stopRecording, resetRecording: macro.resetRecording,
+      recordingOps: macro.recordingOps, OP_NAMES: macro.OP_NAMES,
+      parseMacro: macro.parseMacro, serializeMacro: macro.serializeMacro,
+      openMacroNameDialog, beginMacroRecording, stopMacroRecording,
+      replayMacroLiteral, replayMacroBatch, renameMacroEntry, deleteMacroEntry,
+      getMacroLibrary: () => macroLibrary.map(e => ({ id: e.id, name: e.name, ops: e.macro.ops.length, anchored: !!e.macro.anchor })),
+      getMacroRecordingAnchor: () => (macroRecordingAnchor ? { ...macroRecordingAnchor } : null)
     };
   }
 }

@@ -351,6 +351,27 @@
           <div id="pacing-empty" class="beats-info" data-i18n="pacing.empty">No pacing analysis yet — press Analyse to map cut density, static holds and pattern-interrupt suggestions.</div>
         </div>
 
+        <!-- Sprint 54B (task-97): Macro recorder card - the Photoshop-"Actions"-
+             style NLE feature (research N33) on top of the S54-A engine
+             (renderer/js/macro.js, READ-ONLY this sprint). SURFACE DECISION
+             (documented): rides the Studio panel as a card (the S40-B audio-
+             chain / S38-B beat-sync card precedent) - a recording session has
+             to stay visible while the user edits the timeline, which a modal
+             would hide. The list rows are runtime-built; only the fixed
+             containers live here. #macro-state is t()-at-render (dynamic
+             recording text), so it carries NO data-i18n attribute. -->
+        <div class="card" id="macro-card">
+          <div class="card-head" data-i18n="macro.title">🎬 Macro recorder</div>
+          <div class="panel-hint" data-i18n="macro.hint">Record a sequence of timeline edits, then replay it - literally on the current project, or batch over the selected clips. The library rides the app ui-prefs file, never the .ncproj.</div>
+          <div class="macro-controls">
+            <button id="macro-record" class="mini pill" data-i18n="macro.record" data-i18n-title="macro.record.title" title="Start recording - your editing actions are captured as a macro">● Record</button>
+            <button id="macro-stop" class="mini pill hidden" data-i18n="macro.stop" data-i18n-title="macro.stop.title" title="Stop recording and save the macro to the library">■ Stop</button>
+            <span id="macro-state" class="macro-state" aria-live="polite"></span>
+          </div>
+          <div id="macro-list" class="macro-list" role="list"></div>
+          <div id="macro-empty" class="beats-info" data-i18n="macro.empty">No macros yet — press ● Record, make your edits, then ■ Stop.</div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.promo">✨ Promo helpers</div>
           <div class="promo-list">
