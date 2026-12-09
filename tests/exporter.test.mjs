@@ -4,6 +4,10 @@ import assert from 'node:assert/strict';
 import { core, media, clip, track, project, settings } from './helpers.mjs';
 
 const E = await core('exporter');
+// Sprint 30A (task-61): the profile registry + kinsoku tables live in
+// subtitles.js; the font constant pin lives in presets.js.
+const S = await core('subtitles');
+const P = await core('presets');
 const hasApi = typeof E.collectTexts === 'function' && typeof E.buildExportArgs === 'function';
 const opts = { skip: !hasApi ? 'exporter contract not implemented yet' : false };
 const M1 = media('m1', 'clip1.mp4', 'video', 10);
@@ -280,4 +284,160 @@ test('non-CJK graphs keep the default font (no CJK routing leak)', opts, () => {
   assert.ok(!g.includes('msyh'), 'no CJK font may leak into a Latin graph');
   const arialDraws = g.split('arial.ttf').length - 1;
   assert.equal(arialDraws, 2, 'title + caption both draw Arial');
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 30A (task-61): profile-aware export. The optional profile argument
+// (buildAssSubtitleFile 5th param / project.subtitleProfile) drives the wrap
+// limits of both burn-in paths; the S19-A per-style hasCjk Fontname routing
+// is unchanged, and every Latin flow stays byte-identical with or without a
+// profile (the goldens above pin this too).
+// ---------------------------------------------------------------------------
+
+// Dialogue-line text after the last ',,' separator, with override tags and
+// \N hard breaks resolved into plain segments.
+const assEventSegments = (doc) => doc.split('\r\n')
+  .filter(l => l.startsWith('Dialogue:'))
+  .flatMap(l => l.split(',,').pop().replace(/\{[^}]*\}/g, '').split('\\N'));
+
+test('ASS burn-in honours the profile wrap limits (CJK + Latin events)', opts, () => {
+  const longCjk = '这是一个需要换行的中文字幕句子长度超过了短视频配置文件的限制';
+  const longLatin = 'this latin caption line is definitely longer than the reels profile limit';
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 6)])],
+    [M1],
+    { subtitles: [
+      { id: 's1', start: 0, end: 2, text: `*${longCjk}*` },
+      { id: 's2', start: 2, end: 4, text: `*${longLatin}*` }
+    ] }
+  );
+  const doc = E.buildAssSubtitleFile(p, 1080, 1920, null, 'reelsBurned');
+  assert.ok(doc);
+  assert.ok(longCjk.length > 16, 'fixture sanity: the CJK cue is longer than the reels limit');
+  const events = doc.split('\r\n').filter(l => l.startsWith('Dialogue:'));
+  assert.equal(events.length, 2);
+  const cjkLines = events[0].split(',,').pop().replace(/\{[^}]*\}/g, '').split('\\N');
+  assert.ok(cjkLines.length >= 2, 'the long CJK cue must actually wrap');
+  for (const seg of cjkLines) assert.ok([...seg].length <= 16, `CJK line over the reels limit: ${seg}`);
+  assert.equal(cjkLines.join(''), longCjk, 'no character lost or invented');
+  const latLines = events[1].split(',,').pop().replace(/\{[^}]*\}/g, '').split('\\N');
+  assert.ok(latLines.length >= 2, 'the long Latin cue must wrap at the profile limit');
+  for (const seg of latLines) assert.ok([...seg].length <= 32, `Latin line over the reels limit: ${seg}`);
+  // per-style CJK font routing still fires (the CJK event swaps NovaCap)
+  assert.ok(doc.includes(`Style: NovaCap,${P.CJK_FONT_FAMILY},`), 'S19-A routing unchanged under a profile');
+  assert.ok(assEventSegments(doc).length >= 4, 'both events wrap into multiple segments');
+});
+
+test('a short Latin ASS document is identical with and without a profile', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [M1],
+    { subtitles: [{ id: 'sm', start: 0, end: 2, text: 'a *huge* deal' }] }
+  );
+  const plain = E.buildAssSubtitleFile(p, 1920, 1080);
+  assert.ok(plain, 'fixture sanity');
+  for (const prof of ['youtubeSrt', 'reelsBurned', 'genericSrt', 'nope-such', null, '', 42]) {
+    assert.equal(E.buildAssSubtitleFile(p, 1920, 1080, null, prof), plain,
+      `profile ${JSON.stringify(prof)} must not change a short Latin document`);
+  }
+});
+
+test('karaoke \\kf output is profile-independent and CJK words join without a space', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [M1],
+    { subtitles: [{ id: 'k', start: 0, end: 2, text: 'karaoke', words: [
+      { word: 'hello', start: 0, end: 1 }, { word: 'world', start: 1, end: 2 }
+    ] }] }
+  );
+  const plain = E.buildAssSubtitleFile(p, 1920, 1080);
+  assert.ok(plain.includes('{\\kf100}hello {\\kf100}world'), 'Latin karaoke tags + single-space join intact');
+  assert.equal(E.buildAssSubtitleFile(p, 1920, 1080, null, 'reelsBurned'), plain,
+    'karaoke events are not re-wrapped by a profile (\\kf compatibility preserved)');
+  // the CJK gap rule: two CJK atoms join with no inter-word space
+  const p2 = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 2)])],
+    [M1],
+    { subtitles: [{ id: 'k2', start: 0, end: 2, text: '你好', words: [
+      { word: '你', start: 0, end: 1 }, { word: '好', start: 1, end: 2 }
+    ] }] }
+  );
+  const doc2 = E.buildAssSubtitleFile(p2, 1920, 1080);
+  // each word keeps its own \kf tag; the gap BETWEEN the two CJK words is
+  // dropped (the Latin join above keeps its space - byte-identity)
+  assert.ok(doc2.includes('{\\kf100}你{\\kf100}好'), 'two CJK words join with no space');
+  assert.ok(!doc2.includes('你 {'), 'no inter-word space may survive a CJK pair');
+});
+
+test('the profiled SRT generator wraps per profile, keeps the SRT shape and warns on unknown ids', opts, () => {
+  const cues = [
+    { id: 'a', start: 0, end: 2, text: '这是为了测试配置文件而写的一段比较长的中文句子内容' },
+    { id: 'b', start: 2, end: 4, text: 'short latin cue' }
+  ];
+  const srt = S.cuesToSrtProfiled(cues, 'youtubeSrt');
+  assert.ok(srt.startsWith('1\n00:00:00,000 --> 00:00:02,000\n'), 'standard SRT head + numbering');
+  assert.ok(srt.includes('short latin cue'), 'a short Latin cue passes through unchanged');
+  const bodyLines = srt.split('\n').filter(l => l && !/^\d+$/.test(l) && !l.includes('-->'));
+  for (const l of bodyLines) {
+    if (S.hasCjk(l)) assert.ok([...l].length <= 20, `line over the youtube CJK limit: ${l}`);
+    const first = [...l][0];
+    const last = [...l].pop();
+    assert.ok(!S.KINSOKU_NO_START.includes(first), `kinsoku start violation: ${l}`);
+    assert.ok(!S.KINSOKU_NO_END.includes(last), `kinsoku end violation: ${l}`);
+  }
+  // unknown profile -> genericSrt output + warning
+  const warns = [];
+  const srt2 = S.cuesToSrtProfiled(cues, 'definitely-not-a-profile', warns);
+  assert.equal(srt2, S.cuesToSrtProfiled(cues, 'genericSrt'));
+  assert.ok(warns.length >= 1, 'unknown profile must warn');
+  // the reels profile is tighter
+  const reels = S.cuesToSrtProfiled(cues, 'reelsBurned');
+  assert.notEqual(reels, srt, 'the reels profile wraps tighter than youtube');
+  for (const l of reels.split('\n').filter(l => l && !/^\d+$/.test(l) && !l.includes('-->'))) {
+    if (S.hasCjk(l)) assert.ok([...l].length <= 16, `reels CJK limit: ${l}`);
+  }
+  // empty input -> empty output (same contract as cuesToSrt)
+  assert.equal(S.cuesToSrtProfiled([], 'youtubeSrt'), '');
+  assert.equal(S.cuesToSrtProfiled(null, 'youtubeSrt'), '');
+});
+
+test('project.subtitleProfile drives the drawtext CJK wrap and the ASS document', opts, () => {
+  const longCjk = '这是一段很长的中文普通字幕没有强调标记因此走drawtext路径需要换行处理';
+  const mk = (prof) => project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [M1],
+    { subtitleProfile: prof, subtitles: [{ id: 's1', start: 0, end: 4, text: longCjk }] }
+  );
+  const withProf = E.collectTexts(mk('reelsBurned')).find(t => t.id === 's:s1');
+  assert.ok(withProf, 'a plain CJK cue still rides the drawtext textfile channel');
+  for (const l of withProf.text.split('\n')) {
+    assert.ok([...l].length <= 16, `drawtext wrap over the profile limit: ${l}`);
+  }
+  const noProf = E.collectTexts(mk(undefined)).find(t => t.id === 's:s1');
+  assert.equal(noProf.text, longCjk, 'no profile -> the historical geometric wrap (unchanged)');
+  // the ASS side picks the profile up too (marked CJK cue)
+  const mkAss = (prof) => project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [M1],
+    { subtitleProfile: prof, subtitles: [{ id: 's2', start: 0, end: 2, text: `*${longCjk}*` }] }
+  );
+  const t1 = E.collectTexts(mkAss('reelsBurned')).find(t => t.id === E.ASS_TEXT_ID);
+  const t0 = E.collectTexts(mkAss(undefined)).find(t => t.id === E.ASS_TEXT_ID);
+  assert.ok(t1 && t0, 'both documents are collected');
+  assert.notEqual(t1.text, t0.text, 'the ASS document must honour the profile limit');
+  for (const seg of assEventSegments(t1.text)) {
+    assert.ok([...seg].length <= 16, `ASS segment over the profile limit: ${seg}`);
+  }
+});
+
+test('a Latin project graph is identical with and without a profile', opts, () => {
+  const mk = (prof) => project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [M1],
+    { subtitleProfile: prof, subtitles: [{ id: 's1', start: 0, end: 4, text: 'hello everyone' }] }
+  );
+  const a = graph(mk(undefined));
+  const b = graph(mk('youtubeSrt'));
+  assert.equal(a.graph, b.graph, 'Latin caption text (and thus the graph) is profile-independent');
+  assert.deepEqual(a.args, b.args);
 });

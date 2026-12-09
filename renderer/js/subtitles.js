@@ -438,3 +438,349 @@ export function cuesToSrt(cues) {
 export function cuesToVtt(cues) {
   return cuesToExport(cues, 'vtt');
 }
+
+// ===========================================================================
+// Sprint 30A (task-61): CJK/Bilingual Subtitle Pipeline - engine half.
+// Panel pain #3: "EN audio + zh-CN subs is my standard deliverable;
+// line-breaking, fonts, per-platform specs are all manual."
+//
+// Everything in this section is PURE and DETERMINISTIC: same input -> same
+// output (no clocks, no randomness, no input mutation). The historical
+// helpers above (wrapSubText/wrapSubRuns/cuesToSrt/cuesToVtt) are untouched
+// so Latin/non-CJK flows stay byte-identical (golden-pinned in the tests).
+// ===========================================================================
+
+// Per-code-point CJK test - the ranges mirror CJK_RE above on purpose (both
+// cover Han, kana, hangul, CJK compatibility ideographs, CJK symbols and
+// fullwidth forms). Used by the breaking code below and by exporter.js for
+// the ASS inter-word gap rule.
+export function isCjkChar(ch) {
+  if (ch == null) return false;
+  const s = String(ch);
+  if (!s) return false;
+  return /[\u2E80-\u9FFF\u3040-\u30FF\u3000-\u303F\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/u.test(s);
+}
+
+// ---------- kinsoku shori (禁則処理) tables ----------
+// Characters a line must NEVER start with (closing/terminal punctuation) and
+// must NEVER end with (opening brackets). Scope decision: CJK + fullwidth
+// forms ONLY - Latin closing punctuation (.,!?;:)]}) and curly quotes are
+// deliberately absent so pure-Latin wrapping keeps the historical
+// wrapSubText semantics exactly ("Latin unaffected", golden-pinned).
+//   no-start: 。 、 ， ． ！ ： ； ？ 」 』 ） 】 〉 》 〕 〗 〙 … ‥ ・ 〜 ～ ］ ｝
+//   no-end:   「 『 （ 【 〈 《 〔 〖 〘 〚 ［ ｛
+export const KINSOKU_NO_START = '。、，．！：；？」』）】〉》〕〗〙…‥・〜～］｝';
+export const KINSOKU_NO_END = '「『（【〈《〔〖〘〚［｛';
+
+// Tokenize emphasis runs into break items: { text, emphasized, wsBefore,
+// brBefore }. Rules:
+//   - whitespace becomes a wsBefore GAP on the next item (never item text),
+//     so emitted lines collapse whitespace runs to single spaces;
+//   - explicit newlines become brBefore on the next item (a forced break);
+//   - inside a non-whitespace part, CJK characters become single-char items
+//     (breakable between any two CJK chars) while non-CJK runs stay atomic
+//     (a Latin word / emoji ZWJ sequence is NEVER split mid-word);
+//   - emphasized runs keep their flag per item so the ASS dialogue builder
+//     can paint them and the SRT generator can re-wrap asterisks around
+//     contiguous emphasized items.
+function tokenizeRuns(runs) {
+  const items = [];
+  let pendingWs = false;
+  let pendingBr = false;
+  const push = (text, emphasized) => {
+    if (!text) return;
+    items.push({ text, emphasized: !!emphasized, wsBefore: pendingWs, brBefore: pendingBr });
+    pendingWs = false;
+    pendingBr = false;
+  };
+  const pushAtoms = (t, emphasized) => {
+    let latin = '';
+    const flush = () => { if (latin) { push(latin, emphasized); latin = ''; } };
+    for (const ch of t) {
+      if (isCjkChar(ch)) { flush(); push(ch, emphasized); }
+      else latin += ch;
+    }
+    flush();
+  };
+  for (const run of Array.isArray(runs) ? runs : []) {
+    if (!run || typeof run.text !== 'string') continue;
+    const lines = run.text.split('\n');
+    for (let li = 0; li < lines.length; li++) {
+      if (li > 0) pendingBr = true;
+      for (const part of lines[li].split(/(\s+)/)) {
+        if (!part) continue;
+        if (/^\s+$/.test(part)) {
+          if (part.includes('\n')) pendingBr = true; // defensive (\n is split out above)
+          else pendingWs = true;
+          continue;
+        }
+        pushAtoms(part, run.emphasized);
+      }
+    }
+  }
+  return items;
+}
+
+// Greedily pack items into lines of at most `limit` code points. A whitespace
+// gap costs 1 (limits include spaces, per platform guidance); a gap at the
+// START of a line is free (and dropped at emit). An item that cannot fit on a
+// non-empty line starts a new one; an item longer than the limit (an atomic
+// Latin word, or a CJK kinsoku pull-down) stays whole and overflows - it is
+// never torn apart.
+function packItems(items, limit) {
+  const lines = [];
+  let cur = null;
+  for (const it of items) {
+    if (it.brBefore) { cur = null; continue; }
+    const textLen = [...it.text].length;
+    if (!cur) {
+      cur = { items: [], len: 0 };
+      lines.push(cur);
+    } else if (cur.items.length) {
+      const lead = it.wsBefore ? 1 : 0;
+      if (cur.len + lead + textLen > limit) {
+        cur = { items: [], len: 0 };
+        lines.push(cur);
+      }
+    }
+    cur.items.push(it);
+    cur.len += cur.items.length === 1 ? textLen : (it.wsBefore ? 1 + textLen : textLen);
+  }
+  return lines;
+}
+
+// Emit one packed line. withMarkup re-wraps contiguous emphasized items in
+// asterisks (the SRT side needs the markup verbatim; the ASS side consumes
+// tokens directly and never calls this). The inter-item gap follows the CJK
+// rule: a source whitespace gap is kept UNLESS both neighbours are CJK
+// atoms - CJK scripts carry no inter-word spaces.
+function joinItems(line, withMarkup) {
+  let s = '';
+  let inEmph = false;
+  let lastText = '';
+  for (const it of line.items) {
+    const t = it.text;
+    if (s && it.wsBefore && lastText) {
+      const prevCh = [...lastText].pop();
+      const nextCh = [...t][0];
+      const cjkPair = prevCh != null && nextCh != null && isCjkChar(prevCh) && isCjkChar(nextCh);
+      s += cjkPair ? '' : ' ';
+    }
+    if (withMarkup) {
+      if (it.emphasized && !inEmph) { s += '*'; inEmph = true; }
+      else if (!it.emphasized && inEmph) { s += '*'; inEmph = false; }
+    }
+    s += t;
+    lastText = t;
+  }
+  if (withMarkup && inEmph) s += '*';
+  return s;
+}
+
+// Kinsoku repair over packed lines (per forced segment - a user newline is
+// intent and is never crossed):
+//   A) the next line would START with closing punctuation -> that item is
+//      pulled back onto the end of the previous line (the standard kinsoku
+//      trade: a small overflow beats a line-initial closing mark);
+//   B) the current line would END with opening punctuation -> that item is
+//      pushed down to the start of the next line.
+// Both rules only fire at a boundary that has a non-empty line on both sides
+// (a segment-final opening bracket has nowhere to go and stays); lines
+// emptied by a move are spliced out during the scan so boundaries stay real.
+// Termination: the rule sets are DISJOINT (A moves closing items backwards,
+// B moves opening items forwards), so no item can oscillate between two
+// lines - every item relocates at most once and every line is spliced at
+// most once; the guard (2*items + lines + 4) is therefore never hit on real
+// input. Known trade-off on pathological input (long runs of punctuation):
+// cascading rule-A pulls stack onto the previous line, overflowing it far
+// past the limit - kinsoku compliance wins over the limit there.
+function kinsokuFix(lines, withMarkup) {
+  let guardMax = lines.length + 4;
+  for (const l of lines) guardMax += l.items.length * 2;
+  for (let guard = 0; guard < guardMax; guard++) {
+    let moved = false;
+    for (let i = 0; i + 1 < lines.length; i++) {
+      const A = lines[i];
+      const B = lines[i + 1];
+      if (!A.items.length || !B.items.length) {
+        lines.splice(A.items.length ? i + 1 : i, 1); // splice the emptied line out
+        moved = true;
+        break;
+      }
+      const bFirst = [...B.items[0].text][0];
+      if (bFirst != null && KINSOKU_NO_START.includes(bFirst)) {
+        A.items.push(B.items.shift()); // rule A
+        moved = true;
+        break;
+      }
+      const aLast = [...A.items[A.items.length - 1].text].pop();
+      if (aLast != null && KINSOKU_NO_END.includes(aLast)) {
+        B.items.unshift(A.items.pop()); // rule B
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) break;
+  }
+  return lines.filter(l => l.items.length > 0).map(l => joinItems(l, withMarkup));
+}
+
+// CJK-aware line breaking (the engine half of the panel pain fix). Returns
+// an array of lines (string[]):
+//   - breaks are allowed between any two CJK characters;
+//   - Latin words stay atomic (a word longer than the limit overflows rather
+//     than splitting);
+//   - kinsoku rules are enforced (see kinsokuFix above);
+//   - explicit newlines force line breaks (segments are broken independently);
+//   - *emphasis* markup round-trips: contiguous emphasized items are
+//     re-wrapped in asterisks, so a span that fits on one line stays intact.
+//     Known limit: a marked span long enough to cross a break renders with
+//     its asterisks around the pieces (the marked text itself is preserved);
+//   - maxChars counts code points including spaces; invalid values fall back
+//     to 42 (floor 4, mirroring wrapSubRuns).
+export function breakCjkLine(text, maxChars = 42) {
+  const limit = Math.max(4, Math.floor(Number(maxChars) || 42));
+  const src = String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+  const out = [];
+  for (const forced of src.split('\n')) {
+    out.push(...kinsokuFix(packItems(tokenizeRuns(parseEmphasis(forced)), limit), true));
+  }
+  return out;
+}
+
+// CJK-aware sibling of wrapSubRuns for the ASS token path: the same output
+// shape (lines of { text, emphasized, wsBefore, brBefore } tokens) but CJK
+// characters become single-char tokens (wrapSubRuns cannot split them - CJK
+// runs carry no whitespace) and tokens carry wsBefore so the dialogue
+// builder can drop the gap between two CJK atoms. Latin input tokenizes
+// exactly like wrapSubRuns (plus the wsBefore field), so Latin ASS documents
+// are unaffected. Pure + total.
+export function wrapSubRunsCjk(runs, maxChars = 42) {
+  const limit = Math.max(4, Math.floor(Number(maxChars) || 42));
+  const lines = [[]];
+  let len = 0;
+  for (const it of tokenizeRuns(runs)) {
+    if (it.brBefore) { lines.push([]); len = 0; }
+    const textLen = [...it.text].length;
+    const cur = lines[lines.length - 1];
+    const lead = cur.length && it.wsBefore ? 1 : 0;
+    if (cur.length && len + lead + textLen > limit) { lines.push([]); len = 0; }
+    const line = lines[lines.length - 1];
+    line.push({ text: it.text, emphasized: it.emphasized, wsBefore: it.wsBefore, brBefore: it.brBefore });
+    len += line.length === 1 ? textLen : lead + textLen;
+  }
+  return lines;
+}
+
+// ---------- export profiles (per-platform specs) ----------
+// Research-calibrated line limits (sources consulted 2026-12):
+//   - broadcast/OTT standard: 42 chars per line for Latin scripts, with CJK
+//     windows of 13 (ja) / 16 (zh, ko) up to ~21 for the pure 2:1 glyph-width
+//     equivalence (CJK glyphs are roughly twice the width of Latin ones);
+//   - vertical short-form (9:16) guidance puts Latin lines at 30-40 chars -
+//     shorter than the 42 desktop standard - to stay clear of platform UI
+//     zones on phones.
+// cjkMaxLineChars is the per-script limit: the breaker picks it for any line
+// carrying CJK code points (hasCjk), Latin lines keep maxLineChars.
+export const SUBTITLE_PROFILES = {
+  youtubeSrt: {
+    id: 'youtubeSrt',
+    name: 'YouTube SRT',
+    format: 'srt',
+    maxLineChars: 42,
+    cjkMaxLineChars: 20,
+    notes: '42 = the widely cited per-line cap for Latin-script captions (YouTube/Netflix guidance, ~21 CPS reading pace). CJK 20 sits mid-window in the 16-21 zh range: the pure width equivalence is 42/2 = 21, pulled down one for readability headroom.'
+  },
+  reelsBurned: {
+    id: 'reelsBurned',
+    name: 'Reels / Shorts burned-in',
+    format: 'ass',
+    maxLineChars: 32,
+    cjkMaxLineChars: 16,
+    burnIn: true,
+    notes: 'Vertical 9:16 safe zones are tighter than 16:9: short-form guidance puts Latin lines at 30-40 chars (below the 42 desktop standard). 32/16 keeps two-line captions in the middle third, clear of platform UI zones.'
+  },
+  genericSrt: {
+    id: 'genericSrt',
+    name: 'Generic SRT',
+    format: 'srt',
+    maxLineChars: 42,
+    cjkMaxLineChars: 21,
+    notes: 'Fallback for unknown profile ids: the broadcast-standard 42 Latin / 21 CJK caps (the pure 2:1 glyph-width equivalence), safe for any platform.'
+  }
+};
+
+export const SUBTITLE_PROFILE_IDS = Object.keys(SUBTITLE_PROFILES);
+
+// Profile lookup: known id -> registry entry; blank/absent -> genericSrt
+// silently (the default); unknown non-empty id -> genericSrt + a warning
+// pushed onto the optional `warnings` array (the codebase's established
+// warning-channel pattern, cf. exporter.js colorOf).
+export function profileById(id, warnings) {
+  const key = typeof id === 'string' ? id.trim() : '';
+  if (!key) return SUBTITLE_PROFILES.genericSrt;
+  const p = SUBTITLE_PROFILES[key];
+  if (p) return p;
+  if (Array.isArray(warnings)) {
+    warnings.push(`subtitle profile "${key.slice(0, 40)}" is unknown - using genericSrt`);
+  }
+  return SUBTITLE_PROFILES.genericSrt;
+}
+
+// Per-script line limit for a profile: the CJK limit for text carrying CJK
+// code points, the Latin limit otherwise. Junk values fall back sanely
+// (genericSrt / 42).
+export function profileMaxLineChars(profile, text) {
+  const p = profile && typeof profile === 'object' ? profile : SUBTITLE_PROFILES.genericSrt;
+  const cjk = Math.floor(Number(p.cjkMaxLineChars));
+  if (hasCjk(text) && cjk > 0) return cjk;
+  return Math.max(4, Math.floor(Number(p.maxLineChars) || 42));
+}
+
+// ---------- profile-aware SRT text generator (Sprint 30A) ----------
+// The GUI's existing download path (app.js) calls cuesToSrt/cuesToVtt and is
+// OUT of this sprint's write scope, so the profile-aware generator lands here
+// as a PURE function the GUI will call once the panel wiring task runs:
+//
+//   import { cuesToSrtProfiled } from './subtitles.js';
+//   const srt = cuesToSrtProfiled(cues, profileId, warnings);
+//
+// Same sanitizing/sorting/clamping contract as cuesToSrt (shared helpers),
+// but every cue line is re-wrapped with breakCjkLine at the profile's
+// per-script limit (profileMaxLineChars) with kinsoku enforced. *emphasis*
+// markup round-trips. cuesToSrt itself stays byte-identical (golden-pinned).
+export function cuesToSrtProfiled(cues, profileId, warnings) {
+  const profile = profileById(profileId, warnings);
+  const list = (Array.isArray(cues) ? cues : [])
+    .map((c) => {
+      const text = sanitizeCueText(c && c.text).trim();
+      if (!text) return null; // empty / whitespace-only cues are skipped
+      const [start, end] = cueWindow(c);
+      // per forced line: pick the limit by script, then CJK-wrap
+      const wrapped = text.split('\n').flatMap(line => breakCjkLine(line, profileMaxLineChars(profile, line)));
+      return { start, end, text: wrapped.join('\n') };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start);
+  const blocks = list.map((c, i) =>
+    `${i + 1}\n${fmtSubTime(c.start, ',')} --> ${fmtSubTime(c.end, ',')}\n${c.text}`);
+  if (!blocks.length) return '';
+  return blocks.join('\n\n') + '\n';
+}
+
+// ---------- CJK font fallback stack ----------
+// Canonical CJK caption font stack. NO font bundling: shipping a CJK face
+// costs megabytes under OFL/proprietary licenses - parked for a later sprint.
+// System-detection strategy (documented; detection itself lives outside this
+// module):
+//   1. ASS burn-in: exporter.js burns CJK events with presets.CJK_FONT_FAMILY
+//      (= this stack's first entry, empirically verified: installed as
+//      C:\Windows\Fonts\msyh.ttc on the reference Windows machine and
+//      resolvable by name through libass's DirectWrite font provider). libass
+//      degrades per glyph when the named face is missing, so a machine
+//      without YaHei still renders through its own fallback chain.
+//   2. drawtext: util.js fontFor routes CJK text to the YaHei font FILE.
+//   3. A future font-enumeration pass (main process, out of this sprint's
+//      scope) can walk this stack and pick the first INSTALLED face, feeding
+//      it to both paths; 'sans-serif' is the CSS/canvas last resort.
+export const CJK_FONT_FALLBACK = ['Microsoft YaHei', 'Noto Sans CJK SC', 'SimSun', 'sans-serif'];

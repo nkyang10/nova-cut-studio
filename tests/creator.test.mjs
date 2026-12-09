@@ -738,3 +738,176 @@ test('the CJK font family constant is the empirically verified face', () => {
   // future stack change is a deliberate edit, not a silent drift.
   assert.equal(presets.CJK_FONT_FAMILY, 'Microsoft YaHei');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 30A (task-61): CJK-aware line breaking (breakCjkLine + kinsoku),
+// the per-platform export profile registry and the CJK font fallback stack.
+// All breaking helpers are PURE + DETERMINISTIC; Latin-only input must keep
+// the historical wrapSubText word-wrap semantics exactly.
+// ---------------------------------------------------------------------------
+
+test('breakCjkLine splits CJK text at the limit and keeps every character', () => {
+  const src = '这是一个非常长的中文句子需要换行处理才能放进短视频里';
+  const lines = subs.breakCjkLine(src, 8);
+  assert.ok(lines.length >= 3, `expected a split, got ${JSON.stringify(lines)}`);
+  assert.equal(lines.join(''), src, 'no character lost or invented');
+  // pure CJK: every atom is a single character, so every line respects the limit
+  for (const l of lines) assert.ok([...l].length <= 8, `line too long: ${l}`);
+  // explicit newlines force segment breaks (segments wrap independently)
+  const multi = subs.breakCjkLine('第一行\n第二行内容', 4);
+  assert.equal(multi[0], '第一行');
+  assert.deepEqual(multi, ['第一行', '第二行内', '容'], JSON.stringify(multi));
+  assert.equal(multi.join(''), '第一行第二行内容');
+});
+
+test('breakCjkLine never splits a Latin word mid-word', () => {
+  const src = '这是一个很长的中文句子 with a very long english tail';
+  const lines = subs.breakCjkLine(src, 10);
+  const latinWords = new Set(src.match(/[A-Za-z]+/g) || []);
+  for (const l of lines) {
+    for (const w of l.match(/[A-Za-z]+/g) || []) {
+      assert.ok(latinWords.has(w), `Latin word split across lines: ${w} in ${JSON.stringify(lines)}`);
+    }
+  }
+  // a word longer than the limit stays whole on its own line (overflow beats a tear)
+  const atomic = subs.breakCjkLine('short supercalifragilisticexpialidocious tail', 10);
+  assert.ok(atomic.includes('supercalifragilisticexpialidocious'), JSON.stringify(atomic));
+  assert.ok(atomic.includes('tail'));
+});
+
+test('kinsoku violations are zero on a mixed EN+zh corpus', () => {
+  const corpus = [
+    '他说：「你好，世界！」然后离开了房间。',
+    '这是一个很长的中文句子，里面还有 English words，and more。',
+    '「别走！」她喊道，「我还有话要说呢！」',
+    'Hello，世界！This is a mixed line，with punctuation。and more text.',
+    '（注意：）括号和引号都要检查「开始」和「结束」的位置。',
+    '数据表明：百分之五十的用户会在三秒内滑走，所以开头很重要！'
+  ];
+  for (const src of corpus) {
+    for (const max of [4, 6, 8, 10, 12, 16, 21]) {
+      const lines = subs.breakCjkLine(src, max);
+      assert.ok(lines.length >= 1);
+      for (const l of lines) {
+        const first = [...l][0];
+        const last = [...l].pop();
+        assert.ok(first != null && !subs.KINSOKU_NO_START.includes(first),
+          `line starts with closing punctuation (${max}): ${JSON.stringify(l)}`);
+        assert.ok(last != null && !subs.KINSOKU_NO_END.includes(last),
+          `line ends with opening punctuation (${max}): ${JSON.stringify(l)}`);
+      }
+      // content preservation (whitespace-insensitive): the breaker moves and
+      // drops gaps but never loses or invents text
+      assert.equal(lines.join('').replace(/\s+/g, ''), src.replace(/\s+/g, ''), `${max}: ${src}`);
+    }
+  }
+});
+
+test('breakCjkLine preserves *emphasis* markup and whitespace runs sensibly', () => {
+  const src = '他 说 ：「你好 ，世界！」然后 离开 。 and some *English* words here';
+  for (const max of [4, 8, 12, 42]) {
+    const lines = subs.breakCjkLine(src, max);
+    assert.equal(lines.join('').replace(/\s+/g, ''), src.replace(/\s+/g, ''), `max ${max}`);
+  }
+  // a marked span that fits stays intact with its asterisks
+  assert.ok(subs.breakCjkLine('他 *很大* 方', 4).some(l => l.includes('*很大*')));
+  // determinism: same input -> identical lines, same order
+  const a = subs.breakCjkLine(src, 9);
+  const b = subs.breakCjkLine(src, 9);
+  assert.deepEqual(a, b);
+});
+
+test('breakCjkLine leaves pure-Latin wrapping identical to wrapSubText', () => {
+  const cases = [
+    ['the quick brown fox jumps over the lazy dog', 12],
+    ['the quick brown fox jumps over the lazy dog', 20],
+    ['short', 4],
+    ['a b', 4],
+    ['hello world', 5],
+    ['supercalifragilisticexpialidocious on its own', 10],
+    ['x', 42]
+  ];
+  for (const [src, max] of cases) {
+    assert.deepEqual(subs.breakCjkLine(src, max), subs.wrapSubText(src, max).split('\n'), src);
+  }
+  // Latin punctuation is deliberately NOT kinsoku-handled (scope decision):
+  // a line may still end with e.g. an em dash exactly as wrapSubText leaves it
+  assert.deepEqual(
+    subs.breakCjkLine('wait — really?', 6),
+    subs.wrapSubText('wait — really?', 6).split('\n')
+  );
+});
+
+test('breakCjkLine is total on junk input', () => {
+  for (const v of [null, undefined, 42, {}, [], '', '   ', '*', '。。。。', 3.7, '\n\n']) {
+    const out = subs.breakCjkLine(v, 8);
+    assert.ok(Array.isArray(out), JSON.stringify(v));
+    for (const l of out) assert.equal(typeof l, 'string');
+  }
+  assert.deepEqual(subs.breakCjkLine('', 8), []);
+  // an invalid maxChars falls back to the default (42, floor 4) like wrapSubRuns
+  // (CJK atoms: a 50-char Latin "word" would atomically overflow instead)
+  assert.ok(subs.breakCjkLine('可'.repeat(50), 0).every(l => [...l].length <= 42));
+});
+
+test('SUBTITLE_PROFILES registry shape + profileById fallback', () => {
+  const y = subs.SUBTITLE_PROFILES.youtubeSrt;
+  const r = subs.SUBTITLE_PROFILES.reelsBurned;
+  const g = subs.SUBTITLE_PROFILES.genericSrt;
+  assert.ok(y && r && g);
+  assert.equal(y.format, 'srt');
+  assert.equal(r.format, 'ass');
+  assert.equal(r.burnIn, true, 'the reels profile burns in');
+  assert.equal(g.format, 'srt');
+  // research-calibrated windows (documented in the registry notes)
+  assert.ok(y.maxLineChars >= 32 && y.maxLineChars <= 42, `youtube latin ${y.maxLineChars}`);
+  assert.ok(y.cjkMaxLineChars >= 16 && y.cjkMaxLineChars <= 21, `youtube cjk ${y.cjkMaxLineChars}`);
+  assert.ok(r.maxLineChars < y.maxLineChars, 'reels lines are shorter than youtube');
+  assert.ok(r.cjkMaxLineChars < y.cjkMaxLineChars, 'reels CJK lines are shorter');
+  for (const p of Object.values(subs.SUBTITLE_PROFILES)) {
+    assert.ok(p.id && p.name && typeof p.notes === 'string' && p.notes.length > 20, p.id);
+    assert.ok(p.maxLineChars > 0 && p.cjkMaxLineChars > 0);
+  }
+  assert.deepEqual(subs.SUBTITLE_PROFILE_IDS, Object.keys(subs.SUBTITLE_PROFILES));
+  // lookup: known ids resolve; blank -> genericSrt silently; unknown -> warning + genericSrt
+  assert.equal(subs.profileById('youtubeSrt'), y);
+  assert.equal(subs.profileById(' reelsBurned '), r, 'ids are trimmed');
+  const warns = [];
+  assert.equal(subs.profileById('nope', warns), g);
+  assert.ok(warns.length >= 1, 'unknown profile must warn');
+  assert.equal(subs.profileById(null), g);
+  assert.equal(subs.profileById(''), g);
+  assert.equal(subs.profileById(42), g);
+});
+
+test('profileMaxLineChars picks the per-script limit', () => {
+  const y = subs.SUBTITLE_PROFILES.youtubeSrt;
+  assert.equal(subs.profileMaxLineChars(y, 'hello world'), y.maxLineChars);
+  assert.equal(subs.profileMaxLineChars(y, '你好世界'), y.cjkMaxLineChars);
+  assert.equal(subs.profileMaxLineChars(y, 'hello 世界'), y.cjkMaxLineChars, 'any CJK code point flips the limit');
+  assert.equal(subs.profileMaxLineChars(null, '你好'), subs.SUBTITLE_PROFILES.genericSrt.cjkMaxLineChars);
+});
+
+test('cuesToSrtProfiled keeps the standard SRT shape and wraps per profile', () => {
+  const cues = [
+    { id: 'a', start: 0, end: 2, text: '这是为了测试配置文件而写的一段比较长的中文句子内容' },
+    { id: 'b', start: 2, end: 4, text: 'short latin cue' }
+  ];
+  const srt = subs.cuesToSrtProfiled(cues, 'youtubeSrt');
+  assert.ok(srt.startsWith('1\n00:00:00,000 --> 00:00:02,000\n'), 'standard SRT head + numbering');
+  assert.ok(srt.includes('short latin cue'), 'a short Latin cue passes through');
+  for (const l of srt.split('\n')) {
+    if (!l || /^\d+$/.test(l) || l.includes('-->')) continue;
+    if (subs.hasCjk(l)) assert.ok([...l].length <= 20, `over the youtube CJK limit: ${l}`);
+  }
+  // the legacy generator is untouched (byte-identical goldens above)
+  assert.notEqual(srt, subs.cuesToSrt(cues), 'the profiled generator re-wraps; cuesToSrt does not');
+});
+
+test('CJK_FONT_FALLBACK is the pinned stack and starts at the verified face', () => {
+  // NO bundling (license cost parked): the stack documents the system faces
+  // in preference order; entry 0 is the empirically verified ASS face.
+  assert.deepEqual(subs.CJK_FONT_FALLBACK, ['Microsoft YaHei', 'Noto Sans CJK SC', 'SimSun', 'sans-serif']);
+  assert.equal(subs.CJK_FONT_FALLBACK[0], presets.CJK_FONT_FAMILY,
+    'first entry = the family exporter.js burns CJK events with');
+});

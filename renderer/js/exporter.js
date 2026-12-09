@@ -7,7 +7,9 @@ import {
 } from './util.js';
 import {
   wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns,
-  hasWordTimings, sanitizeWordTimings, hasCjk
+  hasWordTimings, sanitizeWordTimings, hasCjk,
+  // Sprint 30A (task-61): CJK-aware wrapping + export profiles
+  wrapSubRunsCjk, breakCjkLine, isCjkChar, profileById, profileMaxLineChars
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
 // Sprint 19A (task-43): the CJK caption family for the ASS burn-in path (the
@@ -96,13 +98,34 @@ function charsPerLine(width, size) {
   return clamp(Math.floor(w / (s * 0.55)), 14, 72);
 }
 
-export function captionText(cue, style = {}, width = 1920) {
+// Sprint 30A (task-61): resolve a profile reference (registry id string or
+// profile object) to a registry entry. Absent/blank -> null (pre-30A
+// behaviour, byte-identical output). Unknown ids fall back to genericSrt
+// silently here - the warnings channel lives at the call sites that have one
+// (cuesToSrtProfiled via profileById).
+function resolveProfile(profile) {
+  if (!profile) return null;
+  const id = typeof profile === 'string'
+    ? profile.trim()
+    : (typeof profile.id === 'string' ? profile.id.trim() : '');
+  if (!id) return null;
+  return profileById(id);
+}
+
+export function captionText(cue, style = {}, width = 1920, profile = null) {
   let raw = String((cue && cue.text) == null ? '' : cue.text);
   // drawtext cannot express per-word colour: markup is stripped for the plain
   // path (marked cues are burned via the ASS document instead, see
   // buildAssSubtitleFile). Literal stray asterisks stay - they are real text.
   if (raw.includes('*')) raw = stripEmphasis(raw);
   const text = style.uppercase ? raw.toUpperCase() : raw;
+  // Sprint 30A: with a profile active, CJK cue text wraps through the
+  // CJK-aware breaker at the profile's per-script limit (kinsoku enforced).
+  // Latin text keeps the geometric wrapSubText path byte-identically.
+  const prof = resolveProfile(profile);
+  if (prof && hasCjk(text)) {
+    return breakCjkLine(text, profileMaxLineChars(prof, text)).join('\n');
+  }
   return wrapSubText(text, charsPerLine(width, style.size));
 }
 
@@ -158,17 +181,28 @@ function assTextSafe(t) {
 // emphasized words (and an explicit reset back to the cue colour after them).
 // wrapSubRuns tokens carry no whitespace, so tokens are joined with single
 // spaces here; the space stays inside a highlight span for phrases.
+// Sprint 30A gap rule: a source whitespace gap (tk.wsBefore) is kept UNLESS
+// both neighbours are CJK atoms - CJK scripts carry no inter-word spaces.
+// Legacy tokens (wrapSubRuns) have no wsBefore field -> the gap is kept, so
+// Latin documents stay byte-identical.
 // Override tags need BOTH ampersands: {\c&HBBGGRR&} (the Style-line colour
 // fields are plain &HAABBGGRR values without the trailing ampersand).
 function assDialogueText(tokens, primary, highlight) {
   let out = '';
   let inHl = false;
   let first = true;
+  let lastText = ''; // text of the last emitted token (gap rule above)
   for (const tk of tokens) {
     const t = assTextSafe(tk.text);
     if (!t) continue;
-    if (!first) out += ' ';
+    if (!first) {
+      const prevCh = lastText ? [...lastText].pop() : null;
+      const nextCh = [...t][0];
+      const cjkPair = prevCh != null && nextCh != null && isCjkChar(prevCh) && isCjkChar(nextCh);
+      if (tk.wsBefore !== false && !cjkPair) out += ' ';
+    }
     first = false;
+    lastText = t;
     if (tk.emphasized) {
       if (!inHl) { out += `{\\c${highlight}&}`; inHl = true; }
       out += t;
@@ -208,14 +242,24 @@ function assFadTag(start, end, anim) {
 function assKaraokeDialogue(words, uppercase) {
   let out = '';
   let first = true;
+  let lastText = '';
   for (let i = 0; i < words.length; i++) {
     let t = assTextSafe(stripEmphasis(words[i].word));
     if (uppercase) t = t.toUpperCase();
     if (!t) continue;
     const next = i + 1 < words.length ? words[i + 1].start : words[i].end;
     const cs = Math.max(1, Math.round((next - words[i].start) * 100));
-    if (!first) out += ' ';
+    if (!first) {
+      // Sprint 30A gap rule (same as assDialogueText): two CJK atoms join
+      // without a space; every other pair keeps the single-space join, so
+      // Latin karaoke documents stay byte-identical.
+      const prevCh = lastText ? [...lastText].pop() : null;
+      const nextCh = [...t][0];
+      const cjkPair = prevCh != null && nextCh != null && isCjkChar(prevCh) && isCjkChar(nextCh);
+      if (!cjkPair) out += ' ';
+    }
     first = false;
+    lastText = t;
     out += `{\\kf${cs}}${t}`;
   }
   return out;
@@ -241,12 +285,24 @@ function clampWordsToWindow(words, winStart, winEnd) {
 // drawtext path does. Emphasis-only projects produce a byte-identical
 // document to the Sprint 2 builder (the NovaKar style line only appears when
 // at least one karaoke event exists).
-export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) {
+// Sprint 30A (task-61): the optional 5th `profile` argument (registry id
+// string or profile object, see subtitles.js SUBTITLE_PROFILES) makes the
+// burn-in profile-aware:
+//   - wrap limit: CJK events wrap at the profile's cjkMaxLineChars, Latin
+//     events at maxLineChars (absent profile -> the geometric charsPerLine
+//     limit, byte-identical to Sprint 2);
+//   - CJK events wrap through wrapSubRunsCjk (CJK-aware token breaking);
+//     Latin events keep wrapSubRuns untouched;
+//   - Fontname: the decision stays the S19-A per-style hasCjk routing (a
+//     profile does not add a font knob - libass Style Fontname takes one
+//     family; CJK events burn with CJK_FONT_FAMILY = CJK_FONT_FALLBACK[0]).
+export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null, profile = null) {
   const st = Object.assign({}, DEFAULT_CAPTION, (project && project.subtitleStyle) || {}, style || {});
   if (st.on === false) return null;
   const cues = ((project && project.subtitles) || []).filter(
     c => c && typeof c.text === 'string' && c.text.length && (hasEmphasis(c.text) || hasWordTimings(c)));
   if (!cues.length) return null;
+  const prof = resolveProfile(profile);
   const Wn = Math.max(2, Math.round(num(W, 1920)));
   const Hn = Math.max(2, Math.round(num(H, 1080)));
   const size = Math.max(8, Math.round(num(st.size, 48)));
@@ -272,6 +328,10 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
   // the CJK family when one of ITS events carries CJK code points, so a
   // purely Latin burn-in stays byte-identical to the Sprint 2 document
   // (Arial), and mixed projects keep Arial for their Latin events.
+  // Sprint 30A (task-61): unchanged by profiles - the Fontname routing stays
+  // per-style hasCjk detection (CJK events burn with CJK_FONT_FAMILY, the
+  // first entry of subtitles.js CJK_FONT_FALLBACK); profiles drive the wrap
+  // limits instead (see the per-event logic below).
   let emphHasCjk = false;
   let karHasCjk = false;
   for (const cue of cues) {
@@ -294,7 +354,15 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
     }
     const raw = String(cue.text);
     const runs = parseEmphasis(st.uppercase ? raw.toUpperCase() : raw);
-    const text = wrapSubRuns(runs, cpl)
+    // Sprint 30A: per-event script detection drives both the wrap limit
+    // (profile CJK vs Latin caps) and the wrapper (CJK-aware token breaking
+    // vs the untouched wrapSubRuns). No profile -> the geometric limit and
+    // wrapSubRuns for every event (byte-identical to Sprint 2).
+    const eventCjk = hasCjk(raw);
+    const limit = prof
+      ? Math.max(4, eventCjk ? prof.cjkMaxLineChars : prof.maxLineChars)
+      : cpl;
+    const text = (eventCjk ? wrapSubRunsCjk(runs, limit) : wrapSubRuns(runs, limit))
       .map(line => assDialogueText(line, primary, highlight))
       .filter(t => t.length)
       .join('\\N');
@@ -339,6 +407,10 @@ export function collectTexts(project) {
   if (!project) return out;
   const W = num(project.width, 1920);
   const st = project.subtitleStyle || {};
+  // Sprint 30A (task-61): an optional project-level profile id drives the
+  // caption wrap limits (plain CJK drawtext cues + the ASS burn-in document).
+  // Absent -> every path keeps its pre-30A behaviour byte-identically.
+  const profId = typeof project.subtitleProfile === 'string' ? project.subtitleProfile : null;
   for (const track of project.tracks || []) {
     if (!track || track.visible === false) continue;
     if (track.kind !== 'video') continue; // titles only belong on video tracks
@@ -375,10 +447,10 @@ export function collectTexts(project) {
       // Sprint 11A: marked OR word-timed cues burn through the ASS document
       // (emphasis {\c} overrides / karaoke {\kf}), never through drawtext.
       if (hasEmphasis(cue.text) || hasWordTimings(cue)) { hasAss = true; continue; }
-      out.push({ id: 's:' + cue.id, text: captionText(cue, st, W) });
+      out.push({ id: 's:' + cue.id, text: captionText(cue, st, W, profId) });
     }
     if (hasAss) {
-      const doc = buildAssSubtitleFile(project, W, num(project.height, 1080), st);
+      const doc = buildAssSubtitleFile(project, W, num(project.height, 1080), st, profId);
       if (doc) out.push({ id: ASS_TEXT_ID, text: doc });
     }
   }
@@ -604,6 +676,9 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
 // ---------- subtitle burn-in ----------
 function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
   const st = Object.assign({}, DEFAULT_CAPTION, project.subtitleStyle || {});
+  // Sprint 30A (task-61): the project-level profile id drives the plain-CJK
+  // drawtext wrap limits (see collectTexts / captionText).
+  const profId = typeof project.subtitleProfile === 'string' ? project.subtitleProfile : null;
   const chains = [];
   const cues = (project.subtitles || []).filter(c => c && typeof c.text === 'string' && c.text.length);
   if (!cues.length) return chains;
@@ -632,7 +707,7 @@ function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
     const cEnd = Math.max(cStart + 0.05, num(cue.end, cStart + 1));
     const dur = cEnd - cStart;
     const entrance = Math.min(0.5, Math.max(0.12, dur * 0.25));
-    const text = captionText(cue, st, W);
+    const text = captionText(cue, st, W, profId);
     const font = fontFor(text, { fontDir, family: captionFontFamily(st) });
     const tOpt = textOption('s:' + cue.id, text, textFiles, warnings);
     const parts = [
