@@ -1,5 +1,53 @@
 # Changelog
 
+## v1.4.0 — the creator-automation release (sprints 9–16, phase 2 wave 1)
+
+NovaCut Studio v1.4.0 adds the phase-2 feature pillars: multicam sync, a thumbnail/cover studio, hardware-encoder export, automation recipes and an agent-facing MCP server — on top of the v1.3.0 keyframes/color/transcript/voice foundations.
+
+### 🎥 Sprint 13 — Multicam & Sync
+- Waveform-based angle sync: normalized cross-correlation of RMS energy envelopes with an unambiguous-peak discriminator (~8 ms per 60 s pair, cross-rate safe); low-confidence angles are flagged, never silently applied.
+- Multicam groups (a clip belongs to at most one group) with live-cut switch planning (fixed interval or scene-boundary snap), timeline preview ticks, and tape-pause flatten that honors clip speed and leaves non-group clips untouched.
+- 🎥 Multicam modal: group cards, 🔄 Sync angles (reuses the beat-analysis PCM decode path), per-angle confidence chips, ✂ Apply cut plan in one undo step; timeline angle badges + group-colored edges.
+
+### 🖼 Sprint 14 — Thumbnail & Cover Studio
+- Cover engine: 4 platform sizes (YouTube 16:9, Shorts/Reels 9:16, IG square, IG portrait), 5 templates (bold-banner, face-circle, arrow-callout, split-compare, big-number) with declared safe zones per platform-UI research, deterministic junk-repairing plans.
+- A/B variant sets (Test & Compare parity): palette rotation + case/mirror alternation, batch export as named PNGs.
+- 🖼 Covers modal: live mini previews per template, safe-zone guide overlay, 📸 use-current-frame layer (circular face fill or full-frame backdrop), field visibility per template.
+
+### ⚡ Sprint 15 — GPU & Performance (encoder selection)
+- Export-dialog encoder chooser (probe `ffmpeg -encoders`, session-cached `media:encoders` IPC): NVENC/AMF/QSV/VAAPI/VideoToolbox ranked ahead of software, per-encoder preset ladders, quality-parity note vs x264.
+- Hardware runtime fallback: a failed HW encode rebuilds once with libx264 and retries — software fallback never breaks the export; no-flag CLI exports stay byte-identical to v1.3.x.
+- CLI: `export --encoder/--encoder-preset/--benchmark` (wall-time + fps + estimated speedup in the JSON contract).
+
+### 🤖 Sprint 16 — Automation Recipes + MCP Server
+- Declarative `.ncrecipe` (JSON): 16 ops mirroring the mutator commands, hardened schema validation, `recipe --list/--check/--run` with dry-run and identical-replay determinism; 3 ffmpeg-free built-in starter recipes.
+- Dependency-free stdio MCP server (`tools/mcp-server.mjs`): hand-rolled JSON-RPC 2.0, 17 typed tools exposing the CLI surface, progress notifications — agents (Claude/ChatGPT/Codex-style clients) can drive a full edit unattended. See `docs/AGENT-MCP.md`.
+
+### 🔧 Fixes & foundations
+- Keyframe split remap: splitting a clip now shifts right-half keyframe times by −splitLocal (boundary key lands at t=0 on the right half), so keys keep their original timeline positions; duplicate/merge aliasing audited.
+- 30 CLI commands (added `recipe`, `tts`, `transcript-import` since v1.2.0), `docs/AGENT-MCP.md` agent guide.
+
+### Quality gate
+- `npm test`: **543/543** across 22 suites; `tools/export-smoke.mjs` 10/10 real exports, 0 warnings.
+- Live-app CDP smoke: every modal surface opens (incl. Multicam + Covers), zero page errors.
+
+## v1.3.0 — the voice & motion release (sprints 9–12)
+
+### 🎬 Sprint 9 — Keyframes & Motion Studio
+- Per-clip keyframe animation (X/Y/Scale/Rotation, linear/ease) exported as FFmpeg time expressions — byte-identical args for un-animated clips; Motion inspector, ◆ add-key-at-playhead, Ken Burns/Drift/Spin-in presets, timeline diamonds with click-to-seek, `Ctrl+Shift+K`.
+
+### 🎨 Sprint 10 — Color Studio
+- Per-clip exposure/contrast/saturation/temperature + 5 procedural LUT looks (teal-orange, vintage-fade, BW, warm-golden, cool-movie) + custom `.cube` files; ✨ Auto color via `signalstats` frame analysis; Compare toggle; ctx.filter live preview.
+
+### ⏱ Sprint 11 — Transcript-Era Captions
+- Word-level timing: energy-envelope segmentation (auto-time words per cue/bulk from decoded audio), whisper-style JSON import + global alignment, karaoke `\kf` ASS burn-in, WYSIWYG word highlight in preview; CLI `transcript-import`.
+
+### 🗣 Sprint 12 — Voice Kit (TTS)
+- Offline Windows SAPI narration: 🗣 Narrate modal (voice picker, rate/pitch), FFmpeg pitch-shift post-pass (SAPI has no pitch property), generated WAV auto-placed on the voice track; CLI `tts`; sync-pinned PS builders shared between main.js and the CLI pipeline.
+
+### Quality gate
+- `npm test`: 455/455; export-smoke 10/10; live CDP smoke: 6 modals, 0 page errors.
+
 ## v1.2.0 — the creator-workflow release (8 agile sprints)
 
 NovaCut Studio v1.2.0 turns the promo editor into a **daily driver for YouTubers and IG producers**: talking-head cleanup, pro captions, scene intelligence, green screen, sound polish, templates, auto-Shorts, proxies and a background export queue — all local, all scriptable, no subscriptions.
