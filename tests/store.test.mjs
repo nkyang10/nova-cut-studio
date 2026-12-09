@@ -1097,3 +1097,244 @@ test('S41 coverPlans: removeCoverPlan deletes with ONE history step; absent is a
   assert.deepEqual(S.listCoverPlanIds(), []);
   assert.equal(S.undo(), false, 'the stack held exactly the two successful mutations');
 });
+
+// =====================================================================
+// Sprint 47 (task-85) - destructive overdub replacement: the one-history-
+// step segment-swap API (store.replaceSegmentWithAudio). Contract: the S42
+// deferral paid down - trim/mute the selected speech window inside the clip,
+// place the replacement media aligned to it, reconcile neighbours, ONE undo
+// step, legacy byte-stability preserved.
+// =====================================================================
+
+// seed an AUDIO-track project (the trim branch's home: an audio track hosts
+// the wav) with the given clips + media list.
+function seedS47Audio(clips, mediaList) {
+  S.newProject();
+  state.project.tracks[0] = { id: 't0', kind: 'audio', name: 'VO', height: 48, muted: false, locked: false, visible: true, clips };
+  state.project.media = mediaList;
+  return state.project;
+}
+const s47Media = () => [media('mvo', 'vo.wav', 'audio', 20), media('mtts', 'tts.wav', 'audio', 2)];
+
+test('S47 trim: the speech window is cut out, the voice lands aligned, neighbors ripple by delta', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10), clip('N', 'mvo', 10, 5)], s47Media());
+  const r = S.replaceSegmentWithAudio('A', 2, 5, 'mtts');
+  assert.equal(r.mode, 'trim');
+  assert.equal(r.removedSec, 3);
+  assert.equal(r.placedSec, 2);
+  assert.equal(r.deltaSec, -1, 'delta = placedSec - removedSec');
+  const A = S.getClip('A');
+  // head: the original reshaped into [0, 2) (the applyTranscriptPlan first-op rule)
+  assert.equal(A.duration, 2);
+  assert.equal(A.inPoint, 0);
+  assert.equal(A.start, 0);
+  // placed voice [2, 4): aligned to the window start, full wav duration
+  const placed = S.getClip(r.placedClipId);
+  assert.equal(placed.mediaId, 'mtts');
+  assert.equal(placed.start, 2);
+  assert.equal(placed.duration, 2);
+  // tail: fresh fragment [4, 9) carrying source [5, 10)
+  const tail = S.getClip(r.fragmentIds[0]);
+  assert.notEqual(tail.id, 'A', 'the tail is a fresh-id fragment');
+  assert.equal(tail.start, 4, 'a + placedSec');
+  assert.equal(tail.inPoint, 5, 'speed-aware source offset');
+  assert.equal(tail.duration, 5);
+  // the neighbor rippled by delta: 10 -> 9, contiguous with the assembly end
+  assert.equal(S.getClip('N').start, 9);
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47: ONE history step - undo restores the pre-surgery project byte-identically', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10), clip('N', 'mvo', 10, 5)], s47Media());
+  const before = JSON.stringify(state.project);
+  const counts = countS26Events('change');
+  S.replaceSegmentWithAudio('A', 2, 5, 'mtts');
+  assert.equal(counts.change, 1, 'exactly one emit for the whole surgery');
+  assert.equal(S.undo(), true);
+  assert.equal(JSON.stringify(state.project), before, 'byte-identical restore');
+  assert.equal(S.undo(), false, 'the stack holds exactly the ONE successful surgery');
+  // the selection was cleared (the applyTranscriptPlan bulk precedent)
+  seedS47Audio([clip('A', 'mvo', 0, 10)], s47Media());
+  S.selectClip('A');
+  S.replaceSegmentWithAudio('A', 2, 5, 'mtts');
+  assert.equal(state.selection.size, 0);
+});
+
+test('S47 mute: the window is muted in place (picture stays) and the voice lands on a created Overdub track', () => {
+  S.newProject();
+  state.project.tracks[0].clips = [clip('A', 'mv', 0, 10), clip('N', 'mv', 10, 5)];
+  state.project.media = [media('mv', 'clip1.mp4', 'video', 30), media('mtts', 'tts.wav', 'audio', 2)];
+  const r = S.replaceSegmentWithAudio('A', 3, 6, 'mtts', { overdubTrackName: 'Overdub' });
+  assert.equal(r.mode, 'mute', 'a video track cannot host the wav');
+  assert.equal(r.deltaSec, 0, 'mute mode never ripples');
+  assert.equal(r.overdubCreated, true);
+  // geometry preserved: head [0,3), muted middle [3,6), tail [6,10)
+  const A = S.getClip('A');
+  assert.equal(A.duration, 3);
+  assert.equal(A.muted, false, 'the head keeps its audio');
+  const mid = S.getClip(r.fragmentIds[0]);
+  assert.equal(mid.muted, true, 'the middle fragment is the silent window');
+  assert.equal(mid.start, 3);
+  assert.equal(mid.inPoint, 3);
+  assert.equal(mid.duration, 3);
+  const tail = S.getClip(r.fragmentIds[1]);
+  assert.equal(tail.start, 6);
+  assert.equal(tail.inPoint, 6);
+  assert.equal(tail.duration, 4);
+  assert.equal(S.getClip('N').start, 10, 'no ripple in mute mode');
+  // the Overdub track: created once, role voice (the S42 creation shape),
+  // clip aligned to the window start
+  const ovd = state.project.tracks.find(t => t.name === 'Overdub');
+  assert.ok(ovd, 'the Overdub track was created');
+  assert.equal(ovd.kind, 'audio');
+  assert.equal(ovd.role, 'voice');
+  assert.equal(ovd.clips.length, 1);
+  assert.equal(ovd.clips[0].start, 3);
+  assert.equal(ovd.clips[0].mediaId, 'mtts');
+  assert.equal(r.placedTrackId, ovd.id);
+  assert.deepEqual(violations(state.project), []);
+  // ONE history step: undo restores everything (fragments + track) byte-identically
+  assert.equal(S.undo(), true);
+  assert.equal(state.project.tracks.find(t => t.name === 'Overdub'), undefined, 'the created track is gone');
+  assert.equal(S.getClip('A').duration, 10);
+});
+
+test('S47 mute: the Overdub track is reused by name across runs (created once)', () => {
+  S.newProject();
+  state.project.tracks[0].clips = [clip('A', 'mv', 0, 10), clip('N', 'mv', 10, 5)];
+  state.project.media = [media('mv', 'clip1.mp4', 'video', 30), media('mtts', 'tts.wav', 'audio', 2)];
+  S.replaceSegmentWithAudio('A', 3, 6, 'mtts', { overdubTrackName: 'Overdub' });
+  const r2 = S.replaceSegmentWithAudio('N', 11, 12, 'mtts', { overdubTrackName: 'Overdub' });
+  assert.equal(r2.overdubCreated, false, 'the existing track is reused');
+  const ovdTracks = state.project.tracks.filter(t => t.name === 'Overdub');
+  assert.equal(ovdTracks.length, 1);
+  assert.equal(ovdTracks[0].clips.length, 2);
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47: a window outside the clip is a silent no-op; an overhanging window clamps with a warning', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10)], s47Media());
+  // no intersection: null, no history, no mutation (the "nothing to do" policy)
+  assert.equal(S.replaceSegmentWithAudio('A', 12, 15, 'mtts'), null);
+  assert.equal(S.undo(), false, 'the no-op pushed no history');
+  assert.equal(state.project.tracks[0].clips.length, 1);
+  // overhanging window [6, 15] clamps to [6, 10): head-only trim + warning
+  const r = S.replaceSegmentWithAudio('A', 6, 15, 'mtts');
+  assert.ok(r);
+  assert.equal(r.removedSec, 4, 'clamped to the clip span');
+  assert.ok(r.warnings.some(w => /clamped/.test(w)), JSON.stringify(r.warnings));
+  assert.equal(S.getClip('A').duration, 6);
+  assert.equal(S.getClip(r.placedClipId).start, 6);
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47 trim: a full-clip window deletes the original and ripples the neighbors', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 6), clip('N', 'mvo', 6, 4)], s47Media());
+  const r = S.replaceSegmentWithAudio('A', 0, 6, 'mtts');
+  assert.equal(r.clipId, null, 'the original clip is gone');
+  assert.equal(S.getClip('A'), null);
+  assert.equal(r.deltaSec, -4, '6s removed, 2s placed');
+  assert.equal(S.getClip(r.placedClipId).start, 0);
+  assert.equal(S.getClip('N').start, 2, 'the neighbor rippled onto the replacement');
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47 trim: the source math is speed-aware (inPoint + timeline offset * speed)', () => {
+  // clip [0,6] speed 2 inPoint 4 -> source [4,16]; window [2,4] -> source [8,12]
+  seedS47Audio([clip('A', 'mvo', 0, 6, { speed: 2, inPoint: 4 })],
+    [media('mvo', 'vo.wav', 'audio', 60), media('mtts', 'tts.wav', 'audio', 2)]);
+  const r = S.replaceSegmentWithAudio('A', 2, 4, 'mtts');
+  assert.equal(S.getClip('A').duration, 2, 'head [0,2) keeps source [4,8)');
+  const tail = S.getClip(r.fragmentIds[0]);
+  assert.equal(tail.inPoint, 12, 'inPoint + (b - s) * speed');
+  assert.equal(tail.duration, 2);
+  assert.equal(tail.start, 4, 'a + placedSec');
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47: the outgoing transition rides the rightmost original-content piece', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10), clip('N', 'mvo', 10, 5)], s47Media());
+  // state.project.media tweak: a 3s replacement wav
+  state.project.media.push(media('mtts3', 'tts3.wav', 'audio', 3));
+  S.setTransition('A', { duration: 0.4 }); // re-spaces N to 9.6, fade on A
+  const r = S.replaceSegmentWithAudio('A', 2, 5, 'mtts3');
+  // head [0,2) + placed [2,5) + tail [5,10): the fade moves to the tail
+  assert.equal(S.getClip('A').transition, null, 'the head no longer carries it');
+  const tail = S.getClip(r.fragmentIds[0]);
+  assert.ok(tail.transition, 'the fade rides the tail fragment');
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('S47: hard errors throw before any mutation (no half-applied timeline)', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10)], s47Media());
+  const before = JSON.stringify(state.project);
+  const cases = [
+    ['unknown clip', () => S.replaceSegmentWithAudio('ghost', 1, 2, 'mtts')],
+    ['blank clipId', () => S.replaceSegmentWithAudio('', 1, 2, 'mtts')],
+    ['locked track', () => {
+      state.project.tracks[0].locked = true; // direct: setTrackProp would push history
+      try { return S.replaceSegmentWithAudio('A', 1, 2, 'mtts'); }
+      finally { state.project.tracks[0].locked = false; }
+    }],
+    ['unknown media', () => S.replaceSegmentWithAudio('A', 1, 2, 'ghost')],
+    ['NaN bound', () => S.replaceSegmentWithAudio('A', NaN, 2, 'mtts')],
+    ['inverted bounds', () => S.replaceSegmentWithAudio('A', 5, 4, 'mtts')]
+  ];
+  for (const [label, fn] of cases) {
+    assert.throws(fn, undefined, label + ' must throw');
+  }
+  assert.equal(JSON.stringify(state.project), before, 'a rejected call never mutates');
+  assert.equal(S.undo(), false, 'nor pushes history');
+  // mute mode with media the voice track cannot host: throws in the pre-pass
+  // (an audio track forces mute for video media; the Overdub track cannot
+  // host a video clip either)
+  S.newProject();
+  state.project.tracks[0] = { id: 't0', kind: 'audio', name: 'VO', height: 48, muted: false, locked: false, visible: true, clips: [clip('A', 'mv', 0, 10)] };
+  state.project.media = [media('mv', 'c.mp4', 'video', 30), media('mv2', 'c2.mp4', 'video', 30)];
+  assert.throws(() => S.replaceSegmentWithAudio('A', 1, 2, 'mv2'), undefined,
+    'a video replacement cannot live on the voice track');
+  assert.equal(S.undo(), false);
+});
+
+test('S47 mute: a wav longer than the window reports the overhang', () => {
+  S.newProject();
+  state.project.tracks[0].clips = [clip('A', 'mv', 0, 10)];
+  state.project.media = [media('mv', 'clip1.mp4', 'video', 30), media('m5', 'long.wav', 'audio', 5)];
+  const r = S.replaceSegmentWithAudio('A', 3, 5, 'm5'); // 5s wav over a 2s window
+  assert.equal(r.mode, 'mute');
+  assert.equal(r.overhangSec, 3);
+  assert.ok(r.warnings.some(w => /overhangs/.test(w)), JSON.stringify(r.warnings));
+  // trim mode never overhangs (it ripples instead)
+  seedS47Audio([clip('A', 'mvo', 0, 10)], [media('mvo', 'vo.wav', 'audio', 20), media('m5', 'long.wav', 'audio', 5)]);
+  const r2 = S.replaceSegmentWithAudio('A', 3, 5, 'm5');
+  assert.equal(r2.overhangSec, 0);
+  assert.equal(r2.deltaSec, 3, 'the track ripples by the length difference');
+});
+
+test('S47: legacy byte-stability - the surgery never seeds a registry key', () => {
+  S.newProject();
+  delete state.project.audioChains; // the legacy-absent state
+  delete state.project.coverPlans;
+  state.project.tracks[0] = { id: 't0', kind: 'audio', name: 'VO', height: 48, muted: false, locked: false, visible: true, clips: [clip('A', 'mvo', 0, 10)] };
+  state.project.media = s47Media();
+  const before = JSON.stringify(state.project);
+  S.replaceSegmentWithAudio('A', 2, 5, 'mtts');
+  assert.equal('audioChains' in state.project, false, 'the surgery never seeds audioChains');
+  assert.equal('coverPlans' in state.project, false, 'nor coverPlans');
+  assert.equal(S.undo(), true);
+  assert.equal(JSON.stringify(state.project), before, 'byte-identical restore');
+});
+
+test('S47: the result carries the documented shape', () => {
+  seedS47Audio([clip('A', 'mvo', 0, 10), clip('N', 'mvo', 10, 5)], s47Media());
+  const r = S.replaceSegmentWithAudio('A', 2, 5, 'mtts');
+  assert.deepEqual(Object.keys(r).sort(), [
+    'clipId', 'deltaSec', 'fragmentIds', 'mode', 'overhangSec', 'overdubCreated',
+    'placedClipId', 'placedSec', 'placedStart', 'placedTrackId', 'removedSec',
+    'trackId', 'warnings'
+  ].sort());
+  assert.equal(r.placedStart, 2);
+  assert.equal(r.trackId, 't0');
+  assert.equal(r.placedTrackId, 't0');
+  assert.deepEqual(r.fragmentIds, [r.fragmentIds[0]], 'one fresh tail fragment');
+});

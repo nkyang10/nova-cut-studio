@@ -310,6 +310,54 @@ export function alignWordTimings(tokens, external) {
   return out;
 }
 
+// ---------- 3b. segment bounds for destructive replacement (Sprint 47) ----------
+// The transcript model hands the GUI word spans in TIMELINE seconds already
+// (buildTranscriptModel maps cue words onto [cue.start, cue.end] or the cue's
+// own word timings - the wordtiming convention documented at the top of this
+// file). The destructive overdub flow (store.replaceSegmentWithAudio via the
+// app.js transcript action) needs ONE number pair out of an inclusive word
+// index range: the segment's [start, end]. This helper is that mapping, with
+// the module's junk-tolerant contract:
+//   - from/to are inclusive indices; a reversed pair is swapped, out-of-range
+//     values clamp to the array (the transcript.js clampSelectionRange spirit);
+//   - words without usable finite times (end >= start) are skipped - a range
+//     holding some usable words still yields the bounds of those;
+//   - the result is r3 (the module's millisecond rounding) and is null when
+//     nothing usable remains (empty/junk range, no usable words, or a
+//     degenerate end <= start) - the caller decides the fallback (a warn
+//     toast; the destructive flow never guesses a window).
+// Never mutates `words`. Deterministic.
+//
+//   wordRangeBounds([{ start: 1.005, end: 1.4 }, { start: 1.4, end: 2.004 }], 0, 1)
+//   -> { start: 1.005, end: 2.004 }
+export function wordRangeBounds(words, from, to) {
+  const list = Array.isArray(words) ? words : [];
+  if (!list.length) return null;
+  let f = Number(from);
+  let t = Number(to);
+  if (!Number.isFinite(f) || !Number.isFinite(t)) return null;
+  f = Math.round(f);
+  t = Math.round(t);
+  if (f > t) { const swap = f; f = t; t = swap; } // reversed pair: swap
+  f = clamp(f, 0, list.length - 1);
+  t = clamp(t, 0, list.length - 1);
+  let start = Infinity;
+  let end = -Infinity;
+  for (let i = f; i <= t; i++) {
+    const w = list[i];
+    if (!w || typeof w !== 'object') continue;
+    const ws = Number(w.start);
+    const we = Number(w.end);
+    if (!Number.isFinite(ws) || !Number.isFinite(we) || !(we >= ws) || ws < 0) continue;
+    if (ws < start) start = ws;
+    if (we > end) end = we;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null; // nothing usable
+  const out = { start: r3(start), end: r3(end) };
+  if (!(out.end > out.start)) return null; // degenerate: no spoken span
+  return out;
+}
+
 // ---------- 4. whisper-style JSON import ----------
 // Accepts the three common shapes:
 //   - a bare array            [{ word, start, end }, ...]

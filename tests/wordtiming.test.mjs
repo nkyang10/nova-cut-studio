@@ -481,3 +481,56 @@ test('buildExportArgs routes timed cues through the ass filter and degrades with
   assert.ok(noAss.filterScript.includes('drawtext='), 'the timed cue is still drawn');
   assert.ok(noAss.warnings.some(w => /karaoke/i.test(w)), 'warns about the missing ASS file');
 });
+
+// =====================================================================
+// Sprint 47 (task-85): wordRangeBounds - the segment-boundary helper the
+// destructive overdub flow rides (word start/end -> timeline-sec bound pair
+// for store.replaceSegmentWithAudio). Pure + junk-tolerant per the module
+// contract: swapped/clamped indices, skipped unusable words, r3 output, null
+// when nothing usable remains.
+// =====================================================================
+
+test('S47 wordRangeBounds: an inclusive range maps to the segment bound pair (r3)', () => {
+  const words = [
+    { word: 'a', start: 1.0049, end: 1.5 },
+    { word: 'b', start: 1.5, end: 2.0051 },
+    { word: 'c', start: 2.0051, end: 2.5 }
+  ];
+  assert.deepEqual(wt.wordRangeBounds(words, 0, 1), { start: 1.005, end: 2.005 }, 'r3 millisecond rounding');
+  assert.deepEqual(wt.wordRangeBounds(words, 0, 2), { start: 1.005, end: 2.5 }, 'the full range');
+  assert.deepEqual(wt.wordRangeBounds(words, 2, 2), { start: 2.005, end: 2.5 }, 'a single word');
+  assert.deepEqual(wt.wordRangeBounds(words, 1, 0), { start: 1.005, end: 2.005 }, 'a reversed pair swaps');
+});
+
+test('S47 wordRangeBounds: out-of-range indices clamp; junk words are skipped', () => {
+  const words = [
+    { start: 0, end: 1 },
+    { start: 1, end: 2 },
+    { word: 'junk' },              // no times -> skipped
+    { start: NaN, end: 3 },        // junk -> skipped
+    { start: 3, end: 2.5 },        // inverted -> skipped
+    { start: -1, end: 2 },         // negative -> skipped
+    { start: 3, end: 4 }
+  ];
+  assert.deepEqual(wt.wordRangeBounds(words, -5, 99), { start: 0, end: 4 },
+    'indices clamp to the array; the usable words inside carry the bounds');
+  // a range holding ONLY junk -> null (the caller decides the fallback)
+  assert.equal(wt.wordRangeBounds(words, 2, 5), null);
+});
+
+test('S47 wordRangeBounds: degenerate and junk inputs degrade to null, never throw', () => {
+  assert.equal(wt.wordRangeBounds([], 0, 1), null, 'empty list');
+  assert.equal(wt.wordRangeBounds(null, 0, 1), null, 'junk list');
+  assert.equal(wt.wordRangeBounds(undefined, 0, 1), null);
+  assert.equal(wt.wordRangeBounds([{ start: 1, end: 2 }], 'x', 1), null, 'junk index');
+  assert.equal(wt.wordRangeBounds([{ start: 1, end: 2 }], NaN, 1), null);
+  assert.equal(wt.wordRangeBounds([{ start: 1, end: 1 }], 0, 0), null, 'degenerate end == start');
+  assert.equal(wt.wordRangeBounds([{ start: 2, end: 1 }, { start: 3, end: 2 }], 0, 1), null, 'all inverted');
+});
+
+test('S47 wordRangeBounds: never mutates the word list', () => {
+  const words = [{ word: 'a', start: 0.5, end: 1.5 }, { word: 'b', start: 1.5, end: 2.25 }];
+  const snap = JSON.stringify(words);
+  wt.wordRangeBounds(words, 1, 0);
+  assert.equal(JSON.stringify(words), snap, 'the input list is untouched');
+});

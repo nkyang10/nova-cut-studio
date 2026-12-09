@@ -2631,3 +2631,295 @@ export function applyTranscriptPlan(plan) {
   if (removed) warnings.push(`transcript edit removed ${removed} clip(s) consumed entirely by the cut.`);
   return { applied, created, removed, warnings };
 }
+
+// ---------- destructive overdub replacement (Sprint 47, task-85) ----------
+// replaceSegmentWithAudio(clipId, segStart, segEnd, mediaId, opts) - the
+// IN-PLACE counterpart of the S42 overlay voice replace: instead of dropping
+// the synthesized wav on a dedicated Overdub track above untouched speech, it
+// removes (or silences) the selected speech window inside the clip and places
+// the replacement media aligned to it, in ONE history step. This is the S42
+// deferral ("in-place source swap (trim the spoken span, ripple the track,
+// drop the wav at the same timeline position as ONE step) would need new
+// store surface") - the surface this section adds.
+//
+// ARGUMENTS:
+//   clipId   - the target clip (the transcript word's clip; the GUI resolves
+//              the selection to ONE clip and refuses multi-clip ranges).
+//   segStart / segEnd - the replacement window in TIMELINE seconds (the
+//              transcript word range's [first.start, last.end]). Clamped to
+//              the clip's timeline span; a window that does not intersect the
+//              clip is a no-op (null, no history).
+//   mediaId  - the replacement media ALREADY IN THE LIBRARY. The store never
+//              touches the file system (house split: main.js probes/imports,
+//              the store mutates the model); the GUI imports the TTS wav via
+//              importMedia first - the S42 overlay flow's exact precedent. The
+//              task brief sketched an `audioPath` argument; mediaId is the
+//              store-shaped equivalent (addClipToTrack takes a mediaId).
+//   opts     - { overdubTrackName } - the stable name used to find/create the
+//              voice track in MUTE mode (the GUI passes its OVERDUB_TRACK_NAME
+//              token; the fallback below matches it).
+//
+// TWO MODES, chosen by the track's media compatibility (compatible()):
+//   - TRIM (the target track can host the media - e.g. an audio track with a
+//     wav): the window is cut out of the clip's SOURCE. The clip splits into
+//     a head [clip.start, segStart) + a tail (segEnd, clipEnd] (applyAutoCutPlan/
+//     applyTranscriptPlan fragment pattern: the FIRST piece reshapes the
+//     original clip, later pieces are fresh-id deep clones; generated fragments
+//     carry clip.keyframes verbatim - the Sprint 9 remapping caveat applies).
+//     The replacement clip is placed at the window start, and every clip on
+//     the track that started at/after the clip's original end RIPPLES by
+//     delta = placedSec - removedSec (a same-length swap ripples by 0).
+//     Neighbours that overlap the surgery region keep their start - the final
+//     reconcileTrack re-resolves any residual overlap (push or transition).
+//   - MUTE (the target track cannot host the media - the common case: speech
+//     embedded in a VIDEO clip): the window becomes a muted fragment (the
+//     picture stays, the embedded audio goes silent - exporter.js mutes a
+//     clip.muted fragment exactly like any other), geometry is preserved (NO
+//     ripple), and the replacement clip is placed aligned to the window start
+//     on the Overdub voice track (found by name, created once with the S42
+//     creation shape - role 'voice' so ducking + voice presets apply). A wav
+//     longer than the window overhangs it (overhangSec in the result + a
+//     warning): the overdub clip trims like any clip.
+//
+// TRANSITION RULE (applyTranscriptPlan precedent): the original clip's
+// outgoing transition rides the RIGHTMOST original-content piece - the tail
+// when one exists, else the middle/head piece that IS the original; interior
+// boundaries are hard cuts. When the piece that inherits it is a fresh clone,
+// the original's transition moves to it; reconcileTrack then re-resolves
+// whatever overlap survives (a transition with no overlap is dropped there).
+// A full-clip TRIM swap deletes the original clip outright (transition with
+// it).
+//
+// CONTRACT NOTES:
+//   - ONE pushHistory + ONE emit('change') for the whole surgery (the house
+//     bulk pattern; the S18-B backlog note applyTranscriptPlan cites). The
+//     selection is cleared (applyTranscriptPlan precedent - the post-surgery
+//     selection would be stale).
+//   - Hard errors THROW before any mutation (the applyTranscriptPlan pre-pass
+//     policy - a rejected call never leaves a half-applied timeline): unknown
+//     clip/track/media, locked target track, non-finite or inverted segment
+//     bounds, a media without a usable duration, a replacement the voice track
+//     cannot host. The GUI catches and toasts.
+//   - A valid call whose window does not intersect the clip returns null with
+//     NO history step and NO mutation (the "nothing to do" policy).
+//   - Legacy byte-stability: the API writes tracks/clips only - it never seeds
+//     project-level registries (audioChains/coverPlans/comments stay absent on
+//     legacy projects), so a legacy round-trip is untouched; undo restores the
+//     pre-surgery project byte-identically.
+// Returns null when nothing was replaced, else:
+//   { mode: 'trim'|'mute', trackId, clipId (null when a full-clip swap deleted
+//   it), fragmentIds, placedClipId, placedTrackId, placedStart, removedSec,
+//   placedSec, deltaSec, overhangSec, overdubCreated, warnings }.
+export function replaceSegmentWithAudio(clipId, segStart, segEnd, mediaId, opts = {}) {
+  const EPS = 1e-6;
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const ovdName = (typeof o.overdubTrackName === 'string' && o.overdubTrackName.trim())
+    ? o.overdubTrackName.trim() : 'Overdub';
+
+  // ---- pre-pass: resolve + validate everything (throw = no mutation) ----
+  if (typeof clipId !== 'string' || !clipId) {
+    throw new Error('replaceSegmentWithAudio: clipId must be a non-empty string');
+  }
+  const clip = getClip(clipId);
+  if (!clip) throw new Error(`replaceSegmentWithAudio: clip not found: ${clipId}`);
+  const track = findClipTrack(clipId);
+  if (!track) throw new Error(`replaceSegmentWithAudio: clip ${clipId} is not on any track`);
+  if (track.locked) throw new Error(`replaceSegmentWithAudio: the track of clip ${clipId} is locked`);
+  const s0 = Number(segStart);
+  const e0 = Number(segEnd);
+  if (!Number.isFinite(s0) || !Number.isFinite(e0)) {
+    throw new Error(`replaceSegmentWithAudio: the segment bounds must be finite numbers (got ${String(segStart).slice(0, 12)} / ${String(segEnd).slice(0, 12)})`);
+  }
+  if (!(e0 > s0)) {
+    throw new Error('replaceSegmentWithAudio: segEnd must be after segStart');
+  }
+  const media = getMedia(mediaId);
+  if (!media) throw new Error(`replaceSegmentWithAudio: replacement media not found: ${String(mediaId).slice(0, 24)}`);
+  const placedSec = Number(media.duration);
+  if (!Number.isFinite(placedSec) || !(placedSec > 0)) {
+    throw new Error('replaceSegmentWithAudio: the replacement media has no usable duration');
+  }
+
+  const s = Number(clip.start) || 0;
+  const e = clipEnd(clip);
+  const speed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+  const inPoint0 = Number(clip.inPoint) || 0;
+  // clamp the window into the clip's timeline span
+  const a = clamp(s0, s, e);
+  const b = clamp(e0, s, e);
+  if (!(b > a + EPS)) return null; // no intersection: nothing to replace (no history)
+  const warnings = [];
+  if (s0 < s - EPS || e0 > e + EPS) {
+    warnings.push(`the replacement window was clamped to the clip (${s.toFixed(3)}s - ${e.toFixed(3)}s).`);
+  }
+  const removedSec = b - a;
+  const hd = a - s;   // head length (0: the window starts at the clip start)
+  const td = e - b;   // tail length (0: the window ends at the clip end)
+
+  // mode decision: can the target track host the replacement media?
+  const trimMode = compatible(track, media);
+
+  // MUTE-mode pre-pass: resolve the voice track (read-only; creation happens
+  // under the history step below). A found track must host the media; the
+  // track we would create is a plain audio track (the S42 creation shape).
+  let ovdTrack = null;
+  if (!trimMode) {
+    const key = ovdName.toLowerCase();
+    ovdTrack = state.project.tracks.find(tr => tr && tr.kind === 'audio' && !tr.locked
+      && String(tr.name || '').toLowerCase().startsWith(key)) || null;
+    const host = ovdTrack || { kind: 'audio' }; // the created track's compatibility probe
+    if (!compatible(host, media)) {
+      throw new Error(`replaceSegmentWithAudio: the replacement media cannot live on the "${ovdName}" voice track`);
+    }
+  }
+
+  // ---- mutate: ONE history step for the whole surgery ----
+  pushHistory();
+  const origTransition = clip.transition || null;
+  const fragIds = [];
+  const cloneFrag = () => {
+    // deep clone under a fresh id (the applyTranscriptPlan fragment pattern;
+    // the keyframes-verbatim caveat documented at the top of this section)
+    const c = JSON.parse(JSON.stringify(clip));
+    c.id = uid();
+    c.transition = null;
+    return c;
+  };
+  let placedTrack = track;
+  let placedClipId = null;
+  let placedStart = a;
+  let deltaSec = 0;
+  let overhangSec = 0;
+  let overdubCreated = false;
+  let deletedOriginal = false;
+
+  if (trimMode) {
+    deltaSec = placedSec - removedSec;
+    if (hd > EPS && td > EPS) {
+      // head + tail: the original reshapes into the head, the tail is a fresh
+      // fragment placed after the replacement clip
+      const tail = cloneFrag();
+      tail.start = a + placedSec;
+      tail.inPoint = inPoint0 + (b - s) * speed;
+      tail.duration = td;
+      track.clips.push(tail);
+      fragIds.push(tail.id);
+      clip.duration = hd;
+      // the outgoing transition rides the rightmost original-content piece
+      if (origTransition) tail.transition = origTransition;
+      clip.transition = null;
+    } else if (hd > EPS) {
+      // tail empty: the original stays the head; the replacement follows it
+      clip.duration = hd;
+      // the replacement insert changes the neighbour relationship: the
+      // outgoing transition drops here; reconcileTrack re-resolves any
+      // overlap the rippled neighbour leaves with the placed clip
+      clip.transition = null;
+    } else if (td > EPS) {
+      // head empty: the original reshapes into the tail - the only
+      // original-content piece, so it keeps its outgoing transition
+      clip.start = a + placedSec;
+      clip.inPoint = inPoint0 + (b - s) * speed;
+      clip.duration = td;
+    } else {
+      // full-clip swap: the window covers the whole clip - the original is
+      // deleted and the replacement takes its place (transition with it)
+      track.clips = track.clips.filter(c => c.id !== clip.id);
+      deletedOriginal = true;
+    }
+    // the replacement clip, aligned to the window start on the SAME track
+    const placed = makeClip(media, a);
+    track.clips.push(placed);
+    placedClipId = placed.id;
+    // ripple: clips that started at/after the clip's original end shift by
+    // delta so the track stays contiguous around the new assembly. Clips
+    // overlapping the surgery region keep their start (reconcileTrack below
+    // re-resolves them - documented above).
+    const touchedIds = new Set([clip.id, ...fragIds, placed.id]);
+    for (const c of track.clips) {
+      if (touchedIds.has(c.id)) continue;
+      if (c.start >= e - EPS) c.start = Math.max(0, c.start + deltaSec);
+    }
+  } else {
+    // MUTE: geometry preserved (no ripple), the window becomes a muted piece
+    const middleDur = removedSec;
+    const origIsHead = hd > EPS;
+    // rightmost original-content piece (the transition rule above)
+    let rightmost = clip;
+    if (origIsHead) {
+      // the original keeps its place as the head; the muted middle ALWAYS
+      // follows it (the window cannot be the whole clip when hd > 0)
+      clip.duration = hd;
+      const mid = cloneFrag();
+      mid.start = a;
+      mid.inPoint = inPoint0 + (a - s) * speed;
+      mid.duration = middleDur;
+      mid.muted = true;
+      track.clips.push(mid);
+      fragIds.push(mid.id);
+      rightmost = mid;
+    } else {
+      // the original IS the muted middle (a == s within EPS: the middle starts
+      // where the clip starts). When td <= EPS the window is the whole clip.
+      clip.duration = middleDur;
+      clip.muted = true;
+    }
+    if (td > EPS) {
+      // tail: a fresh fragment at the ORIGINAL geometry (no ripple in mute mode)
+      const tail = cloneFrag();
+      tail.start = b;
+      tail.inPoint = inPoint0 + (b - s) * speed;
+      tail.duration = td;
+      track.clips.push(tail);
+      fragIds.push(tail.id);
+      rightmost = tail;
+    }
+    if (rightmost !== clip) {
+      clip.transition = null;
+      if (origTransition) rightmost.transition = origTransition;
+    }
+    // the replacement clip lands on the Overdub voice track, aligned to the
+    // window start (the S42 placement, created once under this history step)
+    if (!ovdTrack) {
+      ovdTrack = {
+        id: uid(), kind: 'audio', name: ovdName,
+        height: 48, muted: false, locked: false, visible: true, clips: [],
+        role: 'voice' // spoken replacement: ducking + voice presets apply (the S42 creation shape)
+      };
+      state.project.tracks.push(ovdTrack);
+      overdubCreated = true;
+    }
+    const placed = makeClip(media, a);
+    ovdTrack.clips.push(placed);
+    placedTrack = ovdTrack;
+    placedClipId = placed.id;
+    if (placedSec > middleDur + EPS) {
+      overhangSec = placedSec - middleDur;
+      warnings.push(`the replacement voice overhangs the muted window by ${overhangSec.toFixed(3)}s - trim the "${ovdName}" clip if needed.`);
+    }
+  }
+
+  reconcileTrack(track);
+  if (placedTrack !== track) reconcileTrack(placedTrack);
+  state.selection.clear();
+  // a full-clip swap deletes the target clip: a transition selection that
+  // pointed at it must not dangle (the sanitizeSelection policy, applied here)
+  if (state.selectedTransition && !getClip(state.selectedTransition)) state.selectedTransition = null;
+  emit('change');
+
+  return {
+    mode: trimMode ? 'trim' : 'mute',
+    trackId: track.id,
+    clipId: deletedOriginal ? null : clip.id,
+    fragmentIds: fragIds,
+    placedClipId,
+    placedTrackId: placedTrack.id,
+    placedStart,
+    removedSec,
+    placedSec,
+    deltaSec,
+    overhangSec,
+    overdubCreated,
+    warnings
+  };
+}

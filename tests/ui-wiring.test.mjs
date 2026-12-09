@@ -2103,3 +2103,97 @@ test('S46: contrast - the muted text tier holds WCAG AA on every real surface it
   assert.ok(rw('var(--nc-text)') > rw('var(--nc-text-soft)') && rw('var(--nc-text-soft)') > rw('var(--nc-text-muted)'),
     'the text tiers must stay ordered ink > soft > muted (contrast, not inversion)');
 });
+
+// =====================================================================
+// Sprint 47 (task-85) - DESTRUCTIVE OVERDUB REPLACEMENT: the in-place
+// "🔊 Replace (destructive)" action beside the S42 overlay variant, the
+// house confirm modal (the S41 lesson - never native confirm()), the store
+// segment-swap call shape (ONE history step owned by the store) and the
+// i18n / help-row / ?dev=1 / CSS surfaces. Same hermetic static-assert
+// pattern: read the shipped files, pin the contracts. Nothing launches
+// Electron.
+// =====================================================================
+
+test('S47: the destructive button exists in index.html beside the overlay variant AND is wired', () => {
+  assert.ok(htmlIds.has('tr-replace-destr'), '#tr-replace-destr must exist in index.html');
+  assert.ok(appJs.includes(`$('tr-replace-destr')`), 'app.js must look up the button');
+  assert.match(appJs, /\$\('tr-replace-destr'\)\.addEventListener\('click', \(\) => \{ trReplaceDestructive\(\); \}\)/);
+  // it sits right beside the S42 overlay button in the transcript actions
+  assert.match(html, /id="tr-replace"[\s\S]*?id="tr-replace-destr"/);
+});
+
+test('S47: the destructive flow confirms in-app (house modal), never native confirm', () => {
+  const m = appJs.match(/function trReplaceDestructive\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'trReplaceDestructive not found in app.js');
+  const body = m[1];
+  // the S41 lesson: no native confirm() anywhere in the destructive path
+  assert.ok(!/\bconfirm\s*\(/.test(body), 'the destructive flow must not use native confirm()');
+  const applyM = appJs.match(/async function trApplyDestructiveReplace\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(applyM, 'trApplyDestructiveReplace not found in app.js');
+  assert.ok(!/\bconfirm\s*\(/.test(applyM[1]), 'nor in the apply path');
+  // the validation chain: wordtiming bound pair + single-clip resolution
+  assert.match(body, /wordRangeBounds\(model\.words, sel\.from, sel\.to\)/);
+  assert.match(body, /clipIds\.size > 1/, 'multi-clip selections refuse (the API is single-clip)');
+  assert.match(body, /tr\.toast\.destr\.multiclip/);
+  assert.match(body, /openOvdConfirm\(/, 'the validated payload opens the house confirm modal');
+  // the apply path: the S12 TTS kit (no new IPC) + the store segment-swap
+  assert.match(applyM[1], /window\.api\.ttsSpeak\(\{ text: p\.text, outPath, rate: 0, pitch: 0 \}\)/);
+  assert.match(applyM[1], /\/tts\/overdub-destr-/, 'the wav rides the userData/tts confinement');
+  assert.match(applyM[1], /importMedia\(\[res\.outPath\]\)/);
+  assert.match(applyM[1], /replaceSegmentWithAudio\(p\.clipId, p\.start, p\.end, m\.id, \{ overdubTrackName: OVERDUB_TRACK_NAME \}\)/);
+  // ONE history step is the STORE's contract: the GUI never wraps the surgery
+  // in its own pushHistory (unlike the S42 overlay's track-creation exception)
+  const pushes = (applyM[1].match(/pushHistory\(\)/g) || []).length;
+  assert.equal(pushes, 0, 'the store call carries the ONE history step');
+  // the undo hint rides the confirm modal (trim + mute variants)
+  assert.match(appJs, /p\.trim \? t\('ovd\.confirm\.trim'\) : t\('ovd\.confirm\.mute'\)/);
+});
+
+test('S47: the confirm dialog is a runtime-built house modal (S19-B adoption + Esc)', () => {
+  assert.match(appJs, /root\.id = 'ovd-confirm-modal'/);
+  assert.match(appJs, /root\.setAttribute\('role', 'dialog'\);\s*\n\s*root\.setAttribute\('aria-modal', 'true'\);/);
+  // built BEFORE wireModalFocus() so the MutationObserver adopts it (the
+  // rename-dialog precedent), and closed through its module reference in the
+  // wireKeys Esc sweep
+  assert.match(appJs, /wireOvdConfirm\(\);/);
+  assert.match(appJs, /if \(ovdConfirmDlg && !ovdConfirmDlg\.root\.classList\.contains\('hidden'\)\) closeOvdConfirm\(\);/);
+  // the safe default: cancel takes the opening focus (data-autofocus)
+  assert.match(appJs, /cancelBtn\.setAttribute\('data-autofocus', ''\)/);
+  // the dialog's own keydown intercepts Esc so the transcript modal behind
+  // stays open (stopPropagation keeps it out of the close-everything sweep)
+  assert.match(appJs, /root\.addEventListener\('keydown', \(e\) => \{\s*\n\s*if \(e\.key === 'Escape'\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); closeOvdConfirm\(\); \}/);
+});
+
+test('S47: the new key family resolves in both catalogs (natural zh, not transliteration)', () => {
+  const keys = [
+    'transcript.replace.destr', 'transcript.replace.destr.title',
+    'ovd.confirm.title', 'ovd.confirm.close.aria', 'ovd.confirm.win',
+    'ovd.confirm.trim', 'ovd.confirm.mute', 'ovd.confirm.text',
+    'ovd.confirm.cancel', 'ovd.confirm.ok',
+    'tr.toast.destr.noselection', 'tr.toast.destr.multiclip', 'tr.toast.destr.status',
+    'tr.toast.destr.done', 'tr.toast.destr.done.status', 'tr.toast.destr.trim',
+    'tr.toast.destr.mute', 'tr.toast.destr.overhang', 'tr.toast.destr.noswap',
+    'tr.toast.destr.fail',
+    'help.row.transcript3', 'help.row.transcript3.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S47 keys missing from the catalogs');
+  assert.equal(I18N.CATALOGS.en['transcript.replace.destr'], '🔊 Replace (destructive)');
+  assert.equal(I18N.CATALOGS['zh-CN']['transcript.replace.destr'], '🔊 替换（破坏性）');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['ovd.confirm.ok'], I18N.CATALOGS.en['ovd.confirm.ok']);
+  // the help row is wired into the help dialog
+  assert.match(appJs, /t\('help\.row\.transcript3'\), t\('help\.row\.transcript3\.keys'\)/);
+  // ?dev=1 automation parity: the destructive entry points are exposed on
+  // their own line (the S42 hook line stays byte-identical)
+  assert.match(appJs, /trReplaceDestructive, openOvdConfirm, closeOvdConfirm,/);
+  assert.match(appJs, /trEstimateAllTimings, trReplaceWithVoice, trRunSearch,/);
+  // the CSS block is namespaced .ovd-* and present in the shipped stylesheet
+  assert.match(css, /\.ovd-confirm-mode/);
+  assert.match(css, /\.ovd-destr/);
+});

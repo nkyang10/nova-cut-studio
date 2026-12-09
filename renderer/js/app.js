@@ -20,7 +20,8 @@ import {
   ensureProxy, shouldAutoProxy, // Sprint 35 (task-71 item 7): auto-proxy pass
   addProtectedPause, removeProtectedPause, protectedPausesFor, // Sprint 29B (task-64): Auto Cut Review Flow
   setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain, // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
-  saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
+  saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan, // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
+  replaceSegmentWithAudio // Sprint 47 (task-85): the destructive overdub segment-swap API (ONE history step)
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
 // cuesToSrtProfiled. S41 (task-80 item 4): cuesToVtt dropped too - the ⬇
@@ -39,7 +40,7 @@ import {
   cuesToVttProfiled,
   profileById, profileMaxLineChars, breakCjkLine, hasCjk
 } from './subtitles.js';
-import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } from './wordtiming.js';
+import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings, wordRangeBounds } from './wordtiming.js';
 // Sprint 22 (task-50): the shipped Transcript Editing engine (S21-A) + the
 // GUI session helpers appended to it in S22 (planRemovedClipIds - the
 // fully-consumed clips a plan deletes; clampSelectionRange - drag/shift-click
@@ -13298,6 +13299,8 @@ function openHelp() {
       [t('help.row.transcript'), t('help.row.transcript.keys')],
       // Sprint 42 (task-81): transcript round 2 (bulk timing, cue search, voice replace)
       [t('help.row.transcript2'), t('help.row.transcript2.keys')],
+      // Sprint 47 (task-85): the destructive in-place voice replace row
+      [t('help.row.transcript3'), t('help.row.transcript3.keys')],
       [t('help.row.sfx'), t('help.row.sfx.keys')],
       [t('help.row.noise'), t('help.row.noise.keys')],
       [t('help.row.export'), 'Ctrl + E'],
@@ -13874,6 +13877,249 @@ async function trReplaceWithVoice() {
   }
 }
 
+// ---------- Sprint 47 (task-85): Destructive overdub replacement ----------
+// "🔊 Replace (destructive)" - the in-place counterpart of the S42 overlay
+// variant above: same selection + replacement text + S12 TTS kit (no new IPC:
+// main.js/preload.js stay untouched), but the synthesized wav replaces the
+// selected speech window IN PLACE via store.replaceSegmentWithAudio (ONE
+// history step) instead of landing on the Overdub track above untouched
+// speech. This pays down the S42 deferral documented above ("an in-place
+// source swap ... would need new store surface"): the store surface now
+// exists (trim/mute modes + ripple + reconcile), so this flow is GUI-only.
+//
+// CONFIRM (the S41 lesson): a destructive in-place edit gets an IN-APP
+// confirm - the runtime-built house modal (the rename-dialog pattern, S19-B
+// focus manager adoption included), NOT native confirm(). What will happen
+// (trim vs mute preview), the window's timecode span, the replacement text
+// and the undo hint are all visible BEFORE anything is synthesized. Cancel /
+// Esc / ✕ close silently; nothing touches the timeline until confirm.
+//
+// MODE PREVIEW: the store picks trim/mute by track compatibility (an audio
+// track hosts the wav -> trim; a video track cannot -> mute + Overdub
+// placement); the GUI mirrors the decision for the dialog text (track.kind).
+// The store remains the single source of truth - the preview is cosmetic.
+//
+// SINGLE-CLIP CONTRACT: the selection resolves to exactly ONE clip (the
+// store API is single-clip). Orphan-only selections reuse the delete-flow's
+// orphan toast; multi-clip ranges refuse with a narrow-the-selection toast;
+// locked tracks refuse (the trDeleteSelection precedent).
+let ovdConfirmDlg = null; // { root, title, win, mode, text, okBtn, cancelBtn, closeBtn }
+let ovdPending = null;    // { clipId, trackId, start, end, text, trim } - validated, awaiting confirm
+let ovdRunning = false;   // re-entry guard for the apply (the sample-flow guard precedent)
+
+function buildOvdConfirmDialog() {
+  const root = document.createElement('div');
+  root.id = 'ovd-confirm-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box ovd-confirm-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'ovd-confirm-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'ovd-confirm-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  // body: window timecodes, the mode/undo explanation, the text preview -
+  // every line re-read from the catalog on open (the BULK_ORG_COPY pattern)
+  const body = document.createElement('div');
+  body.className = 'modal-body ovd-confirm-body';
+  const win = document.createElement('div');
+  win.className = 'ovd-confirm-win';
+  const mode = document.createElement('div');
+  mode.className = 'ovd-confirm-mode';
+  const text = document.createElement('div');
+  text.className = 'ovd-confirm-text';
+  body.append(win, mode, text);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'ovd-confirm-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-autofocus', ''); // safe default: cancel takes focus
+  const okBtn = document.createElement('button');
+  okBtn.id = 'ovd-confirm-ok';
+  okBtn.className = 'tbtn accent big';
+  okBtn.type = 'button';
+  actions.append(cancelBtn, okBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  ovdConfirmDlg = { root, title, win, mode, text, okBtn, cancelBtn, closeBtn };
+
+  closeBtn.addEventListener('click', closeOvdConfirm);
+  cancelBtn.addEventListener('click', closeOvdConfirm);
+  okBtn.addEventListener('click', () => { trApplyDestructiveReplace(); });
+  // Esc cancels THIS dialog only (the transcript modal behind stays open):
+  // stopPropagation keeps the key out of the wireKeys close-everything sweep
+  // (the rename-input precedent). Enter on the focused ok button confirms
+  // via the native button activation; the S19-B guard keeps Space/Enter from
+  // double-firing global shortcuts.
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOvdConfirm(); }
+  });
+}
+
+function wireOvdConfirm() {
+  buildOvdConfirmDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+}
+
+function openOvdConfirm(p) {
+  if (!ovdConfirmDlg || !p) return;
+  const d = ovdConfirmDlg;
+  ovdPending = p;
+  const title = t('ovd.confirm.title');
+  d.title.textContent = title;
+  d.root.setAttribute('aria-label', title);
+  d.closeBtn.setAttribute('aria-label', t('ovd.confirm.close.aria'));
+  d.closeBtn.title = t('ovd.confirm.close.aria');
+  // re-read the catalog on every open: a locale switch is picked up next time
+  d.win.textContent = t('ovd.confirm.win', {
+    tc1: fmtTC(p.start), tc2: fmtTC(p.end), dur: fmtDur(Math.max(0, p.end - p.start))
+  });
+  d.mode.textContent = p.trim ? t('ovd.confirm.trim') : t('ovd.confirm.mute');
+  d.text.textContent = t('ovd.confirm.text', { text: p.text });
+  d.cancelBtn.textContent = t('ovd.confirm.cancel');
+  d.okBtn.textContent = t('ovd.confirm.ok');
+  d.okBtn.disabled = false;
+  d.root.classList.remove('hidden');
+}
+
+function closeOvdConfirm() {
+  if (!ovdConfirmDlg) return;
+  ovdConfirmDlg.root.classList.add('hidden');
+  if (!ovdRunning) ovdPending = null;
+}
+
+// "🔊 Replace (destructive)": validate the selection + text, resolve the
+// single target clip, then open the house confirm modal. Nothing is
+// synthesized or mutated until the user confirms.
+function trReplaceDestructive() {
+  const sel = trSession.selection;
+  const model = trSession.model;
+  if (!sel || !model || !model.words.length) { toast(t('tr.toast.destr.noselection'), 'warn'); return; }
+  const input = $('tr-replace-text');
+  const clean = sanitizeTtsText(input ? input.value : '');
+  if (!clean.text) { toast(t('tr.toast.replace.needtext'), 'warn'); return; }
+  if (!window.api || typeof window.api.ttsSpeak !== 'function') {
+    toast(t('tts.voices.unavailable'), 'bad');
+    return;
+  }
+  if (ovdRunning) return; // the apply is in flight; the button is disabled anyway
+  // the selection -> ONE segment bound pair (the wordtiming helper) + ONE clip
+  const bounds = wordRangeBounds(model.words, sel.from, sel.to);
+  if (!bounds) { toast(t('tr.toast.destr.noselection'), 'warn'); return; }
+  const lockedIds = new Set();
+  for (const tr of state.project.tracks) {
+    if (tr.locked) for (const c of tr.clips) lockedIds.add(c.id);
+  }
+  const clipIds = new Set();
+  for (let i = sel.from; i <= sel.to; i++) {
+    const w = model.words[i];
+    if (w && w.clipId != null) clipIds.add(w.clipId);
+  }
+  if (!clipIds.size) { toast(t('tr.toast.orphan'), 'info'); return; }
+  if (clipIds.size > 1) {
+    // the store API is single-clip; a spanning selection refuses (documented
+    // in the S47 section header) instead of half-replacing
+    toast(t('tr.toast.destr.multiclip', { n: clipIds.size }), 'warn', 5200);
+    return;
+  }
+  const clipId = [...clipIds][0];
+  for (const id of clipIds) if (lockedIds.has(id)) { toast(t('tr.toast.locked'), 'warn'); return; }
+  const track = findClipTrack(clipId);
+  if (!track) { toast(t('tr.toast.destr.fail', { message: 'the selected clip is not on any track' }), 'bad'); return; }
+  // the store picks trim/mute by compatibility; mirror it for the dialog text
+  // (cosmetic - the store is the single source of truth)
+  const trim = track.kind !== 'video';
+  openOvdConfirm({ clipId, trackId: track.id, start: bounds.start, end: bounds.end, text: clean.text, trim });
+}
+
+// The confirmed apply: TTS synthesis (the S12 kit, the overlay's exact call
+// shape) -> importMedia -> store.replaceSegmentWithAudio (ONE history step).
+// A failure anywhere before the store call leaves the timeline untouched (the
+// overlay's no-phantom-clip precedent); after it, the surgery itself is one
+// atomic step, so undo (Ctrl+Z) is the full recovery.
+async function trApplyDestructiveReplace() {
+  const p = ovdPending;
+  if (!p || ovdRunning) return;
+  const d = ovdConfirmDlg;
+  if (d) d.okBtn.disabled = true; // the dialog stays open until the result lands
+  const btn = $('tr-replace-destr');
+  if (btn) btn.disabled = true;
+  ovdRunning = true;
+  const label = btn ? btn.textContent : '';
+  if (btn) btn.textContent = t('tr.toast.replace.generating');
+  setStatus(t('tr.toast.destr.status'));
+  try {
+    const ud = await window.api.userData();
+    if (!ud) throw new Error('the app data folder is unavailable');
+    // forward slashes everywhere: main.js confines the output to userData/tts
+    // (the overlay's confinement precedent; a distinct filename prefix keeps
+    // destructive runs apart from overlay runs in the data folder)
+    const outPath = ud.replace(/\\/g, '/') + '/tts/overdub-destr-' + Date.now() + '.wav';
+    const res = await window.api.ttsSpeak({ text: p.text, outPath, rate: 0, pitch: 0 });
+    let [m] = await importMedia([res.outPath]);
+    if (!m) {
+      // already imported from an earlier run: find it by normalised path
+      const norm = (x) => String(x || '').replace(/[\\/]+/g, '/').toLowerCase();
+      m = state.project.media.find(x => norm(x.path) === norm(res.outPath));
+    }
+    if (!m) throw new Error('the generated voice could not be imported');
+    const out = replaceSegmentWithAudio(p.clipId, p.start, p.end, m.id, { overdubTrackName: OVERDUB_TRACK_NAME });
+    if (!out) {
+      // the window vanished from under the clip between confirm and apply
+      // (an undo, a re-edit): nothing was replaced, no history burned - the
+      // dialog closes too (retrying with the stale pending window is moot)
+      toast(t('tr.toast.destr.noswap'), 'warn', 5200);
+      if (d) d.root.classList.add('hidden');
+      ovdPending = null;
+      return;
+    }
+    toast(t('tr.toast.destr.done', {
+      sec: fmtDur(out.removedSec),
+      tc: fmtTC(out.placedStart)
+    }), 'good', 6000);
+    toast(out.mode === 'trim' ? t('tr.toast.destr.trim') : t('tr.toast.destr.mute'), 'info', 6000);
+    if (out.overhangSec > 0) {
+      toast(t('tr.toast.destr.overhang', { sec: fmtDur(out.overhangSec) }), 'warn', 5600);
+    }
+    for (const wmsg of ((res && res.warnings) || [])) toast(wmsg, 'warn', 4600);
+    for (const wmsg of out.warnings.slice(0, 3)) toast(wmsg, 'warn', 5200);
+    if (d) d.root.classList.add('hidden'); // success: the dialog closes
+    ovdPending = null;
+    const input = $('tr-replace-text');
+    if (input) input.value = '';
+    trSession.selection = null;
+    trSession.anchor = null;
+    trRefresh(); // drop the stale selection + re-measure for the new document
+    setStatus(t('tr.toast.destr.done.status', { tc: fmtTC(out.placedStart) }));
+  } catch (e) {
+    // nothing touched the timeline unless the store call ran; the surgery
+    // itself is ONE atomic history step either way
+    toast(t('tr.toast.destr.fail', { message: e.message }), 'bad', 5600);
+    setStatus(t('tts.failstatus'));
+    if (d) d.root.classList.add('hidden'); // a failed run closes the dialog too
+    ovdPending = null;
+  } finally {
+    ovdRunning = false;
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+    if (d) d.okBtn.disabled = false;
+  }
+}
+
 // Transcript search (cue-scoped): the S37 engine feeds the panel - a fresh
 // buildSearchIndex per query (the fmRunSearch freshness precedent: cues mutate
 // between searches), querySearch ranks the hits, hitsToCueIndexes maps them
@@ -13956,6 +14202,9 @@ function wireTranscript() {
   $('tr-replace-text').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); trReplaceWithVoice(); }
   });
+  // Sprint 47 (task-85): the destructive in-place variant opens the house
+  // confirm modal (the S41 lesson - never native confirm())
+  $('tr-replace-destr').addEventListener('click', () => { trReplaceDestructive(); });
   $('tr-search').addEventListener('input', () => {
     if (trSearchDebounce) clearTimeout(trSearchDebounce);
     trSearchDebounce = setTimeout(() => { trSearchDebounce = null; trRunSearch(); }, TR_SEARCH_DEBOUNCE_MS);
@@ -14407,6 +14656,10 @@ function wireKeys() {
       // task-45: the rename dialog is built at runtime, so it is not in the
       // $() sweep above - close it through its module reference instead.
       if (renameDlg && !renameDlg.root.classList.contains('hidden')) closeRenameDialog();
+      // Sprint 47 (task-85): same for the runtime-built destructive-replace
+      // confirm dialog. (Its own root keydown normally intercepts Esc first -
+      // this line is the belt-and-braces sweep close.)
+      if (ovdConfirmDlg && !ovdConfirmDlg.root.classList.contains('hidden')) closeOvdConfirm();
       // task-58: same for the runtime-built batch relink dialog (close is a
       // no-op mid-apply - cancel-safe by contract).
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
@@ -14750,6 +15003,9 @@ async function boot() {
   // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees
   // the runtime-created rename dialog root (focus-in / trap / restore for free).
   wireRenameDialog();
+  // Sprint 47 (task-85): same adoption for the runtime-built destructive-
+  // replace confirm dialog.
+  wireOvdConfirm();
   // task-58: same adoption for the runtime-built batch relink dialog.
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
@@ -14825,6 +15081,9 @@ async function boot() {
       // Sprint 42 (task-81): transcript round 2 - the bulk estimation run,
       // the voice-replace action and the cue-scoped search for automation parity
       trEstimateAllTimings, trReplaceWithVoice, trRunSearch,
+      // Sprint 47 (task-85): the destructive in-place replace - the entry
+      // point + the confirm dialog's open/close for automation parity
+      trReplaceDestructive, openOvdConfirm, closeOvdConfirm,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
       // Sprint 24B (Repurposing GUI): plan + control inspection and the two
