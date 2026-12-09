@@ -4,6 +4,10 @@ import { getPreset, presetIdFor } from './presets.js';
 import { normalizeProject, reconcileClips, MIN_TRANSITION, CHROMA_DEFAULTS, CHROMA_BG_TYPES, VOICE_PRESETS } from './validate.js';
 import { normalizeKeyframes } from './keyframes.js';
 import { normalizeLut, COLOR_DEFAULTS } from './color.js';
+import {
+  MULTICAM_MAX_GROUPS, MULTICAM_MAX_ANGLES, MULTICAM_MAX_SWITCHES,
+  MULTICAM_MAX_OFFSET_SEC, MULTICAM_NAME_MAX
+} from './multicam.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -57,6 +61,11 @@ export function newProject(preset = null) {
     media: [],
     subtitles: [],
     markers: [],
+    // Sprint 13: multicam angle groups. Seeded like the other array fields;
+    // legacy projects keep the key ABSENT until first use (validate.js never
+    // seeds it, so their round-trips stay byte-stable) - the write APIs below
+    // seed it on demand.
+    multicamGroups: [],
     brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
     mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
     beats: null,
@@ -1048,6 +1057,133 @@ export function clearMarkers() {
   state.project.markers = [];
   emit('change');
   return true;
+}
+
+// ---------- multicam groups (Sprint 13 Multicam & Sync) ----------
+// project.multicamGroups = [{ id, name, angles: [{ clipId, offsetSec }],
+//                              switches: [{ start, end, angleIndex }] }]
+// Lifecycle rules (validate.js mirrors them on load):
+//   - every angle clipId must exist in the project and belong to AT MOST ONE
+//     group (create/add reject conflicts outright - no silent partial edits);
+//   - caps come from multicam.js (groups/angles/switches/offset);
+//   - the legacy-absent array is seeded on first write, so projects that never
+//     touch multicam serialize byte-identically;
+//   - every successful mutation is ONE history step and emits 'change'.
+// NOTE: removeMedia prunes clips but does NOT prune group angles (out of
+// Sprint 13A scope); dangling refs are cleaned by validate.js on the next load
+// and surfaced by flattenMulticamPlan warnings. S13-B's GUI owns the UX.
+function getMulticamGroups() {
+  if (!Array.isArray(state.project.multicamGroups)) state.project.multicamGroups = [];
+  return state.project.multicamGroups;
+}
+function getMulticamGroup(id) {
+  return getMulticamGroups().find(g => g && g.id === id) || null;
+}
+function clipBelongsToOtherGroup(clipId, exceptGroup) {
+  return getMulticamGroups().some(g => g !== exceptGroup
+    && Array.isArray(g.angles) && g.angles.some(a => a && a.clipId === clipId));
+}
+
+export function createMulticamGroup(name, angleClipIds) {
+  const groups = getMulticamGroups();
+  if (groups.length >= MULTICAM_MAX_GROUPS) return null;
+  const ids = (Array.isArray(angleClipIds) ? angleClipIds : [])
+    .map(id => String(id == null ? '' : id).trim())
+    .filter(Boolean);
+  const unique = [...new Set(ids)];
+  if (!unique.length || unique.length > MULTICAM_MAX_ANGLES) return null;
+  const angles = [];
+  for (const clipId of unique) {
+    if (!getClip(clipId)) return null;                       // clip must exist
+    if (clipBelongsToOtherGroup(clipId, null)) return null;  // unique across groups
+    angles.push({ clipId, offsetSec: 0 });
+  }
+  pushHistory();
+  const group = {
+    id: uid(),
+    name: String(name == null ? '' : name).trim().slice(0, MULTICAM_NAME_MAX) || `Multicam ${groups.length + 1}`,
+    angles,
+    switches: []
+  };
+  groups.push(group);
+  emit('change');
+  return group;
+}
+
+export function removeMulticamGroup(id) {
+  const groups = getMulticamGroups();
+  const idx = groups.findIndex(g => g && g.id === id);
+  if (idx < 0) return false;
+  pushHistory();
+  groups.splice(idx, 1);
+  emit('change');
+  return true;
+}
+
+export function addAngleToGroup(id, clipId, offsetSec = 0) {
+  const group = getMulticamGroup(id);
+  const cid = String(clipId == null ? '' : clipId).trim();
+  if (!group || !cid || !getClip(cid)) return false;
+  if (group.angles.some(a => a && a.clipId === cid)) return false;       // already an angle here
+  if (clipBelongsToOtherGroup(cid, group)) return false;                 // claimed elsewhere
+  if (group.angles.length >= MULTICAM_MAX_ANGLES) return false;
+  let off = Number(offsetSec);
+  if (!Number.isFinite(off)) off = 0;
+  off = clamp(off, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC);
+  pushHistory();
+  group.angles.push({ clipId: cid, offsetSec: off });
+  emit('change');
+  return true;
+}
+
+export function removeAngleFromGroup(id, clipId) {
+  const group = getMulticamGroup(id);
+  if (!group) return false;
+  const idx = group.angles.findIndex(a => a && a.clipId === clipId);
+  if (idx < 0) return false;
+  pushHistory();
+  group.angles.splice(idx, 1);
+  // switch angleIndex values are positional: references to the removed angle
+  // drop, later indices shift down by one (same policy as validate.js load)
+  const kept = [];
+  for (const s of group.switches) {
+    if (s.angleIndex === idx) continue;
+    const ni = s.angleIndex > idx ? s.angleIndex - 1 : s.angleIndex;
+    kept.push(ni === s.angleIndex ? s : { ...s, angleIndex: ni });
+  }
+  group.switches = kept;
+  emit('change');
+  return true;
+}
+
+export function setGroupSwitches(id, switches) {
+  const group = getMulticamGroup(id);
+  if (!group || !Array.isArray(switches)) return false;
+  const clean = [];
+  for (const s of switches) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+    const start = Number(s.start), end = Number(s.end), idx = Number(s.angleIndex);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) continue;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= group.angles.length) continue;
+    clean.push({
+      start: Math.max(0, Math.round(start * 1000) / 1000),
+      end: Math.round(end * 1000) / 1000,
+      angleIndex: idx
+    });
+  }
+  clean.sort((a, b) => a.start - b.start); // stable
+  if (clean.length > MULTICAM_MAX_SWITCHES) clean.length = MULTICAM_MAX_SWITCHES;
+  pushHistory();
+  group.switches = clean;
+  emit('change');
+  return true;
+}
+
+export function getGroupForClip(clipId) {
+  for (const g of getMulticamGroups()) {
+    if (g && Array.isArray(g.angles) && g.angles.some(a => a && a.clipId === clipId)) return g;
+  }
+  return null;
 }
 
 // ---------- brand watermark ----------

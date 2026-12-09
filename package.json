@@ -9,8 +9,8 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win",
-    "test": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/chroma.test.mjs tests/cli.test.mjs tests/autocut.test.mjs tests/scenes.test.mjs tests/templates.test.mjs tests/highlights.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs tests/sfx.test.mjs tests/proxy.test.mjs tests/keyframes.test.mjs tests/encoders.test.mjs tests/mcp.test.mjs tests/color.test.mjs tests/wordtiming.test.mjs tests/tts.test.mjs",
-    "test:fast": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/chroma.test.mjs tests/autocut.test.mjs tests/scenes.test.mjs tests/templates.test.mjs tests/highlights.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs tests/sfx.test.mjs tests/proxy.test.mjs tests/keyframes.test.mjs tests/encoders.test.mjs tests/mcp.test.mjs tests/color.test.mjs tests/wordtiming.test.mjs tests/tts.test.mjs",
+    "test": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/chroma.test.mjs tests/cli.test.mjs tests/autocut.test.mjs tests/scenes.test.mjs tests/templates.test.mjs tests/highlights.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs tests/sfx.test.mjs tests/proxy.test.mjs tests/keyframes.test.mjs tests/encoders.test.mjs tests/mcp.test.mjs tests/color.test.mjs tests/wordtiming.test.mjs tests/tts.test.mjs tests/multicam.test.mjs",
+    "test:fast": "node --test tests/store.test.mjs tests/validate.test.mjs tests/exporter.test.mjs tests/chroma.test.mjs tests/autocut.test.mjs tests/scenes.test.mjs tests/templates.test.mjs tests/highlights.test.mjs tests/creator.test.mjs tests/ui-wiring.test.mjs tests/sfx.test.mjs tests/proxy.test.mjs tests/keyframes.test.mjs tests/encoders.test.mjs tests/mcp.test.mjs tests/color.test.mjs tests/wordtiming.test.mjs tests/tts.test.mjs tests/multicam.test.mjs",
     "check": "node --check main.js && node --check preload.js && node tests/check-syntax.mjs",
     "smoke": "node cli/cli.mjs help"
   },

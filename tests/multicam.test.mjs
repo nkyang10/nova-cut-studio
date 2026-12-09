@@ -1,0 +1,761 @@
+// tests/multicam.test.mjs - Sprint 13A Multicam & Sync engine (task-30).
+// Hermetic: no ffmpeg, no DOM, no Math.random (synthetic PCM comes from an
+// LCG). Covers correlationSync (offsets, confidence/ambiguity gates, junk
+// safety, determinism, speed), planAngleSwitches (rotation + boundary
+// snapping + validation), flattenMulticamPlan (tape-pause math, speed != 1,
+// purity), normalizeMulticamGroup (untrusted-input repair), the validate.js
+// load integration (incl. the legacy byte-stability round-trip) and the
+// store.js group lifecycle APIs (one history step each).
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { core, media, clip, track, project } from './helpers.mjs';
+
+const MC = await core('multicam');
+const V = await core('validate');
+const S = await core('store');
+
+const M1 = media('m1', 'clip1.mp4', 'video', 60);
+const M2 = media('m2', 'clip2.mp4', 'video', 60);
+const M3 = media('m3', 'clip3.mp4', 'video', 60);
+
+// ---------------------------------------------------------------------------
+// synthetic PCM helpers (deterministic LCG - never Math.random)
+// ---------------------------------------------------------------------------
+function lcg(seed) {
+  let s = seed >>> 0;
+  return () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s / 4294967296; };
+}
+
+// Speech-like burst train: varying burst lengths/amplitudes/frequencies with
+// silent gaps. The LCG seed makes two "sessions" statistically similar but
+// content-different - the discrimination case for the ambiguity gate.
+function speechLike(durationSec, sampleRate, seed) {
+  const rnd = lcg(seed);
+  const n = Math.round(durationSec * sampleRate);
+  const out = new Float32Array(n);
+  let t = 0.2;
+  while (t < durationSec - 0.05) {
+    const burstLen = 0.15 + rnd() * 0.45;
+    const amp = 0.3 + rnd() * 0.7;
+    const freq = 180 + rnd() * 240;
+    const from = Math.floor(t * sampleRate);
+    const to = Math.min(n, Math.floor((t + burstLen) * sampleRate));
+    for (let i = from; i < to; i++) {
+      const phase = (i - from) / Math.max(1, to - from);
+      out[i] = Math.sin(Math.PI * phase) * amp * Math.sin(2 * Math.PI * freq * (i / sampleRate));
+    }
+    t += burstLen + 0.1 + rnd() * 0.4;
+  }
+  return out;
+}
+
+// B = A delayed by delaySec: leading silence + A truncated at the tail
+// (what a camera that started recording later produces).
+function delayed(samples, sampleRate, delaySec) {
+  const d = Math.round(delaySec * sampleRate);
+  const out = new Float32Array(samples.length);
+  out.set(samples.subarray(0, samples.length - d), d);
+  return out;
+}
+
+function resampleLinear(src, fromRate, toRate) {
+  const n = Math.floor(src.length * toRate / fromRate);
+  const out = new Float32Array(n);
+  const ratio = fromRate / toRate;
+  for (let i = 0; i < n; i++) {
+    const x = i * ratio;
+    const i0 = Math.min(src.length - 1, Math.floor(x));
+    const i1 = Math.min(src.length - 1, i0 + 1);
+    out[i] = src[i0] + (src[i1] - src[i0]) * (x - i0);
+  }
+  return out;
+}
+
+// sampled checksum - proves the inputs were not mutated (purity)
+function checksum(f32) {
+  let s = 0;
+  for (let i = 0; i < f32.length; i += 97) s += f32[i];
+  return s;
+}
+
+const SR = 48000;
+const A30 = speechLike(30, SR, 1); // one shared 30s "session" for the sync tests
+
+// ---------------------------------------------------------------------------
+// correlationSync
+// ---------------------------------------------------------------------------
+
+test('correlationSync: identical bursts -> offset ~0, confident', () => {
+  const r = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: A30.slice(), sampleRateB: SR });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec) <= 0.02, `offset ${r.offsetSec} within one frame`);
+  assert.ok(r.confidence >= 0.3 && r.confidence <= 1);
+});
+
+test('correlationSync: B delayed 0.75s -> offset ~0.75 (+-0.05), ok', () => {
+  const B = delayed(A30, SR, 0.75);
+  const r = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SR });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec - 0.75) <= 0.05, `offset ${r.offsetSec} ~ 0.75`);
+});
+
+test('correlationSync: large delay (12.3s) still lands', () => {
+  const B = delayed(A30, SR, 12.3);
+  const r = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SR });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec - 12.3) <= 0.05, `offset ${r.offsetSec} ~ 12.3`);
+});
+
+test('correlationSync: gain difference does not move the offset', () => {
+  const B = new Float32Array(A30.length);
+  for (let i = 0; i < A30.length; i++) B[i] = A30[i] * 0.6;
+  const r = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SR });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec) <= 0.02);
+});
+
+test('correlationSync: mismatched sample rates still align (decimation + grid resample)', () => {
+  const SRB = 44100;
+  const B = resampleLinear(delayed(A30, SR, 0.75), SR, SRB);
+  const r = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SRB });
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec - 0.75) <= 0.05, `offset ${r.offsetSec} ~ 0.75`);
+});
+
+test('correlationSync: different content -> not ok (ambiguity gate)', () => {
+  // two statistically similar but content-different "sessions"
+  const other = speechLike(30, SR, 2);
+  const r1 = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: other, sampleRateB: SR });
+  assert.equal(r1.ok, false, 'different burst sessions must not claim a confident sync');
+  // structurally different content (dense short bursts vs speech-like swells)
+  const denseSamples = (() => {
+    const rnd = lcg(7);
+    const n = Math.round(30 * SR);
+    const out = new Float32Array(n);
+    let t = 0.1;
+    while (t < 29.95) {
+      const burstLen = 0.04 + rnd() * 0.08;
+      const from = Math.floor(t * SR);
+      const to = Math.min(n, Math.floor((t + burstLen) * SR));
+      for (let i = from; i < to; i++) {
+        const phase = (i - from) / Math.max(1, to - from);
+        out[i] = Math.sin(Math.PI * phase) * Math.sin(2 * Math.PI * 440 * (i / SR));
+      }
+      t += burstLen + 0.05 + rnd() * 0.15;
+    }
+    return out;
+  })();
+  const r2 = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: denseSamples, sampleRateB: SR });
+  assert.equal(r2.ok, false);
+});
+
+test('correlationSync: empty/short/junk inputs -> ok false, never throws', () => {
+  const empty = { offsetSec: 0, confidence: 0, ok: false };
+  assert.deepEqual(MC.correlationSync({ samplesA: new Float32Array(0), sampleRateA: SR, samplesB: A30, sampleRateB: SR }), empty);
+  assert.deepEqual(MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: new Float32Array(0), sampleRateB: SR }), empty);
+  assert.deepEqual(MC.correlationSync({ samplesA: new Float32Array(500), sampleRateA: SR, samplesB: new Float32Array(500), sampleRateB: SR }), empty);
+  // pure silence: envelopes are constant -> no correlation structure
+  assert.equal(MC.correlationSync({ samplesA: new Float32Array(SR * 5), sampleRateA: SR, samplesB: new Float32Array(SR * 5), sampleRateB: SR }).ok, false);
+  // junk arguments of every flavour
+  assert.deepEqual(MC.correlationSync(), empty);
+  assert.deepEqual(MC.correlationSync(null), empty);
+  assert.deepEqual(MC.correlationSync({ samplesA: null, sampleRateA: 'x', samplesB: A30, sampleRateB: SR }), empty);
+  assert.deepEqual(MC.correlationSync({ samplesA: A30, sampleRateA: 0, samplesB: A30, sampleRateB: SR }), empty);
+  assert.deepEqual(MC.correlationSync({ samplesA: 'nope', sampleRateA: SR, samplesB: A30, sampleRateB: SR }), empty);
+  // plain arrays are accepted (converted), NaN entries become silence
+  const arr = Array.from(A30.subarray(0, SR * 2));
+  arr[10] = NaN;
+  const r = MC.correlationSync({ samplesA: arr, sampleRateA: SR, samplesB: Array.from(A30.subarray(0, SR * 2)), sampleRateB: SR });
+  assert.equal(typeof r.ok, 'boolean');
+});
+
+test('correlationSync: deterministic + pure', () => {
+  const B = delayed(A30, SR, 0.75);
+  const sumA = checksum(A30), sumB = checksum(B);
+  const r1 = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SR });
+  const r2 = MC.correlationSync({ samplesA: A30, sampleRateA: SR, samplesB: B, sampleRateB: SR });
+  assert.deepEqual(r1, r2);
+  assert.equal(checksum(A30), sumA, 'input A untouched');
+  assert.equal(checksum(B), sumB, 'input B untouched');
+});
+
+test('correlationSync: 60s podcast-length inputs complete well under 2s', () => {
+  const A60 = speechLike(60, SR, 3);
+  const B60 = delayed(A60, SR, 2.5);
+  const t0 = Date.now();
+  const r = MC.correlationSync({ samplesA: A60, sampleRateA: SR, samplesB: B60, sampleRateB: SR });
+  const elapsed = Date.now() - t0;
+  assert.equal(r.ok, true);
+  assert.ok(Math.abs(r.offsetSec - 2.5) <= 0.05, `offset ${r.offsetSec} ~ 2.5`);
+  assert.ok(elapsed < 2000, `sync took ${elapsed}ms (budget 2000ms)`);
+});
+
+// ---------------------------------------------------------------------------
+// planAngleSwitches
+// ---------------------------------------------------------------------------
+
+test('planAngleSwitches: fixed-interval rotation covers [0, duration] completely', () => {
+  const sw = MC.planAngleSwitches({ angles: 2, duration: 20 }, { intervalSec: 8 });
+  assert.deepEqual(sw, [
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 8, end: 16, angleIndex: 1 },
+    { start: 16, end: 20, angleIndex: 0 }
+  ]);
+  // generic coverage invariants
+  assert.equal(sw[0].start, 0);
+  assert.equal(sw[sw.length - 1].end, 20);
+  for (let i = 1; i < sw.length; i++) assert.equal(sw[i].start, sw[i - 1].end, 'contiguous');
+  assert.deepEqual(sw.map(s => s.angleIndex), [0, 1, 0], 'index rotation');
+});
+
+test('planAngleSwitches: three angles rotate by segment', () => {
+  const sw = MC.planAngleSwitches({ angles: 3, duration: 25 }, { intervalSec: 10 });
+  assert.deepEqual(sw.map(s => [s.start, s.end, s.angleIndex]), [
+    [0, 10, 0], [10, 20, 1], [20, 25, 2]
+  ]);
+});
+
+test('planAngleSwitches: boundaries snap nearby grid cuts', () => {
+  // grid cuts at 8 and 16; 7.5 and 16.5 are within half an interval (4s)
+  const sw = MC.planAngleSwitches({ angles: 2, duration: 20 }, { intervalSec: 8, boundaries: [7.5, 16.5] });
+  assert.deepEqual(sw, [
+    { start: 0, end: 7.5, angleIndex: 0 },
+    { start: 7.5, end: 16.5, angleIndex: 1 },
+    { start: 16.5, end: 20, angleIndex: 0 }
+  ]);
+});
+
+test('planAngleSwitches: far boundaries are ignored, near ones snap', () => {
+  // grid cuts at 8 and 16. Boundary 1 is far from every cut (stays put);
+  // boundary 19 is 3s from the cut at 16 (<= 4s) -> snaps.
+  const sw = MC.planAngleSwitches({ angles: 2, duration: 20 }, { intervalSec: 8, boundaries: [1, 19] });
+  assert.deepEqual(sw.map(s => [s.start, s.end]), [[0, 8], [8, 19], [19, 20]]);
+});
+
+test('planAngleSwitches: junk boundaries are filtered', () => {
+  const sw = MC.planAngleSwitches({ angles: 2, duration: 20 }, { intervalSec: 8, boundaries: ['x', NaN, -5, 25, 8] });
+  // 8 is a valid boundary exactly on the grid cut -> cut stays 8; junk dropped
+  assert.deepEqual(sw.map(s => [s.start, s.end]), [[0, 8], [8, 16], [16, 20]]);
+});
+
+test('planAngleSwitches: degenerate durations and single angle', () => {
+  const one = MC.planAngleSwitches({ angles: 1, duration: 20 }, { intervalSec: 8 });
+  assert.deepEqual(one.map(s => s.angleIndex), [0, 0, 0]);
+  const short = MC.planAngleSwitches({ angles: 2, duration: 3 }, { intervalSec: 8 });
+  assert.deepEqual(short, [{ start: 0, end: 3, angleIndex: 0 }]);
+});
+
+test('planAngleSwitches: invalid geometry throws', () => {
+  for (const bad of [0, -1, 1.5, 'x', null, undefined, NaN]) {
+    assert.throws(() => MC.planAngleSwitches({ angles: bad, duration: 20 }), /angleCount/, `angles ${String(bad)}`);
+  }
+  for (const bad of [0, -5, NaN, 'abc', null]) {
+    assert.throws(() => MC.planAngleSwitches({ angles: 2, duration: bad }), /duration/, `duration ${String(bad)}`);
+  }
+});
+
+test('planAngleSwitches: deterministic', () => {
+  const a = MC.planAngleSwitches({ angles: 2, duration: 33 }, { intervalSec: 7, boundaries: [6.9, 21] });
+  const b = MC.planAngleSwitches({ angles: 2, duration: 33 }, { intervalSec: 7, boundaries: [6.9, 21] });
+  assert.deepEqual(a, b);
+});
+
+// ---------------------------------------------------------------------------
+// flattenMulticamPlan
+// ---------------------------------------------------------------------------
+
+const flatClips = () => [
+  { id: 'ca', start: 0, inPoint: 0, duration: 60, speed: 1 },
+  { id: 'cb', start: 0, inPoint: 0, duration: 60, speed: 1 },
+  { id: 'cz', start: 0, inPoint: 0, duration: 60, speed: 1 } // NOT in the group
+];
+const flatGroup = () => ({
+  angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0 }],
+  switches: [
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 8, end: 16, angleIndex: 1 },
+    { start: 16, end: 24, angleIndex: 0 }
+  ]
+});
+
+test('flattenMulticamPlan: alternating windows -> contiguous per-angle ops', () => {
+  const group = flatGroup();
+  const clips = flatClips();
+  const { ops, warnings } = MC.flattenMulticamPlan({ group, clips });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(ops, [
+    { clipId: 'ca', start: 0, inPoint: 0, duration: 8 },
+    { clipId: 'cb', start: 8, inPoint: 0, duration: 8 },
+    { clipId: 'ca', start: 16, inPoint: 8, duration: 8 } // tape resumes where it paused
+  ]);
+  assert.ok(!ops.some(op => op.clipId === 'cz'), 'non-group clips get no ops');
+});
+
+test('flattenMulticamPlan: speed != 1 maps timeline windows to source seconds', () => {
+  const clips = flatClips();
+  // cb: timeline [0, 30] covers the windows; source range [4, 64]
+  clips[1] = { id: 'cb', start: 0, inPoint: 4, duration: 30, speed: 2 };
+  const { ops, warnings } = MC.flattenMulticamPlan({ group: flatGroup(), clips });
+  assert.deepEqual(warnings, []);
+  // cb window is 8 timeline seconds at speed 2 -> consumes 16 source seconds
+  // from inPoint 4: op inPoint 4, duration 8 (timeline), source end 20 <= 64
+  const cbOp = ops.find(op => op.clipId === 'cb');
+  assert.deepEqual(cbOp, { clipId: 'cb', start: 8, inPoint: 4, duration: 8 });
+});
+
+test('flattenMulticamPlan: offsetSec shifts the source read point', () => {
+  const group = flatGroup();
+  group.angles[1].offsetSec = 2; // cb delayed 2s -> read 2s later in its source
+  const { ops, warnings } = MC.flattenMulticamPlan({ group, clips: flatClips() });
+  assert.deepEqual(warnings, []);
+  const cbOp = ops.find(op => op.clipId === 'cb');
+  assert.deepEqual(cbOp, { clipId: 'cb', start: 8, inPoint: 2, duration: 8 });
+});
+
+test('flattenMulticamPlan: gaps between same-angle windows collapse the tape', () => {
+  const group = {
+    angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0 }],
+    switches: [
+      { start: 0, end: 4, angleIndex: 0 },
+      { start: 4, end: 8, angleIndex: 1 },
+      { start: 8, end: 12, angleIndex: 0 }
+    ]
+  };
+  const { ops, warnings } = MC.flattenMulticamPlan({ group, clips: flatClips() });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(ops, [
+    { clipId: 'ca', start: 0, inPoint: 0, duration: 4 },
+    { clipId: 'cb', start: 4, inPoint: 0, duration: 4 },
+    // ca's second window consumes source [4,8] - NOT [8,12]: the tape paused
+    // while cb played and resumes where it left off
+    { clipId: 'ca', start: 8, inPoint: 4, duration: 4 }
+  ]);
+});
+
+test('flattenMulticamPlan: angle running out of source is trimmed with a warning', () => {
+  const clips = flatClips();
+  clips[0] = { id: 'ca', start: 0, inPoint: 0, duration: 10, speed: 1 }; // source [0,10]
+  const { ops, warnings } = MC.flattenMulticamPlan({ group: flatGroup(), clips });
+  // ca window 2 wants source [8,16] but only [8,10] exists -> trimmed to 2s
+  assert.ok(ops.some(op => op.clipId === 'ca' && op.start === 16 && op.inPoint === 8 && op.duration === 2));
+  assert.ok(warnings.some(w => /runs out of source/.test(w)), warnings.join(' | '));
+});
+
+test('flattenMulticamPlan: fully exhausted angle drops the window with a warning', () => {
+  const clips = flatClips();
+  clips[0] = { id: 'ca', start: 0, inPoint: 0, duration: 8, speed: 1 }; // source [0,8]
+  const { ops, warnings } = MC.flattenMulticamPlan({ group: flatGroup(), clips });
+  assert.deepEqual(ops.filter(op => op.clipId === 'ca'), [
+    { clipId: 'ca', start: 0, inPoint: 0, duration: 8 }
+  ]);
+  assert.ok(warnings.some(w => /no source left/.test(w)), warnings.join(' | '));
+});
+
+test('flattenMulticamPlan: consecutive same-angle windows merge into one op', () => {
+  const group = {
+    angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0 }],
+    switches: [
+      { start: 0, end: 8, angleIndex: 0 },
+      { start: 8, end: 12, angleIndex: 0 }
+    ]
+  };
+  const { ops, warnings } = MC.flattenMulticamPlan({ group, clips: flatClips() });
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(ops, [{ clipId: 'ca', start: 0, inPoint: 0, duration: 12 }]);
+});
+
+test('flattenMulticamPlan: purity - inputs never mutated, ops are fresh', () => {
+  const group = flatGroup();
+  const clips = flatClips();
+  const beforeGroup = JSON.stringify(group);
+  const beforeClips = JSON.stringify(clips);
+  const { ops } = MC.flattenMulticamPlan({ group, clips });
+  assert.equal(JSON.stringify(group), beforeGroup);
+  assert.equal(JSON.stringify(clips), beforeClips);
+  ops[0].duration = 999; // mutating the result cannot leak into the inputs
+  assert.equal(JSON.stringify(group), beforeGroup);
+});
+
+test('flattenMulticamPlan: junk group/clips degrade to warnings, never throw', () => {
+  const r1 = MC.flattenMulticamPlan({ group: null, clips: null });
+  assert.deepEqual(r1.ops, []);
+  assert.ok(r1.warnings.length >= 1);
+  const r2 = MC.flattenMulticamPlan({ group: { angles: 'x', switches: 'y' }, clips: [] });
+  assert.deepEqual(r2.ops, []);
+  assert.ok(r2.warnings.length >= 1);
+  const r3 = MC.flattenMulticamPlan({
+    group: { angles: [{ clipId: 'ca' }], switches: [{ start: 0, end: 4, angleIndex: 3 }, { start: 4, end: 2, angleIndex: 0 }, 'junk'] },
+    clips: flatClips()
+  });
+  assert.deepEqual(r3.ops, []);
+  assert.ok(r3.warnings.some(w => /angleIndex/.test(w)));
+  assert.ok(r3.warnings.some(w => /end must be after start/.test(w)));
+});
+
+test('flattenMulticamPlan: planAngleSwitches output feeds flatten directly', () => {
+  const switches = MC.planAngleSwitches({ angles: 2, duration: 24 }, { intervalSec: 8 });
+  const { group } = MC.normalizeMulticamGroup({
+    id: 'g1', name: 'Two cam',
+    angles: [{ clipId: 'ca' }, { clipId: 'cb' }],
+    switches
+  });
+  const { ops, warnings } = MC.flattenMulticamPlan({ group, clips: flatClips() });
+  assert.deepEqual(warnings, []);
+  assert.equal(ops.length, 3);
+  assert.equal(ops.reduce((acc, op) => acc + op.duration, 0), 24);
+});
+
+// ---------------------------------------------------------------------------
+// normalizeMulticamGroup
+// ---------------------------------------------------------------------------
+
+test('normalizeMulticamGroup: repairs junk with warnings, fresh objects', () => {
+  const junk = {
+    name: '  Cam  ',
+    angles: [
+      { clipId: ' a ' },                   // kept (trimmed)
+      { clipId: 'a' },                     // duplicate dropped
+      { clipId: '' },                      // dropped
+      'junk',                              // dropped
+      { clipId: 'b', offsetSec: 'x' },     // offset -> 0 + warning
+      { clipId: 'c', offsetSec: 1e9 }      // offset clamped to +300 + warning
+    ],
+    switches: [
+      { start: 4, end: 8, angleIndex: 0 }, // sorted second
+      { start: 0, end: 2, angleIndex: 1 }, // sorted first
+      { start: 2, end: 2, angleIndex: 0 }, // end == start dropped
+      { start: 'x', end: 3, angleIndex: 0 }, // non-finite dropped
+      { start: 3, end: 5, angleIndex: 9 }  // angleIndex out of range dropped
+    ]
+  };
+  const before = JSON.stringify(junk);
+  const { group, warnings } = MC.normalizeMulticamGroup(junk);
+  assert.ok(group.id.startsWith('mcam_'), 'missing id generated');
+  assert.equal(group.name, 'Cam');
+  assert.deepEqual(group.angles, [
+    { clipId: 'a', offsetSec: 0 },
+    { clipId: 'b', offsetSec: 0 },
+    { clipId: 'c', offsetSec: MC.MULTICAM_MAX_OFFSET_SEC }
+  ]);
+  assert.deepEqual(group.switches, [
+    { start: 0, end: 2, angleIndex: 1 },
+    { start: 4, end: 8, angleIndex: 0 }
+  ]);
+  const ws = warnings.join(' | ');
+  assert.match(ws, /generated a missing group id/);
+  assert.match(ws, /duplicate angle clip "a"/);
+  assert.match(ws, /without a clip id/);
+  assert.match(ws, /non-object angle/);
+  assert.match(ws, /not finite; using 0/);
+  assert.match(ws, /clamped to 300/);
+  assert.match(ws, /end is not after its start/);
+  assert.match(ws, /non-finite times/);
+  assert.match(ws, /angleIndex out of range/);
+  assert.equal(JSON.stringify(junk), before, 'input never mutated');
+});
+
+test('normalizeMulticamGroup: dangling clip refs dropped with knownClipIds', () => {
+  const { group, warnings } = MC.normalizeMulticamGroup(
+    { id: 'g', angles: [{ clipId: 'a' }, { clipId: 'ghost' }, { clipId: 'b' }] },
+    { knownClipIds: ['a'] }
+  );
+  assert.deepEqual(group.angles, [{ clipId: 'a', offsetSec: 0 }]);
+  assert.match(warnings.join(' | '), /dangling angle clip "ghost"/);
+});
+
+test('normalizeMulticamGroup: non-object group + caps', () => {
+  const empty = MC.normalizeMulticamGroup('nope');
+  assert.deepEqual(empty.group.angles, []);
+  assert.deepEqual(empty.group.switches, []);
+  assert.ok(empty.warnings.length >= 1);
+
+  const manyAngles = Array.from({ length: 40 }, (_, i) => ({ clipId: 'c' + i }));
+  const capped = MC.normalizeMulticamGroup({ id: 'g', angles: manyAngles });
+  assert.equal(capped.group.angles.length, MC.MULTICAM_MAX_ANGLES);
+  assert.match(capped.warnings.join(' | '), /truncated to 32/);
+
+  const manySwitches = Array.from({ length: MC.MULTICAM_MAX_SWITCHES + 5 }, (_, i) => ({ start: i, end: i + 1, angleIndex: 0 }));
+  const swCapped = MC.normalizeMulticamGroup({ id: 'g', angles: [{ clipId: 'c' }], switches: manySwitches });
+  assert.equal(swCapped.group.switches.length, MC.MULTICAM_MAX_SWITCHES);
+  assert.match(swCapped.warnings.join(' | '), new RegExp(`truncated to ${MC.MULTICAM_MAX_SWITCHES}`));
+});
+
+test('normalizeMulticamGroup: deterministic with an id present, pure', () => {
+  const src = { id: 'g1', name: 'X', angles: [{ clipId: 'a', offsetSec: 1.23456789 }], switches: [{ start: 1, end: 2, angleIndex: 0 }] };
+  const before = JSON.stringify(src);
+  const r1 = MC.normalizeMulticamGroup(src);
+  const r2 = MC.normalizeMulticamGroup(src);
+  assert.deepEqual(r1, r2);
+  assert.equal(r1.group.angles[0].offsetSec, 1.23456789, 'finite offsets pass through');
+  assert.equal(JSON.stringify(src), before);
+});
+
+// ---------------------------------------------------------------------------
+// validate.js integration + legacy byte-stability
+// ---------------------------------------------------------------------------
+
+test('validate: legacy project without multicamGroups round-trips byte-identically', () => {
+  const legacy = project([track('vt', 'video', [clip('c', 'm1', 0, 3)])], [M1]);
+  const norm1 = V.normalizeProject(legacy);
+  assert.ok(!('multicamGroups' in norm1), 'absent must stay absent (byte-stability rule)');
+  assert.deepEqual(norm1.warnings, []);
+  // Reach the serializer's fixed point first: title.bgColor is normalized to
+  // the UPPERCASE literal fallback on the first pass and lowercased on later
+  // passes (pre-existing normalizeColor behaviour, unrelated to multicam).
+  const norm2 = V.normalizeProject(norm1);
+  assert.ok(!('multicamGroups' in norm2));
+  const file = JSON.stringify({ format: 'novacut-project', version: 2, project: norm2 }, null, 2);
+  S.deserialize(file);
+  assert.equal(S.serialize(), file, 'deserialize -> serialize must be byte-identical');
+  assert.ok(!('multicamGroups' in JSON.parse(S.serialize()).project));
+});
+
+test('validate: null / non-array multicamGroups degrade; empty array stays', () => {
+  const base = () => project([track('vt', 'video', [clip('c', 'm1', 0, 3)])], [M1]);
+  const pNull = base(); pNull.multicamGroups = null;
+  const nNull = V.normalizeProject(pNull);
+  assert.ok(!('multicamGroups' in nNull), 'explicit null == missing');
+  const pBad = base(); pBad.multicamGroups = 'nope';
+  const nBad = V.normalizeProject(pBad);
+  assert.ok(!('multicamGroups' in nBad));
+  assert.match(nBad.warnings.join(' | '), /not an array/);
+  const pEmpty = base(); pEmpty.multicamGroups = [];
+  const nEmpty = V.normalizeProject(pEmpty);
+  assert.deepEqual(nEmpty.multicamGroups, [], 'present-empty stays present-empty');
+});
+
+test('validate: groups are repaired, dangling refs dropped, single-angle kept', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c1', 'm1', 0, 30), clip('c2', 'm2', 0, 30), clip('c3', 'm3', 0, 30)])],
+    [M1, M2, M3],
+    {
+      multicamGroups: [
+        {
+          id: 'g1', name: 'Main',
+          angles: [{ clipId: 'c1' }, { clipId: 'c1' }, { clipId: 'ghost' }],
+          switches: [{ start: 0, end: 8, angleIndex: 0 }]
+        },
+        { id: 'g2', name: 'Solo', angles: [{ clipId: 'c3' }], switches: [] },
+        'junk-group',
+        { id: 'g3', name: 'All dangling', angles: [{ clipId: 'nope' }], switches: [] }
+      ]
+    }
+  );
+  const np = V.normalizeProject(p);
+  assert.equal(np.multicamGroups.length, 2, 'junk-group dropped, all-dangling group dropped');
+  const g1 = np.multicamGroups[0];
+  assert.equal(g1.id, 'g1');
+  assert.deepEqual(g1.angles, [{ clipId: 'c1', offsetSec: 0 }], 'duplicate + dangling dropped');
+  const ws = np.warnings.join(' | ');
+  assert.match(ws, /duplicate angle clip "c1"/);
+  assert.match(ws, /dangling angle clip "ghost"/);
+  assert.match(ws, /not an object/);
+  assert.match(ws, /single angle/); // g2 kept WITH the warning
+  assert.match(ws, /no valid angles left/); // g3 dropped
+  assert.equal(np.multicamGroups[1].id, 'g2');
+});
+
+test('validate: a clip belongs to at most one group; switch indices remap', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c1', 'm1', 0, 30), clip('c2', 'm2', 0, 30), clip('c3', 'm3', 0, 30)])],
+    [M1, M2, M3],
+    {
+      multicamGroups: [
+        { id: 'g1', name: 'A', angles: [{ clipId: 'c1' }, { clipId: 'c2' }], switches: [{ start: 0, end: 4, angleIndex: 0 }, { start: 4, end: 8, angleIndex: 1 }] },
+        { id: 'g2', name: 'B', angles: [{ clipId: 'c2' }, { clipId: 'c3' }], switches: [{ start: 0, end: 4, angleIndex: 1 }, { start: 4, end: 8, angleIndex: 0 }] }
+      ]
+    }
+  );
+  const np = V.normalizeProject(p);
+  assert.equal(np.multicamGroups.length, 2);
+  const g1 = np.multicamGroups[0], g2 = np.multicamGroups[1];
+  assert.deepEqual(g1.angles.map(a => a.clipId), ['c1', 'c2']);
+  // g2's c2 was claimed by g1 -> dropped; c3 shifts index 1 -> 0
+  assert.deepEqual(g2.angles.map(a => a.clipId), ['c3']);
+  assert.deepEqual(g2.switches, [{ start: 0, end: 4, angleIndex: 0 }], 'index 1 remapped; index 0 dropped');
+  assert.match(np.warnings.join(' | '), /already belongs to another group/);
+  assert.match(np.warnings.join(' | '), /referenced a removed angle/);
+});
+
+test('validate: group cap truncates with a warning', () => {
+  const clips = [];
+  const mediaList = [];
+  for (let i = 0; i < 18; i++) {
+    const mid = 'm' + i;
+    mediaList.push(media(mid, mid + '.mp4', 'video', 60));
+    clips.push(clip('c' + i, mid, 0, 30));
+  }
+  const groups = Array.from({ length: 17 }, (_, i) => ({
+    id: 'g' + i, name: 'G' + i, angles: [{ clipId: 'c' + i }], switches: []
+  }));
+  const np = V.normalizeProject(project([track('vt', 'video', clips)], mediaList, { multicamGroups: groups }));
+  assert.equal(np.multicamGroups.length, MC.MULTICAM_MAX_GROUPS);
+  assert.match(np.warnings.join(' | '), /Too many multicam groups \(17\)/);
+});
+
+test('validate: a well-formed group survives deserialize/serialize losslessly', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c1', 'm1', 0, 30), clip('c2', 'm2', 0, 30)])],
+    [M1, M2],
+    {
+      multicamGroups: [{
+        id: 'g1', name: 'Cam A/B',
+        angles: [{ clipId: 'c1', offsetSec: 0 }, { clipId: 'c2', offsetSec: 1.5 }],
+        switches: [{ start: 0, end: 8, angleIndex: 0 }, { start: 8, end: 16, angleIndex: 1 }]
+      }]
+    }
+  );
+  S.deserialize(JSON.stringify({ format: 'novacut-project', version: 2, project: p }));
+  const out = JSON.parse(S.serialize());
+  assert.deepEqual(out.project.multicamGroups, [{
+    id: 'g1', name: 'Cam A/B',
+    angles: [{ clipId: 'c1', offsetSec: 0 }, { clipId: 'c2', offsetSec: 1.5 }],
+    switches: [{ start: 0, end: 8, angleIndex: 0 }, { start: 8, end: 16, angleIndex: 1 }]
+  }]);
+});
+
+// ---------------------------------------------------------------------------
+// store.js lifecycle APIs
+// ---------------------------------------------------------------------------
+
+let changeCount = 0;
+S.on('change', () => changeCount++);
+
+function seedStore() {
+  S.newProject();
+  S.state.project.tracks[0].clips = [
+    clip('A', 'm1', 0, 30), clip('B', 'm2', 0, 30),
+    clip('C', 'm3', 0, 30), clip('D', 'm1', 0, 30)
+  ];
+  S.state.project.media = [M1, M2, M3];
+  changeCount = 0;
+  return S.state.project;
+}
+
+test('store: newProject seeds an empty multicamGroups array', () => {
+  S.newProject();
+  assert.deepEqual(S.state.project.multicamGroups, []);
+});
+
+test('store: legacy deserialize keeps the key absent until first write', () => {
+  const legacy = project([track('vt', 'video', [clip('c', 'm1', 0, 3)])], [M1]);
+  S.deserialize(JSON.stringify({ format: 'novacut-project', version: 2, project: legacy }));
+  assert.ok(!('multicamGroups' in S.state.project), 'load path never seeds (validate.js owns absent)');
+  const g = S.createMulticamGroup('G', ['c']);
+  assert.ok(g);
+  assert.equal(S.state.project.multicamGroups.length, 1, 'first write seeds on demand');
+});
+
+test('store: createMulticamGroup validates + one history step + emits', () => {
+  seedStore();
+  const g = S.createMulticamGroup('Cam A/B', ['A', 'B']);
+  assert.ok(g && g.id);
+  assert.equal(g.name, 'Cam A/B');
+  assert.deepEqual(g.angles, [{ clipId: 'A', offsetSec: 0 }, { clipId: 'B', offsetSec: 0 }]);
+  assert.deepEqual(g.switches, []);
+  assert.equal(changeCount, 1, 'one emit per mutation');
+  assert.equal(S.undo(), true);
+  assert.deepEqual(S.state.project.multicamGroups, [], 'one undo step removes the whole group');
+  // rejections: unknown clip, empty list, clip already in another group
+  seedStore();
+  assert.equal(S.createMulticamGroup('x', ['ghost']), null);
+  assert.equal(S.createMulticamGroup('x', []), null);
+  const g2 = S.createMulticamGroup('x', ['A', 'A']); // duplicate ids collapse to one angle
+  assert.equal(g2.angles.length, 1);
+  assert.equal(S.createMulticamGroup('y', ['A']), null, 'A is claimed');
+  const g3 = S.createMulticamGroup('y', ['B']); // B is free -> allowed
+  assert.ok(g3);
+  assert.equal(S.createMulticamGroup('z', ['B']), null, 'B is now claimed');
+  assert.equal(S.state.project.multicamGroups.length, 2);
+});
+
+test('store: createMulticamGroup respects the group cap', () => {
+  seedStore();
+  const clips = [];
+  const mediaList = [];
+  for (let i = 0; i < MC.MULTICAM_MAX_GROUPS + 1; i++) {
+    const mid = 'm' + i;
+    mediaList.push(media(mid, mid + '.mp4', 'video', 60));
+    clips.push(clip('c' + i, mid, 0, 30));
+  }
+  S.state.project.tracks[0].clips = clips;
+  S.state.project.media = mediaList;
+  for (let i = 0; i < MC.MULTICAM_MAX_GROUPS; i++) {
+    assert.ok(S.createMulticamGroup('g' + i, ['c' + i]), `group ${i} created`);
+  }
+  assert.equal(S.createMulticamGroup('overflow', ['c' + MC.MULTICAM_MAX_GROUPS]), null);
+  assert.equal(S.state.project.multicamGroups.length, MC.MULTICAM_MAX_GROUPS);
+});
+
+test('store: addAngleToGroup validates membership + clamps offsets', () => {
+  seedStore();
+  const g = S.createMulticamGroup('G', ['A']);
+  changeCount = 0;
+  assert.equal(S.addAngleToGroup(g.id, 'B', 0.5), true);
+  assert.deepEqual(g.angles, [{ clipId: 'A', offsetSec: 0 }, { clipId: 'B', offsetSec: 0.5 }]);
+  assert.equal(changeCount, 1);
+  assert.equal(S.addAngleToGroup(g.id, 'A'), false, 'already an angle here');
+  assert.equal(S.addAngleToGroup(g.id, 'ghost'), false, 'clip must exist');
+  const g2 = S.createMulticamGroup('G2', ['C']);
+  assert.equal(S.addAngleToGroup(g.id, 'C'), false, 'claimed by another group');
+  assert.equal(S.addAngleToGroup('nope', 'D'), false, 'group must exist');
+  assert.equal(S.addAngleToGroup(g2.id, 'D', 1e9), true);
+  assert.equal(g2.angles[1].offsetSec, MC.MULTICAM_MAX_OFFSET_SEC, 'offset clamped');
+  assert.equal(S.addAngleToGroup(g2.id, 'A', NaN), false, 'A claimed by g');
+  // undo removes the last added angle
+  assert.equal(S.undo(), true);
+  assert.equal(S.getGroupForClip('D'), null);
+});
+
+test('store: removeAngleFromGroup remaps or drops switch references', () => {
+  seedStore();
+  const g = S.createMulticamGroup('G', ['A', 'B']);
+  S.setGroupSwitches(g.id, [
+    { start: 0, end: 4, angleIndex: 0 },
+    { start: 4, end: 8, angleIndex: 1 },
+    { start: 8, end: 12, angleIndex: 0 }
+  ]);
+  assert.equal(S.removeAngleFromGroup(g.id, 'A'), true);
+  assert.deepEqual(g.angles, [{ clipId: 'B', offsetSec: 0 }]);
+  assert.deepEqual(g.switches, [{ start: 4, end: 8, angleIndex: 0 }], 'idx0 dropped, idx1 shifted');
+  assert.equal(S.removeAngleFromGroup(g.id, 'ghost'), false);
+  assert.equal(S.removeAngleFromGroup('nope', 'B'), false);
+  assert.equal(S.undo(), true);
+  const back = S.getGroupForClip('A');
+  assert.equal(back.angles.length, 2);
+  assert.equal(back.switches.length, 3);
+});
+
+test('store: setGroupSwitches sanitises, sorts and rounds', () => {
+  seedStore();
+  const g = S.createMulticamGroup('G', ['A', 'B']);
+  assert.equal(S.setGroupSwitches(g.id, [
+    { start: 8.0004, end: 16, angleIndex: 1 },
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 4, end: 4, angleIndex: 0 },        // end == start: dropped
+    { start: 'x', end: 5, angleIndex: 0 },      // non-finite: dropped
+    { start: 2, end: 6, angleIndex: 5 }         // out of range: dropped
+  ]), true);
+  assert.deepEqual(g.switches, [
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 8, end: 16, angleIndex: 1 } // 8.0004 -> ms rounding
+  ]);
+  assert.equal(S.setGroupSwitches(g.id, 'nope'), false);
+  assert.equal(S.setGroupSwitches('nope', []), false);
+  assert.equal(S.undo(), true);
+  assert.deepEqual(S.getGroupForClip('A').switches, []);
+});
+
+test('store: removeMulticamGroup + getGroupForClip', () => {
+  seedStore();
+  assert.equal(S.getGroupForClip('A'), null);
+  const g = S.createMulticamGroup('G', ['A']);
+  assert.equal(S.getGroupForClip('A'), g);
+  assert.equal(S.getGroupForClip('B'), null);
+  assert.equal(S.removeMulticamGroup(g.id), true);
+  assert.equal(S.removeMulticamGroup(g.id), false);
+  assert.deepEqual(S.state.project.multicamGroups, []);
+  assert.equal(S.getGroupForClip('A'), null);
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.multicamGroups.length, 1);
+});

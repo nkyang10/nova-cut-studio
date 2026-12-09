@@ -6,6 +6,10 @@ import { uid, TRANSITION_LIST, FIT_IDS, TITLE_ANIM_IDS, normalizeColor } from '.
 import { presetIdFor, PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
 import { normalizeKeyframes } from './keyframes.js';
 import { normalizeClipColor } from './color.js';
+// Sprint 13A: multicam groups share the pure repair helpers with the rest of
+// the model. multicam.js only imports beat.js/util.js (dependency-free), so
+// this import cannot create a cycle.
+import { normalizeMulticamGroup, MULTICAM_MAX_GROUPS } from './multicam.js';
 // Sprint 11A: cue.words (word-level caption timings) share the pure shape
 // helpers with the rest of the caption pipeline. subtitles.js is
 // dependency-free, so this import cannot create a cycle.
@@ -668,6 +672,73 @@ export function normalizeProject(input) {
     bt.bpm = clampNum(finiteOr(bt.bpm, 0, null, ''), 0, 400);
     if (typeof bt.mediaId !== 'string' || !bt.mediaId) bt.mediaId = null;
     if (!bt.times.length) project.beats = null;
+  }
+
+  // ---- multicam groups (Sprint 13 Multicam & Sync) ----
+  // ABSENT STAYS ABSENT: legacy projects never carry the key (newProject seeds
+  // [] for fresh ones), and seeding it here would break the byte-stable
+  // round-trip - the keyframes/color precedent. An explicit null is treated as
+  // missing (deleted, like keyframes); a non-array is dropped with a warning.
+  // A present array is repaired through multicam.js normalizeMulticamGroup:
+  // id/name caps, unique angle clipIds (also UNIQUE ACROSS groups - a clip
+  // belongs to at most one group), dangling clip refs dropped with warnings,
+  // offsets finite within +-MULTICAM_MAX_OFFSET_SEC, switches validated in
+  // planAngleSwitches shape with angleIndex remapped after angle drops.
+  // Single-angle groups are KEPT with a warning (the GUI may be mid-setup);
+  // groups left without angles are dropped.
+  if ('multicamGroups' in project) {
+    if (project.multicamGroups === null || project.multicamGroups === undefined) {
+      delete project.multicamGroups; // explicit null/undefined == missing
+    } else if (!Array.isArray(project.multicamGroups)) {
+      warn('Project multicamGroups is not an array; ignored.');
+      delete project.multicamGroups;
+    } else {
+      if (project.multicamGroups.length > MULTICAM_MAX_GROUPS) {
+        warn(`Too many multicam groups (${project.multicamGroups.length}); kept the first ${MULTICAM_MAX_GROUPS}.`);
+        project.multicamGroups = project.multicamGroups.slice(0, MULTICAM_MAX_GROUPS);
+      }
+      const keptGroups = [];
+      const claimedClips = new Set(); // a clip may belong to at most one group
+      // Dangling-angle check against the clips that SURVIVED normalization
+      // (usedClipIds also holds ids of clips dropped for unknown media).
+      const liveClipIds = new Set();
+      for (const t of project.tracks) for (const c of t.clips) liveClipIds.add(c.id);
+      for (const raw of project.multicamGroups) {
+        if (!isObj(raw)) { warn('Dropped a multicam group that is not an object.'); continue; }
+        const res = normalizeMulticamGroup(raw, { knownClipIds: liveClipIds });
+        for (const msg of res.warnings) warn(`Multicam group: ${msg}`);
+        let g = res.group;
+        // cross-group uniqueness: drop angles another group already claimed and
+        // remap (or drop) the switch references to the removed angles.
+        const keptAngles = [];
+        const indexMap = new Map();
+        for (let i = 0; i < g.angles.length; i++) {
+          if (claimedClips.has(g.angles[i].clipId)) {
+            warn(`Multicam group "${g.name}": angle clip ${g.angles[i].clipId} already belongs to another group; dropped.`);
+            continue;
+          }
+          claimedClips.add(g.angles[i].clipId);
+          indexMap.set(i, keptAngles.length);
+          keptAngles.push(g.angles[i]);
+        }
+        if (keptAngles.length !== g.angles.length) {
+          const remapped = [];
+          for (const s of g.switches) {
+            const ni = indexMap.get(s.angleIndex);
+            if (ni === undefined) {
+              warn(`Multicam group "${g.name}": switch at ${s.start}s referenced a removed angle; dropped.`);
+              continue;
+            }
+            remapped.push(ni === s.angleIndex ? s : { ...s, angleIndex: ni });
+          }
+          g = { ...g, angles: keptAngles, switches: remapped };
+        }
+        if (!g.angles.length) { warn(`Dropped multicam group "${g.name}": no valid angles left.`); continue; }
+        if (g.angles.length === 1) warn(`Multicam group "${g.name}" has a single angle; a switch plan needs at least two.`);
+        keptGroups.push(g);
+      }
+      project.multicamGroups = keptGroups;
+    }
   }
 
   // ---- track reconciliation (repairs crafted / hand-edited overlaps) ----

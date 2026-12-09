@@ -1,0 +1,608 @@
+// renderer/js/multicam.js - Multicam & Sync engine (Sprint 13).
+// Pure ESM; the only imports are beat.js (energyEnvelope) and util.js (uid),
+// both dependency-free - safe in the browser renderer AND the headless CLI
+// (cli.mjs loads the core via NOVACUT_CORE) and unit-testable in node --test.
+//
+// FEATURE MAP
+//   correlationSync()        waveform sync of two audio inputs by energy-envelope
+//                            cross-correlation -> relative offset + confidence
+//   planAngleSwitches()      live-cut switch plan over [0, duration] (fixed-interval
+//                            rotation, optionally snapped to scene boundaries)
+//   flattenMulticamPlan()    switch plan -> per-clip trim/offset ops (pure math;
+//                            the GUI/CLI applies them through the store mutators)
+//   normalizeMulticamGroup() untrusted-input repair for one project.multicamGroups
+//                            entry (validate.js calls this per group on load)
+//
+// DATA MODEL (project.multicamGroups; normalized by validate.js on load)
+//   group = { id, name, angles: [{ clipId, offsetSec }], switches: [{ start, end, angleIndex }] }
+//     angles      - the group's camera angles, in rotation order. clipId must
+//                   exist in the project and belong to AT MOST ONE group (the
+//                   store APIs and validate.js both enforce this). offsetSec is
+//                   the correlationSync result for that angle vs the group
+//                   reference (angle 0): positive = that angle's recording was
+//                   DELAYED offsetSec seconds relative to the reference.
+//     switches    - [{ start, end, angleIndex }] program-timeline windows in
+//                   seconds; angleIndex positions into group.angles AFTER
+//                   normalization. Windows are laid out back-to-back by
+//                   flattenMulticamPlan (gaps collapse).
+//
+// PCM CONTRACT (how samples reach correlationSync - same as beat.js/wordtiming.js)
+//   app.js getWordAudio()/analyseBeats decode media through the /__media/ URLs
+//   (fetch -> WebAudio decodeAudioData -> mono mixdown) and hand the result to
+//   the DSP modules as { samples: Float32Array (mono), sampleRate: number }.
+//   correlationSync receives exactly that shape: sample i maps to time
+//   i / sampleRate seconds. The caller fetches/decodes/slices; this module
+//   never touches files, the DOM or node: APIs.
+//
+// SYNC ALGORITHM (correlationSync) - all steps deterministic:
+//   1. integer decimation: each input is block-AVERAGED down toward a common
+//      target rate (min(otherRate, 8000 Hz)) with whole-sample factors only -
+//      no interpolation, no deps. 8 kHz keeps the speech energy band intact and
+//      bounds the work for long recordings; the trailing partial block is
+//      dropped. Rates after decimation may still differ slightly (e.g.
+//      44.1k/5 = 8820 vs 48k/6 = 8000), so...
+//   2. ...the RMS energy envelopes are computed with beat.js energyEnvelope
+//      (50% overlap, hop = frameSec * rate samples) at each signal's own rate
+//      and then linearly resampled onto a SHARED grid with exactly frameSec
+//      spacing, so lag indices mean the same seconds for both inputs.
+//      Envelope decimation to ~1s windows was evaluated and NOT needed: at the
+//      default frameSec the correlation of a 60s podcast completes in tens of
+//      milliseconds (see tests/multicam.test.mjs speed test) and coarser
+//      envelopes would break the +-0.05s offset requirement.
+//   3. normalized cross-correlation per lag (per-lag mean removal + unit
+//      normalization, so partial overlaps stay comparable); lags with less
+//      than max(8 frames, 25% of the shorter envelope) of overlap are skipped
+//      (unreliable, excluded from peak AND mean).
+//   4. peak lag -> offsetSec with parabolic (sub-frame) interpolation around
+//      the grid peak. offsetSec sign: B relative to A - positive means B is
+//      DELAYED (B(t) ~= A(t - offsetSec)); negative means B leads A.
+//   5. confidence = peak correlation / mean |correlation| over the valid lags,
+//      clamped 0..1. ok additionally requires the peak to be UNAMBIGUOUS: no
+//      valid lag outside a +-0.3s guard band around the peak may reach 60% of
+//      it (flat/periodic landscapes fail here even when the ratio looks good;
+//      measured margins in the SYNC_AMBIGUITY_RATIO comment).
+//   Empty/short/silent/junk inputs never throw: they return
+//   { offsetSec: 0, confidence: 0, ok: false }.
+
+import { energyEnvelope } from './beat.js';
+import { uid } from './util.js';
+
+// ---------- limits + caps (untrusted-input policy; mirrors validate.js LIMITS) ----------
+export const MULTICAM_MAX_GROUPS = 16;       // validate.js truncates the array
+export const MULTICAM_MAX_ANGLES = 32;       // per group
+export const MULTICAM_MAX_SWITCHES = 1000;   // per group
+export const MULTICAM_MAX_OFFSET_SEC = 300;  // sync offsets live within +-5 min
+export const MULTICAM_NAME_MAX = 120;        // same cap as project/marker labels
+export const MULTICAM_ID_MAX = 64;
+export const MULTICAM_CLIP_ID_MAX = 128;
+
+const SYNC_DEFAULTS = { maxOffsetSec: 30, frameSec: 0.02, minConfidence: 0.3 };
+const SYNC_TARGET_RATE = 8000;        // decimate toward this energy-envelope rate
+const SYNC_MAX_OFFSET_CAP = 600;      // sanity cap on maxOffsetSec
+const SYNC_MIN_FRAMES = 8;            // shorter envelopes cannot be correlated
+const SYNC_MIN_OVERLAP_FRAMES = 8;
+const SYNC_GUARD_SEC = 0.3;           // ambiguity guard band around the peak
+// Sidelobe gate: a valid lag outside the guard band must stay below peak *
+// ratio or the peak counts as ambiguous. Measured on 30s synthetic bursts
+// (tests/.tmp probes): same-content secondaries sit at <= ~0.41 x peak,
+// different-content at >= ~0.82 x peak - 0.6 splits them with margin.
+const SYNC_AMBIGUITY_RATIO = 0.6;
+
+const clampNum = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+// r3 (millisecond) output rounding for times/confidences; -0 normalises to 0.
+const r3 = (x) => { const r = Math.round(x * 1000) / 1000; return r === 0 ? 0 : r; };
+// r6 rounding for plan math (autocut.js precedent).
+const r6 = (x) => { const r = Math.round(x * 1e6) / 1e6; return r === 0 ? 0 : r; };
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const EPS = 1e-9;
+
+// Float32Array passes through; plain arrays are converted element-wise with
+// non-finite entries zeroed (junk never throws, never poisons the RMS sums).
+function toSamples(v) {
+  if (v instanceof Float32Array) return v;
+  if (Array.isArray(v)) {
+    const out = new Float32Array(v.length);
+    for (let i = 0; i < v.length; i++) {
+      const n = Number(v[i]);
+      out[i] = Number.isFinite(n) ? n : 0;
+    }
+    return out;
+  }
+  return null;
+}
+
+// Integer decimation by whole-sample block averaging toward `target` Hz.
+// k = floor(rate / target); the trailing partial block is dropped. Returns the
+// (possibly unchanged) samples plus the EFFECTIVE rate (rate / k), which may
+// still differ between inputs - the envelope grid resampling below reconciles.
+function decimateTo(samples, rate, target) {
+  const k = Math.max(1, Math.floor(rate / target));
+  if (k === 1) return { data: samples, rate };
+  const n = Math.floor(samples.length / k);
+  if (n < 2) return { data: samples, rate }; // too short to decimate meaningfully
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    let s = 0;
+    const from = i * k;
+    for (let j = 0; j < k; j++) s += samples[from + j];
+    out[i] = s / k;
+  }
+  return { data: out, rate: rate / k };
+}
+
+// RMS energy envelope at a frameSec time quantum via beat.js energyEnvelope
+// (50% overlap: frame = 2 * hop, the beat.js default ratio). beat.js clamps
+// frame >= 64 / hop >= 32 samples internally, so very low rates coarsen.
+function envelopeAt(samples, rate, frameSec) {
+  const hop = Math.max(32, Math.round(frameSec * rate));
+  const frame = Math.max(64, hop * 2);
+  const { env } = energyEnvelope(samples, rate, { frameSize: frame, hopSize: hop });
+  return { env, stepSec: hop / rate }; // envelope index i ~ time i * stepSec
+}
+
+// Linear resample of one envelope onto `count` grid points spaced frameSec.
+function resampleEnvelope(env, stepSec, frameSec, count) {
+  const out = new Array(count);
+  const last = env.length - 1;
+  for (let g = 0; g < count; g++) {
+    const x = (g * frameSec) / stepSec;
+    const i0 = Math.min(last, Math.floor(x));
+    const i1 = Math.min(last, i0 + 1);
+    const f = x - Math.floor(x);
+    out[g] = env[i0] * (1 - f) + env[i1] * f;
+  }
+  return out;
+}
+
+// ---------- 1. waveform sync ----------
+// See the SYNC ALGORITHM header. Never throws on junk: every failure path
+// returns { offsetSec: 0, confidence: 0, ok: false } (the argument is read
+// INSIDE the try so even correlationSync(null) degrades gracefully).
+export function correlationSync(args = {}, opts = {}) {
+  const fail = { offsetSec: 0, confidence: 0, ok: false };
+  try {
+    const { samplesA, sampleRateA, samplesB, sampleRateB } =
+      (args && typeof args === 'object') ? args : {};
+    const a = toSamples(samplesA);
+    const b = toSamples(samplesB);
+    const srA = Number(sampleRateA);
+    const srB = Number(sampleRateB);
+    if (!a || !b || !a.length || !b.length) return fail;
+    if (!Number.isFinite(srA) || srA <= 0 || !Number.isFinite(srB) || srB <= 0) return fail;
+
+    const frameSecRaw = Number(opts.frameSec);
+    const frameSec = Number.isFinite(frameSecRaw) && frameSecRaw > 0
+      ? clampNum(frameSecRaw, 0.005, 0.5) : SYNC_DEFAULTS.frameSec;
+    const maxOffRaw = Number(opts.maxOffsetSec);
+    const maxOffsetSec = Number.isFinite(maxOffRaw) && maxOffRaw > 0
+      ? Math.min(maxOffRaw, SYNC_MAX_OFFSET_CAP) : SYNC_DEFAULTS.maxOffsetSec;
+    const minConfRaw = Number(opts.minConfidence);
+    const minConfidence = Number.isFinite(minConfRaw)
+      ? clampNum(minConfRaw, 0, 1) : SYNC_DEFAULTS.minConfidence;
+
+    // 1. decimate toward a common target rate (block averaging, integer factors)
+    const target = Math.min(srA, srB, SYNC_TARGET_RATE);
+    const da = decimateTo(a, srA, target);
+    const db = decimateTo(b, srB, target);
+
+    // 2. energy envelopes on each signal's own time quantum
+    const ea = envelopeAt(da.data, da.rate, frameSec);
+    const eb = envelopeAt(db.data, db.rate, frameSec);
+    if (ea.env.length < SYNC_MIN_FRAMES || eb.env.length < SYNC_MIN_FRAMES) return fail;
+
+    // 3. shared grid: exactly frameSec spacing, covering both envelopes
+    const covA = ea.env.length * ea.stepSec;
+    const covB = eb.env.length * eb.stepSec;
+    const count = Math.floor(Math.min(covA, covB) / frameSec);
+    if (count < SYNC_MIN_FRAMES) return fail;
+    const gridA = resampleEnvelope(ea.env, ea.stepSec, frameSec, count);
+    const gridB = resampleEnvelope(eb.env, eb.stepSec, frameSec, count);
+
+    // 4. normalized cross-correlation over the lag grid (frames of frameSec).
+    //    corr(L) compares gridA[i] with gridB[i + L]: a peak at L = +D means
+    //    B's content at time t + D matches A's at time t -> B DELAYED by D.
+    const maxLag = Math.floor(maxOffsetSec / frameSec);
+    const minOverlap = Math.max(SYNC_MIN_OVERLAP_FRAMES, Math.floor(count * 0.25));
+    const lags = new Array(2 * maxLag + 1).fill(null);
+    for (let li = 0; li < lags.length; li++) {
+      const L = li - maxLag;
+      const iLo = Math.max(0, -L);
+      const iHi = Math.min(count, count - L);
+      const overlap = iHi - iLo;
+      if (overlap < minOverlap) continue; // unreliable partial overlap: skip
+      let sp = 0, sa = 0, sb = 0, sxa = 0, sxb = 0;
+      for (let i = iLo; i < iHi; i++) {
+        const x = gridA[i], y = gridB[i + L];
+        sp += x * y; sa += x * x; sb += y * y; sxa += x; sxb += y;
+      }
+      const ma = sxa / overlap, mb = sxb / overlap;
+      const cov = sp / overlap - ma * mb;
+      const va = sa / overlap - ma * ma;
+      const vb = sb / overlap - mb * mb;
+      let c = 0;
+      if (va > 1e-12 && vb > 1e-12) c = cov / Math.sqrt(va * vb);
+      lags[li] = Number.isFinite(c) ? c : 0;
+    }
+
+    // 5. peak (first maximum wins - deterministic) + parabolic refinement
+    let best = -Infinity, bestLi = -1;
+    for (let li = 0; li < lags.length; li++) {
+      const c = lags[li];
+      if (c !== null && c > best) { best = c; bestLi = li; }
+    }
+    if (bestLi < 0) return fail; // no valid lag at all
+    let refinedLi = bestLi;
+    if (bestLi > 0 && bestLi < lags.length - 1) {
+      const c0 = lags[bestLi - 1], c1 = lags[bestLi], c2 = lags[bestLi + 1];
+      if (c0 !== null && c2 !== null) {
+        const denom = c0 - 2 * c1 + c2;
+        if (denom < -1e-12) { // concave (a true local max): vertex offset
+          let delta = 0.5 * (c0 - c2) / denom;
+          if (!Number.isFinite(delta)) delta = 0;
+          refinedLi = bestLi + clampNum(delta, -1, 1);
+        }
+      }
+    }
+
+    // 6. confidence + ambiguity
+    let sumAbs = 0, valid = 0;
+    for (const c of lags) {
+      if (c !== null) { sumAbs += Math.abs(c); valid++; }
+    }
+    const meanAbs = valid ? sumAbs / valid : 0;
+    let confidence = meanAbs > 1e-12 ? best / meanAbs : (best > 0 ? 1 : 0);
+    confidence = clampNum(confidence, 0, 1);
+    const guard = Math.max(2, Math.round(SYNC_GUARD_SEC / frameSec));
+    let second = -Infinity;
+    for (let li = 0; li < lags.length; li++) {
+      const c = lags[li];
+      if (c === null || Math.abs(li - bestLi) <= guard) continue;
+      if (c > second) second = c;
+    }
+    const ambiguous = !(best > 0)
+      || (second !== -Infinity && second >= best * SYNC_AMBIGUITY_RATIO);
+    const ok = confidence >= minConfidence && !ambiguous;
+    if (!ok) return { offsetSec: r3((bestLi - maxLag) * frameSec), confidence: r3(confidence), ok: false };
+
+    return {
+      offsetSec: r3((refinedLi - maxLag) * frameSec),
+      confidence: r3(confidence),
+      ok: true
+    };
+  } catch (e) {
+    return fail; // never throws, whatever the input
+  }
+}
+
+// ---------- 2. live-cut switch planning ----------
+// Deterministic plan over [0, duration]: [{ start, end, angleIndex }].
+//   - no boundaries: fixed-interval rotation - window k is
+//     [k*intervalSec, (k+1)*intervalSec) with angleIndex = k % angleCount;
+//     the last segment ends at duration.
+//   - boundaries (scene-change times): each grid cut SNAPS to the nearest
+//     boundary when one lies within half an interval of it (ties -> the
+//     earlier boundary); grid cuts with no nearby boundary stay put. Two
+//     intervals snapping to the same boundary collapse into one cut.
+// Throws on invalid geometry (angleCount not an integer >= 1, duration not a
+// positive finite number) - planners fail loudly, normalizers repair quietly.
+export function planAngleSwitches({ angles, duration } = {}, opts = {}) {
+  const angleCount = Number(angles);
+  if (!Number.isInteger(angleCount) || angleCount < 1) {
+    throw new Error(`planAngleSwitches: angleCount must be an integer >= 1 (got ${String(angles == null ? 'null' : angles).slice(0, 20)})`);
+  }
+  const dur = Number(duration);
+  if (!Number.isFinite(dur) || dur <= 0) {
+    throw new Error('planAngleSwitches: duration must be a positive finite number');
+  }
+  const intervalRaw = Number(opts.intervalSec);
+  const intervalSec = Number.isFinite(intervalRaw) && intervalRaw > 0 ? intervalRaw : 8;
+
+  // natural grid cuts, strictly inside (0, duration), index-based (no drift)
+  const nIntervals = Math.max(1, Math.ceil(dur / intervalSec - EPS));
+  const cuts = [];
+  for (let k = 1; k < nIntervals; k++) cuts.push(k * intervalSec);
+
+  // valid, deduped, sorted boundaries strictly inside (0, duration)
+  const bounds = [];
+  if (Array.isArray(opts.boundaries)) {
+    const seen = new Set();
+    for (const bRaw of opts.boundaries) {
+      const b = Number(bRaw);
+      if (!Number.isFinite(b) || b <= EPS || b >= dur - EPS) continue;
+      const key = Math.round(b * 1000);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      bounds.push(b);
+    }
+    bounds.sort((x, y) => x - y);
+  }
+
+  // snap each grid cut to the nearest boundary within half an interval
+  const half = intervalSec / 2 + EPS;
+  const snapped = [];
+  for (const c of cuts) {
+    let pick = c;
+    if (bounds.length) {
+      let bestB = null, bestD = Infinity;
+      for (const b of bounds) { // ascending: strict < keeps the earlier on ties
+        const d = Math.abs(b - c);
+        if (d < bestD) { bestD = d; bestB = b; }
+      }
+      if (bestB !== null && bestD <= half) pick = bestB;
+    }
+    snapped.push(pick);
+  }
+  // snapping can only move cuts by <= half an interval, so `snapped` stays
+  // non-decreasing; collapse duplicates (two intervals -> same boundary)
+  const dedup = [];
+  for (const c of snapped) {
+    if (!dedup.length || c - dedup[dedup.length - 1] > 1e-6) dedup.push(c);
+  }
+
+  const edges = [0, ...dedup, dur];
+  const out = [];
+  for (let i = 0; i < edges.length - 1; i++) {
+    const s = r3(edges[i]), e = r3(edges[i + 1]);
+    if (!(e > s)) continue; // ms-degenerate segment: drop it
+    out.push({ start: s, end: e, angleIndex: i % angleCount });
+  }
+  return out;
+}
+
+// ---------- 3. flatten a switch plan to single-timeline ops ----------
+// Input: one normalized group ({ angles, switches }) + the project's clips
+// (array of { id, start, inPoint, duration, speed } - anything else is ignored).
+// Output: { ops: [{ clipId, start, inPoint, duration }], warnings }.
+//
+// SEMANTICS (tape-pause model - documented because it drives every number):
+//   - The switch windows are laid out BACK-TO-BACK from program time 0 (gaps
+//     between windows collapse; the plan IS the new program).
+//   - Each angle's tape is read CONTIGUOUSLY from (inPoint + offsetSec *
+//     speed), advancing ONLY while that angle is active. A window where
+//     another angle plays does not consume the angle's source - its footage
+//     simply resumes where it paused ("gaps between windows of the same angle
+//     are collapsed"). The original clip.start placement is deliberately NOT
+//     part of the mapping (flatten re-bases everything to the switch plan); a
+//     placement that does not cover a window only raises a warning.
+//   - offsetSec sign (correlationSync convention): positive = the angle's
+//     recording was delayed, so its tape is read offsetSec * speed seconds
+//     LATER in the source to align with the reference angle.
+//   - Clip semantics mirror store.js/autocut.js: start/duration are TIMELINE
+//     seconds, inPoint is SOURCE seconds, used source range =
+//     [inPoint, inPoint + duration * speed]. speed != 1 is honoured: a window
+//     of d timeline seconds consumes d * speed source seconds.
+//   - Ops are fragment-style like autocut: several ops may share one clipId
+//     (in program order); consecutive same-angle windows that land contiguously
+//     on the new timeline are merged into ONE op. Clips not in the group get
+//     no ops (left untouched). Windows whose angle runs out of source are
+//     trimmed (warning) or dropped (warning). PURE: inputs never mutated.
+export function flattenMulticamPlan({ group, clips, opts } = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  // `opts` is reserved for future tolerance knobs; nothing consumes it yet.
+  void opts;
+
+  // ---- angles ----
+  const angles = [];
+  const angleSeen = new Set();
+  const rawAngles = isObj(group) && Array.isArray(group.angles) ? group.angles : [];
+  for (const a of rawAngles) {
+    if (!isObj(a)) { warn('dropped a non-object angle entry.'); continue; }
+    const clipId = typeof a.clipId === 'string' ? a.clipId.trim() : '';
+    if (!clipId) { warn('dropped an angle without a clip id.'); continue; }
+    if (angleSeen.has(clipId)) { warn(`dropped duplicate angle clip "${clipId}".`); continue; }
+    angleSeen.add(clipId);
+    let off = Number(a.offsetSec);
+    if (!Number.isFinite(off)) {
+      warn(`angle "${clipId}": offsetSec ${String(a.offsetSec == null ? 'null' : String(a.offsetSec).slice(0, 20))} is not finite; using 0.`);
+      off = 0;
+    }
+    angles.push({ clipId, offsetSec: clampNum(off, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC) });
+  }
+  if (!angles.length) {
+    warn('group has no valid angles; nothing to flatten.');
+    return { ops: [], warnings };
+  }
+
+  // ---- clips (first id wins; duplicates warned) ----
+  const clipById = new Map();
+  for (const c of Array.isArray(clips) ? clips : []) {
+    if (!isObj(c) || typeof c.id !== 'string' || !c.id.trim()) continue;
+    if (clipById.has(c.id)) { warn(`duplicate clip id "${c.id}" in clips input; first entry kept.`); continue; }
+    clipById.set(c.id, c);
+  }
+
+  // ---- switches (planAngleSwitches shape) ----
+  const rawSwitches = isObj(group) && Array.isArray(group.switches) ? group.switches : [];
+  const windows = [];
+  rawSwitches.forEach((s, i) => {
+    if (!isObj(s)) { warn(`dropped switch #${i}: not an object.`); return; }
+    const start = Number(s.start), end = Number(s.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) { warn(`dropped switch #${i}: non-finite times.`); return; }
+    if (!(end > start)) { warn(`dropped switch #${i}: end must be after start.`); return; }
+    const idx = Number(s.angleIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= angles.length) {
+      warn(`dropped switch #${i}: angleIndex ${String(s.angleIndex == null ? 'null' : String(s.angleIndex).slice(0, 20))} out of range (0..${angles.length - 1}).`);
+      return;
+    }
+    let st = start;
+    if (st < 0) { warn(`switch #${i}: negative start ${st} clamped to 0.`); st = 0; }
+    if (!(end > st)) { warn(`dropped switch #${i}: end must be after start.`); return; }
+    windows.push({ start: st, end, angleIndex: idx, order: i });
+  });
+  windows.sort((a, b) => (a.start - b.start) || (a.order - b.order)); // stable, deterministic
+  if (!windows.length) {
+    warn('group has no valid switch windows; nothing to flatten.');
+    return { ops: [], warnings };
+  }
+
+  // ---- per-angle tape cursors (offset-compensated source read points) ----
+  const cursorByAngle = new Array(angles.length).fill(0);
+  const clipIssue = new Array(angles.length).fill(null); // first fatal problem per angle
+  for (let k = 0; k < angles.length; k++) {
+    const clip = clipById.get(angles[k].clipId);
+    if (!clip) { clipIssue[k] = `missing`; continue; }
+    const inPoint = Number(clip.inPoint);
+    const speed = Number(clip.speed);
+    const duration = Number(clip.duration);
+    if (!Number.isFinite(inPoint) || inPoint < 0 || !Number.isFinite(speed) || speed <= 0 || !Number.isFinite(duration) || duration <= 0) {
+      clipIssue[k] = 'invalid';
+      continue;
+    }
+    let cursor = inPoint + angles[k].offsetSec * speed;
+    if (cursor < 0) {
+      warn(`angle "${angles[k].clipId}": offset ${angles[k].offsetSec}s reads before the clip inPoint; clamped to ${inPoint}s.`);
+      cursor = inPoint;
+    }
+    cursorByAngle[k] = cursor;
+  }
+
+  // ---- walk the windows: program layout + tape consumption ----
+  const records = []; // { clipId, start, inPoint, duration } (unrounded)
+  let cursor = 0; // new program timeline: windows play back-to-back from 0
+  for (const w of windows) {
+    const k = w.angleIndex;
+    let d = w.end - w.start;
+    if (clipIssue[k] === 'missing') {
+      warn(`window [${r3(w.start)}, ${r3(w.end)}]s: angle clip "${angles[k].clipId}" is not in the project; dropped.`);
+      continue;
+    }
+    if (clipIssue[k] === 'invalid') {
+      warn(`window [${r3(w.start)}, ${r3(w.end)}]s: angle clip "${angles[k].clipId}" has invalid timing fields; dropped.`);
+      continue;
+    }
+    const clip = clipById.get(angles[k].clipId);
+    const speed = Number(clip.speed);
+    const inPoint = Number(clip.inPoint);
+    const clipStart = Number(clip.start);
+    const clipDuration = Number(clip.duration);
+    const clipSrcEnd = inPoint + clipDuration * speed;
+    // placement coverage is advisory in the tape model (flatten re-bases to
+    // the switch plan), but a clip that never sat over the window surprises
+    // the user - surface it.
+    if (Number.isFinite(clipStart) && Number.isFinite(clipDuration)
+      && !(clipStart <= w.start + 1e-6 && clipStart + clipDuration >= w.end - 1e-6)) {
+      warn(`window [${r3(w.start)}, ${r3(w.end)}]s: angle clip "${angles[k].clipId}" (timeline [${r3(clipStart)}, ${r3(clipStart + clipDuration)}]s) does not cover it on the program track.`);
+    }
+    const srcStart = cursorByAngle[k];
+    let srcLen = d * speed;
+    if (srcStart >= clipSrcEnd - EPS) {
+      warn(`window [${r3(w.start)}, ${r3(w.end)}]s: angle "${angles[k].clipId}" has no source left; dropped.`);
+      continue;
+    }
+    if (srcStart + srcLen > clipSrcEnd + EPS) {
+      warn(`window [${r3(w.start)}, ${r3(w.end)}]s: angle "${angles[k].clipId}" runs out of source; trimmed.`);
+      d = (clipSrcEnd - srcStart) / speed;
+      srcLen = d * speed;
+      if (d <= EPS) continue;
+    }
+    records.push({ clipId: angles[k].clipId, start: cursor, inPoint: srcStart, duration: d });
+    cursorByAngle[k] += srcLen;
+    cursor += d;
+  }
+
+  // ---- merge contiguous same-clip records into single ops ----
+  records.sort((a, b) => (a.start - b.start) || (String(a.clipId) < String(b.clipId) ? -1 : String(a.clipId) > String(b.clipId) ? 1 : 0));
+  const merged = [];
+  for (const rec of records) {
+    const last = merged[merged.length - 1];
+    if (last && last.clipId === rec.clipId && Math.abs(rec.start - (last.start + last.duration)) < 1e-6) {
+      last.duration += rec.duration; // source contiguity is guaranteed by the cursor walk
+      continue;
+    }
+    merged.push({ ...rec });
+  }
+  const ops = merged.map(op => ({
+    clipId: op.clipId,
+    start: r6(op.start),
+    inPoint: r6(op.inPoint),
+    duration: r6(op.duration)
+  }));
+  return { ops, warnings };
+}
+
+// ---------- 4. untrusted-input normalization for one group ----------
+// Repair/drop rules (validate.js calls this per entry on project load and
+// prefixes the messages):
+//   - id: trimmed string <= MULTICAM_ID_MAX; missing -> generated (uid) + warning
+//   - name: trimmed string <= MULTICAM_NAME_MAX; missing -> 'Multicam' (silent,
+//     track-name precedent)
+//   - angles: non-object / clipId-less / duplicate / dangling (opts.knownClipIds)
+//     entries dropped with warnings; offsetSec non-finite -> 0, beyond
+//     +-MULTICAM_MAX_OFFSET_SEC -> clamped (warnings); list capped at
+//     MULTICAM_MAX_ANGLES. Returns fresh objects; the input is never mutated.
+//   - switches: planAngleSwitches shape - non-finite times / end <= start /
+//     out-of-range angleIndex dropped with warnings; negative start clamped to
+//     0; sorted by start; capped at MULTICAM_MAX_SWITCHES.
+// NOTE: id generation uses uid() (Date.now + random, house precedent:
+// validate.js ensureId), so two calls on an id-less group differ by id only.
+export function normalizeMulticamGroup(group, opts = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  const src = isObj(group) ? group : null;
+  if (!src) warn('group is not an object; treated as empty.');
+
+  let id = src && typeof src.id === 'string' ? src.id.trim().slice(0, MULTICAM_ID_MAX) : '';
+  if (!id) {
+    id = `mcam_${uid()}`;
+    warn(`generated a missing group id (${id}).`);
+  }
+  let name = src && typeof src.name === 'string' ? src.name.trim().slice(0, MULTICAM_NAME_MAX) : '';
+  if (!name) name = 'Multicam';
+
+  const known = opts && opts.knownClipIds instanceof Set ? opts.knownClipIds
+    : (opts && Array.isArray(opts.knownClipIds) ? new Set(opts.knownClipIds) : null);
+
+  const angles = [];
+  const seen = new Set();
+  const rawAngles = src && Array.isArray(src.angles) ? src.angles : null;
+  if (src && src.angles !== undefined && !Array.isArray(src.angles)) warn('angles is not an array; ignored.');
+  for (const a of rawAngles || []) {
+    if (angles.length >= MULTICAM_MAX_ANGLES) {
+      warn(`angle list truncated to ${MULTICAM_MAX_ANGLES} entries.`);
+      break;
+    }
+    if (!isObj(a)) { warn('dropped a non-object angle.'); continue; }
+    const clipId = typeof a.clipId === 'string' ? a.clipId.trim().slice(0, MULTICAM_CLIP_ID_MAX) : '';
+    if (!clipId) { warn('dropped an angle without a clip id.'); continue; }
+    if (seen.has(clipId)) { warn(`dropped duplicate angle clip "${clipId}".`); continue; }
+    if (known && !known.has(clipId)) { warn(`dropped dangling angle clip "${clipId}" (not in the project).`); continue; }
+    seen.add(clipId);
+    let off = Number(a.offsetSec);
+    if (!Number.isFinite(off)) {
+      warn(`angle "${clipId}": offsetSec ${String(a.offsetSec == null ? 'null' : String(a.offsetSec).slice(0, 20))} is not finite; using 0.`);
+      off = 0;
+    }
+    if (off > MULTICAM_MAX_OFFSET_SEC || off < -MULTICAM_MAX_OFFSET_SEC) {
+      const cl = clampNum(off, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC);
+      warn(`angle "${clipId}": offset ${off}s clamped to ${cl}s.`);
+      off = cl;
+    }
+    angles.push({ clipId, offsetSec: off });
+  }
+
+  const switches = [];
+  const rawSwitches = src && Array.isArray(src.switches) ? src.switches : null;
+  if (src && src.switches !== undefined && !Array.isArray(src.switches)) warn('switches is not an array; ignored.');
+  for (const s of rawSwitches || []) {
+    if (switches.length >= MULTICAM_MAX_SWITCHES) {
+      warn(`switch list truncated to ${MULTICAM_MAX_SWITCHES} entries.`);
+      break;
+    }
+    if (!isObj(s)) { warn('dropped a non-object switch.'); continue; }
+    const start = Number(s.start), end = Number(s.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) { warn('dropped a switch with non-finite times.'); continue; }
+    let st = start;
+    if (st < 0) { warn(`switch at ${st}s: negative start clamped to 0.`); st = 0; }
+    if (!(end > st)) { warn('dropped a switch whose end is not after its start.'); continue; }
+    const idx = Number(s.angleIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= angles.length) {
+      warn(`dropped switch at ${r3(st)}s: angleIndex out of range (0..${Math.max(0, angles.length - 1)}).`);
+      continue;
+    }
+    switches.push({ start: r3(st), end: r3(end), angleIndex: idx });
+  }
+  switches.sort((a, b) => a.start - b.start); // stable: equal starts keep order
+
+  return { group: { id, name, angles, switches }, warnings };
+}
