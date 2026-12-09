@@ -19,6 +19,12 @@ import { sanitizeWordTimings, MAX_WORDS_PER_CUE } from './subtitles.js';
 // 💬 dialog / review-file parser would have written. feedback.js imports
 // nothing (dependency-free by contract), so this import cannot create a cycle.
 import { normalizeFeedbackPin, normalizeCommentOps, FEEDBACK_LIMITS } from './feedback.js';
+// Sprint 18A: media organization metadata (media.tags/rating/keywords) shares
+// the pure token/rating repair helpers with the store write APIs, so a media
+// entry loaded from disk has exactly the shape setMediaTags et al. write.
+// mediaorg.js imports nothing (dependency-free by contract), so this import
+// cannot create a cycle.
+import { normalizeMediaTags, normalizeMediaKeywords, clampMediaRating } from './mediaorg.js';
 
 export const MIN_TRANSITION = 0.1;
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins };
@@ -314,6 +320,61 @@ export function normalizeProject(input) {
     if (typeof m.hasVideo !== 'boolean') m.hasVideo = m.kind !== 'audio';
     if (typeof m.hasAudio !== 'boolean') m.hasAudio = m.kind !== 'image';
     if (m.thumbUrl === undefined) m.thumbUrl = null;
+    // ---- media organization metadata (Sprint 18A: tags / rating / keywords) ----
+    // ABSENT STAYS ABSENT (the multicamGroups/comments/keyframes precedent):
+    // legacy media entries never carry these keys and seeding them here would
+    // break the byte-stable round-trip - addMediaInfo (store.js) does not
+    // seed them either, and the store write APIs seed on demand. An explicit
+    // null/undefined is treated as missing (deleted, like keyframes); a
+    // non-array is dropped with a warning. A present array is repaired
+    // through mediaorg.js normalizeMediaTags/normalizeMediaKeywords - the SAME
+    // lowercase + dedupe + cap policy the write APIs apply (CASE POLICY:
+    // tokens stored lowercase, compared case-insensitive) - and an explicit
+    // empty list is KEPT as [] (the keyframes precedent). rating: null is the
+    // canonical unrated value and stays as-is; a present number/numeric
+    // string rounds half-up and clamps into 0..5; junk deletes the key with
+    // a warning (a value that normalizes to something else warns too).
+    if ('tags' in m) {
+      if (m.tags === null || m.tags === undefined) {
+        delete m.tags; // explicit null == missing
+      } else if (!Array.isArray(m.tags)) {
+        warn(`Media "${m.name}": tags is not an array; ignored.`);
+        delete m.tags;
+      } else {
+        const res = normalizeMediaTags(m.tags);
+        for (const msg of res.warnings) warn(`Media "${m.name}": ${msg}`);
+        m.tags = res.tags;
+      }
+    }
+    if ('rating' in m) {
+      if (m.rating === undefined) {
+        delete m.rating; // explicit undefined == missing
+      } else if (m.rating !== null) {
+        const next = clampMediaRating(m.rating);
+        if (next === null) {
+          warn(`Media "${m.name}": rating "${String(m.rating).slice(0, 20)}" is not a number; removed.`);
+          delete m.rating;
+        } else if (next !== m.rating) {
+          warn(`Media "${m.name}": rating ${m.rating} normalized to ${next}.`);
+          m.rating = next;
+        }
+        // next === m.rating: already canonical (0..5 integer, or numeric-string
+        // that normalized to itself) - left untouched, no warning
+      }
+      // null stays: the canonical unrated value
+    }
+    if ('keywords' in m) {
+      if (m.keywords === null || m.keywords === undefined) {
+        delete m.keywords; // explicit null == missing
+      } else if (!Array.isArray(m.keywords)) {
+        warn(`Media "${m.name}": keywords is not an array; ignored.`);
+        delete m.keywords;
+      } else {
+        const res = normalizeMediaKeywords(m.keywords);
+        for (const msg of res.warnings) warn(`Media "${m.name}": ${msg}`);
+        m.keywords = res.keywords;
+      }
+    }
     keptMedia.push(m);
     if (!mediaById.has(m.id)) mediaById.set(m.id, m);
   }

@@ -91,3 +91,126 @@ test('validateProject accepts a clean project', opts, () => {
   assert.equal(r.valid, true);
   assert.deepEqual(r.errors, []);
 });
+
+// ---------- Sprint 18A: media organization normalization (tags / rating / keywords) ----------
+// CASE POLICY under test: tags AND keywords are stored lowercase, compared
+// case-insensitively (mediaorg.js normalizeMediaTags/normalizeMediaKeywords).
+// LEGACY BYTE STABILITY under test: a media entry without the new fields
+// serializes identically until the first write - the keys are never seeded.
+
+const s18Tracks = () => [{ id: 't', kind: 'video', name: 'V', clips: [] }];
+
+test('normalizeProject normalizes media tags (lowercase, dedupe, caps, junk)', opts, () => {
+  const p = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [media('m1', 'clip1.mp4', 'video', 10, { tags: ['Beach', 'beach', ' Drone ', 'y'.repeat(30)] })],
+  });
+  assert.deepEqual(p.media[0].tags, ['beach', 'drone', 'y'.repeat(24)]);
+  assert.ok(p.warnings.some(w => w.includes('truncated')), 'char-cap truncation warns');
+  // count cap + empty drops warn
+  const p2 = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [media('m1', 'clip1.mp4', 'video', 10, { tags: ['', '  ', ...Array.from({ length: 20 }, (_, i) => 'Tag' + i)] })],
+  });
+  assert.equal(p2.media[0].tags.length, 12);
+  assert.equal(p2.media[0].tags[0], 'tag0');
+  assert.ok(p2.warnings.some(w => w.includes('dropped')), 'dropped entries warn');
+});
+
+test('normalizeProject normalizes media keywords like tags', opts, () => {
+  const p = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [media('m1', 'clip1.mp4', 'video', 10, { keywords: ['Sunset', 'SUNSET', ' beach ', 'k'.repeat(30)] })],
+  });
+  assert.deepEqual(p.media[0].keywords, ['sunset', 'beach', 'k'.repeat(24)]);
+  assert.ok(p.warnings.some(w => w.includes('truncated')));
+});
+
+test('normalizeProject clamps media rating, keeps null, removes junk', opts, () => {
+  const p = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [
+      media('m1', 'a.mp4', 'video', 10, { rating: 9 }),
+      media('m2', 'b.mp4', 'video', 10, { rating: -3 }),
+      media('m3', 'c.mp4', 'video', 10, { rating: 4.4 }),
+      media('m4', 'd.mp4', 'video', 10, { rating: null }),   // canonical unrated: stays
+      media('m5', 'e.mp4', 'video', 10, { rating: 'abc' }),  // junk: removed + warned
+      media('m6', 'f.mp4', 'video', 10, { rating: '3' }),    // numeric string: coerced
+      media('m7', 'g.mp4', 'video', 10),                     // absent stays absent
+    ],
+  });
+  assert.equal(p.media[0].rating, 5);
+  assert.equal(p.media[1].rating, 0);
+  assert.equal(p.media[2].rating, 4);
+  assert.equal(p.media[3].rating, null);
+  assert.equal('rating' in p.media[4], false);
+  assert.equal(p.media[5].rating, 3);
+  assert.equal('rating' in p.media[6], false);
+  assert.ok(p.warnings.some(w => w.includes('rating')));
+  // a canonical rating does not warn
+  const p2 = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [media('m1', 'a.mp4', 'video', 10, { rating: 3 })],
+  });
+  assert.equal(p2.media[0].rating, 3);
+  assert.ok(!p2.warnings.some(w => w.includes('rating')), 'canonical rating is silent');
+});
+
+test('normalizeProject drops non-array tags/keywords; explicit [] is kept', opts, () => {
+  const p = V.normalizeProject({
+    tracks: s18Tracks(),
+    media: [
+      media('m1', 'clip1.mp4', 'video', 10, { tags: 'nope', keywords: 42 }),
+      media('m2', 'clip2.mp4', 'video', 10, { tags: [], keywords: [] }), // explicit empty kept
+      media('m3', 'clip3.mp4', 'video', 10, { tags: null }),             // explicit null == missing
+    ],
+  });
+  assert.equal('tags' in p.media[0], false);
+  assert.equal('keywords' in p.media[0], false);
+  assert.deepEqual(p.media[1].tags, [], 'explicit empty list kept (keyframes precedent)');
+  assert.deepEqual(p.media[1].keywords, []);
+  assert.equal('tags' in p.media[2], false);
+  assert.ok(p.warnings.length >= 2);
+});
+
+test('LEGACY byte-stability: media without the new fields round-trips identically', opts, () => {
+  // A fully-formed project in the CANONICAL shape the app writes (makeClip +
+  // serialize output: explicit lowercase bgColor - normalizeColor lowercases
+  // hex, so an uppercase hand-crafted bgColor is a pre-existing first-pass
+  // repair, out of S18A scope). Normalizing must not touch the media entry -
+  // in particular it never seeds tags/rating/keywords - and the round-trip
+  // must be byte-identical.
+  const legacyMedia = media('m1', 'clip1.mp4', 'video', 10);
+  const canonicalClip = {
+    ...clip('c1', 'm1', 0, 2),
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff', animation: 'fade', bg: false, bgColor: '#ff8fc7', bgOpacity: 0.9, uppercase: false, font: 'rounded' },
+  };
+  const proj = project([track('vt', 'video', [canonicalClip])], [legacyMedia], {
+    markers: [],
+    subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#ff8fc7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+    brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+    mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+    beats: null,
+  });
+  const p1 = V.normalizeProject(JSON.parse(JSON.stringify(proj)));
+  const json = JSON.stringify(p1);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'round-trip must be byte-identical');
+  // the media entry itself is untouched: no keys seeded, same serialization
+  assert.equal('tags' in p1.media[0], false);
+  assert.equal('rating' in p1.media[0], false);
+  assert.equal('keywords' in p1.media[0], false);
+  assert.equal(JSON.stringify(p1.media[0]), JSON.stringify(legacyMedia));
+  // once written, the fields ride the round-trip (canonical shape is stable)
+  const written = JSON.parse(JSON.stringify(proj));
+  written.media[0].tags = ['beach'];
+  written.media[0].rating = 4;
+  written.media[0].keywords = ['sunset'];
+  const w1 = V.normalizeProject(written);
+  const wJson = JSON.stringify(w1);
+  const w2 = V.normalizeProject(JSON.parse(wJson));
+  assert.equal(JSON.stringify(w2), wJson, 'a metadata-carrying project is stable too');
+  assert.deepEqual(w1.media[0].tags, ['beach']);
+  assert.equal(w1.media[0].rating, 4);
+  assert.deepEqual(w1.media[0].keywords, ['sunset']);
+});

@@ -220,3 +220,210 @@ test('auto cut cache and options setters behave', () => {
   S.clearAutoCutSilences();
   assert.deepEqual(state.autoCut.byMedia, {});
 });
+
+// ---------- Sprint 18A: media organization (tags / ratings / keywords) ----------
+// CASE POLICY under test: tags AND keywords are stored lowercase, compared
+// case-insensitively. LEGACY BYTE STABILITY under test: addMediaInfo does not
+// seed the metadata keys (absent stays absent until the first write).
+
+const s18 = (name = 'clip1.mp4') => S.addMediaInfo({
+  path: `C:/m/${name}`, name, kind: 'video', duration: 10,
+  width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true
+});
+
+test('setMediaTags round-trips with lowercase, dedupe, char cap and count cap', () => {
+  S.newProject();
+  const m = s18();
+  assert.equal(S.setMediaTags(m.id, ['Beach', 'beach', '  Drone ', 'sunset']), true);
+  assert.deepEqual(S.getMedia(m.id).tags, ['beach', 'drone', 'sunset']);
+  // char cap: 24 code points
+  assert.equal(S.setMediaTags(m.id, ['x'.repeat(40)]), true);
+  assert.equal(S.getMedia(m.id).tags[0].length, 24);
+  // count cap: 12
+  assert.equal(S.setMediaTags(m.id, Array.from({ length: 20 }, (_, i) => 'tag' + i)), true);
+  assert.equal(S.getMedia(m.id).tags.length, 12);
+  assert.equal(S.getMedia(m.id).tags[0], 'tag0');
+  // empty list clears (the key stays present as [])
+  assert.equal(S.setMediaTags(m.id, []), true);
+  assert.deepEqual(S.getMedia(m.id).tags, []);
+  // unknown media / junk input
+  assert.equal(S.setMediaTags('ghost', ['a']), false);
+  assert.equal(S.setMediaTags(m.id, 'not an array'), false);
+  assert.deepEqual(S.getMedia(m.id).tags, []);
+});
+
+test('setMediaRating clamps, rounds, and clears to explicit null', () => {
+  S.newProject();
+  const m = s18();
+  assert.equal('rating' in S.getMedia(m.id), false, 'unrated media keeps the key absent');
+  assert.equal(S.setMediaRating(m.id, 3), true);
+  assert.equal(S.getMedia(m.id).rating, 3);
+  assert.equal(S.setMediaRating(m.id, 9), true);
+  assert.equal(S.getMedia(m.id).rating, 5);
+  assert.equal(S.setMediaRating(m.id, -2), true);
+  assert.equal(S.getMedia(m.id).rating, 0);
+  assert.equal(S.setMediaRating(m.id, 3.4), true);
+  assert.equal(S.getMedia(m.id).rating, 3);
+  assert.equal(S.setMediaRating(m.id, 3.6), true);
+  assert.equal(S.getMedia(m.id).rating, 4);
+  assert.equal(S.setMediaRating(m.id, 'abc'), true); // junk degrades to unrated
+  assert.equal(S.getMedia(m.id).rating, null);
+  assert.equal(S.setMediaRating(m.id, null), false); // already unrated: no-op
+  assert.equal(S.setMediaRating(m.id, 0), true); // 0 is a rating, not unrated
+  assert.equal(S.getMedia(m.id).rating, 0);
+  assert.equal(S.setMediaRating('ghost', 3), false);
+});
+
+test('addMediaKeyword / removeMediaKeyword round-trip with caps', () => {
+  S.newProject();
+  const m = s18();
+  assert.equal('keywords' in S.getMedia(m.id), false, 'no seeding on the read path');
+  assert.equal(S.addMediaKeyword(m.id, 'Sunset'), true);
+  assert.deepEqual(S.getMedia(m.id).keywords, ['sunset']);
+  assert.equal(S.addMediaKeyword(m.id, 'SUNSET'), false); // duplicate (case-insensitive)
+  assert.equal(S.addMediaKeyword(m.id, '  beach  '), true);
+  assert.deepEqual(S.getMedia(m.id).keywords, ['sunset', 'beach']);
+  // char cap: 24 code points
+  assert.equal(S.addMediaKeyword(m.id, 'k'.repeat(25)), true);
+  assert.equal(S.getMedia(m.id).keywords[2].length, 24);
+  // count cap: 24 tokens
+  for (let i = 3; i < 24; i++) assert.equal(S.addMediaKeyword(m.id, 'kw' + i), true);
+  assert.equal(S.getMedia(m.id).keywords.length, 24);
+  assert.equal(S.addMediaKeyword(m.id, 'overflow'), false); // at cap
+  // removal is case-insensitive
+  assert.equal(S.removeMediaKeyword(m.id, 'SUNSET'), true);
+  assert.equal(S.getMedia(m.id).keywords.includes('sunset'), false);
+  assert.equal(S.removeMediaKeyword(m.id, 'sunset'), false); // already gone
+  assert.equal(S.removeMediaKeyword(m.id, 'ghost'), false);
+  // junk
+  assert.equal(S.addMediaKeyword(m.id, '   '), false);
+  assert.equal(S.addMediaKeyword(m.id, ''), false);
+  assert.equal(S.addMediaKeyword('ghost', 'x'), false);
+  assert.equal(S.removeMediaKeyword('ghost', 'x'), false);
+  // a media without keywords never grows the key on a failed removal
+  const m2 = s18('clip2.mp4');
+  assert.equal(S.removeMediaKeyword(m2.id, 'anything'), false);
+  assert.equal('keywords' in S.getMedia(m2.id), false);
+});
+
+test('each media metadata mutation is exactly one undo step and emits change', () => {
+  S.newProject();
+  const m = s18();
+  let changes = 0;
+  S.on('change', () => changes++);
+  assert.equal(S.setMediaTags(m.id, ['beach']), true);
+  assert.equal(changes, 1, 'setMediaTags emitted change once');
+  assert.equal(S.undo(), true);
+  assert.equal(S.getMedia(m.id).tags, undefined, 'undo removes the seeded key again');
+  assert.equal(S.redo(), true);
+  assert.deepEqual(S.getMedia(m.id).tags, ['beach']);
+  // a second mutation: ONE undo reverts just that mutation (undo/redo emit too,
+  // so measure the delta around each mutation window)
+  const beforeRating = changes;
+  assert.equal(S.setMediaRating(m.id, 4), true);
+  assert.equal(changes, beforeRating + 1, 'setMediaRating emitted change exactly once');
+  assert.equal(S.undo(), true);
+  assert.deepEqual(S.getMedia(m.id).tags, ['beach'], 'tags survive the rating undo');
+  assert.equal('rating' in S.getMedia(m.id), false);
+  assert.equal(S.redo(), true);
+  assert.equal(S.getMedia(m.id).rating, 4);
+});
+
+test('no-op media metadata calls return false WITHOUT a history step', () => {
+  S.newProject();
+  const m = s18();
+  // clearing an absent list / unrated rating is a no-op: no seeding, no history
+  assert.equal(S.setMediaTags(m.id, []), false);
+  assert.equal('tags' in S.getMedia(m.id), false);
+  assert.equal(S.setMediaRating(m.id, null), false);
+  assert.equal('rating' in S.getMedia(m.id), false);
+  // two real mutations interleaved with no-ops: exactly TWO undos revert all
+  assert.equal(S.setMediaTags(m.id, ['beach']), true);
+  assert.equal(S.setMediaTags(m.id, ['beach']), false); // same list: no-op
+  assert.equal(S.setMediaRating(m.id, 4), true);
+  assert.equal(S.setMediaRating(m.id, 4), false); // same rating: no-op
+  assert.equal(S.undo(), true); // rating gone
+  assert.equal('rating' in S.getMedia(m.id), false);
+  assert.equal(S.undo(), true); // tags gone
+  assert.equal('tags' in S.getMedia(m.id), false);
+  assert.equal(S.undo(), false); // addMediaInfo pushes no history: nothing left
+});
+
+test('findMedia: any-match tags, AND across criteria, junk tolerant', () => {
+  S.newProject();
+  const a = s18('drone-beach.mp4');
+  S.setMediaTags(a.id, ['beach', 'drone']);
+  S.setMediaRating(a.id, 4);
+  S.addMediaKeyword(a.id, 'sunset');
+  const b = s18('city.mp4');
+  S.setMediaTags(b.id, ['city']);
+  S.setMediaRating(b.id, 2);
+  const c = s18('music.mp3');
+  state.project.media[2].kind = 'audio';
+  S.setMediaRating(c.id, 5);
+  S.addMediaKeyword(c.id, 'sunset');
+  const d = s18('untagged.mp4'); // no metadata at all
+
+  // any-match within tags (library order preserved)
+  assert.deepEqual(S.findMedia({ tags: ['beach', 'city'] }).map(m => m.id), [a.id, b.id]);
+  // case-insensitive query terms
+  assert.deepEqual(S.findMedia({ tags: ['BEACH'] }).map(m => m.id), [a.id]);
+  // ratingMin excludes unrated media (d)
+  assert.deepEqual(S.findMedia({ ratingMin: 3 }).map(m => m.id), [a.id, c.id]);
+  assert.deepEqual(S.findMedia({ ratingMin: 0 }).map(m => m.id), [a.id, b.id, c.id]);
+  // AND composition
+  assert.deepEqual(S.findMedia({ tags: ['beach'], ratingMin: 3 }).map(m => m.id), [a.id]);
+  assert.deepEqual(S.findMedia({ tags: ['city'], ratingMin: 3 }).map(m => m.id), []);
+  // keyword: whole-token match, case-insensitive
+  assert.deepEqual(S.findMedia({ keyword: 'SUNSET' }).map(m => m.id), [a.id, c.id]);
+  assert.deepEqual(S.findMedia({ keyword: 'sun' }).map(m => m.id), []); // not a substring
+  // kind
+  assert.deepEqual(S.findMedia({ kind: 'audio' }).map(m => m.id), [c.id]);
+  assert.deepEqual(S.findMedia({ kind: 'VIDEO' }).map(m => m.id), [a.id, b.id, d.id]);
+  // full AND composition
+  assert.deepEqual(S.findMedia({ kind: 'video', tags: ['beach'], ratingMin: 4, keyword: 'sunset' }).map(m => m.id), [a.id]);
+  // junk criteria are ignored; junk query objects tolerated
+  assert.equal(S.findMedia({ tags: 'nope', ratingMin: 'abc', keyword: 42, kind: '' }).length, 4);
+  assert.equal(S.findMedia(null).length, 4);
+  assert.equal(S.findMedia().length, 4);
+  // read-only: findMedia never mutates the library
+  const before = JSON.stringify(state.project.media);
+  S.findMedia({ tags: ['beach'], ratingMin: 9 });
+  assert.equal(JSON.stringify(state.project.media), before);
+  // empty library
+  S.newProject();
+  assert.deepEqual(S.findMedia({ tags: ['x'] }), []);
+});
+
+test('addMediaInfo does not seed metadata; serialize + deserialize stay legacy-clean', () => {
+  S.newProject();
+  const m = s18();
+  assert.equal('tags' in m, false);
+  assert.equal('rating' in m, false);
+  assert.equal('keywords' in m, false);
+  const json = S.serialize();
+  assert.ok(!json.includes('"tags"'), 'serialize() must not leak seeded metadata');
+  assert.ok(!json.includes('"rating"'));
+  assert.ok(!json.includes('"keywords"'));
+  // a legacy project on disk: the keys stay ABSENT through deserialize
+  S.deserialize(JSON.stringify({ format: 'novacut-project', version: 2, project: {
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }],
+    media: [{ id: 'm1', path: 'C:/m/clip1.mp4', name: 'clip1.mp4', kind: 'video', duration: 10, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }],
+    subtitles: [], subtitleStyle: {},
+  } }));
+  const lm = S.getMedia('m1');
+  assert.equal('tags' in lm, false);
+  assert.equal('rating' in lm, false);
+  assert.equal('keywords' in lm, false);
+  // metadata written by the APIs survives a serialize/deserialize round-trip
+  S.newProject();
+  const m2 = s18();
+  S.setMediaTags(m2.id, ['Beach']);
+  S.setMediaRating(m2.id, 4);
+  S.addMediaKeyword(m2.id, 'Sunset');
+  S.deserialize(S.serialize());
+  const rt = S.getMedia(m2.id);
+  assert.deepEqual(rt.tags, ['beach']);
+  assert.equal(rt.rating, 4);
+  assert.deepEqual(rt.keywords, ['sunset']);
+});

@@ -1673,6 +1673,215 @@ handle('app:reveal', (_e, p) => {
   }
 });
 
+// ---------- media organization + project versioning (Sprint 18A) ----------
+// The pure naming/format/plan logic lives in renderer/js/mediaorg.js (the GUI
+// imports it). main.js is CommonJS and never loads renderer ESM modules
+// (packaged builds keep renderer/js inside app.asar, where ESM dynamic import
+// is unreliable - the same policy as the proxyCacheName/sfx/encoders mirrors),
+// so the snapshot STAMP format is mirrored here. tests/mediaorg.test.mjs pins
+// the mirror behaviourally against the mediaorg.js export on live vectors.
+// >>> snapshot stamp mirror (kept in sync: renderer/js/mediaorg.js) >>>
+function formatSnapshotStamp(d) {
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+}
+// <<< snapshot stamp mirror <<<
+
+// Mirror of mediaorg.js RETENTION_CAP: the newest 10 project snapshots are
+// kept, older ones are deleted. Enforced after every project:snapshot AND
+// after the pre-restore safety copy of project:restoreSnapshot (the safety
+// copy is newest, so it always survives the trim).
+const SNAPSHOT_RETENTION_CAP = 10;
+
+// A snapshot of a project file is a SIBLING file: <basename>.bak-<stamp>,
+// with an optional -N suffix for same-second collisions (the pattern below
+// accepts it). Anchoring the pattern to the project file's basename means a
+// snapshot of another project - or of a renamed project - is never listed or
+// restored through these handlers (documented: renaming a project orphans its
+// snapshots; they stay on disk, invisible).
+function snapshotPatternFor(projectPath) {
+  const base = path.basename(projectPath).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`^${base}\\.bak-\\d{8}-\\d{6}(?:-\\d+)?$`);
+}
+
+// { name, sizeBytes, mtimeMs } for every sibling snapshot file, newest first
+// (same order as mediaorg.js restorePlan: mtimeMs desc, then name desc).
+// null when the directory is unreadable; individual vanished files are skipped.
+function snapshotStatsInDir(dir, projectPath) {
+  const re = snapshotPatternFor(projectPath);
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch (e) { return null; }
+  const out = [];
+  for (const name of entries) {
+    if (!re.test(name)) continue;
+    try {
+      const st = fs.statSync(path.join(dir, name));
+      if (st.isFile()) out.push({ name, sizeBytes: st.size, mtimeMs: st.mtimeMs });
+    } catch (e) { /* vanished between readdir and stat: skip */ }
+  }
+  out.sort((a, b) => (b.mtimeMs - a.mtimeMs) || (b.name < a.name ? -1 : b.name > a.name ? 1 : 0));
+  return out;
+}
+
+// Keep the newest SNAPSHOT_RETENTION_CAP snapshots, delete the rest.
+// Returns the deleted file names (best effort; a failed delete is ignored).
+function enforceSnapshotRetention(dir, projectPath) {
+  const snaps = snapshotStatsInDir(dir, projectPath);
+  if (!snaps) return [];
+  const deleted = [];
+  for (let i = SNAPSHOT_RETENTION_CAP; i < snaps.length; i++) {
+    try {
+      fs.unlinkSync(path.join(dir, snaps[i].name));
+      deleted.push(snaps[i].name);
+    } catch (e) { /* best effort */ }
+  }
+  return deleted;
+}
+
+// Atomic file copy: read the source fully, write <dest>.part, rename over
+// dest (the export:start / media:proxy .part+rename pattern; Node renames
+// replace an existing destination). A failed copy leaves neither a
+// half-written dest nor a stray .part behind.
+async function copyFileAtomic(srcPath, destPath) {
+  const data = await fs.promises.readFile(srcPath);
+  const partPath = destPath + '.part';
+  try {
+    await fs.promises.writeFile(partPath, data);
+    await fs.promises.rename(partPath, destPath);
+  } catch (e) {
+    try { await fs.promises.rm(partPath, { force: true }); } catch (e2) {}
+    throw e;
+  }
+}
+
+function requireAbsoluteProjectPath(payload, channel) {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const projectPath = typeof p.projectPath === 'string' ? p.projectPath.trim() : '';
+  if (!projectPath || !path.isAbsolute(projectPath)) {
+    throw new Error(`${channel} requires an absolute project path`);
+  }
+  return projectPath;
+}
+
+// CONTRACT (documented): { files: [{ name, path, sizeBytes|null }] } - one
+// entry per distinct media source, in project order. CONFINEMENT: the only
+// paths ever stat-ed are the ABSOLUTE paths this project document itself
+// references (plus the project file read above) - the renderer cannot smuggle
+// in an arbitrary path list; junk/relative paths are never stat-ed (null).
+// Missing/unreadable files -> sizeBytes null. The renderer maps
+// name -> sizeBytes into mediaorg.diskReportRows' sizesByName (exact-name
+// match; two media sharing a name share one size entry - documented
+// limitation of the name-keyed contract).
+handle('media:diskusage', async (_e, payload) => {
+  const projectPath = requireAbsoluteProjectPath(payload, 'media:diskusage');
+  let raw;
+  try {
+    raw = JSON.parse(await fs.promises.readFile(projectPath, 'utf8'));
+  } catch (e) {
+    throw new Error(`media:diskusage could not read the project file: ${String((e && e.message) || e).slice(-200)}`);
+  }
+  const src = raw && typeof raw === 'object' && raw.project && typeof raw.project === 'object' ? raw.project : raw;
+  const media = src && Array.isArray(src.media) ? src.media : [];
+  const files = [];
+  const seen = new Set();
+  for (const m of media) {
+    if (!m || typeof m !== 'object') continue;
+    const mp = typeof m.path === 'string' ? m.path : '';
+    const name = typeof m.name === 'string' && m.name.trim() ? m.name.trim() : (mp ? path.basename(mp) : '');
+    let sizeBytes = null;
+    if (mp && path.isAbsolute(mp)) {
+      try {
+        const st = await fs.promises.stat(mp);
+        if (st.isFile()) sizeBytes = st.size;
+      } catch (e) { /* missing/unreadable -> null (the renderer counts it missing) */ }
+    }
+    const key = mp || `name:${name}`;
+    if (seen.has(key)) continue; // duplicate media entries share one stat
+    seen.add(key);
+    files.push({ name, path: mp, sizeBytes });
+  }
+  return { files };
+});
+
+// CONTRACT (documented): { snapshots: [{ name, sizeBytes, mtimeMs }] }, newest
+// first. A never-saved project (or a directory without snapshots) yields [].
+handle('project:snapshots', async (_e, payload) => {
+  const projectPath = requireAbsoluteProjectPath(payload, 'project:snapshots');
+  const dir = path.dirname(projectPath);
+  const snaps = snapshotStatsInDir(dir, projectPath);
+  if (snaps === null) throw new Error('project:snapshots could not read the project directory');
+  return { snapshots: snaps };
+});
+
+// CONTRACT (documented): copies the project file to
+// <basename>.bak-<YYYYMMDD-HHmmss> (atomic .part+rename; a same-second
+// collision appends -2, -3, ...), then trims to the newest
+// SNAPSHOT_RETENTION_CAP (10) snapshots, deleting the older ones.
+// Returns { name, sizeBytes, deleted: [names] }.
+handle('project:snapshot', async (_e, payload) => {
+  const projectPath = requireAbsoluteProjectPath(payload, 'project:snapshot');
+  let isFile = false;
+  try { isFile = (await fs.promises.stat(projectPath)).isFile(); } catch (e) {}
+  if (!isFile) throw new Error('project:snapshot requires an existing project file');
+  const dir = path.dirname(projectPath);
+  const stamp = formatSnapshotStamp(new Date());
+  let snapName = `${path.basename(projectPath)}.bak-${stamp}`;
+  let n = 2;
+  while (fs.existsSync(path.join(dir, snapName))) {
+    snapName = `${path.basename(projectPath)}.bak-${stamp}-${n++}`;
+  }
+  await copyFileAtomic(projectPath, path.join(dir, snapName));
+  // stat BEFORE retention runs (the new snapshot is newest and always kept,
+  // but a rolled-back clock must not delete it out from under the result)
+  const st = await fs.promises.stat(path.join(dir, snapName));
+  const deleted = enforceSnapshotRetention(dir, projectPath);
+  return { name: snapName, sizeBytes: st.size, deleted };
+});
+
+// CONTRACT (documented): { restored: true, snapshotOf: <projectPath>,
+// safetySnapshot: <name|null> }. CONFINEMENT: snapshotName must match this
+// project's snapshot pattern (path separators cannot survive the regex) AND
+// resolve inside the project directory - both checked before any I/O.
+// SAFETY: the CURRENT project file is snapshotted first when it exists (the
+// safety copy counts toward the retention cap), so a restore is never
+// destructive without an undo point; a project that was never saved (or was
+// deleted) needs no safety copy and the restore simply recreates it. The
+// copy back over the project file is atomic (.part + rename).
+handle('project:restoreSnapshot', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const projectPath = requireAbsoluteProjectPath(p, 'project:restoreSnapshot');
+  const snapshotName = typeof p.snapshotName === 'string' ? p.snapshotName.trim() : '';
+  if (!snapshotName) throw new Error('project:restoreSnapshot requires a snapshot name');
+  const dir = path.dirname(projectPath);
+  if (!snapshotPatternFor(projectPath).test(snapshotName)) {
+    throw new Error(`project:restoreSnapshot: "${snapshotName.slice(0, 120)}" is not a snapshot of this project`);
+  }
+  const snapPath = path.join(dir, snapshotName);
+  if (!isInsideDir(dir, snapPath)) {
+    throw new Error('project:restoreSnapshot: snapshot escapes the project directory');
+  }
+  let st;
+  try { st = await fs.promises.stat(snapPath); } catch (e) { st = null; }
+  if (!st || !st.isFile()) {
+    throw new Error(`project:restoreSnapshot: snapshot "${snapshotName.slice(0, 120)}" does not exist`);
+  }
+  let projectExists = false;
+  try { projectExists = (await fs.promises.stat(projectPath)).isFile(); } catch (e) {}
+  let safetySnapshot = null;
+  if (projectExists) {
+    const stamp = formatSnapshotStamp(new Date());
+    safetySnapshot = `${path.basename(projectPath)}.bak-${stamp}`;
+    let n = 2;
+    while (fs.existsSync(path.join(dir, safetySnapshot))) {
+      safetySnapshot = `${path.basename(projectPath)}.bak-${stamp}-${n++}`;
+    }
+    await copyFileAtomic(projectPath, path.join(dir, safetySnapshot));
+    enforceSnapshotRetention(dir, projectPath);
+  }
+  await copyFileAtomic(snapPath, projectPath);
+  return { restored: true, snapshotOf: projectPath, safetySnapshot };
+});
+
 function runProcess(bin, args) {
   return new Promise((resolve) => {
     let p;

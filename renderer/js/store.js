@@ -15,6 +15,14 @@ import {
   normalizeFeedbackPin, normalizeCommentOps, attachAnnotationsToComments,
   commentDedupeKey, FEEDBACK_LIMITS
 } from './feedback.js';
+// Sprint 18A: media organization (tags/ratings/keywords) shares the pure
+// token/rating repair helpers with the load path (validate.js) and the smart
+// album engine. mediaorg.js imports nothing (dependency-free by contract), so
+// this import cannot create a cycle.
+import {
+  normalizeMediaTags, normalizeMediaKeywords, clampMediaRating,
+  MEDIA_KEYWORD_MAX
+} from './mediaorg.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -210,10 +218,165 @@ export function addMediaInfo(info) {
     fps: info.fps, hasVideo: info.hasVideo, hasAudio: info.hasAudio,
     thumbUrl: null
   };
+  // Sprint 18A: organization metadata (tags/rating/keywords) is deliberately
+  // NOT seeded here - media entries stay in the legacy shape until the first
+  // write (the multicamGroups/comments precedent keeps projects that never
+  // tag anything byte-stable). The write APIs below seed on demand.
   state.project.media.push(m);
   state.dirty = true;
   emit('media');
   return m;
+}
+
+// ---------- media organization (Sprint 18A: tags / ratings / keywords) ----------
+// Optional keys on media entries (caps + repair helpers live in mediaorg.js,
+// shared with validate.js so a loaded entry and a freshly written one have
+// exactly the same shape):
+//   media.tags     = [string]  <= MEDIA_TAG_MAX (12) tags, <= MEDIA_TAG_CHAR_MAX (24) chars
+//   media.rating   = integer 0..MEDIA_RATING_MAX (5) or null (unrated)
+//   media.keywords = [string]  <= MEDIA_KEYWORD_MAX (24) search tokens, <= 24 chars
+// CASE POLICY (documented): tags AND keywords are stored LOWERCASE and
+// compared case-insensitively - every write and load goes through
+// mediaorg.js normalizeMediaTags/normalizeMediaKeywords, so "Beach" and
+// "beach" are one token. findMedia() lowercases its query terms the same way.
+// LEGACY BYTE STABILITY (multicamGroups/comments precedent): none of the keys
+// is seeded by addMediaInfo or by validate.js; the write APIs below seed on
+// demand, so projects that never touch media organization serialize
+// byte-identically. Every successful mutation is ONE history step and emits
+// 'change'; a no-op (unknown id, same value, junk input) returns false
+// WITHOUT pushing history (applyAutoCutPlan's "nothing to do" policy).
+function sameStringList(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+// Replace the whole tag list. Junk entries are repaired silently here (the
+// load path in validate.js is where warnings live - same split as keyframes).
+export function setMediaTags(mediaId, tags) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  const next = normalizeMediaTags(tags).tags;
+  const cur = Array.isArray(media.tags) ? media.tags : [];
+  if (sameStringList(cur, next)) return false; // no-op: no history step, no seeding
+  pushHistory();
+  media.tags = next; // seeds the key on the first real write
+  emit('change');
+  return true;
+}
+
+// Set (or clear) the star rating. null/undefined/junk -> null (unrated);
+// finite numbers round half-up and clamp into 0..MEDIA_RATING_MAX. Clearing
+// writes an explicit null - the canonical unrated shape - while a media that
+// was never rated keeps the key ABSENT (byte stability).
+export function setMediaRating(mediaId, rating) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  const next = clampMediaRatingLocal(rating);
+  const cur = 'rating' in media ? media.rating : null;
+  if (cur === next) return false;
+  pushHistory();
+  media.rating = next;
+  emit('change');
+  return true;
+}
+
+// Local rating clamp: mediaorg.clampMediaRating covers the junk rules, but
+// the store API treats an explicit undefined exactly like null (unrated).
+function clampMediaRatingLocal(rating) {
+  if (rating === undefined) return null;
+  return clampMediaRating(rating);
+}
+
+// Add one search token (normalized through the shared keyword rules: control
+// chars stripped, trimmed, lowercased, 24-char cap). False when the token is
+// junk, already present, or the list is at MEDIA_KEYWORD_MAX.
+export function addMediaKeyword(mediaId, kw) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  const { keywords } = normalizeMediaKeywords([kw]);
+  if (!keywords.length) return false; // junk / empty token
+  const token = keywords[0];
+  const cur = Array.isArray(media.keywords) ? media.keywords : [];
+  if (cur.includes(token)) return false;
+  if (cur.length >= MEDIA_KEYWORD_MAX) return false;
+  pushHistory();
+  media.keywords = [...cur, token];
+  emit('change');
+  return true;
+}
+
+// Remove one token (case-insensitive). READ path: a media without keywords
+// never grows the key (false, no history).
+export function removeMediaKeyword(mediaId, kw) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  const cur = Array.isArray(media.keywords) ? media.keywords : [];
+  if (!cur.length) return false;
+  const token = String(kw == null ? '' : kw).trim().toLowerCase();
+  if (!token) return false;
+  const idx = cur.indexOf(token);
+  if (idx < 0) return false;
+  pushHistory();
+  media.keywords = cur.filter((_, i) => i !== idx);
+  emit('change');
+  return true;
+}
+
+// Pure-ish query over the media library (read-only: never seeds, never emits,
+// never pushes history - reusable by smart albums and the S18-B GUI).
+// Criteria compose with AND; within `tags` the match is ANY (the media
+// carries at least one requested tag). Junk criteria are ignored; tag/
+// keyword/kind matching is case-insensitive (the lowercase policy), the
+// keyword is a whole-token match. ratingMin excludes UNRATED media (a media
+// without a finite rating never satisfies it). Junk entries are skipped.
+export function findMedia(query = {}) {
+  const list = state.project && Array.isArray(state.project.media) ? state.project.media : [];
+  const q = query && typeof query === 'object' && !Array.isArray(query) ? query : {};
+  let tagSet = null;
+  if (Array.isArray(q.tags)) {
+    const tags = normalizeMediaTags(q.tags).tags;
+    if (tags.length) tagSet = new Set(tags);
+  }
+  let ratingMin = null;
+  if (q.ratingMin !== undefined && q.ratingMin !== null) {
+    const n = typeof q.ratingMin === 'string' && !q.ratingMin.trim() ? NaN : Number(q.ratingMin);
+    if (typeof q.ratingMin !== 'boolean' && Number.isFinite(n)) ratingMin = n;
+  }
+  let keyword = null;
+  if (typeof q.keyword === 'string') {
+    const k = normalizeMediaKeywords([q.keyword]).keywords[0];
+    if (k) keyword = k;
+  }
+  const kind = typeof q.kind === 'string' && q.kind.trim() ? q.kind.trim().toLowerCase() : null;
+  return list.filter(m => {
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return false;
+    if (tagSet) {
+      const tags = Array.isArray(m.tags) ? m.tags : [];
+      let hit = false;
+      for (const t of tags) {
+        if (typeof t === 'string' && tagSet.has(t.toLowerCase())) { hit = true; break; }
+      }
+      if (!hit) return false;
+    }
+    if (ratingMin !== null) {
+      const r = typeof m.rating === 'string' && !m.rating.trim() ? NaN : Number(m.rating);
+      if (typeof m.rating === 'boolean' || !Number.isFinite(r) || r < ratingMin) return false;
+    }
+    if (keyword) {
+      const keywords = Array.isArray(m.keywords) ? m.keywords : [];
+      let hit = false;
+      for (const k of keywords) {
+        if (typeof k === 'string' && k.toLowerCase() === keyword) { hit = true; break; }
+      }
+      if (!hit) return false;
+    }
+    if (kind) {
+      const mk = typeof m.kind === 'string' ? m.kind.trim().toLowerCase() : '';
+      if (mk !== kind) return false;
+    }
+    return true;
+  });
 }
 
 // ---------- proxy media registry (Sprint 8A, session-only) ----------

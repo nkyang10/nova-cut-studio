@@ -67,6 +67,16 @@ contextBridge.exposeInMainWorld('api', {
   sessionGet: () => ipcRenderer.invoke('session:get'),
   sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),
   reveal: (p) => ipcRenderer.invoke('app:reveal', p),
+  // Sprint 18A (Media & Project Management, engine half): disk-usage report
+  // over the project's referenced media + project snapshot versioning.
+  // Contracts (main.js): diskUsage -> { files: [{name, path, sizeBytes|null}] },
+  // snapshots -> { snapshots: [{name, sizeBytes, mtimeMs}] } newest first,
+  // snapshot -> { name, sizeBytes, deleted }, restoreSnapshot ->
+  // { restored, snapshotOf, safetySnapshot }.
+  diskUsage: (projectPath) => ipcRenderer.invoke('media:diskusage', { projectPath }),
+  snapshots: (projectPath) => ipcRenderer.invoke('project:snapshots', { projectPath }),
+  snapshot: (projectPath) => ipcRenderer.invoke('project:snapshot', { projectPath }),
+  restoreSnapshot: (projectPath, snapshotName) => ipcRenderer.invoke('project:restoreSnapshot', { projectPath, snapshotName }),
   onExportProgress: (cb) => {
     if (typeof cb !== 'function') return () => {};
     exportProgressListeners.add(cb);
