@@ -105,9 +105,9 @@ S9 (keyframes) unblocks motion-heavy work elsewhere; S10/S11/S12 are independent
 | 10 | Color Studio | ✅ done — engine (color.js: eq/colortemperature/lut3d verified vs FFmpeg 6.1.1, 5 procedural .cube looks, auto-color math, ctx.filter preview, 40 tests + golden byte-identity) + GUI (🎨 inspector: sliders, LUT chips, Reset, Compare toggle, ✨ Auto color via signalstats IPC — first-block-wins parser quirk handled); 9/9 wiring |
 | 11 | Transcript-Era Captions | ✅ done — engine (envelope word segmentation + whisper-JSON import + karaoke \kf ASS + WYSIWYG preview fill, 20 tests) + UI (⏱ auto-time per-cue/bulk with decoded-audio cache, global alignment, timing chips, word-timings import) + CLI transcript-import (72/72 CLI); backlog: dedicated file-dialog channel (currently reuses openProjectDialog) |
 | 12 | Voice Kit (TTS) → v1.3.0 | ✅ SHIPPED v1.3.0 (8838c1f + tag) — SAPI TTS engine + Narrate GUI + CLI tts + ttspipeline sync pins; gate: 455/455 tests, export-smoke 10/10, live CDP smoke 6 modals/0 errors |
-| 13 | Multicam & Sync | ⚪ planned |
-| 14 | Thumbnail & Cover Studio | ⚪ planned |
-| 15 | GPU & Performance | 🟡 encoder-detection engine ✅ (task-19: probe/rank/argv, 24 tests; local probe: NVENC+AMF encode OK, QSV compiled but device-less → runtime fallback required); export-dialog/CLI integration queued (S15-B) |
+| 13 | Multicam & Sync | 🔨 engine in progress (task-30: correlationSync + planAngleSwitches + flattenMulticamPlan + group model in store/validate) |
+| 14 | Thumbnail & Cover Studio | 🔨 engine in progress (task-31: covers.js — 4 platform sizes, 5 templates, safe zones, A/B variant sets) |
+| 15 | GPU & Performance | 🔨 engine ✅ (task-19: probe/rank/argv, 24 tests; local probe: NVENC+AMF encode OK, QSV compiled but device-less → runtime fallback required); S15-B integration in progress (task-32: export-dialog encoder chooser + CLI --encoder/--benchmark) |
 | 16 | Automation Recipes + MCP Server → v1.4.0 | 🟡 recipe engine ✅ (task-20: 16 ops + subtitle-style, scope-all wildcards, 3 ffmpeg-free builtins, 64/64 CLI); MCP server ✅ (task-21: dependency-free stdio JSON-RPC 2.0, 17 typed tools, progress notifications, 10/10 hermetic tests, docs/AGENT-MCP.md); GUI recipe recorder = backlog stretch |
 | 17 | Review & Feedback Lite | ⚪ planned |
 | 18 | Media & Project Management | ⚪ planned |
