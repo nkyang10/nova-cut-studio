@@ -43,11 +43,17 @@ import {
 } from './multicam.js';
 // Sprint 14B (task-34): the shipped cover engine + the pure GUI helpers
 // appended to it in S14-B (field visibility, preview-fit math, cover-crop
-// math, the frame image layer and variant export names).
+// math, the frame image layer and variant export names). Sprint 23B (task-52)
+// adds the S23-A context-preview surface (registry, mockup frame geometry,
+// crop rules, pack names) + the S23-B pure helpers (grid cell rects, the
+// mockup paint-order mapping).
 import {
   COVER_TEMPLATES, COVER_SIZES, buildCoverPlan, buildVariantSet, coverFileName,
   coverFieldsForTemplate, coverPreviewFit, coverImageCrop,
-  coverWithFrame, coverVariantFileName
+  coverWithFrame, coverVariantFileName,
+  COVER_CONTEXT_IDS, COVER_CONTEXT_DEFAULT_SCALE, COVER_CONTEXT_SCALE_RANGE,
+  coverContextFrame, coverThumbRect, contextPackNames,
+  coverGridCells, coverMockupSteps
 } from './covers.js';
 import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
 import { drawCard, cardFileName } from './cards.js';
@@ -2264,6 +2270,10 @@ function wireLocale() {
     // Sprint 20A: the tour card is t()-driven too - re-render the current
     // step when the locale switches mid-tour.
     if (tourOpen) renderTourStep();
+    // Sprint 23B: the context chips are t()-driven JS-built DOM - re-render
+    // them when the locale switches with the Covers modal open.
+    const cvModal = $('covers-modal');
+    if (cvModal && !cvModal.classList.contains('hidden')) renderCvContextChips();
     updateMediaBulkBar();
     const versions = $('versions-modal');
     if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
@@ -5444,8 +5454,9 @@ function paintCoverPlan(ctx, plan, cw, ch, showZone) {
 }
 
 // Render a plan at its FULL platform size (export path): offscreen canvas,
-// no guides, PNG dataURL.
-function cvRenderFullSize(plan) {
+// no guides. Shared by the full-size exports and the Sprint 23B context-pack
+// sampler (which crops the rendered canvas by coverThumbRect's source rect).
+function cvRenderPlanCanvas(plan) {
   const w = plan && plan.size ? plan.size.width : 0;
   const h = plan && plan.size ? plan.size.height : 0;
   if (!(w > 0 && h > 0)) return null;
@@ -5453,6 +5464,13 @@ function cvRenderFullSize(plan) {
   cv.width = w;
   cv.height = h;
   paintCoverPlan(cv.getContext('2d'), plan, w, h, false);
+  return cv;
+}
+
+// PNG dataURL of the plan at full platform size (null when unusable).
+function cvRenderFullSize(plan) {
+  const cv = cvRenderPlanCanvas(plan);
+  if (!cv) return null;
   try {
     return cv.toDataURL('image/png');
   } catch (e) {
@@ -5495,6 +5513,7 @@ function renderCvTemplates() {
       updateCvFrameUi();
       renderCvTemplates();
       drawCvPreview();
+      drawCvContextMockup(); // S23B: the context mockup shows the live plan
     });
     host.appendChild(card);
     // mini preview: this template under the LIVE form state + palette + size
@@ -5522,6 +5541,7 @@ function renderCvSizes() {
       renderCvSizes();
       renderCvTemplates();
       drawCvPreview();
+      drawCvContextMockup(); // S23B: the crop rule samples the new size
     });
     host.appendChild(b);
   }
@@ -5550,6 +5570,7 @@ function renderCvPalettes() {
       renderCvPalettes();
       renderCvTemplates();
       drawCvPreview();
+      drawCvContextMockup(); // S23B: the context mockup shows the live plan
     });
     host.appendChild(b);
   }
@@ -5575,6 +5596,7 @@ function scheduleCvPreview() {
   cvPreviewTimer = setTimeout(() => {
     renderCvTemplates();
     drawCvPreview();
+    drawCvContextMockup(); // S23B: keep the context mockup in sync
   }, 120);
 }
 
@@ -5715,6 +5737,8 @@ function openCovers() {
   renderCvVariants();
   updateCvFrameUi();
   drawCvPreview();
+  renderCvContextChips();    // S23B
+  drawCvContextMockup();     // S23B
 }
 
 function wireCovers() {
@@ -5731,6 +5755,272 @@ function wireCovers() {
   });
   for (const id of ['cv-headline', 'cv-subtext', 'cv-number', 'cv-before', 'cv-after', 'cv-caption']) {
     $(id).addEventListener('input', scheduleCvPreview);
+  }
+  // S23B: context-preview scale slider (range clamped by the engine contract)
+  // + context-pack export
+  const cvScale = $('cv-context-scale');
+  cvScale.min = String(COVER_CONTEXT_SCALE_RANGE.min);
+  cvScale.max = String(COVER_CONTEXT_SCALE_RANGE.max);
+  cvScale.step = '0.25';
+  cvScale.value = String(cvContextScale);
+  cvScale.addEventListener('input', () => {
+    const { min, max } = COVER_CONTEXT_SCALE_RANGE;
+    let v = Number(cvScale.value);
+    if (!Number.isFinite(v)) v = COVER_CONTEXT_DEFAULT_SCALE;
+    cvContextScale = Math.min(max, Math.max(min, v));
+    updateCvScaleLabel();
+    drawCvContextMockup();
+  });
+  $('cv-pack-export').addEventListener('click', exportContextPack);
+}
+
+// ---------- 🖼 Covers: context previews (Sprint 23B, GUI half) ----------
+// The GUI half of the S23-A context engine: a CONTEXT PREVIEW row inside the
+// Covers modal paints the LIVE cover plan into platform mockups (YouTube feed
+// row / sidebar tile / search row, IG profile grid, Reels grid) via the pure
+// helpers coverContextFrame (chrome geometry), coverThumbRect (crop-rule
+// source rect) and coverMockupSteps (paint order). Mockup layering:
+//   backdrop (platform surface + brand chrome strip)
+//   -> grid neighbours (dimmed placeholder cells, grid contexts only)
+//   -> cover (the plan rendered FULL-SIZE offscreen, then source-rect sampled
+//      into the thumb via drawImage - the crop rule decides the source rect)
+//   -> thumb outline (accent ring on grid highlight cells, subtle on rows)
+//   -> text bars (grey placeholder rects from the registry textLines).
+// EXPORT CONTEXT PACK: every A/B variant (or the live cover when no set was
+// generated yet) x the selected context (or all five) rendered at FULL
+// resolution and cropped by the context rule - slug-safe names via
+// contextPackNames, saved through window.api.saveCard like every other covers
+// export; one bad variant/context never sinks the batch.
+
+let cvContextId = 'youtubeFeed';
+let cvContextScale = COVER_CONTEXT_DEFAULT_SCALE;
+
+// Chip label keys, one per context id. Deliberately a table rather than a
+// 'covers.ctx.' + id concatenation: the static i18n extractors only see whole
+// t() literals, and tests/covers.test.mjs pins these five keys in BOTH
+// catalogs instead (S23B chip-label test).
+const CV_CTX_I18N = {
+  youtubeFeed: 'covers.ctx.youtubeFeed',
+  youtubeSidebar: 'covers.ctx.youtubeSidebar',
+  youtubeSearch: 'covers.ctx.youtubeSearch',
+  igGrid: 'covers.ctx.igGrid',
+  reelsGrid: 'covers.ctx.reelsGrid'
+};
+
+// Select a context chip id (unknown ids are refused - the chips are the only
+// legitimate source). Returns whether the selection applied.
+function setCvContext(id) {
+  if (!COVER_CONTEXT_IDS.includes(id)) return false;
+  if (cvContextId === id) return true;
+  cvContextId = id;
+  renderCvContextChips();
+  drawCvContextMockup();
+  return true;
+}
+
+function renderCvContextChips() {
+  const host = $('cv-context-chips');
+  if (!host) return;
+  host.textContent = '';
+  for (const id of COVER_CONTEXT_IDS) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cv-ctx-chip' + (cvContextId === id ? ' active' : '');
+    b.setAttribute('aria-pressed', cvContextId === id ? 'true' : 'false');
+    b.textContent = t(CV_CTX_I18N[id]);
+    b.addEventListener('click', () => setCvContext(id));
+    host.appendChild(b);
+  }
+}
+
+function updateCvScaleLabel() {
+  const el = $('cv-context-scale-val');
+  if (el) el.textContent = `${cvContextScale}×`;
+}
+
+// Rounded-rect path helper (arcTo - no reliance on ctx.roundRect).
+function cvMockupPath(ctx, x, y, w, h, r) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
+// Layer 1: the platform chrome - a surface card with a brand strip on top
+// (YouTube red / Instagram gradient, clipped to the card corners).
+function cvPaintMockupBackdrop(ctx, frame) {
+  const { w, h } = frame;
+  ctx.clearRect(0, 0, w, h);
+  const radius = Math.min(10, w / 8, h / 8);
+  cvMockupPath(ctx, 0.5, 0.5, w - 1, h - 1, radius);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#dcdce2';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.save();
+  cvMockupPath(ctx, 0.5, 0.5, w - 1, h - 1, radius);
+  ctx.clip();
+  const stripH = Math.max(2, Math.round(2 * cvContextScale));
+  if (cvContextId.startsWith('youtube')) {
+    ctx.fillStyle = '#ff4e45';
+    ctx.fillRect(0, 0, w, stripH);
+  } else {
+    const g = ctx.createLinearGradient(0, 0, w, 0);
+    g.addColorStop(0, '#feda75');
+    g.addColorStop(0.5, '#d62976');
+    g.addColorStop(1, '#962fbf');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, stripH);
+  }
+  ctx.restore();
+}
+
+// Layer 2 (grid contexts only): the dimmed neighbour cells around the cover.
+function cvPaintMockupNeighbors(ctx) {
+  const grid = coverGridCells(cvContextId, cvContextScale);
+  for (const c of grid.cells) {
+    if (c.highlight) continue; // the cover step paints the highlight cell
+    cvMockupPath(ctx, c.x, c.y, c.w, c.h, 4);
+    ctx.fillStyle = '#ededf1';
+    ctx.fill();
+    ctx.strokeStyle = '#e2e2e8';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    // dimmed content glyph: a small rounded block suggesting "another post"
+    const gw = Math.round(c.w * 0.42), gh = Math.round(c.h * 0.42);
+    cvMockupPath(ctx, c.x + (c.w - gw) / 2, c.y + (c.h - gh) / 2, gw, gh, 3);
+    ctx.fillStyle = '#dfdfe6';
+    ctx.fill();
+  }
+}
+
+// Layer 3: the LIVE cover plan inside the thumb rect. The plan renders
+// full-size offscreen (paintCoverPlan, image layer included), then the crop
+// rule's source rect (coverThumbRect) is sampled into the thumb - for 'full'
+// contexts that is the entire plan; grid contexts sample the centred square /
+// 9:16 strip. Aspect mismatch (e.g. a 4:5 plan in a 16:9 row context) simply
+// stretches: the engine's crop contract owns that choice, the mockup shows it.
+function cvPaintMockupCover(ctx, thumb) {
+  const plan = cvPaintedPlan(cvCurrentPlan());
+  const rect = coverThumbRect(plan, cvContextId);
+  const s = rect.source;
+  cvMockupPath(ctx, thumb.x, thumb.y, thumb.w, thumb.h, 4);
+  ctx.fillStyle = '#f1f1f4'; // base plate: never bare chrome under the cover
+  ctx.fill();
+  const full = cvRenderPlanCanvas(plan);
+  if (full && s.w > 0 && s.h > 0) {
+    ctx.save();
+    cvMockupPath(ctx, thumb.x, thumb.y, thumb.w, thumb.h, 4);
+    ctx.clip();
+    ctx.drawImage(full, s.x, s.y, s.w, s.h, thumb.x, thumb.y, thumb.w, thumb.h);
+    ctx.restore();
+  }
+}
+
+// Layer 4: the thumb outline - an accent ring on grid highlight cells (the
+// crop indicator: neighbours are dimmed around it), a subtle frame on rows.
+function cvPaintMockupOutline(ctx, thumb, isGrid) {
+  cvMockupPath(ctx, thumb.x + 0.5, thumb.y + 0.5, thumb.w - 1, thumb.h - 1, 4);
+  if (isGrid) {
+    ctx.strokeStyle = 'rgba(255, 92, 147, .95)';
+    ctx.lineWidth = 2;
+  } else {
+    ctx.strokeStyle = 'rgba(20, 20, 30, .22)';
+    ctx.lineWidth = 1;
+  }
+  ctx.stroke();
+}
+
+// Layer 5 (row contexts only): grey placeholder bars for the registry
+// textLines - the first line (the title) reads slightly darker.
+function cvPaintMockupTextBars(ctx, textLines) {
+  textLines.forEach((t, i) => {
+    cvMockupPath(ctx, t.x, t.y, t.w, t.h, Math.min(t.h / 2, 4));
+    ctx.fillStyle = i === 0 ? '#c9c9d2' : '#e0e0e7';
+    ctx.fill();
+  });
+}
+
+// Paint the whole mockup: canvas sized by coverContextFrame(cvContextId,
+// cvContextScale), layers walked in coverMockupSteps order.
+function drawCvContextMockup() {
+  const cv = $('cv-context-canvas');
+  if (!cv) return;
+  const info = coverContextFrame(cvContextId, cvContextScale);
+  cv.width = info.frame.w;
+  cv.height = info.frame.h;
+  const ctx = cv.getContext('2d');
+  const order = coverMockupSteps(cvContextId);
+  const isGrid = order.steps.includes('grid-neighbors');
+  for (const step of order.steps) {
+    if (step === 'backdrop') cvPaintMockupBackdrop(ctx, info.frame);
+    else if (step === 'grid-neighbors') cvPaintMockupNeighbors(ctx);
+    else if (step === 'cover') cvPaintMockupCover(ctx, info.thumb);
+    else if (step === 'thumb-outline') cvPaintMockupOutline(ctx, info.thumb, isGrid);
+    else if (step === 'text-bars') cvPaintMockupTextBars(ctx, info.textLines);
+  }
+}
+
+// ---------- context-pack export ----------
+// One pack PNG: the plan rendered at FULL platform size, then the context's
+// crop-rule source rect sampled out at full resolution (e.g. the centred
+// 720x720 square of a 1280x720 cover for igGrid).
+function cvRenderContextImage(plan, contextId) {
+  const full = cvRenderPlanCanvas(plan);
+  if (!full) return null;
+  const rect = coverThumbRect(plan, contextId);
+  const s = rect.source;
+  if (!(s.w > 0 && s.h > 0)) return null;
+  const cw = Math.max(1, Math.round(s.w));
+  const ch = Math.max(1, Math.round(s.h));
+  const out = document.createElement('canvas');
+  out.width = cw;
+  out.height = ch;
+  out.getContext('2d').drawImage(full, s.x, s.y, s.w, s.h, 0, 0, cw, ch);
+  try {
+    return out.toDataURL('image/png');
+  } catch (e) {
+    return null;
+  }
+}
+
+async function exportContextPack() {
+  const scopeSel = $('cv-pack-scope');
+  const scope = scopeSel && scopeSel.value === 'all' ? 'all' : 'selected';
+  const contextIds = scope === 'all' ? [...COVER_CONTEXT_IDS] : [cvContextId];
+  // No generated A/B set yet? The live cover rides as a single variant
+  // (contextPackNames accepts single-entry sets; the letter falls back to A).
+  const entries = cvVariants.length ? cvVariants : [{ name: 'Cover A', plan: cvCurrentPlan() }];
+  const btn = $('cv-pack-export');
+  btn.disabled = true;
+  let saved = 0;
+  try {
+    if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
+    for (const ctxId of contextIds) {
+      const names = contextPackNames(entries, ctxId);
+      for (let i = 0; i < entries.length; i++) {
+        try {
+          // one bad variant/context never sinks the batch
+          const dataUrl = cvRenderContextImage(cvPaintedPlan(entries[i].plan), ctxId);
+          if (!dataUrl) continue;
+          const p = await window.api.saveCard(dataUrl, names[i]);
+          if (p) saved++;
+        } catch (e) { /* isolated per file */ }
+      }
+    }
+    if (saved) {
+      toast(saved === 1 ? t('covers.pack.saved.one') : t('covers.pack.saved', { n: saved }), 'good', 4600);
+      setStatus(saved === 1 ? t('covers.pack.status.one') : t('covers.pack.status', { n: saved }));
+    } else {
+      toast(t('covers.pack.none'), 'warn');
+    }
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -7080,6 +7370,8 @@ function openHelp() {
       [t('help.row.scenecuts'), 'Ctrl + Shift + D'],
       [t('help.row.multicam'), t('help.row.multicam.keys')],
       [t('help.row.covers'), t('help.row.covers.keys')],
+      // Sprint 23B: context previews live inside the Covers modal
+      [t('help.row.ctxpreview'), t('help.row.ctxpreview.keys')],
       [t('help.row.review'), t('help.row.review.keys')],
       [t('help.row.albums'), t('help.row.albums.keys')],
       [t('help.row.disk'), t('help.row.disk.keys')],
@@ -7567,6 +7859,8 @@ async function boot() {
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
       closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
+      // Sprint 23B (context previews): read/set the selected mockup context
+      getCvContext: () => cvContextId, setCvContext,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt

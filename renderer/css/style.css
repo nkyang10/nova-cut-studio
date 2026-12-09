@@ -1644,6 +1644,41 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .cv-variant canvas { width: 112px; height: auto; border-radius: 7px; background: var(--nc-surface); }
 .cv-variant-name { font-size: 10.5px; font-weight: 800; color: var(--nc-text); }
 
+/* ------------------------------------------- context previews (Sprint 23B) */
+.cv-context-section {
+  grid-column: 1 / -1; margin-top: 15px; padding-top: 11px;
+  border-top: 1.5px dashed var(--nc-border);
+}
+.cv-ctx-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+.cv-ctx-chip {
+  padding: 6px 11px;
+  background: var(--blush-50); border: 1.5px solid transparent;
+  border-radius: var(--r-pill); cursor: pointer; font-family: inherit;
+  font-size: 11px; font-weight: 800; color: var(--nc-text-soft);
+  transition: border-color .16s, background .16s, color .16s;
+}
+.cv-ctx-chip:hover { border-color: var(--blush-300); background: var(--nc-surface); }
+.cv-ctx-chip.active { border-color: var(--nc-accent); background: var(--nc-surface); color: var(--nc-accent); }
+.cv-ctx-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) 236px;
+  gap: 16px; margin-top: 10px; align-items: start;
+}
+.cv-ctx-stage {
+  display: flex; justify-content: center; align-items: flex-start; min-width: 0;
+  padding: 8px; background: var(--blush-50); border-radius: var(--r-sm);
+}
+#cv-context-canvas {
+  max-width: 100%; max-height: 330px; width: auto; height: auto;
+  border-radius: 8px;
+}
+.cv-ctx-controls { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cv-ctx-scale-row { display: flex; align-items: center; gap: 8px; }
+.cv-ctx-scale-row input[type=range] { flex: 1; width: auto; min-width: 0; }
+#cv-context-scale-val { font-size: 11px; font-weight: 800; color: var(--nc-text-soft); min-width: 36px; text-align: right; }
+@media (max-width: 900px) {
+  .cv-ctx-row { grid-template-columns: 1fr; }
+}
+
 /* ------------------------------------------- review & feedback lite (Sprint 17B) */
 .rv-body { display: grid; grid-template-columns: 1fr 1.15fr; gap: 22px; }
 .rv-left, .rv-right { min-width: 0; }

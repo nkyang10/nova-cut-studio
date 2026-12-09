@@ -805,3 +805,137 @@ test('covers.js stays pure after the Sprint 23A append', () => {
     assert.ok(name in covers, `export ${name}`);
   }
 });
+
+// ---------- Sprint 23B context-preview GUI helpers (appended to covers.js, still pure) ----------
+
+const MOCKUP_STEP_VOCAB = new Set(['backdrop', 'grid-neighbors', 'cover', 'thumb-outline', 'text-bars']);
+
+test('coverGridCells tiles the grid contexts from the thumb anchor (highlight cell == thumb)', () => {
+  // every scale that keeps the registry geometry whole-px
+  for (const scale of [0.5, 1, 2, 3, 4]) {
+    // igGrid: 3x3, centre highlighted
+    const ig = covers.coverGridCells('igGrid', scale);
+    assert.equal(ig.context, 'igGrid');
+    assert.deepEqual(ig.warnings, [], `igGrid@${scale}: no warnings`);
+    assert.equal(ig.cells.length, 9, `igGrid@${scale}: 3x3 cells`);
+    const igThumb = covers.coverContextFrame('igGrid', scale).thumb;
+    assert.deepEqual(ig.cells[4], { ...igThumb, highlight: true }, `igGrid@${scale}: centre cell == thumb`);
+    assert.equal(ig.cells.filter(c => c.highlight).length, 1, 'exactly one highlight');
+    // row-major tiling: uniform stride (cell 96 + gap 4), first cell up-left of the thumb
+    const stride = 100 * scale;
+    assert.equal(ig.cells[0].x, igThumb.x - stride, `igGrid@${scale}: origin x`);
+    assert.equal(ig.cells[0].y, igThumb.y - stride, `igGrid@${scale}: origin y`);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 3; c++) {
+        const cell = ig.cells[r * 3 + c];
+        assert.equal(cell.w, 96 * scale, `igGrid@${scale}: cell ${r},${c} w`);
+        assert.equal(cell.h, 96 * scale, `igGrid@${scale}: cell ${r},${c} h`);
+        if (c > 0) assert.equal(cell.x - ig.cells[r * 3 + c - 1].x, stride, `igGrid@${scale}: x stride`);
+        if (r > 0) assert.equal(cell.y - ig.cells[(r - 1) * 3 + c].y, stride, `igGrid@${scale}: y stride`);
+      }
+    }
+    // reelsGrid: 2x2, first (top-left) highlighted
+    const rl = covers.coverGridCells('reelsGrid', scale);
+    assert.equal(rl.context, 'reelsGrid');
+    assert.equal(rl.cells.length, 4, `reelsGrid@${scale}: 2x2 cells`);
+    const rlThumb = covers.coverContextFrame('reelsGrid', scale).thumb;
+    assert.deepEqual(rl.cells[0], { ...rlThumb, highlight: true }, `reelsGrid@${scale}: first cell == thumb`);
+    assert.equal(rl.cells.filter(c => c.highlight).length, 1);
+    // cell 90x160 + gap 4 -> strides 94 / 164
+    assert.equal(rl.cells[1].x - rl.cells[0].x, 94 * scale, `reelsGrid@${scale}: x stride`);
+    assert.equal(rl.cells[2].y - rl.cells[0].y, 164 * scale, `reelsGrid@${scale}: y stride`);
+    assert.equal(rl.cells[3].x - rl.cells[2].x, 94 * scale);
+    assert.equal(rl.cells[3].y - rl.cells[1].y, 164 * scale);
+    // non-grid contexts carry no cells
+    for (const id of ['youtubeFeed', 'youtubeSidebar', 'youtubeSearch']) {
+      const r = covers.coverGridCells(id, scale);
+      assert.equal(r.context, id);
+      assert.deepEqual(r.cells, [], `${id}: no grid cells`);
+    }
+  }
+});
+
+test('coverGridCells repairs junk scales and unknown contexts like coverContextFrame', () => {
+  const def = covers.coverGridCells('igGrid');
+  for (const junk of [NaN, Infinity, -3, 0, 'abc', {}, [], true, null, undefined, '']) {
+    const g = covers.coverGridCells('igGrid', junk);
+    assert.deepEqual(g.cells, def.cells, `junk scale ${String(junk)} -> default 2x`);
+  }
+  // null/''/absent are silent repairs; visible junk warns
+  assert.deepEqual(covers.coverGridCells('igGrid', null).warnings, []);
+  assert.deepEqual(covers.coverGridCells('igGrid').warnings, []);
+  assert.ok(covers.coverGridCells('igGrid', 'abc').warnings.some(w => w.includes('scale')));
+  assert.ok(covers.coverGridCells('igGrid', -3).warnings.some(w => w.includes('scale')));
+  // out-of-range clamping (with a warning)
+  const big = covers.coverGridCells('igGrid', 100);
+  assert.ok(big.warnings.some(w => w.includes('clamped')), 'clamp warning');
+  assert.equal(big.cells[0].w, 96 * 8, 'clamped to the 8x max');
+  // unknown context -> youtubeFeed fallback (no grid -> empty) + warning
+  for (const junk of ['nope', 42, 'constructor', '__proto__', true]) {
+    const g = covers.coverGridCells(junk);
+    assert.equal(g.context, 'youtubeFeed', `${String(junk)}: fallback id`);
+    assert.deepEqual(g.cells, [], `${String(junk)}: fallback geometry`);
+    assert.ok(g.warnings.some(w => w.includes('unknown') && w.includes('youtubeFeed')), `${String(junk)}: warning`);
+  }
+  // absent / empty ids fall back silently (engine convention)
+  assert.equal(covers.coverGridCells().context, 'youtubeFeed');
+  assert.deepEqual(covers.coverGridCells().warnings, []);
+  assert.deepEqual(covers.coverGridCells('').warnings, []);
+});
+
+test('coverMockupSteps maps each context to its painter order', () => {
+  const rows = ['backdrop', 'cover', 'thumb-outline', 'text-bars'];
+  const grids = ['backdrop', 'grid-neighbors', 'cover', 'thumb-outline'];
+  for (const id of ['youtubeFeed', 'youtubeSidebar', 'youtubeSearch']) {
+    const r = covers.coverMockupSteps(id);
+    assert.equal(r.context, id);
+    assert.deepEqual(r.steps, rows, `${id}: row order`);
+    assert.deepEqual(r.warnings, [], `${id}: no warnings`);
+  }
+  for (const id of ['igGrid', 'reelsGrid']) {
+    const r = covers.coverMockupSteps(id);
+    assert.equal(r.context, id);
+    assert.deepEqual(r.steps, grids, `${id}: grid order`);
+    assert.deepEqual(r.warnings, []);
+  }
+  // vocabulary pin: only documented step names ever come out
+  for (const id of CONTEXT_IDS) {
+    for (const s of covers.coverMockupSteps(id).steps) assert.ok(MOCKUP_STEP_VOCAB.has(s), `${id}: step ${s}`);
+  }
+  // fresh array every call (callers may mutate the result)
+  const r = covers.coverMockupSteps('youtubeFeed');
+  r.steps.push('nope');
+  assert.deepEqual(covers.coverMockupSteps('youtubeFeed').steps, rows);
+  // unknown context -> youtubeFeed order + warning; absent/'' silent
+  const unk = covers.coverMockupSteps('nope');
+  assert.equal(unk.context, 'youtubeFeed');
+  assert.deepEqual(unk.steps, rows);
+  assert.ok(unk.warnings.some(w => w.includes('unknown')));
+  assert.deepEqual(covers.coverMockupSteps().warnings, []);
+  assert.deepEqual(covers.coverMockupSteps('').warnings, []);
+});
+
+test('S23B: every context chip label resolves in both i18n catalogs', async () => {
+  // the chips are built with the DYNAMIC key 'covers.ctx.<id>' in app.js, so
+  // the static i18n extractors cannot see them - pin them here instead.
+  const i18n = await core('i18n');
+  for (const id of CONTEXT_IDS) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = i18n.CATALOGS[loc][`covers.ctx.${id}`];
+      assert.equal(typeof v, 'string', `${loc}: covers.ctx.${id}`);
+      assert.ok(v.length > 0, `${loc}: covers.ctx.${id} non-empty`);
+    }
+  }
+});
+
+test('covers.js stays pure after the Sprint 23B append', () => {
+  const src = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'covers.js'), 'utf8');
+  const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
+  assert.deepEqual(imports, ['./presets.js'], 'only presets.js imported');
+  assert.ok(!/\bdocument\b|\bwindow\b|\brequire\(/.test(src), 'no DOM/require usage');
+  assert.ok(!/from\s+['"]node:/.test(src), 'no node: imports');
+  // the new surface is exported
+  for (const name of ['coverGridCells', 'coverMockupSteps']) {
+    assert.ok(name in covers, `export ${name}`);
+  }
+});

@@ -1005,6 +1005,32 @@
         <div id="cv-variants" class="cv-variants"></div>
         <div id="cv-variants-hint" class="export-hint" data-i18n-html="covers.abhint">Generate a deterministic <b>Cover A / B / C</b> set (rotating palettes, mirrored odd variants) — YouTube “Test &amp; Compare” style — then export all three as full-size PNGs.</div>
       </div>
+      <!-- Sprint 23B: context previews (platform mockups + context-pack export) -->
+      <div class="cv-context-section">
+        <div class="export-targets-head" data-i18n="covers.ctx.head">Context preview</div>
+        <div id="cv-context-chips" class="cv-ctx-chips" role="group" data-i18n-aria="covers.ctx.aria" aria-label="Preview context"></div>
+        <div class="cv-ctx-row">
+          <div class="cv-ctx-stage">
+            <canvas id="cv-context-canvas" width="960" height="280" data-i18n-aria="covers.ctx.canvas.aria" aria-label="Context mockup preview"></canvas>
+          </div>
+          <div class="cv-ctx-controls">
+            <label class="fld wide" for="cv-context-scale"><span data-i18n="covers.ctx.scale">Mockup scale</span>
+              <span class="cv-ctx-scale-row">
+                <input type="range" id="cv-context-scale" min="0.25" max="8" step="0.25" value="2" data-i18n-aria="covers.ctx.scale">
+                <span id="cv-context-scale-val" class="unit">2×</span>
+              </span>
+            </label>
+            <label class="fld wide"><span data-i18n="covers.pack.scope">Scope</span>
+              <select id="cv-pack-scope">
+                <option value="selected" data-i18n="covers.pack.scope.selected">Selected context</option>
+                <option value="all" data-i18n="covers.pack.scope.all">All contexts</option>
+              </select>
+            </label>
+            <button id="cv-pack-export" class="tbtn" data-i18n="covers.pack.export">⬇ Export context pack</button>
+            <div id="cv-pack-hint" class="export-hint" data-i18n-html="covers.pack.hint">Renders every A/B variant into the context at full resolution (the context crop rule) and saves slug-safe PNGs to the cards folder. No set generated yet? The live cover rides as a single variant.</div>
+          </div>
+        </div>
+      </div>
     </div>
     <div class="modal-actions">
       <button id="cv-generate" class="tbtn" data-i18n="covers.generate">🧪 Generate A/B set</button>

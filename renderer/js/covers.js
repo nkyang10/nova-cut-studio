@@ -1086,3 +1086,94 @@ export function contextPackNames(variantSetName, contextId) {
     return `${base}-cover-${letter}-${ctxSlug}`;
   });
 }
+
+// ---------- context-preview GUI helpers (appended in Sprint 23B - still pure) ----------
+// The Cover Studio "Context preview" row in app.js paints platform mockups
+// from the registry above instead of re-deriving its geometry. Both helpers
+// below mirror the coverContextFrame repair conventions exactly: unknown
+// context -> youtubeFeed fallback + warning; junk scale -> default + warning;
+// out-of-range scale -> clamped + warning. Total, deterministic, no throwing.
+
+/**
+ * Cell rects of a grid context in canvas px at `scale`, row-major. The
+ * highlight cell (grid.highlight: 'first' -> top-left, 'center' -> middle)
+ * deep-equals coverContextFrame()'s thumb at the same scale - the GUI paints
+ * the cover into it and dims every neighbour cell around it. Non-grid
+ * contexts (the three YouTube rows) carry an empty cell list.
+ * Note: igGrid's logical canvas is 4px narrower than a full 3-column tile
+ * layout with 4px gaps/margins, so its right/bottom neighbour cells may
+ * extend past the frame edge - the mockup canvas clips them naturally (the
+ * registry thumb/textLines stay in-frame by construction).
+ * @param {string} [contextId] one of COVER_CONTEXT_IDS (unknown -> youtubeFeed + warning)
+ * @param {number} [scale=COVER_CONTEXT_DEFAULT_SCALE] mockup scale multiplier
+ * @returns {{context: string, cells: {x: number, y: number, w: number, h: number, highlight: boolean}[], warnings: string[]}}
+ */
+export function coverGridCells(contextId, scale) {
+  const warnings = [];
+  const res = coverContextById(contextId);
+  if (res.unknown && contextId != null && contextId !== '') {
+    warnings.push(`context "${String(contextId)}" is unknown - using "youtubeFeed"`);
+  }
+  // scale repair: mirrors coverContextFrame (booleans are not scales here)
+  let s = Number(scale);
+  if (scale == null || scale === '' || typeof scale === 'boolean' || !Number.isFinite(s) || s <= 0) {
+    if (scale != null && scale !== '') {
+      warnings.push(`scale "${String(scale)}" is not a positive number - using ${COVER_CONTEXT_DEFAULT_SCALE}`);
+    }
+    s = COVER_CONTEXT_DEFAULT_SCALE;
+  } else {
+    const { min, max } = COVER_CONTEXT_SCALE_RANGE;
+    const c = clamp(s, min, max);
+    if (c !== s) {
+      warnings.push(`scale ${s} clamped to ${c}`);
+      s = c;
+    }
+  }
+  const ctx = res.context;
+  if (!ctx.grid || typeof ctx.grid !== 'object') return { context: ctx.id, cells: [], warnings };
+  const grid = ctx.grid;
+  const cols = Math.max(1, Math.floor(Number(grid.cols) || 1));
+  const rows = Math.max(1, Math.floor(Number(grid.rows) || 1));
+  const cellW = Math.max(1, Number(grid.cell && grid.cell.w) || 1);
+  const cellH = Math.max(1, Number(grid.cell && grid.cell.h) || 1);
+  const gap = Math.max(0, Number(grid.gap) || 0);
+  // Anchor the tiling so the highlight cell lands exactly on ctx.thumb: the
+  // registry keeps the two in sync, and deriving the origin from the thumb
+  // makes that invariant explicit (scaleRect rounding below keeps it exact).
+  const hCol = grid.highlight === 'first' ? 0 : Math.floor((cols - 1) / 2);
+  const hRow = grid.highlight === 'first' ? 0 : Math.floor((rows - 1) / 2);
+  const originX = ctx.thumb.x - hCol * (cellW + gap);
+  const originY = ctx.thumb.y - hRow * (cellH + gap);
+  const cells = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      cells.push({
+        ...scaleRect({ x: originX + c * (cellW + gap), y: originY + r * (cellH + gap), w: cellW, h: cellH }, s),
+        highlight: r === hRow && c === hCol
+      });
+    }
+  }
+  return { context: ctx.id, cells, warnings };
+}
+
+/**
+ * Paint order for one context's mockup canvas: the ordered list of layers
+ * the app.js painter walks. Row contexts paint backdrop -> cover -> thumb
+ * outline -> grey text placeholder bars; grid contexts paint the dimmed
+ * neighbour cells under the highlighted cover cell and carry no text bars
+ * (grid tiles have no textLines). Unknown contexts fall back to the
+ * youtubeFeed order (+ warning). Fresh array every call.
+ * @param {string} [contextId] one of COVER_CONTEXT_IDS
+ * @returns {{context: string, steps: string[], warnings: string[]}}
+ */
+export function coverMockupSteps(contextId) {
+  const warnings = [];
+  const res = coverContextById(contextId);
+  if (res.unknown && contextId != null && contextId !== '') {
+    warnings.push(`context "${String(contextId)}" is unknown - using "youtubeFeed"`);
+  }
+  const steps = res.context.grid
+    ? ['backdrop', 'grid-neighbors', 'cover', 'thumb-outline']
+    : ['backdrop', 'cover', 'thumb-outline', 'text-bars'];
+  return { context: res.context.id, steps, warnings };
+}
