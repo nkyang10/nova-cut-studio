@@ -430,6 +430,52 @@
           </div>
         </div>
 
+        <!-- Sprint 64B (task-112): Mastering Chain GUI on top of the S64-A
+             engine (renderer/js/mastering.js - READ-ONLY: MASTERING_PRESETS
+             registry, MASTERING_PRESET_IDS, applyMasteringTarget,
+             masteringChainToFilters). SURFACE DECISION (documented): the
+             editor rides the Studio panel's audio surface as its own card,
+             directly under the 🩹 Audio repair card - the per-track
+             audio-processing cards (🎛 chain, 🩹 repair, 🎚 mastering) form
+             one cluster (the 🎚 Ducking card above stays PROJECT-level). The
+             preset options are runtime-built from MASTERING_PRESET_IDS (the
+             registry is the single source of truth); the target row composes
+             with the S61 export loudness picker (preset target or the
+             dialog's platform target). The target line announces
+             (aria-live - the S59-B a11y precedent). Nothing is applied until
+             💾 Apply mastering (ONE undo step via the track's mastering
+             model). -->
+        <div class="card" id="mst-card">
+          <div class="card-head" data-i18n="mst.title">🎚 Mastering chain</div>
+          <div class="beats-info" data-i18n="mst.hint">One-click mastering for the documented workflow (research N40): EQ tone shaping → compressor glue → lookahead peak limiter → loudness target. Pick a preset, check the composed filter, and press Apply — the master persists on the track in ONE undo step.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="mst.track">Track</span>
+              <select id="mst-track" data-i18n-title="mst.track.title" title="The track whose master you are applying — the mastered model persists on that track"></select>
+            </label>
+            <label class="fld"><span data-i18n="mst.preset">Mastering preset</span>
+              <select id="mst-preset" data-i18n-title="mst.preset.title" title="The named mastering chain to preview and apply (EQ → compressor → limiter → loudness)"></select>
+            </label>
+          </div>
+          <div id="mst-order" class="mst-order" data-i18n="mst.order">Signal order: EQ → compressor → limiter → loudness target (the final stage composes the chosen platform target)</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="mst.target">Loudness target</span>
+              <select id="mst-target" data-i18n-title="mst.target.title" title="Where the final loudnorm stage aims — the preset's own target, or the export dialog's loudness picker"></select>
+            </label>
+          </div>
+          <div id="mst-target-sum" class="mst-target-sum" aria-live="polite"></div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="mst.preview">FFmpeg filter preview</span>
+            <button id="mst-copy" class="mini" data-i18n="mst.copy" data-i18n-aria="mst.copy.aria" data-i18n-title="mst.copy.title" title="Copy the filter string to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="mst-preview" class="acb-preview"></code>
+          <div class="acb-actions">
+            <span id="mst-dirty" class="acb-dirty hidden" data-i18n="mst.dirty">unsaved</span>
+            <span class="tb-spacer"></span>
+            <button id="mst-clear" class="mini pill" data-i18n="mst.clear" data-i18n-title="mst.clear.title" title="Remove the applied master from the track (ONE undo step)">↺ Clear applied master</button>
+            <button id="mst-apply" class="mini pill accent" data-i18n="mst.apply" data-i18n-title="mst.apply.title" title="Compose the preset with the loudness target and persist the master on the track (ONE undo step)">💾 Apply mastering</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
           <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>

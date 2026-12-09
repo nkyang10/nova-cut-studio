@@ -3319,3 +3319,13 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 6px;
   font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
 }
+
+/* ===== Sprint 64B (task-112): Mastering Chain GUI ===== */
+/* Namespaced .mst-* and appended at the END of this file (the S47
+   collision-guard convention). No new @keyframes (the reduced-motion roster
+   stands). The card reuses the house blocks (.card / .row-split / .fld /
+   .beats-info / .acb-preview-head / .acb-preview / .acb-actions /
+   .acb-dirty); only the two muted info lines are new - the workflow order
+   line and the resolved-target readout. */
+.mst-order { font-size: 11px; color: var(--nc-text-muted); margin-top: 8px; }
+.mst-target-sum { font-size: 11px; color: var(--nc-text-soft); margin-top: 6px; }

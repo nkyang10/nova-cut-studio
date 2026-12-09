@@ -2724,7 +2724,48 @@ export const CATALOGS = {
     'arp.reset.done': 'Repair editor reset — every repair off, params at schema defaults',
     'export.repairs': 'audio repair ×{tracks}',
     'help.row.arp': 'Audio repair — per-track fix-its (de-ess / de-click / de-hum / denoise) with schema-bound param controls, a live composeRepairChains filter preview and the composed track-signal line; 💾 Apply repairs persists the model on the track and slots the repairs in front of its audio chain in ONE undo step',
-    'help.row.arp.keys': 'Studio · 🩹 Audio repair'
+    'help.row.arp.keys': 'Studio · 🩹 Audio repair',
+
+    // ----- Sprint 64B (task-112): Mastering Chain GUI -----
+    // The Studio-panel per-track mastering editor on the S64-A engine
+    // (mastering.js - READ-ONLY): the four named presets (podcast / music /
+    // voice / broadcast master) over the documented N40 workflow (EQ ->
+    // compressor -> limiter -> loudness target) + the S61 export-picker
+    // target compose + the live masteringChainToFilters filter preview.
+    // Nothing is applied until 💾 Apply mastering (ONE undo step).
+    'mst.title': '🎚 Mastering chain',
+    'mst.hint': 'One-click mastering for the documented workflow (research N40): EQ tone shaping → compressor glue → lookahead peak limiter → loudness target. Pick a preset, check the composed filter, and press Apply — the master persists on the track in ONE undo step.',
+    'mst.order': 'Signal order: EQ → compressor → limiter → loudness target (the final stage composes the chosen platform target)',
+    'mst.track': 'Track',
+    'mst.track.title': 'The track whose master you are applying — the mastered model persists on that track',
+    'mst.track.none': 'No tracks yet',
+    'mst.track.hasmaster': 'master',
+    'mst.preset': 'Mastering preset',
+    'mst.preset.title': 'The named mastering chain to preview and apply (EQ → compressor → limiter → loudness)',
+    'mst.preset.podcastMaster': 'Podcast Master',
+    'mst.preset.musicMaster': 'Music Master',
+    'mst.preset.voiceMaster': 'Voice Master',
+    'mst.preset.broadcastMaster': 'Broadcast Master',
+    'mst.target': 'Loudness target',
+    'mst.target.title': 'Where the final loudnorm stage aims — the preset\'s own target, or the export dialog\'s loudness picker',
+    'mst.target.preset': 'Preset target',
+    'mst.target.export': 'Export loudness target',
+    'mst.target.sum': 'Target: {label} — {lufs} LUFS / {tp} dBTP · {policy}',
+    'mst.preview': 'FFmpeg filter preview',
+    'mst.preview.empty': '(no filter — pick a mastering preset)',
+    'mst.copy': '⧉ Copy',
+    'mst.copy.aria': 'Copy the filter string',
+    'mst.copy.title': 'Copy the filter string to the clipboard',
+    'mst.dirty': 'unsaved',
+    'mst.apply': '💾 Apply mastering',
+    'mst.apply.title': 'Compose the preset with the loudness target and persist the master on the track (ONE undo step)',
+    'mst.applied': 'Mastering applied to {track} — {preset} @ {lufs} LUFS, ONE undo step',
+    'mst.cleared': 'Mastering cleared for {track} — ONE undo step',
+    'mst.clear': '↺ Clear applied master',
+    'mst.clear.title': 'Remove the applied master from the track (ONE undo step)',
+    'export.mastering': 'mastering ×{tracks}',
+    'help.row.mst': 'Mastering chain — the four named presets (podcast / music / voice / broadcast master) over the documented EQ → compressor → limiter → loudness workflow, with the composed masteringChainToFilters filter preview, the resolved target LUFS readout and an export-dialog target compose; 💾 Apply mastering persists the master on the track in ONE undo step',
+    'help.row.mst.keys': 'Studio · 🎚 Mastering chain'
   },
 
   'zh-CN': {
@@ -5399,7 +5440,47 @@ export const CATALOGS = {
     'arp.reset.done': '修复编辑器已重置 —— 全部修复关闭，参数回到默认',
     'export.repairs': '音频修复 ×{tracks}',
     'help.row.arp': '音频修复 —— 逐轨修复（齿音 / 咔嗒 / 哼声 / 底噪）+ schema 绑定的参数控件 + 实时 composeRepairChains 滤镜预览与叠加链路后的轨道信号行；💾 应用修复把模型写入轨道，并将修复挂在其音频链路之前（单条撤销步骤）',
-    'help.row.arp.keys': '工作室面板 → 🩹 音频修复'
+    'help.row.arp.keys': '工作室面板 → 🩹 音频修复',
+
+    // ----- Sprint 64B（task-112）：母带链路 GUI -----
+    // Studio 面板的逐轨母带编辑器，构建在 S64-A 引擎（mastering.js —— 本冲刺
+    // 只读）之上：四个命名预设（播客 / 音乐 / 配音 / 广播母带）走文档化的
+    // N40 工作流（EQ → 压缩器 → 限制器 → 响度目标）+ S61 导出响度选择器的
+    // 目标合成 + 实时 masteringChainToFilters 滤镜预览。按「💾 应用母带」
+    // 之前什么都不会生效（单条撤销步骤）。
+    'mst.title': '🎚 母带链路',
+    'mst.hint': '文档化母带工作流的一键处理（研究 N40）：EQ 音色整形 → 压缩器黏合 → 预看峰值限制器 → 响度目标。选好预设、核对合成滤镜，再按「应用母带」—— 母带模型以单条撤销步骤持久化到轨道。',
+    'mst.order': '信号顺序：EQ → 压缩器 → 限制器 → 响度目标（最后一级合成所选平台目标）',
+    'mst.track': '轨道',
+    'mst.track.title': '要应用母带的轨道 —— 母带模型持久化在该轨道上',
+    'mst.track.none': '还没有轨道',
+    'mst.track.hasmaster': '已母带',
+    'mst.preset': '母带预设',
+    'mst.preset.title': '要预览并应用的命名母带链路（EQ → 压缩器 → 限制器 → 响度）',
+    'mst.preset.podcastMaster': '播客母带',
+    'mst.preset.musicMaster': '音乐母带',
+    'mst.preset.voiceMaster': '配音母带',
+    'mst.preset.broadcastMaster': '广播母带（EBU R128）',
+    'mst.target': '响度目标',
+    'mst.target.title': '最后一级 loudnorm 对准哪里 —— 预设自带目标，或导出对话框的响度选择器',
+    'mst.target.preset': '预设目标',
+    'mst.target.export': '导出响度目标',
+    'mst.target.sum': '目标：{label} —— {lufs} LUFS / {tp} dBTP · {policy}',
+    'mst.preview': 'FFmpeg 滤镜预览',
+    'mst.preview.empty': '（没有滤镜 —— 先选一个母带预设）',
+    'mst.copy': '⧉ 复制',
+    'mst.copy.aria': '复制滤镜字符串',
+    'mst.copy.title': '把滤镜字符串复制到剪贴板',
+    'mst.dirty': '未应用',
+    'mst.apply': '💾 应用母带',
+    'mst.apply.title': '把预设与响度目标合成，并将母带模型写入轨道（单条撤销步骤）',
+    'mst.applied': '已对 {track} 应用母带 —— {preset} @ {lufs} LUFS，单条撤销步骤',
+    'mst.cleared': '已清除 {track} 的母带 —— 单条撤销步骤',
+    'mst.clear': '↺ 清除已应用母带',
+    'mst.clear.title': '移除轨道上已应用的母带（单条撤销步骤）',
+    'export.mastering': '母带 ×{tracks}',
+    'help.row.mst': '母带链路 —— 四个命名预设（播客 / 音乐 / 配音 / 广播母带）走文档化的 EQ → 压缩器 → 限制器 → 响度工作流，带合成 masteringChainToFilters 滤镜预览、目标 LUFS 读数与导出响度目标合成；💾 应用母带把母带模型写入轨道（单条撤销步骤）',
+    'help.row.mst.keys': '工作室面板 → 🎚 母带链路'
   }
 };
 

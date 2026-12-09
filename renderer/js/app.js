@@ -288,6 +288,20 @@ import {
   normalizeRepairOptions, repairPresetParams,
   composeRepairChains, composeWithAudioChain
 } from './audiorepair.js';
+// Sprint 64B (task-112): the S64-A Mastering Chain Presets engine
+// (renderer/js/mastering.js - READ-ONLY this sprint; imports audiochain.js +
+// loudness.js, commit 6b1eabf). MASTERING_PRESETS is the frozen registry the
+// picker offers (podcastMaster / musicMaster / voiceMaster / broadcastMaster -
+// each the documented N40 workflow: EQ -> compressor -> limiter, composed
+// with a loudness target as the final stage); MASTERING_PRESET_IDS is the
+// picker's single source of truth; applyMasteringTarget composes the chosen
+// S61 loudness target into the chain (target=undefined keeps the preset's OWN
+// target) and carries the warnings in the result; masteringChainToFilters is
+// the pure preview composer (the GUI never hand-shapes a filter string).
+import {
+  MASTERING_PRESETS, MASTERING_PRESET_IDS, applyMasteringTarget,
+  masteringChainToFilters
+} from './mastering.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -2798,6 +2812,7 @@ async function openProjectPath(p) {
     acbResetSession(); // Sprint 40B: the chain-builder session is session-local too
     dkResetSession(); // Sprint 62B: the ducking editor session reloads from the new project's mix
     arpResetSession(); // Sprint 63B: the repair editor session is session-local too
+    mstResetSession(); // Sprint 64B: the mastering editor session is session-local too
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2838,6 +2853,7 @@ function doNew(preset = null) {
   acbResetSession(); // Sprint 40B: a new project has no chain-builder session yet
   dkResetSession(); // Sprint 62B: a new project's ducking session reloads from the (default) mix
   arpResetSession(); // Sprint 63B: a new project has no repair session yet
+  mstResetSession(); // Sprint 64B: a new project has no mastering session yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -4532,6 +4548,12 @@ function updateExportSummary() {
   // untouched project adds nothing (the byte-stability stance).
   const repTracks = arpAppliedTrackCount();
   if (repTracks) parts.push(t('export.repairs', { tracks: repTracks }));
+  // Sprint 64B (task-112): the summary names the APPLIED mastering state -
+  // the tracks whose persisted mastering model carries an applied master (the
+  // editor state rides through 💾 Apply first, the acb/arp stance). The
+  // untouched project adds nothing (the byte-stability stance).
+  const mstApplied = mstAppliedTrackCount();
+  if (mstApplied) parts.push(t('export.mastering', { tracks: mstApplied }));
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);
   const extras = [...exportTargetState.entries()].filter(([id, on]) => on && EXPORT_TARGETS.find(t => t.id === id)).map(([id]) => EXPORT_TARGETS.find(t => t.id === id));
   if ($('exp-batch').checked && extras.length) parts.push(`+${extras.length} extra size${extras.length === 1 ? '' : 's'}`);
@@ -4598,6 +4620,26 @@ function exportJobs(outPath) {
   if (repCarriers) {
     base.audioRepairs = repCarriers.repairs;
     base.audioRepairFilters = repCarriers.filters;
+  }
+  // Sprint 64B (task-112): the applied mastering state rides EVERY job's
+  // settings - audioMastering ({ trackId: canonical model } for every track
+  // with an applied master) + audioMasteringFilters ({ trackId: the composed
+  // masteringChainToFilters string - EQ -> compressor -> limiter -> loudnorm,
+  // the S61 target composed in via applyMasteringTarget). INTEGRATION SEAM
+  // (documented loudly, S61-B/S62-B/S63-B carrier precedent): the READ-ONLY
+  // exporter splices chainToFilters(project.audioChains[trackId]) per track,
+  // and the mastered graph's alimiter stage is OUTSIDE the S40-B stage
+  // vocabulary (audiochain.normalizeChain would DROP it), so the mastered
+  // chain cannot ride project.audioChains - the carrier keys are the app-side
+  // contract (the queue restart snapshot, the CLI/batch consumers and a
+  // future exporter mastering-awareness read them) and exporter.js is NOT
+  // modified. Projects with no applied master carry NEITHER key (the legacy
+  // byte-stability contract, the audioChains "key absent until first write"
+  // precedent).
+  const mstCarriers = mstExportCarriers();
+  if (mstCarriers) {
+    base.audioMastering = mstCarriers.models;
+    base.audioMasteringFilters = mstCarriers.filters;
   }
   // Sprint 15B: encoder selection rides in the job settings (exporter.js
   // builds the argv segment; 'auto' is resolved to a concrete id already).
@@ -7990,6 +8032,401 @@ function wireAudioRepair() {
   // store change + locale switches (the t()-driven DOM)
   on('change', arpOnStoreChange);
   onLocaleChange(() => { renderArpAll(); });
+}
+
+// ---------- mastering chain editor (Sprint 64B, task-112) ----------
+// The Mastering Chain GUI on top of the S64-A engine
+// (renderer/js/mastering.js - READ-ONLY). DESIGN DECISIONS (documented):
+//   - SURFACE (house placement): the editor rides the Studio panel's audio
+//     surface as its own 🎚 Mastering chain card, directly under the 🩹
+//     Audio repair card - the per-track audio-processing cards (🎛 chain,
+//     🩹 repair, 🎚 mastering) form one cluster; the 🎚 Ducking card above
+//     stays PROJECT-level. The track selector + the preset/target selects +
+//     the preview containers live in index.html; the preset options are
+//     runtime-built from MASTERING_PRESET_IDS (the registry is the single
+//     source of truth) and the target row composes with the S61 export
+//     picker (resolveLoudTarget - the picker the export dialog carries).
+//   - STATE: session-local (mstTrackId + mstPresetId + mstTargetMode), the
+//     arpTrackId/arpState precedent - editing never pushes history; 💾 Apply
+//     is the store commit (setTrackProp, ONE undo step: the canonical model
+//     persists on track.mastering). The model shape is { presetId,
+//     targetMode, target } - targetMode is 'preset' (the preset's OWN
+//     target, the N40 default) or 'export' (the S61 export-dialog loudness
+//     picker at apply time); target then CAPTURES the resolved target input
+//     (a LOUDNESS_TARGET_IDS platform id or a { lufs, tp } object -
+//     applyMasteringTarget's second-argument shape), so the composed filter
+//     is reproducible from the persisted model alone. track.mastering is an
+//     unknown track key: serialize() round-trips the whole project JSON and
+//     validate.js repairs known track keys without pruning unknown ones, so
+//     the model survives .ncproj saves exactly like the audioRepair model
+//     does. Absent/junk models degrade to the default (first preset + the
+//     preset's own target) - an untouched card composes nothing (the
+//     byte-stability stance).
+//   - PICKER: the four MASTERING_PRESET_IDS options in registry order; the
+//     card's order line names the N40 workflow (EQ -> compressor -> limiter
+//     -> loudness target) the registry presets stay inside.
+//   - PREVIEW: masteringChainToFilters of the selected preset + target mode -
+//     the composed EQ -> compressor -> limiter -> loudnorm string (the GUI
+//     never hand-shapes a filter string; audiochain segments delegate to
+//     audiochain.stageFilter and the loudnorm segment is byte-identical to
+//     loudness.js loudnormArgs). The target line shows the RESOLVED
+//     loudness.js target (label + LUFS + true peak + policy) the compose
+//     lands on - the S61 picker's platform when 'export' mode is on.
+//   - APPLY (ONE undo step): applyMasteringTarget composes + resolves the
+//     warnings, then setTrackProp persists the canonical model in ONE
+//     history step. The session reloads from the store afterwards (the
+//     arpApplyNow stance - what the user sees is what will export). Engine
+//     warnings toast verbatim (the S57-B stance). ↺ Clear removes the
+//     applied model (also ONE undo step).
+//   - INTEGRATION SEAM (documented loudly, S61-B/S62-B/S63-B carrier
+//     precedent): exportJobs carries the applied mastering state on EVERY
+//     job's settings - audioMastering ({ trackId: canonical model }) +
+//     audioMasteringFilters ({ trackId: the composed filter string }). The
+//     mastered graph's alimiter stage is OUTSIDE the S40-B stage vocabulary
+//     (audiochain.normalizeChain would DROP it), so the chain CANNOT ride
+//     project.audioChains - the carrier keys are the app-side contract (the
+//     queue restart snapshot, the CLI/batch consumers and a future exporter
+//     mastering-awareness read them) and exporter.js is NOT modified.
+//   - RESEARCH N40: the documented mastering workflow - EQ > compressor >
+//     limiter > loudness target - is exactly what mastering guides and the
+//     2026 one-click "master" tools run; the card keeps the craft honest by
+//     previewing the EXACT composed FFmpeg graph before applying.
+let mstTrackId = null;        // the track the editor is applying to (session-local)
+let mstPresetId = null;       // a MASTERING_PRESET_IDS id (session-local)
+let mstTargetMode = 'preset'; // 'preset' | 'export' (session-local)
+
+// Localized labels for the engine's registry records (the ACB_*_KEYS /
+// ARP_PARAM_LABEL_KEYS literal-key map precedent - mastering.js stays
+// i18n-free by contract; a miss falls back to the registry label, never a
+// crash).
+const MST_PRESET_KEYS = {
+  podcastMaster: 'mst.preset.podcastMaster',
+  musicMaster: 'mst.preset.musicMaster',
+  voiceMaster: 'mst.preset.voiceMaster',
+  broadcastMaster: 'mst.preset.broadcastMaster'
+};
+const mstPresetLabel = (id) => MST_PRESET_KEYS[id]
+  ? t(MST_PRESET_KEYS[id])
+  : (MASTERING_PRESETS[id] ? MASTERING_PRESETS[id].label : String(id));
+
+const mstTracks = () => ((state.project && state.project.tracks) || []);
+
+// The default canonical model (a fresh track): the first registry preset +
+// the preset's own target. Frozen - every hand-over is a fresh copy.
+const MST_DEFAULT_MODEL = Object.freeze({
+  presetId: MASTERING_PRESET_IDS[0], targetMode: 'preset', target: null
+});
+
+// The canonical model repair (the engine's junk-tolerance stance, app side):
+// presetId is a validated registry id (junk falls back to the first),
+// targetMode is 'preset' | 'export', and target - only in 'export' mode -
+// captures the apply-time target input (a LOUDNESS_TARGET_IDS platform id or
+// a { lufs, tp } object with finite numbers; junk target drops the model back
+// to 'preset' - the preset's own target applies, silently).
+function mstCanonical(raw) {
+  const src = (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const pid = typeof src.presetId === 'string' ? src.presetId.trim() : '';
+  const presetId = MASTERING_PRESET_IDS.includes(pid) ? pid : MST_DEFAULT_MODEL.presetId;
+  let targetMode = src.targetMode === 'export' ? 'export' : 'preset';
+  let target = null;
+  if (targetMode === 'export') {
+    const t = src.target;
+    if (typeof t === 'string' && LOUDNESS_TARGET_IDS.includes(t.trim())) target = t.trim();
+    else if (t !== null && typeof t === 'object' && !Array.isArray(t)
+      && Number.isFinite(Number(t.lufs)) && Number.isFinite(Number(t.tp))) {
+      target = { lufs: Number(t.lufs), tp: Number(t.tp) };
+    } else {
+      targetMode = 'preset'; // junk target: the preset's own target applies
+    }
+  }
+  return { presetId, targetMode, target };
+}
+
+// The persisted model of a track (absent/junk -> the default model; the
+// editor always has a canonical shape to compare against).
+function mstTrackModel(trackId) {
+  const track = trackId ? getTrack(trackId) : null;
+  const raw = track ? track.mastering : null;
+  const isObj = raw !== null && typeof raw === 'object' && !Array.isArray(raw);
+  return isObj ? mstCanonical(raw) : { ...MST_DEFAULT_MODEL };
+}
+
+// A track counts as APPLIED only when its persisted model is a plain object
+// carrying a valid registry presetId (hand-edited junk never fabricates a
+// master - the byte-stability stance the carrier keys honor).
+function mstHasApplied(trackId) {
+  const track = trackId ? getTrack(trackId) : null;
+  const raw = track ? track.mastering : null;
+  return raw !== null && typeof raw === 'object' && !Array.isArray(raw)
+    && typeof raw.presetId === 'string' && MASTERING_PRESET_IDS.includes(raw.presetId.trim());
+}
+
+// The S61 export picker's target INPUT for 'export' mode: a platform id
+// string, or the custom { lufs, tp } pair (resolveLoudTarget already repaired
+// the inputs through targetFor - the engine owns the ranges, the GUI never
+// clamps by hand).
+function mstExportTargetInput() {
+  if (loudPlatformId !== 'custom') return loudPlatformId;
+  const rt = resolveLoudTarget();
+  return { lufs: rt.lufs, tp: rt.tp };
+}
+
+// The session's canonical model (what Apply would persist / the dirty
+// comparison's left side).
+function mstSessionModel() {
+  return mstCanonical({
+    presetId: mstPresetId,
+    targetMode: mstTargetMode,
+    target: mstTargetMode === 'export' ? mstExportTargetInput() : null
+  });
+}
+
+// Canonical unsaved-edits comparison (the acbIsDirty / arpIsDirty stance):
+// both sides ride mstCanonical, so the badge can never disagree with what
+// Apply persists.
+function mstIsDirty() {
+  if (!mstTrackId) return false;
+  return JSON.stringify(mstSessionModel()) !== JSON.stringify(mstTrackModel(mstTrackId));
+}
+
+// Tracks whose PERSISTED model carries an applied master (the export summary
+// + the job carrier read this - the editor state rides through Apply first,
+// the acb/arp stance).
+function mstAppliedTrackCount() {
+  let n = 0;
+  for (const tr of mstTracks()) if (mstHasApplied(tr.id)) n++;
+  return n;
+}
+
+// The export-job carrier: { models, filters } keyed by track id for every
+// track with an applied master, or null when no track qualifies (the carrier
+// keys stay absent - the legacy byte-stability contract). filters =
+// applyMasteringTarget of the canonical model (the composed
+// EQ -> compressor -> limiter -> loudnorm string; see the exportJobs comment
+// for why the chain cannot ride project.audioChains).
+function mstExportCarriers() {
+  const models = {};
+  const filters = {};
+  for (const tr of mstTracks()) {
+    if (!mstHasApplied(tr.id)) continue;
+    const model = mstTrackModel(tr.id);
+    models[tr.id] = model;
+    filters[tr.id] = applyMasteringTarget(model.presetId, model.targetMode === 'export' ? model.target : undefined).filter;
+  }
+  return Object.keys(models).length ? { models, filters } : null;
+}
+
+// ---- rendering ----
+function mstDefaultTrackId() {
+  const tracks = mstTracks();
+  const audio = tracks.find(tr => tr.kind === 'audio'); // an audio track first (the arp precedent)
+  return (audio || tracks[0] || { id: null }).id;
+}
+function mstLoadState(trackId) {
+  const model = mstTrackModel(trackId);
+  mstPresetId = model.presetId;
+  mstTargetMode = model.targetMode;
+}
+
+function renderMstTrackOptions() {
+  const sel = $('mst-track');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const tracks = mstTracks();
+  if (!tracks.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = t('mst.track.none');
+    sel.appendChild(o);
+    return;
+  }
+  for (const tr of tracks) {
+    const o = document.createElement('option');
+    o.value = tr.id;
+    const icon = tr.kind === 'audio' ? '🎧' : '🎬'; // timeline.js chip parity (the arp precedent)
+    o.textContent = `${icon} ${tr.name}${mstHasApplied(tr.id) ? ' · ' + t('mst.track.hasmaster') : ''}`;
+    sel.appendChild(o);
+  }
+  sel.value = mstTrackId && tracks.some(tr => tr.id === mstTrackId) ? mstTrackId : (tracks[0] || { id: '' }).id;
+}
+
+// The preset options come FROM the registry (the acbBuildParamControl
+// single-source-of-truth precedent): MASTERING_PRESET_IDS in registry order,
+// localized labels through the literal-key map.
+function renderMstPresetOptions() {
+  const sel = $('mst-preset');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const id of MASTERING_PRESET_IDS) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = mstPresetLabel(id);
+    sel.appendChild(o);
+  }
+  sel.value = mstPresetId && MASTERING_PRESET_IDS.includes(mstPresetId) ? mstPresetId : MASTERING_PRESET_IDS[0];
+}
+
+// The target-mode options (runtime-built, the house t()-at-render pattern):
+// the preset's own target or the S61 export picker's target.
+function renderMstTargetOptions() {
+  const sel = $('mst-target');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const mode of ['preset', 'export']) {
+    const o = document.createElement('option');
+    o.value = mode;
+    o.textContent = t(mode === 'preset' ? 'mst.target.preset' : 'mst.target.export');
+    sel.appendChild(o);
+  }
+  sel.value = mstTargetMode === 'export' ? 'export' : 'preset';
+}
+
+// LIVE FILTER-STRING PREVIEW: masteringChainToFilters of the selected preset
+// + target mode - the exact composed EQ -> compressor -> limiter -> loudnorm
+// string the model builds (the GUI never hand-shapes a filter string). The
+// target line shows the RESOLVED loudness.js target (applyMasteringTarget's
+// result) the compose lands on - the S61 picker's platform in 'export' mode.
+function renderMstPreview() {
+  const model = mstSessionModel();
+  const targetInput = model.targetMode === 'export' ? model.target : undefined;
+  const el = $('mst-preview');
+  if (el) {
+    const filter = masteringChainToFilters(model.presetId, { target: targetInput });
+    el.textContent = filter || t('mst.preview.empty');
+    el.classList.toggle('acb-preview-empty', !filter);
+  }
+  const sum = $('mst-target-sum');
+  if (sum) {
+    const res = applyMasteringTarget(model.presetId, targetInput);
+    const tg = res.target;
+    sum.textContent = t('mst.target.sum', {
+      label: loudPlatformLabel(tg.platform, tg.label),
+      lufs: loudDb(tg.lufs), tp: loudDb(tg.tp), policy: loudPolicyLabel(tg.policy)
+    });
+  }
+}
+
+function updateMstLive() {
+  const dirty = mstIsDirty();
+  const badge = $('mst-dirty');
+  if (badge) badge.classList.toggle('hidden', !dirty);
+  const apply = $('mst-apply');
+  if (apply) apply.disabled = !dirty || !mstTrackId; // Apply stays disabled while clean (the acb Save stance)
+  const clear = $('mst-clear');
+  if (clear) clear.disabled = !mstTrackId || !mstHasApplied(mstTrackId);
+  renderMstPreview();
+  updateExportSummary();
+}
+
+function renderMstAll() {
+  renderMstTrackOptions();
+  renderMstPresetOptions();
+  renderMstTargetOptions();
+  updateMstLive();
+}
+
+// ---- actions ----
+// Project lifecycle: the session is local to the old project (the
+// arpResetSession/dkResetSession precedent).
+function mstResetSession() {
+  mstTrackId = mstDefaultTrackId();
+  mstLoadState(mstTrackId);
+  renderMstAll();
+}
+
+// Every store change: the selector refreshes (names/kinds/master badges), the
+// selection falls back when its track vanished, and the editor follows the
+// store ONLY while it holds no unsaved edits (the arpOnStoreChange precedent
+// - undo after an Apply surfaces as "unsaved" until re-applied).
+function mstOnStoreChange() {
+  if (mstTrackId && !getTrack(mstTrackId)) mstTrackId = null; // removed under us
+  if (!mstTrackId) mstTrackId = mstDefaultTrackId();
+  if (!mstIsDirty()) mstLoadState(mstTrackId);
+  renderMstAll();
+}
+
+// 💾 Apply mastering: applyMasteringTarget composes the preset with the
+// loudness target (the S61 picker's input in 'export' mode, the preset's OWN
+// target otherwise) and carries the warnings in the result; setTrackProp
+// persists the canonical model on track.mastering as ONE undo step (the
+// store pushes history once + emits 'change'). The session reloads from the
+// store afterwards - what the user sees is what will export (the
+// arpApplyNow stance). Engine warnings toast verbatim (the S57-B stance).
+function mstApplyNow() {
+  if (!mstTrackId) return;
+  const model = mstSessionModel();
+  const res = applyMasteringTarget(model.presetId, model.targetMode === 'export' ? model.target : undefined);
+  setTrackProp(mstTrackId, 'mastering', model); // ONE undo step
+  mstLoadState(mstTrackId); // reflect the store (canonical shape)
+  renderMstAll();
+  toast(t('mst.applied', {
+    track: acbTrackName(mstTrackId),
+    preset: mstPresetLabel(model.presetId),
+    lufs: loudDb(res.target.lufs)
+  }), 'good', 4200);
+  for (const w of res.warnings) toast(w, 'warn', 6500);
+}
+
+// ↺ Clear: removes the applied master from the track (ONE undo step; absent
+// model -> no-op toast, the acbClearChain stance).
+function mstClearNow() {
+  if (!mstTrackId || !mstHasApplied(mstTrackId)) { toast(t('acb.noop'), 'info'); return; }
+  setTrackProp(mstTrackId, 'mastering', null); // ONE undo step
+  mstLoadState(mstTrackId);
+  renderMstAll();
+  toast(t('mst.cleared', { track: acbTrackName(mstTrackId) }), 'good');
+}
+
+// Copy: the preview is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C
+// (the arpCopyPreview pattern).
+async function mstCopyPreview() {
+  const el = $('mst-preview');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text || text === t('mst.preview.empty')) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2200);
+  } catch (e) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast(t('acb.copy.select'), 'info', 3200);
+    } catch (e2) {
+      toast(t('acb.copy.fail'), 'warn');
+    }
+  }
+}
+
+function wireMasteringChain() {
+  if (!$('mst-card')) return; // the card ships with the Studio panel; guard
+  mstResetSession(); // load from the project track + first paint
+  $('mst-track').addEventListener('change', e => {
+    mstTrackId = e.target.value || null;
+    mstLoadState(mstTrackId);
+    renderMstAll();
+  });
+  $('mst-preset').addEventListener('change', e => {
+    const v = e.target.value;
+    if (!MASTERING_PRESET_IDS.includes(v)) return;
+    mstPresetId = v;
+    updateMstLive();
+  });
+  $('mst-target').addEventListener('change', e => {
+    mstTargetMode = e.target.value === 'export' ? 'export' : 'preset';
+    updateMstLive();
+  });
+  $('mst-apply').addEventListener('click', mstApplyNow);
+  $('mst-clear').addEventListener('click', mstClearNow);
+  $('mst-copy').addEventListener('click', () => { void mstCopyPreview(); });
+  // the session follows the project lifecycle (mstResetSession) + every
+  // store change + locale switches (the t()-driven DOM)
+  on('change', mstOnStoreChange);
+  onLocaleChange(() => { renderMstAll(); });
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -15710,6 +16147,8 @@ function openHelp() {
       [t('help.row.dk'), t('help.row.dk.keys')],
       // Sprint 63B (task-111): Audio-Repair Presets GUI (per-track fix-its + live filter preview)
       [t('help.row.arp'), t('help.row.arp.keys')],
+      // Sprint 64B (task-112): Mastering Chain GUI (N40 workflow + composed filter preview + target compose)
+      [t('help.row.mst'), t('help.row.mst.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -19633,6 +20072,7 @@ function newProjectFromTemplate(id) {
   clearAutosavePointer(); // a fresh project must never offer the old autosave back
   dkResetSession(); // Sprint 62B: the ducking editor session is session-local to the old project too
   arpResetSession(); // Sprint 63B: the repair editor session is session-local to the old project too
+  mstResetSession(); // Sprint 64B: the mastering editor session is session-local to the old project too
   renderMediaBin();
   renderBrandPicker();
   renderStudio();
@@ -21061,6 +21501,7 @@ async function boot() {
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
   wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
   wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
+  wireMasteringChain();  // Sprint 64B (task-112): Mastering chain card (preset picker + S61 target compose + live filter preview + apply/clear)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
@@ -21435,6 +21876,38 @@ async function boot() {
       },
       applyRepairClick: arpApplyNow,
       resetRepairClick: arpResetNow,
+      // Sprint 64B (task-112): mastering chain GUI - session inspection
+      // (track + canonical model + dirty + the composed filter + the resolved
+      // target), the registry-validated preset setter + the target-mode
+      // setter and the apply/clear entry points for automation parity (the
+      // S64-A engine stays a pure import; ingestLoudnessMeasure above stays
+      // the last key - its pin stands).
+      getMasteringSession: () => {
+        const model = mstSessionModel();
+        const targetInput = model.targetMode === 'export' ? model.target : undefined;
+        const res = applyMasteringTarget(model.presetId, targetInput);
+        return {
+          trackId: mstTrackId,
+          model,
+          dirty: mstIsDirty(),
+          filter: masteringChainToFilters(model.presetId, { target: targetInput }),
+          target: res.target
+        };
+      },
+      setMasteringPreset: (id) => {
+        if (typeof id !== 'string' || !MASTERING_PRESET_IDS.includes(id.trim())) return false;
+        mstPresetId = id.trim();
+        renderMstAll();
+        return true;
+      },
+      setMasteringTargetMode: (mode) => {
+        if (mode !== 'preset' && mode !== 'export') return false;
+        mstTargetMode = mode;
+        renderMstAll();
+        return true;
+      },
+      applyMasteringClick: mstApplyNow,
+      clearMasteringClick: mstClearNow,
       ingestLoudnessMeasure
     };
   }

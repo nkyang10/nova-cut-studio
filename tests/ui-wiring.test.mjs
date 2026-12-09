@@ -4701,3 +4701,213 @@ test('S63-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S64-B
+   Mastering Chain GUI (task-112, research N40 phase-8 deep audio): the
+   Studio-panel per-track mastering editor on top of the S64-A engine
+   (renderer/js/mastering.js - READ-ONLY). Static contract checks over
+   index.html / app.js / style.css / the catalogs / README, plus the engine
+   behavior pins (the pure ESM engine is imported directly). Documented
+   decisions the pins enforce:
+     - SURFACE: a dedicated ?? Mastering chain card in the Studio panel's
+       audio surface, directly under the ?? Audio repair card - the per-track
+       audio-processing cards (chain / repair / mastering) form one cluster
+       (the ducking card above stays PROJECT-level).
+     - PICKER: the four MASTERING_PRESET_IDS options in registry order
+       (runtime-built - the registry is the single source of truth) + the
+       target-mode select (the preset's own target vs the S61 export
+       picker's target) + the resolved-target LUFS readout.
+     - PREVIEW: the composed masteringChainToFilters string (the N40 order
+       EQ -> compressor -> limiter -> loudnorm; audiochain segments
+       byte-parity, the loudnorm segment byte-identical to loudness.js).
+     - APPLY: ONE undo step - applyMasteringTarget composes + setTrackProp
+       persists the canonical model on track.mastering.
+     - INTEGRATION SEAM: exportJobs carries audioMastering +
+       audioMasteringFilters on EVERY job's settings (the S61-B/S62-B/S63-B
+       carrier precedent, conditional on an applied master). The mastered
+       graph's alimiter stage is OUTSIDE the S40-B stage vocabulary
+       (audiochain.normalizeChain would DROP it), so the chain cannot ride
+       project.audioChains - the READ-ONLY exporter keeps its chainToFilters
+       splice byte-identical and never imports the mastering engine -
+       exporter.js is NOT modified this sprint (the carrier keys are the
+       app-side contract).
+     - BYTE-STABILITY DEFAULT: an untouched project carries neither carrier
+       key and the export summary adds nothing. */
+
+const MST = await import('../renderer/js/mastering.js');
+const LOUDJS = await import('../renderer/js/loudness.js');
+const exporterJsS64 = read('renderer/js/exporter.js'); // re-read for the seam pins (block-scoped const)
+
+test('S64-B: the mastering card exists, is labelled, and binds the MASTERING_PRESETS registry', () => {
+  // the fixed containers live in the Studio panel's audio surface (the
+  // documented placement); the preset/target options are runtime-built from
+  // the engine registry (the acb single-source-of-truth precedent)
+  for (const id of ['mst-card', 'mst-track', 'mst-preset', 'mst-target',
+    'mst-target-sum', 'mst-order', 'mst-preview', 'mst-copy', 'mst-dirty',
+    'mst-apply', 'mst-clear']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // house placement: between the audio-repair card and the beat-sync card
+  // (the per-track audio-processing cluster; the ducking card stays above)
+  const iArp = html.indexOf('id="arp-card"');
+  const iMst = html.indexOf('id="mst-card"');
+  const iBeats = html.indexOf('data-i18n="studio.beats"');
+  assert.ok(iArp > -1 && iMst > iArp && iBeats > iMst,
+    'the mastering card rides between the audio-repair card and the beat-sync card');
+  // a11y: the target readout announces; the preview is the house monospace
+  // block; the track picker is labelled + titled (the S59-B precedent)
+  assert.match(html, /id="mst-target-sum" class="mst-target-sum" aria-live="polite"/);
+  assert.match(html, /id="mst-preview" class="acb-preview"/);
+  assert.match(html, /id="mst-track"[^>]*data-i18n-title="mst\.track\.title"/);
+  // the app imports the engine symbols (mastering.js READ-ONLY)
+  assert.match(appJs, /import \{\s+MASTERING_PRESETS, MASTERING_PRESET_IDS, applyMasteringTarget,\s+masteringChainToFilters\s+\} from '\.\/mastering\.js';/);
+  // the wiring rides boot + one listener per control family
+  assert.match(appJs, /wireMasteringChain\(\);/);
+  assert.match(appJs, /\$\('mst-track'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('mst-preset'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('mst-target'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('mst-apply'\)\.addEventListener\('click', mstApplyNow\);/);
+  assert.match(appJs, /\$\('mst-clear'\)\.addEventListener\('click', mstClearNow\);/);
+  assert.match(appJs, /\$\('mst-copy'\)\.addEventListener\('click'/);
+  // the preset options come FROM the registry (MASTERING_PRESET_IDS in
+  // registry order) and the target-mode select offers the two compose modes
+  assert.match(appJs, /for \(const id of MASTERING_PRESET_IDS\) \{\s+const o = document\.createElement\('option'\);\s+o\.value = id;/);
+  assert.match(appJs, /for \(const mode of \['preset', 'export'\]\)/);
+  // the preview is the composed engine string (the GUI never hand-shapes a
+  // filter string) and the target readout resolves through the engine
+  assert.match(appJs, /const filter = masteringChainToFilters\(model\.presetId, \{ target: targetInput \}\);/);
+  assert.match(appJs, /const res = applyMasteringTarget\(model\.presetId, targetInput\);/);
+  // the S61 compose seam: the export loudness picker feeds the model
+  assert.match(appJs, /function mstExportTargetInput\(\) \{\s+if \(loudPlatformId !== 'custom'\) return loudPlatformId;\s+const rt = resolveLoudTarget\(\);/);
+  // apply = ONE undo step: the canonical model persists on the track in a
+  // single store write; clear removes it (also ONE undo step)
+  assert.match(appJs, /setTrackProp\(mstTrackId, 'mastering', model\); \/\/ ONE undo step/);
+  assert.match(appJs, /setTrackProp\(mstTrackId, 'mastering', null\); \/\/ ONE undo step/);
+  // the dirty comparison rides the canonical model on BOTH sides
+  assert.match(appJs, /JSON\.stringify\(mstSessionModel\(\)\) !== JSON\.stringify\(mstTrackModel\(mstTrackId\)\)/);
+  // project lifecycle resets ride next to the chain-builder/repair resets
+  // (definition + openProjectPath + doNew + template install + wire guard)
+  assert.ok((appJs.match(/mstResetSession\(\)/g) || []).length >= 4,
+    'mstResetSession must be defined + called on every project lifecycle reset');
+  // the CSS rides the house tokens; no new keyframes (the reduced-motion
+  // roster stands - the S43 gate)
+  assert.match(css, /\.mst-order \{/);
+  assert.match(css, /\.mst-target-sum \{/);
+  const mstCssSlice = css.slice(css.indexOf('/* ===== Sprint 64B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(mstCssSlice.length > 0 && !mstCssSlice.includes('@keyframes'),
+    'the mastering card CSS adds no keyframes');
+});
+
+test('S64-B: apply drives the job contract; the exporter chain splice stays untouched', () => {
+  // exportJobs rides the applied mastering state on EVERY job - conditional
+  // on at least one track carrying an applied master (the legacy
+  // byte-stability contract: an untouched project carries neither key)
+  assert.match(appJs, /const mstCarriers = mstExportCarriers\(\);\s+if \(mstCarriers\) \{\s+base\.audioMastering = mstCarriers\.models;\s+base\.audioMasteringFilters = mstCarriers\.filters;\s+\}/);
+  // the carrier halves: the canonical model + the composed filter string
+  // (applyMasteringTarget of the model - the S61 target composed in)
+  assert.match(appJs, /filters\[tr\.id\] = applyMasteringTarget\(model\.presetId, model\.targetMode === 'export' \? model\.target : undefined\)\.filter;/);
+  // the export summary names the applied mastering state
+  assert.match(appJs, /parts\.push\(t\('export\.mastering', \{ tracks: mstApplied \}\)\);/);
+  // the READ-ONLY exporter: the per-track chainToFilters splice stands
+  // byte-identical and the exporter never imports the mastering engine
+  // (exporter.js is NOT modified this sprint - the carrier keys are the
+  // documented app-side seam; the alimiter stage is outside the S40-B stage
+  // vocabulary, so the mastered chain cannot ride project.audioChains)
+  assert.match(exporterJsS64, /return chainToFilters\(ac\[track\.id\]\);/);
+  assert.ok(!exporterJsS64.includes('./mastering.js'),
+    'exporter.js must not import mastering.js this sprint');
+  // ?dev=1 hooks: session inspection + the registry-validated preset setter +
+  // the target-mode setter + the apply/clear entry points (automation parity)
+  assert.match(appJs, /getMasteringSession: \(\) => \{/);
+  assert.match(appJs, /setMasteringPreset: \(id\) => \{/);
+  assert.match(appJs, /setMasteringTargetMode: \(mode\) => \{/);
+  assert.match(appJs, /MASTERING_PRESET_IDS\.includes\(id\.trim\(\)\)/);
+  assert.match(appJs, /applyMasteringClick: mstApplyNow,/);
+  assert.match(appJs, /clearMasteringClick: mstClearNow,/);
+  // the S61-B/S63-B dev-hook pins still stand (ingestLoudnessMeasure stays last)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S64-B: engine behavior - the N40 order, the target compose, byte stability', () => {
+  // the picker's source of truth: the four registry ids in order
+  assert.deepEqual([...MST.MASTERING_PRESET_IDS], ['podcastMaster', 'musicMaster', 'voiceMaster', 'broadcastMaster']);
+  // the composed preview: the N40 order (EQ -> compressor -> limiter ->
+  // loudnorm), the empirically verified limiter shape, and the loudnorm
+  // segment byte-identical to loudness.loudnormArgs (triple parity)
+  const pod = MST.applyMasteringTarget('podcastMaster');
+  assert.equal(pod.filter,
+    'bass=g=-2:f=110:width_type=q:w=0.5,treble=g=2.5:f=4000:width_type=q:w=0.5,' +
+    'acompressor=threshold=-18dB:ratio=3:attack=12:release=180:makeup=4,' +
+    'alimiter=limit=-1.5dB:attack=2:release=100:level=false:latency=true,' +
+    LOUDJS.loudnormArgs(LOUDJS.targetFor('podcast')));
+  assert.equal(pod.target.lufs, -16); // the preset's OWN target (podcast -16)
+  // the S61 target compose: the picker's platform REWRITES the final loudnorm
+  const spo = MST.applyMasteringTarget('podcastMaster', 'spotify');
+  assert.ok(spo.filter.endsWith(',' + LOUDJS.loudnormArgs(LOUDJS.targetFor('spotify'))));
+  assert.equal(spo.target.lufs, -14);
+  // every registry preset carries a target the compose resolves (the target
+  // LUFS the card shows is never a guess) + the limiter stage rides
+  for (const id of MST.MASTERING_PRESET_IDS) {
+    const r = MST.applyMasteringTarget(id);
+    assert.ok(Number.isFinite(r.target.lufs), `${id} resolves a finite LUFS target`);
+    assert.ok(r.filter.includes('alimiter=limit='), `${id} carries the limiter stage`);
+    assert.deepEqual(r.warnings, []);
+  }
+  // junk never throws: an unknown preset composes the minimal master (the
+  // default-target loudnorm - the engine's documented junk resolution)
+  assert.equal(MST.masteringChainToFilters('nope'), LOUDJS.loudnormArgs(LOUDJS.targetFor(null)));
+  // the preview composer and the apply compose emit the SAME string (the
+  // card renders one, Apply persists the other - they must never disagree)
+  assert.equal(MST.masteringChainToFilters('musicMaster'), MST.applyMasteringTarget('musicMaster').filter);
+  assert.equal(MST.masteringChainToFilters('voiceMaster', { target: 'broadcast' }),
+    MST.applyMasteringTarget('voiceMaster', 'broadcast').filter);
+});
+
+test('S64-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const mstKeys = [
+    'mst.title', 'mst.hint', 'mst.order',
+    'mst.track', 'mst.track.title', 'mst.track.none', 'mst.track.hasmaster',
+    'mst.preset', 'mst.preset.title',
+    'mst.preset.podcastMaster', 'mst.preset.musicMaster',
+    'mst.preset.voiceMaster', 'mst.preset.broadcastMaster',
+    'mst.target', 'mst.target.title', 'mst.target.preset', 'mst.target.export',
+    'mst.target.sum', 'mst.preview', 'mst.preview.empty',
+    'mst.copy', 'mst.copy.aria', 'mst.copy.title',
+    'mst.dirty', 'mst.apply', 'mst.apply.title',
+    'mst.applied', 'mst.cleared', 'mst.clear', 'mst.clear.title',
+    'export.mastering', 'help.row.mst', 'help.row.mst.keys'
+  ];
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of mstKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product terms + the S43/S59 house quote style
+  // (「」 interpolated names, no ASCII quotes) + no sprint tokens (the S43
+  // whole-catalog gate)
+  const zh = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh['mst.title'], '🎚 母带链路');
+  assert.ok(zh['mst.hint'].includes('研究 N40'));
+  assert.ok(zh['mst.order'].includes('信号顺序'));
+  assert.equal(zh['help.row.mst.keys'], '工作室面板 → 🎚 母带链路');
+  const SQ = String.fromCharCode(34);
+  for (const k of mstKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of mstKeys) {
+    assert.ok(!tokenRe.test(I18N.CATALOGS.en[k]) && !tokenRe.test(zh[k]),
+      `no sprint tokens may leak into ${k}`);
+  }
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.mst'\), t\('help\.row\.mst\.keys'\)\],/);
+  // the README grows the mastering bullet (the feature list is the product
+  // surface record)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Mastering chain presets \(S64-B\)/);
+  assert.match(readme, /masteringChainToFilters/);
+  assert.match(readme, /audioMastering/);
+  assert.match(readme, /audioMasteringFilters/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
