@@ -1,0 +1,72 @@
+# NovaCut Studio — Phase 8 Roadmap (Sprints 61–68 → v2.6.0)
+
+**Theme: Deep Audio.** Phase 8 gives the audio side the depth the video side already has: per-platform loudness targets, a real ducking/sidechain editor, audio-repair presets, a mastering chain, live metering, and a guided cleanup workflow. Lane: features/UI/flow only; business/GTM parked. Everything deterministic/local — FFmpeg DSP we already ship (loudnorm, afftdn, acompressor, sidechain), no ML models, no cloud. NovaCut ALREADY ships: the S40-B per-track audio chain builder, ducking (sidechain), loudnorm, afftdn noise removal, voice presets, TTS/SFX — phase 8 builds editors/presets/metering ON TOP, not replacements.
+
+## 1. Research round 8 (2026-12-10) — signals
+
+| # | Signal | Evidence | Phase-8 response |
+|---|---|---|---|
+| N37 | **Per-platform LUFS loudness targets are the normalization currency** — YouTube −14 (attenuation-only), Apple Music −16, podcasts ≈−16, music/video cluster −14 | [forasoft LUFS targets 2026](https://www.forasoft.com/learn/audio-for-video/articles-audio/lufs-targets-per-platform-2026), [tonalux streaming loudness 2026](https://tonalux.org/blog/streaming-loudness-normalization-2026-explained) | S61: platform loudness-target presets + one-click master-to-target |
+| N38 | **Sidechain/ducking is a craft with routing + recovery decisions** — "put the compressor on the sound you want to duck, follow the trigger and audio paths, set recovery by ear"; ducking decisions interact with the whole project | [ffmpeglab sidechain](https://www.ffmpeglab.com/articles/ffmpeg-sidechain-compression.html), [soundforgepro sidechain routing](https://soundforgepro.com/sidechain-compression/), [Lumexa ducking decisions](https://lumexamedia.com/post/ducking-and-sidechain-compression-the-decisions-that-matter-audio) | S62: ducking editor (threshold/ratio/attack/release) + sidechain routing UI |
+| N39 | **Audio repair is a 2026 category** — noise removal (iZotope RX, Descript Studio Sound, Adobe Podcast), de-ess, click cleanup are table-stakes | [Audo noise-removal 2026](https://audo.ai/guides/best-ai-noise-removal-tools), [Filmora noise removal](https://filmora.wondershare.com/ai-efficiency/noise-remover-ai.html) | S63: audio-repair presets (de-ess, click/pop, hum) on the existing afftdn base |
+| N40 | **Mastering chain is a documented workflow** — EQ → compressor → limiter, step-by-step signal flow; podcast mastering adds LUFS targets + export | [imseankim mastering chain](https://blog.imseankim.com/mastering-chain-eq-compressor-limiter-complete-guide/), [podmuse podcast mastering](https://www.podmuse.com/post/how-to-master-podcast-audio) | S64: mastering-chain presets extending the S40-B audiochain |
+
+## 2. Sprint specs (engine-first split; GUIs sequential on app.js)
+
+### Sprint 61 — Per-Platform Loudness Targets
+- **Engine (S61-A):** NEW `renderer/js/loudness.js` (pure): LOUDNESS_TARGETS registry {youtube:-14, appleMusic:-16, podcast:-16, spotify:-14, tiktok:-14, broadcast:-23 (EBU R128), custom}; targetFor(platformId) → {lufs, tp (true-peak), policy} (the platform's normalization stance — attenuation-only vs normalization); loudnormArgs(target) → the FFmpeg loudnorm I:/TP:/LRA: params; measureLoudness(plan) contract (the GUI runs ffmpeg ebur128/astats; the engine shapes the args + parses the result). Pure, deterministic, junk-tolerant.
+- **GUI (S61-B):** a loudness-target picker (platform chips + custom LUFS/TP) in the audio/export surface; one-click "Master to target" applies loudnorm with the target; a measured-loudness readout (LUFS integrated + true-peak) post-render or on-demand.
+- **Acceptance:** target registry + loudnorm args hermetic; measured readout parses an ebur128 sample; legacy byte-stability.
+
+### Sprint 62 — Ducking Editor & Sidechain Routing
+- **Engine (S62-A):** ducking/sidechain control model extending the existing ducking — DUCKING_DEFAULTS + normalizeDucking({threshold, ratio, attack, release, sidechainSource}) with FFmpeg sidechain-compression filter-string builder (the ffmpeg sidechain/pre+acompressor pattern — VERIFY the filter shape empirically like S40-A); sidechain routing (which track triggers the duck). Pure.
+- **GUI (S62-B):** a ducking editor (threshold/ratio/attack/release controls + a sidechain-source picker) in the audio surface; live filter-string preview; the existing ducking behavior preserved as the default when no editor state.
+- **Acceptance:** ducking model + filter builder hermetic (empirically-verified FFmpeg shape); routing picker; default behavior byte-stable.
+
+### Sprint 63 — Audio-Repair Presets
+- **Engine (S63-A):** NEW `renderer/js/audiorepair.js` (pure): repair presets — de-ess (a ffmpeg de-esser-equivalent or the adrc/deesser family — VERIFY empirically), click/pop removal, hum removal (notch/bandpass at 50/60Hz), noise-floor reduction (afftdn tuning); each preset → a filter chain; compose with the S40-B audiochain. Pure.
+- **GUI (S63-B):** a repair-preset picker per audio track/clip (de-ess / de-click / de-hum / denoise) applying the preset chain; intensity control where the filter supports it.
+- **Acceptance:** preset filter chains hermetic + empirically-verified; composes with audiochain; junk-tolerant.
+
+### Sprint 64 — Mastering Chain Presets
+- **Engine (S64-A):** extend the S40-B audiochain (renderer/js/audiochain.js append) with MASTERING presets — EQ → compressor → limiter → loudness-target chains (the documented mastering workflow), composed with the S61 loudness targets; a mastering-chain builder model. Pure.
+- **GUI (S64-B):** mastering-chain presets in the audio-chain builder (the S40-B card) — one-click mastering chains per platform/use-case; the chain composes with the S61 target.
+- **Acceptance:** mastering presets hermetic; compose with audiochain + loudness targets; legacy byte-stability.
+
+### Sprint 65 — Audio Metering
+- **Engine (S65-A):** NEW `renderer/js/metering.js` (pure): meter models — LUFS integrated/short-term, true-peak, RMS/peak; parse ffmpeg ebur128/astats/volumedetect output into meter readings; a meter-state contract. Pure.
+- **GUI (S65-B):** live audio meters (LUFS + peak bars) during playback / a render-preview meter; the meter reads from the engine's parse contract.
+- **Acceptance:** meter parsing hermetic (sample ffmpeg outputs); meters render; no playback regression.
+
+### Sprint 66 — Guided Audio-Repair Workflow
+- **Engine (S66-A):** NEW `renderer/js/audiocleanup.js` (pure): guided cleanup — noise-floor detection (from the metering/astats data), suggest the right repair preset + intensity per measured condition (deterministic rules: high noise floor → denoise; 50/60Hz hum → de-hum; sibilance → de-ess); a cleanup-plan model. Pure.
+- **GUI (S66-B):** a "🧹 Clean audio" guided flow — measure, suggest repairs (with reasons), apply the suggested chain as one undo step; the user can override.
+- **Acceptance:** suggestion rules hermetic; cleanup plan = one undo step; composes with S63 presets.
+
+### Sprint 67 — Phase-8 Polish + Audit
+- i18n completeness + a11y round for ALL phase-8 surfaces (loudness picker, ducking editor, repair presets, mastering chains, meters, cleanup flow): keyboard/SR/contrast/reduced-motion audit, zh-CN naturalness, coverageReport ≥ 100%. Friction re-measure (audit-table).
+- **Acceptance:** coverage held; new surfaces pass the a11y audit; audit-table delivered.
+
+### Sprint 68 — v2.6.0 Release Gate
+- Full QA sweep (all suites + export-smoke + perf-probe + staged live CDP smoke over phase-8 surfaces), CHANGELOG v2.6.0, version bump, tag.
+
+## 3. Dependencies & ordering
+- **Wave 1 (parallel, disjoint engines):** S61-A (loudness.js) ∥ S62-A (ducking model — append or new) ∥ S63-A (audiorepair.js) ∥ S65-A (metering.js). S64-A (mastering — audiochain append) + S66-A (cleanup) join if slots free.
+- **Wave 2 GUIs (sequential on app.js):** S61-B → S62-B → S63-B → S64-B → S65-B → S66-B.
+- S64 depends on S61 (loudness targets) + S40-B (audiochain); S66 depends on S63 (repair presets) + S65 (metering) — order accordingly.
+- S67 polish after the GUI wave; S68 gate.
+
+## 4. Status board
+
+| Sprint | Theme | Status |
+|---|---|---|
+| 61 | Per-platform loudness targets | ⚪ planned (wave 1 engine) |
+| 62 | Ducking editor & sidechain routing | ⚪ planned (wave 1 engine) |
+| 63 | Audio-repair presets | ⚪ planned (wave 1 engine) |
+| 64 | Mastering chain presets | ⚪ planned (after S61) |
+| 65 | Audio metering | ⚪ planned (wave 1 engine) |
+| 66 | Guided audio-repair workflow | ⚪ planned (after S63/S65) |
+| 67 | Phase-8 polish + audit | ⚪ planned |
+| 68 | v2.6.0 release gate | ⚪ planned |
+
+**Release plan:** v2.6.0 after S68. Phase-7 baseline: v2.5.0 tagged (7b426af), gate 1579/1579 tests. Parked business items: PHASE4-KICKOFF.md §5 D1–D10. Master arc: PHASE6-15-PLAN.md.
