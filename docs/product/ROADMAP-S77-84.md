@@ -60,9 +60,9 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 77 | Kinetic typography (title/text animation) | ⚪ planned (wave 1 engine) |
-| 78 | Text templates / lower thirds | ⚪ planned (wave 1 engine) |
-| 79 | Subtitle styling & burn-in | ⚪ planned (wave 1 engine) |
+| 77 | Kinetic typography (title/text animation) | 🟡 engine ✅ (task-129: kinetictext.js NEW — 20-id extended registry (legacy byte-identical) + per-frame-verified drawtext expressions (fontsize/scale/enable/chained-drawtext) + canvas mirror 1e-9 cross-consistent + pow-negative-base invariant pinned; 28 tests; commit 6ec7d84); GUI queued (S77-B, additive exporter case) |
+| 78 | Text templates / lower thirds | 🟡 engine ✅ (task-130: texttemplates.js NEW — 11 lower-third/title-card/quote/social templates as clip.title patches (on:true forced) + frame scaling + all-or-nothing library + group apply, composes S6 overlay contract (zero exporter surgery); 26 tests; commit 8ddfd24); GUI queued (S78-B) |
+| 79 | Subtitle styling & burn-in | 🟡 engine ✅ (task-131: subtitlestyle.js NEW — style model mirroring exporter DEFAULT_CAPTION + karaoke word-highlight (\kf rides word-timings) + burn-in config (ass/subtitles force_style + soft muxes, ass→mp4 refused), empirically verified zero-libass-warning renders + ffprobe muxes; 31 tests; commit 551a173); GUI queued (S79-B) |
 | 80 | Text layout & positioning | ⚪ planned (wave 2 engine) |
 | 81 | Text effects (shadow/gradient/stroke) | ⚪ planned (wave 2 engine, exporter-touching) |
 | 82 | Text presets / workflow | ⚪ planned (after the text engines) |
