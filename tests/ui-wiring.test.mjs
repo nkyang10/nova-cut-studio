@@ -2311,3 +2311,151 @@ test('S48: the new key family resolves in both catalogs (natural zh, not transli
   assert.match(css, /\.cv-plan-count/);
   assert.match(css, /\.sample-confirm-box/);
 });
+
+/* -------------------------------------------------------------------- S49
+   Recent Projects + Project Switcher (task-87, research signal N32: project
+   file management / recent projects is everyday NLE pain). The pins below
+   mirror the S47/S48 blocks: static contract checks over app.js / index.html
+   / style.css / the catalogs. Documented decisions the pins enforce:
+   - STATE HOME: the recent list rides the house ui-prefs file (key
+     'recentProjects') via readUiPrefs/writeUiPrefs - NOT store.js, NOT the
+     session slot (the legacy cap-8 session list is left untouched).
+   - SWITCHER PLACEMENT: a 🕘 Recent button in the New/Open/Save toolbar
+     group toggling a runtime-built popover (the pacing-popover precedent).
+   - UNSAVED-CHANGES GUARD: an IN-APP house modal (the S48 sample-confirm
+     pattern) with save & switch / discard & switch / cancel - NO native
+     confirm anywhere on the quick-open path. */
+
+test('S49: the recent list rides the house ui-prefs pattern (cap 12, junk-tolerant, dedupe)', () => {
+  assert.match(appJs, /const RECENT_PROJECTS_MAX = 12;/, 'the cap is ~12 (task-87 spec)');
+  // the write side: the ui-prefs key, dedupe-by-resolved-path, newest first
+  const rr = appJs.match(/async function rememberRecentProject\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(rr, 'rememberRecentProject not found');
+  assert.match(rr[1], /writeUiPrefs\(\{ recentProjects: next \}\)/, 'the list persists through the house ui-prefs pattern');
+  assert.match(rr[1], /recentPathKey\(state\.currentFile\)/, 'the current entry dedupes by the resolved-path key');
+  assert.match(rr[1], /\.filter\(r => recentPathKey\(r\.path\) !== key\)/);
+  assert.match(rr[1], /\.slice\(0, RECENT_PROJECTS_MAX\)/, 'the cap is enforced on write');
+  // the resolved-path key: separators unified + case-folded (the renderer has
+  // no realpath IPC; documented trade-off)
+  const pk = appJs.match(/function recentPathKey\(p\) \{([\s\S]*?)\n\}/);
+  assert.ok(pk, 'recentPathKey not found');
+  assert.match(pk[1], /replace\(\/\\\\\/g, '\/'\)/);
+  assert.match(pk[1], /toLowerCase\(\)/);
+  // the read side: junk tolerance (non-array / junk entries / junk stamps)
+  const rd = appJs.match(/async function readRecentProjects\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(rd, 'readRecentProjects not found');
+  assert.match(rd[1], /readUiPrefs\(\)/, 'the list reads through the house ui-prefs pattern');
+  assert.match(rd[1], /if \(!Array\.isArray\(raw\)\) return \[\];/, 'a junk/corrupt value degrades to an empty list');
+  assert.match(rd[1], /typeof item\.path !== 'string' \|\| !item\.path\.trim\(\)/, 'junk entries are dropped');
+  assert.match(rd[1], /Number\.isFinite\(Number\(item\.at\)\) \? Number\(item\.at\) : 0/, 'junk timestamps coerce to 0');
+  assert.match(rd[1], /out\.sort\(\(a, b\) => b\.at - a\.at\)/, 'newest-first');
+  assert.match(rd[1], /\.slice\(0, RECENT_PROJECTS_MAX\)/, 'the cap is enforced on read too');
+  // recording rides rememberProject (the single bookkeeping call site -
+  // openProjectPath AND doSave both call it, so open + save are covered)
+  const rp = appJs.match(/async function rememberProject\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(rp, 'rememberProject not found');
+  assert.match(rp[1], /await rememberRecentProject\(\);/);
+  // the legacy session slot is untouched (compatibility)
+  assert.match(appJs, /window\.api\.sessionSet\(\{ recent \}\)/);
+  // NOT a store.js slice: store.js is out of the S49 diff (ui-prefs decision)
+  assert.ok(!/recentProjects/.test(read('renderer/js/store.js')), 'the recent list must NOT live in store.js (ui-prefs decision)');
+});
+
+test('S49: quick-open - welcome list + toolbar switcher share one flow', () => {
+  // the welcome list rides the SAME ui-prefs source (no session read here)
+  const rn = appJs.match(/async function renderRecent\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(rn, 'renderRecent not found');
+  assert.match(rn[1], /await readRecentProjects\(\)/, 'the welcome list reads the S49 list');
+  assert.match(rn[1], /void openRecentProject\(item\.path\);/, 'the click rides the shared quick-open flow');
+  assert.ok(!/readSession\(\)/.test(rn[1]), 'the welcome list no longer reads the legacy session slot');
+  // the toolbar switcher: #btn-recent in the New/Open/Save group (the
+  // project-file family) + a runtime-built popover (module ref, not $())
+  assert.match(html, /<button id="btn-recent" class="tbtn"/, 'the switcher button ships in index.html');
+  assert.match(html, /data-i18n="toolbar\.recent"/);
+  assert.match(appJs, /const btn = \$\('btn-recent'\);[\s\S]{0,120}btn\.addEventListener\('click', toggleRecentSwitcher\)/);
+  assert.match(appJs, /let recentSwitcher = null;\s*\/\/ runtime-built popover \(module ref, not \$\(\)\)/);
+  // the popover shares the list + the click flow
+  const os = appJs.match(/async function openRecentSwitcher\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(os, 'openRecentSwitcher not found');
+  assert.match(os[1], /await readRecentProjects\(\)/);
+  assert.match(os[1], /void openRecentProject\(item\.path\)/);
+  assert.match(os[1], /t\('recent\.switcher\.empty'\)/, 'the empty state is catalog-driven');
+  // Esc + outside-click close (the pacing-popover precedent) + boot wiring
+  assert.match(appJs, /if \(recentSwitcher\) closeRecentSwitcher\(\);/, 'the wireKeys sweep closes the popover');
+  assert.match(appJs, /wireRecentSwitcher\(\);/, 'boot wires the switcher');
+  assert.match(appJs, /wireRecentSwitchGuard\(\);/, 'boot wires the guard dialog');
+  // the ?dev=1 hooks
+  assert.match(appJs, /getRecentProjects: readRecentProjects, RECENT_PROJECTS_MAX,/);
+  assert.match(appJs, /openRecentProject, openRecentSwitchGuard, closeRecentSwitchGuard,/);
+});
+
+test('S49: the unsaved-changes guard is an IN-APP house modal - NO native confirm on the switch path', () => {
+  // the quick-open entry point: guard first, save via the EXISTING doSave,
+  // cancel leaves everything untouched
+  const op = appJs.match(/async function openRecentProject\(p\) \{([\s\S]*?)\n\}/);
+  assert.ok(op, 'openRecentProject not found');
+  assert.match(op[1], /const decision = await openRecentSwitchGuard\(\);/);
+  assert.match(op[1], /if \(decision === 'cancel'\) return false;/);
+  assert.match(op[1], /if \(decision === 'save' && !\(await doSave\(\)\)\) return false;/,
+    'save rides the existing doSave flow; a cancelled/failed save keeps the project in place');
+  assert.ok(!/\bconfirm\s*\(/.test(op[1]), 'the quick-open path must not use the native dialog');
+  // the dialog: the S48 house-modal pattern (role=dialog + aria-modal, cancel
+  // takes the opening focus, Esc via the root keydown + the sweep close)
+  const b = appJs.match(/function buildRecentSwitchGuardDialog\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(b, 'buildRecentSwitchGuardDialog not found');
+  assert.match(b[1], /root\.id = 'recent-switch-modal'/);
+  assert.match(b[1], /root\.setAttribute\('role', 'dialog'\);\s*\n\s*root\.setAttribute\('aria-modal', 'true'\);/);
+  assert.match(b[1], /cancelBtn\.setAttribute\('data-autofocus', ''\)/, 'cancel takes the opening focus');
+  assert.match(b[1], /recent-switch-save/);
+  assert.match(b[1], /recent-switch-discard/);
+  assert.match(b[1], /recent-switch-cancel/);
+  assert.ok(!/\bconfirm\s*\(/.test(b[1]), 'the dialog build never rides the native dialog');
+  // the open: coalesced (a pending decision is joined, never stacked), the
+  // catalog re-read on every open, three decisions
+  const og = appJs.match(/function openRecentSwitchGuard\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(og, 'openRecentSwitchGuard not found');
+  assert.match(og[1], /if \(recentSwitchPromise\) return recentSwitchPromise;/);
+  assert.match(og[1], /if \(!recentSwitchDlg\) return Promise\.resolve\('cancel'\);/, 'dialog unavailable: refuse safely');
+  assert.match(og[1], /t\('recent\.guard\.title'\)/, 'the catalog is re-read on every open');
+  assert.match(og[1], /recentSwitchSettle = \(decision\) => \{/);
+  assert.match(appJs, /recentSwitchSettle\('save'\)/);
+  assert.match(appJs, /recentSwitchSettle\('discard'\)/);
+  // the wireKeys sweep closes it through the module reference (cancel semantics)
+  assert.match(appJs, /if \(recentSwitchDlg && !recentSwitchDlg\.root\.classList\.contains\('hidden'\)\) closeRecentSwitchGuard\(\);/);
+  // the welcome-list click handler no longer rides the native confirm
+  const rn = appJs.match(/async function renderRecent\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(!/\bconfirm\s*\(/.test(rn[1]), 'the welcome recent-item handler must not use the native dialog');
+  // built BEFORE wireModalFocus() in boot() - S19-B adoption (build order)
+  const bootIdx = appJs.indexOf('wireRecentSwitchGuard();');
+  const focusIdx = appJs.indexOf('wireModalFocus(); // S19-B');
+  assert.ok(bootIdx > 0 && focusIdx > bootIdx, 'the guard dialog must be built before wireModalFocus() in boot()');
+  // the CSS block is namespaced and shipped
+  assert.match(css, /\.recent-switcher \{/);
+  assert.match(css, /\.recent-guard-box/);
+});
+
+test('S49: the new key family resolves in both catalogs (natural zh, not transliteration)', () => {
+  const keys = [
+    'toolbar.recent', 'toolbar.recent.title', 'toolbar.recent.aria',
+    'recent.switcher.title', 'recent.switcher.close.aria', 'recent.switcher.empty',
+    'recent.switcher.browse',
+    'recent.guard.title', 'recent.guard.text', 'recent.guard.save',
+    'recent.guard.discard', 'recent.guard.cancel', 'recent.guard.close.aria',
+    'help.row.recent', 'help.row.recent.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S49 keys missing from the catalogs');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['recent.guard.save'], I18N.CATALOGS.en['recent.guard.save']);
+  assert.notEqual(I18N.CATALOGS['zh-CN']['toolbar.recent'], I18N.CATALOGS.en['toolbar.recent']);
+  // the help row is wired into the projects group of the help dialog
+  assert.match(appJs, /t\('help\.row\.recent'\), t\('help\.row\.recent\.keys'\)/);
+  // the guard copy is product Chinese, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.save'], '💾 保存并切换');
+  assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.discard'], '🗑 放弃并切换');
+});

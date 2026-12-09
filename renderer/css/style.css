@@ -2746,3 +2746,32 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .sample-confirm-box { max-width: 420px; }
 .sample-confirm-body { display: flex; flex-direction: column; gap: 8px; }
 .sample-confirm-text { font-size: 12.5px; color: var(--nc-text-muted); line-height: 1.5; }
+
+/* ===== Sprint 49 (task-87): recent-projects switcher + unsaved-changes guard ===== */
+/* Namespaced .recent-switcher-* / .recent-guard-* and appended at the END of
+   this file (the S47/S48 collision-guard convention). No new @keyframes (the
+   reduced-motion roster stands) and no new transitions. The popover mirrors
+   the .pacing-popover shell (fixed, clamped into the viewport by app.js);
+   the rows reuse the .recent-item card from the welcome screen; the guard
+   dialog mirrors .sample-confirm-box. Ink tokens: --nc-text-muted (the
+   S46-audited tier) for meta copy. */
+.recent-switcher {
+  position: fixed; z-index: 90; width: 320px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-radius: 12px; box-shadow: var(--shadow); padding: 10px 12px;
+}
+.recent-switcher-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.recent-switcher-title { font-size: 12px; font-weight: 800; flex: 1; }
+.recent-switcher-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 320px; overflow-y: auto;
+}
+.recent-switcher-item { padding: 6px 9px; }
+.recent-switcher-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-switcher-foot {
+  display: flex; justify-content: flex-end;
+  margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--nc-border);
+}
+.recent-guard-box { max-width: 440px; }
+.recent-guard-body { display: flex; flex-direction: column; gap: 8px; }
+.recent-guard-text { font-size: 12.5px; color: var(--nc-text-muted); line-height: 1.5; }

@@ -2232,7 +2232,23 @@ export const CATALOGS = {
     'help.row.coverplans': 'Cover plan registry — save/load named covers (cap 64)',
     'help.row.coverplans.keys': '💾 Cover plans — Cover Studio left column',
     'help.row.sample2': 'Reloading the sample over unsaved work asks in-app first',
-    'help.row.sample2.keys': '🎁 Start screen → Load sample project'
+    'help.row.sample2.keys': '🎁 Start screen → Load sample project',
+    // Sprint 49 (task-87): recent projects + quick switcher + in-app guard
+    'toolbar.recent': '🕘 Recent',
+    'toolbar.recent.title': 'Recently opened projects — quick switch',
+    'toolbar.recent.aria': 'Open the recent projects switcher',
+    'recent.switcher.title': 'Recent projects',
+    'recent.switcher.close.aria': 'Close',
+    'recent.switcher.empty': 'No recent projects yet — open or save a project and it will show up here.',
+    'recent.switcher.browse': '📂 Browse…',
+    'recent.guard.title': 'Unsaved changes',
+    'recent.guard.text': 'The current project has unsaved changes. Save them before switching, or discard them.',
+    'recent.guard.save': '💾 Save & switch',
+    'recent.guard.discard': '🗑 Discard & switch',
+    'recent.guard.cancel': 'Cancel',
+    'recent.guard.close.aria': 'Close',
+    'help.row.recent': 'Recent projects — quick switcher in the toolbar and on the start screen',
+    'help.row.recent.keys': '🕘 Toolbar → Recent'
   },
 
   'zh-CN': {
@@ -4419,7 +4435,23 @@ export const CATALOGS = {
     'help.row.coverplans': '封面方案注册表 — 保存/载入命名封面（上限 64 个）',
     'help.row.coverplans.keys': '💾 封面方案 — 封面工作室左栏',
     'help.row.sample2': '有未保存更改时重载示例 — 会先在应用内询问',
-    'help.row.sample2.keys': '🎁 开始屏幕 → 载入示例项目'
+    'help.row.sample2.keys': '🎁 开始屏幕 → 载入示例项目',
+    // Sprint 49 (task-87)：最近项目 + 快速切换器 + 应用内保存提示
+    'toolbar.recent': '🕘 最近项目',
+    'toolbar.recent.title': '最近打开的项目 — 快速切换',
+    'toolbar.recent.aria': '打开最近项目切换器',
+    'recent.switcher.title': '最近项目',
+    'recent.switcher.close.aria': '关闭',
+    'recent.switcher.empty': '还没有最近项目 — 打开或保存一个项目后，它就会出现在这里。',
+    'recent.switcher.browse': '📂 浏览…',
+    'recent.guard.title': '有未保存的更改',
+    'recent.guard.text': '当前项目有未保存的更改。切换前可以先保存，也可以放弃这些更改。',
+    'recent.guard.save': '💾 保存并切换',
+    'recent.guard.discard': '🗑 放弃并切换',
+    'recent.guard.cancel': '取消',
+    'recent.guard.close.aria': '关闭',
+    'help.row.recent': '最近项目 — 工具栏与开始屏幕上的快速切换器',
+    'help.row.recent.keys': '🕘 工具栏 → 最近项目'
   }
 };
 

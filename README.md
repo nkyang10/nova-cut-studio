@@ -114,6 +114,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
+- **Recent projects + quick switcher (S49)** — the last **12** opened projects (path + last-opened time; deduped by path, junk-tolerant, app-level prefs — never inside the `.ncproj` file) are one click away on the start screen and in the new 🕘 **Recent** toolbar switcher. Switching away from a project with unsaved changes asks **in-app** — *💾 Save & switch* / *🗑 Discard & switch* / *Cancel* — never a native dialog
 - **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away. The status bar shows when the last autosave landed, and repeated autosave failures (full disk, permissions) raise a warning instead of failing silently (S35). Undo keeps a full 60-step depth even on 1h+ transcript-heavy projects (S35: the history byte cap was raised to 96 MB after measurement showed 1h projects losing steps)
 - **Export queue survives restart (S35)** — pending export jobs are persisted (app-level prefs, never inside the shared `.ncproj` file) and listed in the queue dock as *Interrupted* after a crash or restart. Nothing resumes on its own: each job has an explicit **Requeue** / **Discard**
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV default to H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only

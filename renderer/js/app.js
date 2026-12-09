@@ -2190,6 +2190,336 @@ async function rememberProject() {
     ].slice(0, 8);
     await window.api.sessionSet({ recent });
   } catch (e) { /* session bookkeeping is best-effort */ }
+  // Sprint 49 (task-87): the S49 recent-projects list rides the ui-prefs
+  // file, NOT the session slot above (decision + rationale documented at the
+  // S49 block below). rememberProject is the single bookkeeping call site -
+  // openProjectPath AND doSave both call it, so the list records on every
+  // open AND every save. Best-effort: the list must never break the app.
+  await rememberRecentProject();
+}
+
+// ---------- Sprint 49 (task-87): recent-projects list + quick switcher ----------
+// STATE HOME (decision, documented): the recent list lives in the house
+// ui-prefs file (userData/ui-prefs.json, key 'recentProjects') via
+// readUiPrefs/writeUiPrefs - NOT in store.js and NOT in the session slot.
+// Rationale: (1) ui-prefs is the established house pattern for app-level
+// persistence OUTSIDE the project file (locale, tourDone, smart albums,
+// export queue, crash toggle, publish presets, shortcut overrides all ride
+// it) - a recent list is exactly that class of data; (2) store.js is the
+// PROJECT/session state module (project, selection, playhead, caches) - a
+// cross-project list does not belong in it, and keeping it out avoids a
+// store.js slice + store-test surface for pure bookkeeping; (3) the session
+// slot (main.js session:set) whitelists recent/autosave with the legacy
+// cap-8 shape rememberProject still writes - the S49 list (cap 12, dedupe,
+// junk-tolerant) is a NEW consumer, so it gets its own ui-prefs key and the
+// legacy session list is left untouched for compatibility.
+// The legacy session.recent list (rememberProject above, cap 8) still exists;
+// the S49 list is the single source for BOTH the welcome-screen list and the
+// toolbar switcher below.
+const RECENT_PROJECTS_MAX = 12; // cap ~12 (task-87 spec)
+
+// Dedupe key: the "resolved path" equivalent available in the renderer.
+// main.js/preload.js expose no realpath IPC and neither file is in scope, so
+// the closest faithful key is a normalized path: separators unified to '/',
+// trimmed, CASE-FOLDED (Windows paths are case-insensitive, so folding is
+// correct there; on a POSIX box two files differing only in case could
+// collapse into one entry - accepted, documented trade-off).
+function recentPathKey(p) {
+  return String(p).trim().replace(/\\/g, '/').toLowerCase();
+}
+
+// Junk-tolerant read: a missing/corrupt prefs file, a non-array value,
+// junk entries (non-objects, empty/non-string paths) and junk timestamps
+// (coerced to 0, sorted last) all degrade to a usable list instead of
+// throwing. Sorted newest-first, capped at RECENT_PROJECTS_MAX.
+async function readRecentProjects() {
+  let raw = null;
+  try { raw = (await readUiPrefs()).recentProjects; } catch (e) { raw = null; }
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    if (typeof item.path !== 'string' || !item.path.trim()) continue;
+    const key = recentPathKey(item.path);
+    if (seen.has(key)) continue; // first occurrence wins (list is newest-first)
+    seen.add(key);
+    const at = Number.isFinite(Number(item.at)) ? Number(item.at) : 0;
+    out.push({ path: item.path, name: typeof item.name === 'string' ? item.name : '', at });
+  }
+  out.sort((a, b) => b.at - a.at);
+  return out.slice(0, RECENT_PROJECTS_MAX);
+}
+
+// Record the CURRENT project (called from rememberProject, so every save and
+// every open lands here). Dedupe by resolved path keeps the newest entry;
+// the list never exceeds the cap.
+async function rememberRecentProject() {
+  if (!state.currentFile) return;
+  try {
+    const list = await readRecentProjects();
+    const key = recentPathKey(state.currentFile);
+    const entry = { path: state.currentFile, name: state.project.name, at: Date.now() };
+    const next = [entry, ...list.filter(r => recentPathKey(r.path) !== key)]
+      .slice(0, RECENT_PROJECTS_MAX);
+    await writeUiPrefs({ recentProjects: next });
+  } catch (e) { /* the recent list must never break the app */ }
+}
+
+// The quick-open entry point: EVERY recent-list click (welcome screen list +
+// toolbar switcher) rides this. The dirty-project question is answered
+// IN-APP (the S48 house-modal pattern - the S41/S47/S48 lesson: native
+// dialogs block under automation, and a confirm nobody can answer corrupts
+// the flow). 'save' = the EXISTING doSave flow (a cancelled save dialog or a
+// failed write keeps the project in place - doSave returns false); 'discard'
+// switches immediately; 'cancel'/Esc/✕ leaves everything untouched. NO
+// native confirm anywhere on this path.
+async function openRecentProject(p) {
+  if (typeof p !== 'string' || !p.trim()) return false;
+  if (state.dirty) {
+    const decision = await openRecentSwitchGuard();
+    if (decision === 'cancel') return false;
+    if (decision === 'save' && !(await doSave())) return false;
+  }
+  const ok = await openProjectPath(p);
+  if (ok && state.welcomeOpen) closeWelcome();
+  return ok;
+}
+
+// ---------- Sprint 49 (task-87): the unsaved-changes switch guard dialog ----------
+// The S47 #ovd-confirm-modal / S48 #sample-confirm-modal pattern: a
+// runtime-built house modal (role=dialog + aria-modal, S19-B focus adoption
+// via the boot() build order, Esc cancels via the root keydown + the wireKeys
+// sweep close, cancel takes the opening focus). THREE decisions instead of
+// two: save & switch / discard & switch / cancel. The decision resolves ONCE
+// per open; a second openRecentSwitchGuard call while the dialog is pending
+// JOINS the same promise (the S41/S48 coalescing stance) - it never stacks.
+let recentSwitchDlg = null;     // { root, title, text, saveBtn, discardBtn, cancelBtn, closeBtn }
+let recentSwitchPromise = null; // the pending decision ('save' | 'discard' | 'cancel')
+let recentSwitchSettle = null;  // (decision) => void - the one settle per open
+
+function buildRecentSwitchGuardDialog() {
+  const root = document.createElement('div');
+  root.id = 'recent-switch-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box recent-guard-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'recent-switch-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'recent-switch-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  // body: the unsaved-changes explanation - every line re-read from the
+  // catalog on open (the BULK_ORG_COPY pattern; a locale switch is picked up
+  // next time)
+  const body = document.createElement('div');
+  body.className = 'modal-body recent-guard-body';
+  const text = document.createElement('div');
+  text.className = 'recent-guard-text';
+  body.append(text);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'recent-switch-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-autofocus', ''); // safe default: cancel takes focus
+  const saveBtn = document.createElement('button');
+  saveBtn.id = 'recent-switch-save';
+  saveBtn.className = 'tbtn accent';
+  saveBtn.type = 'button';
+  const discardBtn = document.createElement('button');
+  discardBtn.id = 'recent-switch-discard';
+  discardBtn.className = 'tbtn';
+  discardBtn.type = 'button';
+  actions.append(cancelBtn, saveBtn, discardBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  recentSwitchDlg = { root, title, text, saveBtn, discardBtn, cancelBtn, closeBtn };
+
+  const settleCancel = () => { if (recentSwitchSettle) recentSwitchSettle('cancel'); };
+  closeBtn.addEventListener('click', settleCancel);
+  cancelBtn.addEventListener('click', settleCancel);
+  saveBtn.addEventListener('click', () => { if (recentSwitchSettle) recentSwitchSettle('save'); });
+  discardBtn.addEventListener('click', () => { if (recentSwitchSettle) recentSwitchSettle('discard'); });
+  // Esc cancels THIS dialog (the welcome overlay / switcher popover behind
+  // stays open): stopPropagation keeps the key out of the wireKeys
+  // close-everything sweep (the S47/S48 precedent). Enter on the focused
+  // button confirms via the native button activation.
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); settleCancel(); }
+  });
+}
+
+function wireRecentSwitchGuard() {
+  buildRecentSwitchGuardDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+}
+
+// Returns Promise<'save' | 'discard' | 'cancel'>. Idempotent while pending -
+// concurrent callers join the SAME decision, so the dialog never stacks.
+function openRecentSwitchGuard() {
+  if (recentSwitchPromise) return recentSwitchPromise;
+  if (!recentSwitchDlg) return Promise.resolve('cancel'); // dialog unavailable: refuse safely
+  const d = recentSwitchDlg;
+  // re-read the catalog on every open: a locale switch is picked up next time
+  const title = t('recent.guard.title');
+  d.title.textContent = title;
+  d.root.setAttribute('aria-label', title);
+  d.closeBtn.setAttribute('aria-label', t('recent.guard.close.aria'));
+  d.closeBtn.title = t('recent.guard.close.aria');
+  d.text.textContent = t('recent.guard.text');
+  d.saveBtn.textContent = t('recent.guard.save');
+  d.discardBtn.textContent = t('recent.guard.discard');
+  d.cancelBtn.textContent = t('recent.guard.cancel');
+  d.root.classList.remove('hidden');
+  recentSwitchPromise = new Promise((resolve) => {
+    recentSwitchSettle = (decision) => {
+      recentSwitchSettle = null;
+      recentSwitchPromise = null;
+      d.root.classList.add('hidden');
+      resolve(decision);
+    };
+  });
+  return recentSwitchPromise;
+}
+
+// The wireKeys sweep close (belt-and-braces; the root keydown normally
+// intercepts Esc first): a sweep close counts as CANCEL (the safe default).
+function closeRecentSwitchGuard() {
+  if (recentSwitchSettle) recentSwitchSettle('cancel');
+}
+
+// ---------- Sprint 49 (task-87): the toolbar recent-projects switcher ----------
+// Placement (decision, documented): a 🕘 Recent button in the New/Open/Save
+// toolbar group (the project-file family) - NOT a new right-tools button:
+// switching between projects is file bookkeeping, exactly like Open/Save, and
+// the group keeps the project-name field + dirty dot company. The affordance
+// is a toggle popover (the pacing-popover precedent: runtime-built, module
+// ref not $(), fixed position clamped into the viewport, outside-click + Esc
+// close, focus lands on the close button). The list + the click flow are
+// SHARED with the welcome screen (readRecentProjects + openRecentProject).
+let recentSwitcher = null;         // runtime-built popover (module ref, not $())
+let recentSwitcherLoading = false; // re-entry guard: one popover at a time
+
+function toggleRecentSwitcher() {
+  if (recentSwitcher) closeRecentSwitcher();
+  else void openRecentSwitcher();
+}
+
+async function openRecentSwitcher() {
+  if (recentSwitcherLoading) return;
+  const btn = $('btn-recent');
+  if (!btn) return;
+  recentSwitcherLoading = true;
+  closeRecentSwitcher();
+  try {
+    const root = document.createElement('div');
+    root.className = 'recent-switcher';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-label', t('recent.switcher.title'));
+
+    const head = document.createElement('div');
+    head.className = 'recent-switcher-head';
+    const title = document.createElement('span');
+    title.className = 'recent-switcher-title';
+    title.textContent = t('recent.switcher.title');
+    const closeBtn = document.createElement('button');
+    closeBtn.className = 'mini close';
+    closeBtn.type = 'button';
+    closeBtn.textContent = '✕';
+    closeBtn.setAttribute('aria-label', t('recent.switcher.close.aria'));
+    closeBtn.addEventListener('click', closeRecentSwitcher);
+    head.append(title, closeBtn);
+
+    const list = document.createElement('div');
+    list.className = 'recent-switcher-list';
+    const recent = await readRecentProjects();
+    if (!recent.length) {
+      const empty = document.createElement('div');
+      empty.className = 'recent-empty';
+      empty.textContent = t('recent.switcher.empty');
+      list.appendChild(empty);
+    }
+    for (const item of recent) {
+      const b = document.createElement('button');
+      b.className = 'recent-item recent-switcher-item';
+      const emoji = document.createElement('span');
+      emoji.className = 'recent-emoji';
+      emoji.textContent = '💾';
+      const copy = document.createElement('span');
+      const name = document.createElement('b');
+      name.textContent = item.name || item.path;
+      const meta = document.createElement('span');
+      meta.textContent = item.at ? new Date(item.at).toLocaleDateString() : '';
+      copy.append(name, meta);
+      b.append(emoji, copy);
+      b.title = item.path;
+      b.addEventListener('click', () => {
+        closeRecentSwitcher();
+        void openRecentProject(item.path);
+      });
+      list.appendChild(b);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'recent-switcher-foot';
+    const browse = document.createElement('button');
+    browse.className = 'mini pill';
+    browse.type = 'button';
+    browse.textContent = t('recent.switcher.browse');
+    browse.addEventListener('click', () => {
+      closeRecentSwitcher();
+      void doOpen(); // the existing open-project flow (file picker)
+    });
+    foot.appendChild(browse);
+
+    root.append(head, list, foot);
+    document.body.appendChild(root);
+    // placement: below the toolbar button, right-aligned to it, clamped into
+    // the viewport (the tl-tooltip / pacing-popover convention)
+    const r = btn.getBoundingClientRect();
+    const w = root.offsetWidth;
+    root.style.top = (r.bottom + 6) + 'px';
+    root.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+    recentSwitcher = root;
+    // keyboard flow (the S43/pacing-popover precedent): land on the close
+    // button so Tab starts INSIDE the popover and Esc (the wireKeys sweep)
+    // closes it from anywhere.
+    try { closeBtn.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
+  } finally {
+    recentSwitcherLoading = false;
+  }
+}
+
+function closeRecentSwitcher() {
+  if (recentSwitcher) { recentSwitcher.remove(); recentSwitcher = null; }
+}
+
+function wireRecentSwitcher() {
+  const btn = $('btn-recent');
+  if (btn) btn.addEventListener('click', toggleRecentSwitcher);
+  // outside-click closes (the pacing-popover precedent); the button itself is
+  // excluded so its own toggle click never double-fires
+  document.addEventListener('click', (e) => {
+    if (!recentSwitcher) return;
+    if (recentSwitcher.contains(e.target)) return;
+    if (btn && btn.contains(e.target)) return;
+    closeRecentSwitcher();
+  });
 }
 
 async function doSave() {
@@ -2642,8 +2972,11 @@ async function renderRecent() {
   const host = $('recent-list');
   if (!host) return;
   host.innerHTML = '';
-  const session = await readSession();
-  const recent = session.recent || [];
+  // Sprint 49 (task-87): the welcome list rides the S49 ui-prefs recent list
+  // (readRecentProjects) - the same source as the toolbar switcher. The
+  // legacy session.recent slot is no longer read here (it still exists for
+  // the rememberProject bookkeeping; decision documented at the S49 block).
+  const recent = await readRecentProjects();
   if (!recent.length) {
     const empty = document.createElement('div');
     empty.className = 'recent-empty';
@@ -2661,15 +2994,15 @@ async function renderRecent() {
     const name = document.createElement('b');
     name.textContent = item.name || item.path;
     const meta = document.createElement('span');
-    const aspect = item.width && item.height ? aspectLabel(item.width, item.height) + ' · ' : '';
-    meta.textContent = aspect + new Date(item.at).toLocaleDateString();
+    meta.textContent = item.at ? new Date(item.at).toLocaleDateString() : '';
     copy.append(name, meta);
     b.append(emoji, copy);
     b.title = item.path;
-    b.addEventListener('click', async () => {
-      if (state.dirty && !confirm(t('proj.unsaved'))) return;
-      const ok = await openProjectPath(item.path);
-      if (ok) closeWelcome();
+    b.addEventListener('click', () => {
+      // Sprint 49 (task-87): the switch rides openRecentProject - the dirty
+      // question is answered IN-APP by the house guard dialog (NO native
+      // confirm on this path - the S41/S47/S48 lesson).
+      void openRecentProject(item.path);
     });
     host.appendChild(b);
   }
@@ -13503,6 +13836,9 @@ function openHelp() {
       [t('help.row.startscreen'), t('help.row.startscreen.keys')],
       // Sprint 48 (task-86): the sample-reload in-app dialog on dirty projects
       [t('help.row.sample2'), t('help.row.sample2.keys')],
+      // Sprint 49 (task-87): the recent-projects quick switcher + its
+      // in-app unsaved-changes guard
+      [t('help.row.recent'), t('help.row.recent.keys')],
       [t('help.row.queue'), t('help.row.queue.keys')]
     ]]
   ];
@@ -14844,6 +15180,12 @@ function wireKeys() {
       // (a sweep close counts as CANCEL - the safe default; its own root
       // keydown normally intercepts Esc first).
       if (sampleConfirmDlg && !sampleConfirmDlg.root.classList.contains('hidden')) closeSampleConfirm();
+      // Sprint 49 (task-87): same for the runtime-built recent-switch guard
+      // (a sweep close counts as CANCEL - the safe default; its own root
+      // keydown normally intercepts Esc first) and the toolbar switcher
+      // popover (a sweep close is the safe default; outside-click also closes).
+      if (recentSwitchDlg && !recentSwitchDlg.root.classList.contains('hidden')) closeRecentSwitchGuard();
+      if (recentSwitcher) closeRecentSwitcher();
       // task-58: same for the runtime-built batch relink dialog (close is a
       // no-op mid-apply - cancel-safe by contract).
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
@@ -15193,6 +15535,10 @@ async function boot() {
   // Sprint 48 (task-86): same adoption for the runtime-built sample-reload
   // confirm dialog.
   wireSampleConfirm();
+  // Sprint 49 (task-87): same adoption for the runtime-built recent-switch
+  // guard dialog, plus the toolbar recent-projects switcher wiring.
+  wireRecentSwitchGuard();
+  wireRecentSwitcher();
   // task-58: same adoption for the runtime-built batch relink dialog.
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
@@ -15274,6 +15620,11 @@ async function boot() {
       // Sprint 48 (task-86): the sample-reload in-app decision (open/close for
       // automation parity) + the cover-plan cap verdict (pure helper)
       openSampleReloadConfirm, closeSampleConfirm, coverPlanSaveVerdict,
+      // Sprint 49 (task-87): the recent-projects list (read + cap), the
+      // quick-open entry point and the in-app switch guard (open/close for
+      // automation parity)
+      getRecentProjects: readRecentProjects, RECENT_PROJECTS_MAX,
+      openRecentProject, openRecentSwitchGuard, closeRecentSwitchGuard,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
       // Sprint 24B (Repurposing GUI): plan + control inspection and the two
