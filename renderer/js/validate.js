@@ -36,6 +36,17 @@ import { normalizeMediaTags, normalizeMediaKeywords, clampMediaRating } from './
 import { normalizeProtectedPauseList } from './autocut.js';
 
 export const MIN_TRANSITION = 0.1;
+// S35 (task-71 item 9): normalizeColor (util.js) returns the fallback VERBATIM
+// and expands #rgb WITHOUT lowercasing ('#F0A' -> '#FF00AA'), so hex values
+// could change case between normalizeProject passes (pass 1 wrote '#FF8FC7',
+// pass 2 lowercased it - flagged by S21-A + S26-C). This wrapper keeps the
+// util contract but forces every hex result to the canonical lowercase form,
+// making normalizeProject pass-1-idempotent for any input. CSS names pass
+// through untouched, exactly as before.
+function normalizeColorHex(value, fallback) {
+  const out = normalizeColor(value, fallback);
+  return typeof out === 'string' && out.charCodeAt(0) === 35 /* # */ ? out.toLowerCase() : out;
+}
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins };
 // Seconds. Guards absurd values (1e308) that would otherwise poison timeline math.
 export const MAX_TIME = 1e7;
@@ -552,7 +563,11 @@ export function normalizeProject(input) {
       // ---- creator styling added in 1.1 (all optional, defaulted when missing) ----
       if (!TITLE_ANIM_IDS.includes(clip.title.animation)) clip.title.animation = 'fade';
       if (typeof clip.title.bg !== 'boolean') clip.title.bg = false;
-      clip.title.bgColor = normalizeColor(clip.title.bgColor, '#FF8FC7');
+      // S35 (task-71 item 9): lowercase fallback + hex-lowercasing wrapper so
+      // pass 1 and pass 2 agree ('#FF8FC7' on both). SUBTITLE_STYLE_DEFAULTS.bgColor
+      // keeps its uppercase spelling for UI display, but every value that
+      // reaches a clip/style is normalized here.
+      clip.title.bgColor = normalizeColorHex(clip.title.bgColor, '#ff8fc7');
       clip.title.bgOpacity = clampNum(finiteOr(clip.title.bgOpacity, 0.9, null, ''), 0, 1);
       if (typeof clip.title.uppercase !== 'boolean') clip.title.uppercase = false;
       if (typeof clip.title.font !== 'string' || !clip.title.font) clip.title.font = 'rounded';
@@ -687,8 +702,8 @@ export function normalizeProject(input) {
     st.size = Math.round(clampNum(finiteOr(st.size, 48, null, ''), 8, 400));
     st.bottom = Math.round(clampNum(finiteOr(st.bottom, 60, null, ''), 0, 4000));
     if (typeof st.color !== 'string' || !st.color) st.color = '#ffffff';
-    st.color = normalizeColor(st.color, '#ffffff');
-    st.bgColor = normalizeColor(st.bgColor, '#FF8FC7');
+    st.color = normalizeColorHex(st.color, '#ffffff'); // S35: 3-digit hex case-stable too (task-71 item 9)
+    st.bgColor = normalizeColorHex(st.bgColor, '#ff8fc7'); // S35: pass-1 idempotent (task-71 item 9)
     st.bgOpacity = clampNum(finiteOr(st.bgOpacity, 0.9, null, ''), 0, 1);
     if (!CAPTION_ANIMATIONS.includes(st.animation)) st.animation = 'fade';
     if (!CAPTION_STYLE_IDS.includes(st.style)) st.style = 'custom';

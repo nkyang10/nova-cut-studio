@@ -1177,3 +1177,170 @@ export function coverMockupSteps(contextId) {
     : ['backdrop', 'cover', 'thumb-outline', 'text-bars'];
   return { context: res.context.id, steps, warnings };
 }
+// =====================================================================
+// Sprint 35 (task-71 item 8): THUMBNAIL A/B PACK - exact-spec export pack +
+// phone-scale legibility preview. Still pure (no canvas/DOM): the GUI wiring
+// in app.js asks these questions instead of duplicating spec knowledge.
+//
+// Export pack (panel Q4): platform thumbnail specs with the YouTube hard cap
+// (1280x720, <2 MB) as the anchor, a JPEG quality ladder for the budget walk,
+// slug-safe per-channel/variant filename conventions, and a base64 dataURL ->
+// byte counter so the renderer can measure a canvas render against the
+// target. Phone preview: the plan rescaled to ~320 px wide (a phone feed
+// thumbnail) with the effective headline size in px and a legibility verdict
+// (headline blocks under PHONE_LEGIBLE_MIN_PX effective px are flagged).
+// =====================================================================
+
+// YouTube's documented thumbnail ceiling. Every spec targets it (flat-color
+// covers land far below; photo-backdrop covers walk the ladder).
+export const COVER_EXPORT_TARGET_BYTES = 2 * 1024 * 1024;
+// High -> low. The renderer renders at ladder[0], measures, and walks down
+// via nextCoverExportQuality() until the render fits (or the ladder ends).
+export const COVER_EXPORT_QUALITY_LADDER = Object.freeze([0.9, 0.82, 0.74, 0.66, 0.58, 0.5]);
+
+// Exact export spec per platform size, derived from the COVER_SIZES registry
+// (single source of truth - dimensions never drift between the two). JPEG is
+// the export format: PNG at 1280x720 cannot guarantee the 2 MB budget on
+// photo-backdrop covers.
+export const COVER_EXPORT_SPECS = Object.freeze(Object.fromEntries(
+  COVER_SIZE_IDS.map(id => [id, Object.freeze({
+    id,
+    width: COVER_SIZES[id].width,
+    height: COVER_SIZES[id].height,
+    mime: 'image/jpeg',
+    ext: 'jpg',
+    targetBytes: COVER_EXPORT_TARGET_BYTES,
+    qualityLadder: Object.freeze([...COVER_EXPORT_QUALITY_LADDER])
+  })])
+));
+
+// Lookup with a youtube fallback, mirroring coverSizeById's { spec, unknown }
+// contract (unknown ids also cover prototype-ish keys like 'constructor').
+export function coverExportSpec(sizeId) {
+  const known = typeof sizeId === 'string' && Object.prototype.hasOwnProperty.call(COVER_EXPORT_SPECS, sizeId);
+  const spec = known ? COVER_EXPORT_SPECS[sizeId] : COVER_EXPORT_SPECS.youtube;
+  return { spec, unknown: !known };
+}
+
+// Per-channel filename convention: "<headline-slug>-cover-<channel-slug>[-<variant letter>].jpg"
+// (the coverFileName base + the A/B letter + the spec extension). Junk names
+// slug to 'cover'; the letter is a single A-Z when given.
+export function coverPackFileName(name, sizeId, letter = '') {
+  const base = slugify(name).slice(0, 40) || 'cover';
+  const size = slugify(typeof sizeId === 'string' && sizeId ? sizeId : 'youtube') || 'youtube';
+  const L = typeof letter === 'string' && letter.trim() ? letter.trim()[0].toUpperCase() : '';
+  return `${base}-cover-${size}${L ? '-' + L : ''}.jpg`;
+}
+
+// The export pack for a variant set (or any labelled list): one entry per
+// item with the exact filename + spec the renderer should hit. The letter is
+// taken from a trailing A-Z in the label ("Cover A" -> "A"), else the
+// VARIANT_LETTERS position, else ''. Junk entries are skipped, never thrown.
+export function buildCoverExportPack(entries, sizeId) {
+  const { spec } = coverExportSpec(sizeId);
+  const list = Array.isArray(entries) ? entries : [];
+  const out = [];
+  list.forEach((e, i) => {
+    let label = '';
+    let name = '';
+    if (typeof e === 'string') { label = e; name = e; }
+    else if (e && typeof e === 'object' && !Array.isArray(e)) {
+      if (typeof e.label === 'string') label = e.label;
+      if (typeof e.name === 'string' && e.name) name = e.name;
+      else if (typeof e.label === 'string') name = e.label;
+    }
+    if (!label && !name) return; // junk entry (null/42/{}/empty): skipped, never thrown
+    const letterMatch = label.match(/([A-Za-z])\s*$/);
+    const letter = letterMatch ? letterMatch[1] : (VARIANT_LETTERS[i] || '');
+    out.push({
+      fileName: coverPackFileName(name || label || 'cover', spec.id, letter),
+      width: spec.width,
+      height: spec.height,
+      mime: spec.mime,
+      ext: spec.ext,
+      targetBytes: spec.targetBytes,
+      quality: spec.qualityLadder[0]
+    });
+  });
+  return out;
+}
+
+// JPEG byte count of a canvas dataURL (base64 payload -> bytes). The header
+// prefix length is measured, not assumed; padding is accounted for. Junk in
+// -> 0 out (the caller then treats the render as unusable, never as fitting).
+export function coverDataUrlBytes(dataUrl) {
+  const s = String(dataUrl == null ? '' : dataUrl);
+  const comma = s.indexOf(',');
+  if (comma < 0) return 0;
+  const payload = s.slice(comma + 1);
+  if (!payload) return 0;
+  let pad = 0;
+  if (payload.endsWith('==')) pad = 2;
+  else if (payload.endsWith('=')) pad = 1;
+  const bytes = (payload.length / 4) * 3 - pad;
+  return Number.isFinite(bytes) && bytes > 0 ? Math.floor(bytes) : 0;
+}
+
+// The budget walk: given the bytes measured at ladder[currentIndex], return
+// { quality, fits, index, exhausted? }. fits:true means the measured render
+// is already under targetBytes (quality null - ship it). Otherwise the next
+// lower quality to try; when the ladder bottom is reached without fitting,
+// exhausted:true (the renderer ships the smallest render + warns).
+export function nextCoverExportQuality(measuredBytes, sizeId, currentIndex = 0) {
+  const { spec } = coverExportSpec(sizeId);
+  const ladder = spec.qualityLadder;
+  let idx = Math.floor(Number(currentIndex));
+  if (!Number.isFinite(idx) || idx < 0) idx = 0;
+  if (idx >= ladder.length) idx = ladder.length - 1;
+  const b = Number(measuredBytes);
+  if (Number.isFinite(b) && b > 0 && b <= spec.targetBytes) {
+    return { quality: null, fits: true, index: idx };
+  }
+  if (idx + 1 < ladder.length) {
+    return { quality: ladder[idx + 1], fits: false, index: idx + 1 };
+  }
+  return { quality: null, fits: false, index: idx, exhausted: true };
+}
+
+// ---------- phone-scale legibility preview ----------
+// A phone feed shows a 16:9 cover at roughly 320 px wide; a headline that is
+// crisp at 1280 px can be mud at that scale. phonePreviewMetrics rescales the
+// plan and reports the effective text sizes + a verdict. Threshold: a headline
+// block under PHONE_LEGIBLE_MIN_PX effective px is flagged illegible (9 px is
+// the practical floor for bold sans caps on a phone screen - documented
+// judgement, tunable). Plans without headline blocks: legible null (nothing
+// to judge - e.g. big-number templates carry a caption role instead).
+export const PHONE_PREVIEW_WIDTH = 320;
+export const PHONE_LEGIBLE_MIN_PX = 9;
+
+export function phonePreviewMetrics(plan, widthPx = PHONE_PREVIEW_WIDTH) {
+  const warnings = [];
+  let w = Number(widthPx);
+  if (!Number.isFinite(w) || w <= 0) {
+    if (widthPx != null && widthPx !== '') warnings.push(`width "${String(widthPx)}" is not a positive number - using ${PHONE_PREVIEW_WIDTH}`);
+    w = PHONE_PREVIEW_WIDTH;
+  }
+  w = clamp(Math.round(w), 64, 1920);
+  const size = plan && plan.size && Number(plan.size.width) > 0 && Number(plan.size.height) > 0
+    ? plan.size : COVER_SIZES.youtube;
+  const scale = w / Number(size.width);
+  const height = Math.max(1, Math.round(Number(size.height) * scale));
+  const blocks = Array.isArray(plan && plan.blocks) ? plan.blocks : [];
+  const texts = [];
+  let headlineMin = Infinity;
+  let headlineCount = 0;
+  for (const b of blocks) {
+    if (!b || b.kind !== 'text' || !b.text) continue;
+    const fs = Number(b.fontSize);
+    if (!Number.isFinite(fs) || fs <= 0) continue;
+    const eff = Math.round(fs * scale * 10) / 10;
+    texts.push({ role: typeof b.role === 'string' ? b.role : '', fontSizePx: eff });
+    if (b.role === 'headline') {
+      headlineCount++;
+      if (fs * scale < headlineMin) headlineMin = fs * scale;
+    }
+  }
+  const minHeadlinePx = headlineCount ? Math.round(headlineMin * 10) / 10 : null;
+  const legible = headlineCount ? minHeadlinePx >= PHONE_LEGIBLE_MIN_PX : null;
+  return { width: w, height, scale: Math.round(scale * 10000) / 10000, texts, minHeadlinePx, legible, warnings };
+}

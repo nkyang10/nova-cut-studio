@@ -102,7 +102,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - **Title text overlays** with full styling control
 
 ### Performance
-- **Proxy media** — while you edit, NovaCut lazily generates cached low-res proxies so large clips scrub and preview smoothly; exports always render from your original files
+- **Proxy media** — while you edit, NovaCut generates cached low-res proxies so large clips scrub and preview smoothly; exports always render from your original files. **Auto-proxies (S35)**: on big projects (24+ clips or any 4K media) proxies are generated automatically when you open or import the project — no scrubbing warm-up, no thinking about proxies. Toggle it in the Studio panel (*⚡ Playback proxies*)
 - **Serial rendering, responsive UI** — FFmpeg renders one job at a time and the export queue simply holds the rest, so the editor never fights the encoder for the main thread
 - **Level-of-detail timeline (1000+ clip projects)** — every paint picks a detail tier from the visible-clip geometry (full detail → simplified → flat rects), and a session perf guard degrades detail after consecutive over-budget paints and recovers slowly (hysteresis), so scrolling and zooming huge projects stays fluid. Budgets + measured numbers: [docs/PERF.md](docs/PERF.md)
 - **🩺 Project health scan (1h+ projects)** — the one-screen answer to "why does my long recording feel heavy": media footprint, proxy coverage, transcript scale, timeline load and save size in one scan, with the thresholds documented in code (`HEALTH_THRESHOLDS` in `renderer/js/mediaorg.js`). The guards behind it are verified, not assumed: the transcript chip flow stays virtualized (worst-case DOM chips ≈ 2.5% of a 10k-word document), media thumbnails are 200-px single-frame JPEGs, proxies are 480p with a content-hash cache, and a synthetic 1-hour project (1200 clips + 9000 words) serializes to ~2 MB in ~5 ms
@@ -110,7 +110,8 @@ Transitions are created simply by **overlapping two clips** on the same track �
 
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
-- **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away
+- **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away. The status bar shows when the last autosave landed, and repeated autosave failures (full disk, permissions) raise a warning instead of failing silently (S35). Undo keeps a full 60-step depth even on 1h+ transcript-heavy projects (S35: the history byte cap was raised to 96 MB after measurement showed 1h projects losing steps)
+- **Export queue survives restart (S35)** — pending export jobs are persisted (app-level prefs, never inside the shared `.ncproj` file) and listed in the queue dock as *Interrupted* after a crash or restart. Nothing resumes on its own: each job has an explicit **Requeue** / **Discard**
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV default to H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
 - **Encoder selection** — *Auto* ranks the best hardware H.264 encoder your machine exposes (NVIDIA NVENC, Intel QSV, AMD AMF, VAAPI — x264 fallback). The picker also lists probed **HEVC/AV1 GPU encoders** (opt-in — they never win Auto) and the CPU families **x264** (maximum compatibility) and **x265**, each with a validated preset ladder and an honest speed note ("faster than x264 medium — A/B before delivery" for hardware; "slower than x264 — pick it for file size, not speed" for software). SVT-AV1 is catalogued but not compiled into the bundled FFmpeg build (the CLI falls back to x264 with a warning). The CLI mirrors the whole surface: `--encoder`, `--encoder-preset`, `--benchmark`
 - **Creator sizes** — YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p, 4K, plus custom width × height
@@ -214,6 +215,8 @@ Create your first promo in six steps:
 ---
 
 ## Keyboard Shortcuts
+
+The core-loop keys below are **remappable** (S35): open **Shortcuts & tips (`F1`) → ⌨ Keyboard shortcuts**, click a combo, press the new one. Conflicts are refused with a warning, feature shortcuts (`Ctrl+Shift+…`) stay fixed, changes persist on this PC, and **↺ Reset to defaults** restores everything.
 
 | Shortcut | Action |
 |---|---|
@@ -353,9 +356,10 @@ Media items also support **click / Ctrl+click multi-selection** — the bulk bar
 
 | Problem | Solution |
 |---|---|
-| A file won't import or play | The codec may be unsupported. We recommend **H.264-encoded MP4** sources for best compatibility. |
-| Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, open the **📦 Disk report** (Media panel) — missing files are listed there with a **🔗 Relink** button — or simply **re-import** them. |
-| A 1h+ project feels slow | Run **🩺 Project health** (📦 Disk report → 🩺 Project health): it separates media footprint, proxy coverage, transcript scale, timeline load and save size, and points at the surface that fixes each. Proxy media warms up lazily — scrubbing is smoothest once each file has been previewed at least once. |
+| A file won't import or play | The codec may be unsupported. We recommend **H.264-encoded MP4** sources for best compatibility. Odd frame rates (VFR screen captures, 27.5 fps phone exports) are imported with the rate snapped to a nominal fps for stable timeline math, and 10-bit media is flagged at import (S35) — the toast says exactly what was normalized. |
+| Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, open the **📦 Disk report** (Media panel) — missing files are listed there with a **🔗 Relink** button (the **batch relink wizard** fixes every missing file in ONE dialog) — or simply **re-import** them. |
+| A 1h+ project feels slow | Run **🩺 Project health** (📦 Disk report → 🩺 Project health): it separates media footprint, proxy coverage, transcript scale, timeline load and save size, and points at the surface that fixes each. Big projects (24+ clips or 4K media) get **auto-proxies** on open/import (S35) — scrubbing is smooth from the first second. |
+| Export jobs vanished after a restart | They did not: pending jobs are listed in the export queue dock as **Interrupted** (S35). Click **Requeue** on each job you still want — nothing resumes automatically. |
 | Export fails | Check that your **destination disk has enough free space** and that you have write permission to the folder. |
 | No audio during playback | Make sure the **master volume** is not muted and the track's **mute** button is off. |
 | Vertical video looks tiny in the middle | Set the clip's **Fit** to **Blur fill** (or press `F`) to fill the frame with a soft blurred background. |

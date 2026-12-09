@@ -275,3 +275,50 @@ test('S30-B: junk subtitleProfile values are dropped (null/non-string/blank)', (
   const bp = V.normalizeProject(JSON.parse(JSON.stringify(blank)));
   assert.equal('subtitleProfile' in bp, false);
 });
+
+// =====================================================================
+// Sprint 35 (task-71 item 9): normalizeColor PASS-1 IDEMPOTENCE.
+// Flagged by S21-A + S26-C: title.bgColor fallback '#FF8FC7' was written
+// UPPERCASE on pass 1 (normalizeColor returns the fallback verbatim) and
+// lowercased on pass 2 (the hex literal matches the lowercase regex).
+// Fix: validate.js now passes a lowercase fallback AND wraps normalizeColor
+// in normalizeColorHex, which forces every hex result to lowercase (this
+// also makes 3-digit hex '#F0A' case-stable: util.js expands it WITHOUT
+// lowercasing). normalizeProject must now be pass-1-idempotent for any
+// input; CSS names still pass through untouched.
+// =====================================================================
+
+test('S35: normalizeProject is pass-1-idempotent for title.bgColor (any input)', () => {
+  const inputs = [undefined, null, '#FF8FC7', '#ff8fc7', '#F0A', '#f0a', 'hotpink', 'NotAColor!!', 42, {}];
+  for (const bg of inputs) {
+    const c = clip('c', 'm1', 0, 2, {
+      title: { on: true, text: 'hi', ...(bg === undefined ? {} : { bgColor: bg }) },
+    });
+    const p1 = V.normalizeProject(project([track('t', 'video', [c])], [media('m1', 'clip1.mp4', 'video', 10)]));
+    const after1 = p1.tracks[0].clips[0].title.bgColor;
+    const json = JSON.stringify(p1);
+    const p2 = V.normalizeProject(JSON.parse(json));
+    assert.equal(p2.tracks[0].clips[0].title.bgColor, after1,
+      `bgColor ${JSON.stringify(bg)} must not change case between passes (pass1=${after1})`);
+    assert.equal(JSON.stringify(p2), json, 'full project byte-stable on second pass');
+    // canonical form: hex always lowercase
+    if (typeof after1 === 'string' && after1.startsWith('#')) {
+      assert.equal(after1, after1.toLowerCase(), `hex fallback must be lowercase: ${after1}`);
+    }
+  }
+});
+
+test('S35: subtitle style colors are pass-1-idempotent (3-digit hex + names)', () => {
+  for (const color of ['#F0A', '#FFF', 'red', '#ff8fc7']) {
+    const proj = project([track('t', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], {
+      subtitleStyle: { on: true, size: 48, color, bottom: 60, outline: true, bg: true, bgColor: null },
+    });
+    const s1 = V.normalizeProject(proj);
+    const json = JSON.stringify(s1);
+    const s2 = V.normalizeProject(JSON.parse(json));
+    assert.equal(s2.subtitleStyle.color, s1.subtitleStyle.color, `color ${color} case-stable`);
+    assert.equal(s2.subtitleStyle.bgColor, s1.subtitleStyle.bgColor, 'bgColor case-stable');
+    assert.equal(s1.subtitleStyle.bgColor, '#ff8fc7', 'null bgColor falls back lowercase');
+    assert.equal(JSON.stringify(s2), json, 'byte-stable second pass');
+  }
+});

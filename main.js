@@ -405,6 +405,56 @@ handle('media:probe', async (_e, payload) => {
   return await probeMedia(payload);
 });
 
+// >>> probeFrameRateMirror >>>
+// Sprint 35 (task-71 item 1): PURE parse of one ffprobe video-stream object
+// -> { fps, vfr, bitDepth }. Extracted from probeMedia so BOTH probe paths
+// share one parse and the renderer test suite can pin the behaviour hermetically
+// (tests/audit.test.mjs extracts this marked block and compares it against
+// store.snapImportFps on synthetic odd-fps vectors - the proxyCacheName mirror
+// precedent; main.js is CJS + Electron-bound and not importable from node).
+//   - fps: avg_frame_rate n/d rounded to 3 decimals (the historical probe
+//     contract, byte-identical), 30 when absent/unusable.
+//   - vfr: r_frame_rate (the container's nominal base rate) diverges from
+//     avg_frame_rate (frames / duration) by more than 2% - the signature of a
+//     variable-frame-rate screen capture. The fps value stays the average;
+//     the flag only lets the import path warn instead of absorbing the source
+//     silently (store.snapImportFps then snaps the average to a nominal rate).
+//   - bitDepth: 10-bit phone-camera / OBS media decodes fine through ffmpeg
+//     (export) and Chromium (preview), but preview decoding is slow on some
+//     GPUs - the hint surfaces it once at import. bits_per_raw_name wins;
+//     pixels_format ('yuv420p10le' etc.) is the fallback.
+// All three keys ride the probe RESULT only; addMediaInfo picks known keys,
+// so the media shape (and project byte stability) is unchanged.
+function probeFrameRateInfo(v) {
+  let fps = 30;
+  let vfr = false;
+  let bitDepth = 0;
+  if (v && typeof v === 'object') {
+    if (typeof v.avg_frame_rate === 'string' && v.avg_frame_rate.includes('/')) {
+      const [n, d] = v.avg_frame_rate.split('/').map(Number);
+      if (d > 0) fps = n / d;
+    }
+    if (typeof v.r_frame_rate === 'string' && v.r_frame_rate.includes('/')
+        && typeof v.avg_frame_rate === 'string' && v.avg_frame_rate.includes('/')) {
+      const [rn, rd] = v.r_frame_rate.split('/').map(Number);
+      const [an, ad] = v.avg_frame_rate.split('/').map(Number);
+      if (rd > 0 && ad > 0 && rn > 0 && an > 0) {
+        const r = rn / rd, avg = an / ad;
+        if (Math.abs(r - avg) / Math.max(avg, 0.001) > 0.02) vfr = true;
+      }
+    }
+    const raw = parseInt(v.bits_per_raw_name, 10);
+    if (Number.isFinite(raw) && raw > 0) bitDepth = raw;
+    else {
+      const pxMatch = String(v.pixels_format || '').match(/p(\d{2})(?:le|be)$/i);
+      if (pxMatch) bitDepth = parseInt(pxMatch[1], 10) || 0;
+    }
+  }
+  fps = Math.round(fps * 1000) / 1000;
+  return { fps, vfr, bitDepth };
+}
+// <<< probeFrameRateMirror <<<
+
 async function probeMedia(filePath) {
   const args = ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', filePath];
   const { code, stdout, stderr } = await runProcess(ffprobePath, args);
@@ -412,11 +462,7 @@ async function probeMedia(filePath) {
   const info = JSON.parse(stdout);
   const v = info.streams.find(s => s.codec_type === 'video');
   const a = info.streams.find(s => s.codec_type === 'audio');
-  let fps = 30;
-  if (v && v.avg_frame_rate && v.avg_frame_rate.includes('/')) {
-    const [n, d] = v.avg_frame_rate.split('/').map(Number);
-    if (d > 0) fps = n / d;
-  }
+  const fr = probeFrameRateInfo(v);
   let duration = 0;
   if (isImage(filePath)) duration = 5;
   else if (v) duration = parseFloat(v.duration) || parseFloat(info.format.duration) || 0;
@@ -428,9 +474,11 @@ async function probeMedia(filePath) {
     duration,
     width: v ? parseInt(v.width) || 0 : 0,
     height: v ? parseInt(v.height) || 0 : 0,
-    fps: Math.round(fps * 1000) / 1000,
+    fps: fr.fps,
     hasVideo: !!v,
-    hasAudio: !!a
+    hasAudio: !!a,
+    vfr: fr.vfr,
+    bitDepth: fr.bitDepth
   };
 }
 
@@ -499,10 +547,10 @@ async function probeRelinkTarget(payload) {
     if (v) {
       out.width = parseInt(v.width, 10) || 0;
       out.height = parseInt(v.height, 10) || 0;
-      if (v.avg_frame_rate && String(v.avg_frame_rate).includes('/')) {
-        const [n, d] = String(v.avg_frame_rate).split('/').map(Number);
-        if (d > 0) out.fps = Math.round((n / d) * 1000) / 1000;
-      }
+      // S35 (task-71 item 1): shared parse via the marked mirror helper (same
+      // rounding contract as before; the relink output shape is unchanged -
+      // vfr/bitDepth stay import-path-only).
+      out.fps = probeFrameRateInfo(v).fps;
     }
     if (isImage(p)) out.duration = 5; // probeMedia's image convention
     else {

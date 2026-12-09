@@ -936,3 +936,98 @@ test('S30-B: the preview sample fires kinsoku under every profile (compliance + 
   assert.ok([...yt[0]].length > 20, 'youtubeSrt: rule A must overflow line 1 rather than start with a closing mark');
   assert.ok(yt[0].endsWith('，'), 'youtubeSrt: the pulled-back closing mark lands at the end of line 1');
 });
+
+// =====================================================================
+// Sprint 35 (task-71): S35 audit wiring pins.
+//  - item 5: the SRT/VTT round-trip extends to VTT (the S30-B profiled-SRT
+//    round-trip above must keep holding - it is re-pinned by the suite run).
+//  - static wiring for the S35 surfaces: queue-survives-restart, shortcut
+//    editor, autosave indicator, auto-proxy toggle, import robustness.
+// =====================================================================
+
+test('S35: VTT round-trip - cuesToVtt re-imports to the same cue text + times', () => {
+  // The cheap VTT extension of the S30-B SRT contract: export (cuesToVtt) ->
+  // the existing subtitle-import path (parseSubtitles, .vtt) -> cue text and
+  // millisecond times unchanged. Cues stay >= 0.5s long: parseSubtitles
+  // clamps end to start + 0.5s (the documented engine contract), so shorter
+  // cues legitimately drift and are out of the round-trip contract.
+  const cues = [
+    { id: 'a', start: 0, end: 2.5, text: 'Hello there' },
+    { id: 'b', start: 2.5, end: 6, text: 'This is a *huge* deal 完全放得下' },
+    { id: 'c', start: 6.25, end: 9.75, text: 'line with an accent: café ☕' }
+  ];
+  const vtt = SUBS.cuesToVtt(cues);
+  assert.ok(vtt.startsWith('WEBVTT'), 'the header rides');
+  const back = SUBS.parseSubtitles(vtt, '.vtt');
+  assert.equal(back.length, cues.length);
+  for (let i = 0; i < cues.length; i++) {
+    assert.equal(back[i].text, cues[i].text, `cue ${i}: text must round-trip byte-identically`);
+    assert.equal(back[i].start, cues[i].start, `cue ${i}: start drifted`);
+    assert.equal(back[i].end, cues[i].end, `cue ${i}: end drifted`);
+  }
+  // multi-line cue text survives (the parser joins the cue's lines back)
+  const multi = [{ id: 'm', start: 0, end: 3, text: 'line one\nline two' }];
+  const mBack = SUBS.parseSubtitles(SUBS.cuesToVtt(multi), '.vtt');
+  assert.equal(mBack.length, 1);
+  assert.equal(mBack[0].text, 'line one\nline two');
+  // empty list: the VTT header parses back to zero cues (no phantom cue)
+  assert.equal(SUBS.parseSubtitles(SUBS.cuesToVtt([]), '.vtt').length, 0);
+});
+
+test('S35: queue survives restart - persistence + restore wiring is present', () => {
+  // the ui-prefs key, the debounced writer, the restore reader and the
+  // interrupted dock section must all exist and be wired (the live kill-mid-
+  // queue measurement needs Electron; this pins the contract statically)
+  assert.match(appJs, /writeUiPrefs\(\{ exportQueue: jobs \}\)/, 'queue snapshot persists through ui-prefs');
+  assert.match(appJs, /normalizePersistedQueue\(prefs\.exportQueue\)/, 'boot restore reads the ui-prefs key');
+  assert.match(appJs, /scheduleQueuePersist\(\)/, 'queue events re-arm the debounced writer');
+  assert.match(appJs, /\(j\.status !== 'queued' && j\.status !== 'rendering'\)/, 'only pending jobs persist');
+  assert.match(appJs, /if \(j\.project\) continue/, 'snapshot jobs are documented as non-restorable');
+  assert.match(appJs, /interruptedJobs\.splice/, 'requeue/discard mutate the restored list');
+  assert.match(appJs, /enqueueExports\(\[\{ label: job\.label, path: job\.path, settings: job\.settings \}\]\)/, 'requeue is the only path back (user action)');
+  assert.ok(htmlIds.has('eq-restore'), '#eq-restore must exist in the dock');
+  assert.match(appJs, /interrupted: 'queue\.state\.interrupted'/, 'the interrupted chip is in EQ_STATE_TEXT');
+  assert.match(appJs, /renderInterruptedQueue\(\)/, 'the restore renderer is wired');
+});
+
+test('S35: shortcut editor - modal, ui-prefs persistence, conflict + reset wiring', () => {
+  assert.ok(htmlIds.has('shortcuts-modal'), '#shortcuts-modal must exist');
+  assert.ok(htmlIds.has('sc-list') && htmlIds.has('sc-status') && htmlIds.has('sc-reset'), 'editor ids missing');
+  assert.ok(htmlIds.has('btn-shortcuts'), 'the help-modal entry button must exist');
+  assert.match(appJs, /const DEFAULT_SHORTCUTS = Object\.freeze\(\{/, 'the default map must exist');
+  assert.match(appJs, /writeUiPrefs\(\{ shortcuts: \{ \.\.\.shortcutOverrides \} \}\)/, 'overrides persist via ui-prefs');
+  assert.match(appJs, /readUiPrefs\(\)[\s\S]{0,400}prefs\.shortcuts/, 'overrides load from ui-prefs');
+  assert.match(appJs, /shortcutConflictFor/, 'conflict detection exists');
+  assert.match(appJs, /RESERVED_SHORTCUT_COMBOS/, 'reserved combos are pinned');
+  assert.match(appJs, /writeUiPrefs\(\{ shortcuts: \{\} \}\)/, 'reset-to-defaults persists an empty override map');
+  assert.match(appJs, /buildShortcutMap\(\)/, 'the dispatch map is rebuilt on change');
+  assert.match(appJs, /shortcutMap\.has\(combo\)/, 'wireKeys dispatches through the map');
+});
+
+test('S35: autosave trust - failure streak warning + visible indicator', () => {
+  assert.ok(htmlIds.has('status-autosave'), '#status-autosave must exist in the status bar');
+  assert.match(appJs, /autosaveFailStreak\+\+/, 'consecutive failures are counted');
+  assert.match(appJs, /autosaveFailStreak >= 3 && !autosaveWarnedThisStreak/, 'one warning per streak');
+  assert.match(appJs, /updateAutosaveIndicator\(\)/, 'the indicator refreshes on success');
+  // the old silent-skip guard is gone: dirty is the only gate
+  assert.ok(!/if \(!allClips\(\)\.length\) return;/.test(appJs), 'the allClips autosave guard must be gone');
+});
+
+test('S35: auto-proxy - toggle, threshold import, open/import triggers', () => {
+  assert.ok(htmlIds.has('proj-autoproxy'), 'the studio toggle must exist');
+  assert.match(appJs, /shouldAutoProxy/, 'the store threshold is imported + used');
+  assert.match(appJs, /writeUiPrefs\(\{ autoProxies: box\.checked \}\)/, 'the toggle persists via ui-prefs');
+  assert.match(appJs, /maybeAutoProxy\('open'\)/, 'project open triggers the pass');
+  assert.match(appJs, /maybeAutoProxy\('import'\)/, 'import triggers the pass');
+  assert.match(appJs, /readAutoProxyPref/, 'the pref reader exists (default ON)');
+});
+
+test('S35: import robustness - fps snap warnings + probe hints', () => {
+  assert.match(appJs, /toast\.import\.fps/, 'the snap warning exists');
+  assert.match(appJs, /toast\.import\.vfr/, 'the VFR warning exists');
+  assert.match(appJs, /toast\.import\.bit10/, 'the 10-bit hint exists');
+  assert.match(appJs, /snapImportFps|addMediaInfo\(info\)/, 'the store applies the snap');
+  assert.match(main, /probeFrameRateInfo/, 'the probe parse is the shared mirror helper');
+  assert.match(main, /vfr: fr\.vfr/, 'the probe result carries the VFR hint');
+  assert.match(main, /bitDepth: fr\.bitDepth/, 'the probe result carries the bit-depth hint');
+});

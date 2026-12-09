@@ -2316,3 +2316,72 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .pp-preview-empty { font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); padding: 6px 2px; }
 @media (max-width: 900px) { .pp-body { grid-template-columns: 1fr; } }
+
+/* =====================================================================
+   Sprint 35 (task-71): Table-Stakes UX Audit + Flow Polish
+   - .sc-*      : remappable shortcut editor (#shortcuts-modal)
+   - .eq-restore: queue-survives-restart restored/interrupted list
+   - .cv-phone* : phone-scale cover legibility preview
+   - #status-autosave : autosave trust indicator in the status bar
+   ===================================================================== */
+
+/* ---- shortcut editor ---- */
+.sc-list { display: flex; flex-direction: column; gap: 6px; max-height: 340px; overflow-y: auto; padding: 2px; }
+.sc-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+  padding: 7px 10px;
+  background: var(--blush-50);
+  border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.sc-label { font-size: 12px; font-weight: 800; color: var(--nc-text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-combo {
+  font-family: 'Consolas', 'Menlo', monospace;
+  font-size: 11.5px; font-weight: 800;
+  color: var(--nc-accent);
+  background: var(--nc-surface);
+  border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-pill);
+  padding: 4px 12px;
+  cursor: pointer;
+  min-width: 96px;
+  transition: border-color .15s ease, background .15s ease;
+}
+.sc-combo:hover { border-color: var(--blush-300); }
+.sc-combo.recording {
+  background: var(--blush-100);
+  border-color: var(--pink);
+  color: var(--pink);
+  animation: sc-pulse 1.1s ease-in-out infinite;
+}
+@keyframes sc-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
+@media (prefers-reduced-motion: reduce) { .sc-combo.recording { animation: none; } }
+
+/* ---- queue survives restart (restored/interrupted jobs) ---- */
+.eq-restore { padding: 0 8px 8px; display: flex; flex-direction: column; gap: 7px; }
+.eq-restore.hidden { display: none; }
+.eq-restore-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-muted);
+  padding: 6px 2px 0;
+}
+.eq-row.interrupted { border-color: var(--blush-300); background: var(--nc-surface); }
+.eq-row.interrupted .eq-state { color: var(--nc-text-muted); }
+
+/* ---- phone-scale cover preview (task-71 item 8) ---- */
+.cv-phone-canvas {
+  display: block; margin-top: 8px;
+  border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-sm);
+  background: var(--nc-surface);
+  image-rendering: pixelated;
+}
+.cv-phone-canvas.hidden { display: none; }
+.cv-phone-ok { color: var(--mint); font-weight: 800; }
+.cv-phone-bad { color: var(--nc-danger); font-weight: 800; }
+
+/* ---- autosave trust indicator (task-71 item 2) ---- */
+#status-autosave {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-muted);
+  white-space: nowrap;
+}
+#status-autosave.hidden { display: none; }

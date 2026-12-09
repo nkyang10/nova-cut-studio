@@ -939,3 +939,159 @@ test('covers.js stays pure after the Sprint 23B append', () => {
     assert.ok(name in covers, `export ${name}`);
   }
 });
+// =====================================================================
+// Sprint 35 (task-71 item 8): THUMBNAIL A/B PACK - the covers.js appends.
+// Exact-spec export pack (1280x720 anchor, <2 MB target, quality ladder,
+// per-channel filename conventions, dataURL byte counter) + phone-scale
+// legibility preview metrics. Same hermetic contract as the rest of the file.
+// =====================================================================
+
+test('S35: COVER_EXPORT_SPECS mirror the size registry with the YouTube anchor spec', () => {
+  for (const id of SIZE_IDS) {
+    const spec = covers.COVER_EXPORT_SPECS[id];
+    assert.ok(spec, id);
+    assert.equal(spec.width, covers.COVER_SIZES[id].width, `${id}: dimensions must not drift`);
+    assert.equal(spec.height, covers.COVER_SIZES[id].height);
+    assert.equal(spec.mime, 'image/jpeg');
+    assert.equal(spec.ext, 'jpg');
+    assert.equal(spec.targetBytes, 2 * 1024 * 1024, `${id}: the 2 MB budget is the anchor`);
+    assert.deepEqual([...spec.qualityLadder], [...covers.COVER_EXPORT_QUALITY_LADDER]);
+    // the ladder descends and stays inside JPEG's sane range
+    for (let i = 1; i < spec.qualityLadder.length; i++) {
+      assert.ok(spec.qualityLadder[i] < spec.qualityLadder[i - 1], 'ladder descends');
+    }
+    assert.ok(spec.qualityLadder[0] <= 0.92 && spec.qualityLadder.at(-1) >= 0.4);
+  }
+  // the youtube anchor is the documented panel-Q4 spec
+  assert.equal(covers.COVER_EXPORT_SPECS.youtube.width, 1280);
+  assert.equal(covers.COVER_EXPORT_SPECS.youtube.height, 720);
+});
+
+test('S35: coverExportSpec falls back to youtube with the unknown flag (junk-tolerant)', () => {
+  const known = covers.coverExportSpec('shorts');
+  assert.equal(known.unknown, false);
+  assert.equal(known.spec.id, 'shorts');
+  for (const junk of ['nope', '', null, undefined, 42, {}, 'constructor', '__proto__']) {
+    const r = covers.coverExportSpec(junk);
+    assert.equal(r.unknown, true, `${JSON.stringify(junk)} must be unknown`);
+    assert.equal(r.spec.id, 'youtube', `${JSON.stringify(junk)} falls back to youtube`);
+  }
+});
+
+test('S35: coverPackFileName - per-channel slug conventions + variant letter', () => {
+  assert.equal(covers.coverPackFileName('10 Tips Tonight', 'youtube', 'A'), '10-tips-tonight-cover-youtube-A.jpg');
+  assert.equal(covers.coverPackFileName('My Video!', 'shorts'), 'my-video-cover-shorts.jpg');
+  // slugify lowercases first, so camelCase ids slug flat (the coverFileName
+  // precedent) and an empty name rides the 'cover' fallback (doubling and all)
+  assert.equal(covers.coverPackFileName('', 'igSquare', 'b'), 'cover-cover-igsquare-B.jpg');
+  assert.equal(covers.coverPackFileName('🎉🎉', 'youtube', 'C'), 'cover-cover-youtube-C.jpg', 'emoji-only slugs to cover');
+  // junk sizes/names never throw and always produce a .jpg slug-safe name
+  // (the variant letter stays upper-case A-Z by design)
+  for (const [name, size] of [[null, null], [42, 42], [{}, []], ['x'.repeat(500), 'nope']]) {
+    const f = covers.coverPackFileName(name, size, 'A');
+    assert.match(f, /^[a-z0-9A-Z-]+\.jpg$/, f);
+  }
+  // the 40-char headline cap rides the slug
+  assert.ok(covers.coverPackFileName('a'.repeat(200), 'youtube').startsWith('a'.repeat(40)));
+});
+
+test('S35: buildCoverExportPack - one exact-spec entry per variant', () => {
+  const pack = covers.buildCoverExportPack([
+    { label: 'Cover A', name: '10 tips tonight' },
+    { label: 'Cover B' },
+    'Cover C'
+  ], 'youtube');
+  assert.equal(pack.length, 3);
+  assert.deepEqual(pack.map(p => p.fileName), [
+    '10-tips-tonight-cover-youtube-A.jpg',
+    'cover-b-cover-youtube-B.jpg', // no name: the label slugs as the name
+    'cover-c-cover-youtube-C.jpg'
+  ]);
+  // The convention is pinned explicitly so a future refactor cannot silently
+  // change it: "<name-slug>-cover-<channel-slug>[-<variant letter>].jpg",
+  // with the name falling back to the label and the letter taken from a
+  // trailing A-Z (or the variant-set position).
+  for (const p of pack) {
+    assert.equal(p.width, 1280);
+    assert.equal(p.height, 720);
+    assert.equal(p.mime, 'image/jpeg');
+    assert.equal(p.targetBytes, 2 * 1024 * 1024);
+    assert.equal(p.quality, covers.COVER_EXPORT_QUALITY_LADDER[0]);
+  }
+  // junk entries are skipped, never thrown; an unknown size falls back
+  const junk = covers.buildCoverExportPack([null, 42, {}, { label: 'Cover A' }], 'nope');
+  assert.equal(junk.length, 1);
+  assert.equal(junk[0].fileName, 'cover-a-cover-youtube-A.jpg');
+  assert.equal(junk[0].width, 1280, 'unknown size -> youtube spec');
+  assert.deepEqual(covers.buildCoverExportPack(null, 'youtube'), []);
+  assert.deepEqual(covers.buildCoverExportPack([], undefined), []);
+});
+
+test('S35: coverDataUrlBytes counts base64 payloads (padding-aware, junk -> 0)', () => {
+  // base64 decoding: 'QQ==' -> 1 byte, 'AAA=' -> 2 bytes, 'AAAA' -> 3 bytes
+  assert.equal(covers.coverDataUrlBytes('data:image/jpeg;base64,AAA='), 2);
+  assert.equal(covers.coverDataUrlBytes('data:image/jpeg;base64,QQ=='), 1);
+  assert.equal(covers.coverDataUrlBytes('data:image/png;base64,QA=='), 1);
+  assert.equal(covers.coverDataUrlBytes('data:image/jpeg;base64,AAAA'), 3);
+  for (const junk of ['', 'data:image/jpeg;base64,', 'no-comma', null, undefined, 42, {}]) {
+    assert.equal(covers.coverDataUrlBytes(junk), 0, `${JSON.stringify(junk)} -> 0`);
+  }
+  // a realistic dataURL length round-trips: 300000 payload chars -> 225000 bytes
+  assert.equal(covers.coverDataUrlBytes('data:image/jpeg;base64,' + 'A'.repeat(300000)), 225000);
+});
+
+test('S35: nextCoverExportQuality walks the ladder under the 2 MB budget', () => {
+  // under budget at index 0: ship it
+  assert.deepEqual(covers.nextCoverExportQuality(1_500_000, 'youtube', 0), { quality: null, fits: true, index: 0 });
+  // over budget: step down one rung
+  assert.deepEqual(covers.nextCoverExportQuality(2_500_000, 'youtube', 0), { quality: covers.COVER_EXPORT_QUALITY_LADDER[1], fits: false, index: 1 });
+  // the walk terminates: at the bottom rung without fitting -> exhausted
+  const bottom = covers.COVER_EXPORT_QUALITY_LADDER.length - 1;
+  const end = covers.nextCoverExportQuality(9_999_999, 'youtube', bottom);
+  assert.equal(end.fits, false);
+  assert.equal(end.exhausted, true);
+  assert.equal(end.index, bottom);
+  // junk measured bytes: never "fits" (0 is not a render), walks normally
+  assert.equal(covers.nextCoverExportQuality(0, 'youtube', 0).fits, false);
+  assert.equal(covers.nextCoverExportQuality(NaN, 'youtube', 0).fits, false);
+  // junk index repairs into range
+  assert.equal(covers.nextCoverExportQuality(9_999_999, 'youtube', -3).index, 1);
+  assert.equal(covers.nextCoverExportQuality(9_999_999, 'youtube', 99).index, bottom);
+  // unknown size -> youtube ladder
+  assert.equal(covers.nextCoverExportQuality(2_500_000, 'nope', 0).quality, covers.COVER_EXPORT_QUALITY_LADDER[1]);
+});
+
+test('S35: phonePreviewMetrics - 320px scale + legibility verdict', () => {
+  const plan = covers.buildCoverPlan({ headline: '10 TIPS TONIGHT', size: 'youtube' });
+  const m = covers.phonePreviewMetrics(plan);
+  assert.equal(m.width, 320);
+  assert.equal(m.height, 180);
+  assert.ok(Math.abs(m.scale - 0.25) < 1e-6);
+  // the bold-banner headline is large: legible at phone scale
+  assert.equal(m.legible, true);
+  assert.ok(m.minHeadlinePx >= covers.PHONE_LEGIBLE_MIN_PX);
+  assert.ok(m.texts.length >= 1);
+  for (const t of m.texts) assert.ok(t.fontSizePx > 0);
+
+  // a tiny headline flips the verdict: build a plan, then shrink its headline
+  // fontSize under the threshold at 320px (eff px = fontSize * scale)
+  const tiny = covers.buildCoverPlan({ headline: 'x', size: 'youtube' });
+  const scaled = { ...tiny, blocks: tiny.blocks.map(b => b.role === 'headline' ? { ...b, fontSize: 20 } : b) };
+  const tm = covers.phonePreviewMetrics(scaled);
+  assert.equal(tm.legible, false, '20px * 0.25 = 5px effective must flag illegible');
+  assert.ok(tm.minHeadlinePx < covers.PHONE_LEGIBLE_MIN_PX);
+
+  // plans without headline blocks: legible null (nothing to judge)
+  const noHead = { ...tiny, blocks: tiny.blocks.filter(b => b.role !== 'headline') };
+  assert.equal(covers.phonePreviewMetrics(noHead).legible, null);
+
+  // junk width repairs to 320 with a warning; junk plan falls back to youtube geometry
+  const jw = covers.phonePreviewMetrics(plan, 'abc');
+  assert.equal(jw.width, 320);
+  assert.ok(jw.warnings.length >= 1);
+  const jp = covers.phonePreviewMetrics(null);
+  assert.equal(jp.width, 320);
+  assert.equal(jp.height, 180);
+  // determinism
+  assert.deepEqual(covers.phonePreviewMetrics(plan), covers.phonePreviewMetrics(plan));
+});

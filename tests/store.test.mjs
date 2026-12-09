@@ -820,3 +820,109 @@ test('S30-B: setSubtitleProfile is a no-op when the profile already matches', ()
   assert.equal(S.undo(), true, 'the history stack holds exactly the ONE successful write');
   assert.equal('subtitleProfile' in state.project, false);
 });
+
+// =====================================================================
+// Sprint 35 (task-71): import robustness (fps snapping), undo depth on
+// 1h+ projects (the 96 MB history byte cap), and the auto-proxy threshold.
+// =====================================================================
+
+test('S35: snapImportFps snaps odd/VFR rates and keeps pull-down nominals', () => {
+  // odd rate -> nearest nominal by RELATIVE distance. For 27.5 that is 29.97:
+  // |27.5-29.97|/29.97 = 8.24% beats |27.5-30|/30 = 8.33% (and |27.5-25|/25 = 10%).
+  // The rule is deterministic + documented, not a judgement call per rate.
+  const odd = S.snapImportFps(27.5);
+  assert.equal(odd.fps, 29.97);
+  assert.equal(odd.snapped, true);
+  assert.equal(odd.reason, 'snap');
+  // a VFR screen-capture average (126126/5005 = 25.2) -> 25, flag rides along
+  const vfr = S.snapImportFps(126126 / 5005, { vfr: true });
+  assert.equal(vfr.fps, 25);
+  assert.equal(vfr.snapped, true);
+  assert.equal(vfr.vfr, true);
+  // pull-down / standard nominals sit exactly on their entry: untouched
+  for (const f of [12, 15, 23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 120, 144, 240]) {
+    const r = S.snapImportFps(f);
+    assert.equal(r.fps, f, `${f} must pass through`);
+    assert.equal(r.snapped, false, `${f} must not report a snap`);
+    assert.equal(r.reason, null);
+  }
+  // junk / out-of-range -> the house default 30 with reason 'invalid'
+  for (const bad of [0, -5, NaN, Infinity, null, undefined, 'abc', {}, [], 1000, 481]) {
+    const r = S.snapImportFps(bad);
+    assert.equal(r.fps, 30, `${JSON.stringify(bad)} -> 30`);
+    assert.equal(r.reason, 'invalid');
+    assert.equal(r.snapped, true);
+  }
+  // near-miss rounding noise snaps onto the exact nominal (24.006 -> 24)
+  assert.equal(S.snapImportFps(24.006).fps, 24);
+  assert.equal(S.snapImportFps(29.9705).fps, 29.97);
+  // determinism + totality: never throws, same input -> same output
+  assert.deepEqual(S.snapImportFps(31.7), S.snapImportFps(31.7));
+  assert.equal(S.snapImportFps(31.7).fps, 30, '31.7 is nearer 30 (5.7%) than 29.97 (5.8%)');
+});
+
+test('S35: addMediaInfo stores the snapped fps and seeds no extra keys', () => {
+  S.newProject();
+  const m = S.addMediaInfo({
+    path: 'C:/v/odd.mp4', name: 'odd.mp4', kind: 'video', duration: 10,
+    width: 1920, height: 1080, fps: 27.5, hasVideo: true, hasAudio: true,
+    vfr: true, bitDepth: 10 // probe hints ride the RESULT, not the media entry
+  });
+  assert.equal(m.fps, 29.97, 'the odd rate snapped at import (27.5 -> nearest nominal 29.97)');
+  // the media shape is the legacy shape: no vfr/bitDepth keys seeded
+  // (byte stability - the S18A "never seed" policy)
+  assert.equal('vfr' in m, false);
+  assert.equal('bitDepth' in m, false);
+  assert.deepEqual(Object.keys(m).sort(), [
+    'duration', 'fps', 'hasAudio', 'hasVideo', 'height', 'id', 'kind', 'name', 'path', 'thumbUrl', 'width'
+  ].sort());
+  S.removeMedia(m.id);
+  assert.ok(!S.getMedia(m.id), 'cleanup: the test media is gone');
+});
+
+test('S35: relinkMediaBatch snaps the replacement fps like an import', () => {
+  S.newProject();
+  S.addMediaInfo({ path: 'C:/v/a.mp4', name: 'a.mp4', kind: 'video', duration: 10, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true });
+  const m = state.project.media[0];
+  const res = S.relinkMediaBatch([{
+    mediaId: m.id, path: 'C:/v/replace.mp4',
+    meta: { duration: 12, width: 3840, height: 2160, fps: 59.99, hasVideo: true, hasAudio: true }
+  }]);
+  assert.equal(res.applied, 1);
+  // 59.99 -> nearest nominal is 60 (0.017% away) vs 59.94 (0.083%)
+  assert.equal(S.getMedia(m.id).fps, 60);
+  assert.equal(S.getMedia(m.id).width, 3840);
+});
+
+test('S35: undo depth survives a 1h+ transcript-heavy project (count cap binds)', () => {
+  // Measured before (48 MB byte cap): this project's ~0.9 MB snapshots cut
+  // the undo depth to 53 of the promised 60. With the S35 96 MB cap the
+  // COUNT cap must bind again.
+  S.newProject();
+  const clips = Array.from({ length: 240 }, (_, i) => clip('big' + i, 'm1', i * 15, 15));
+  state.project.tracks[0].clips = clips;
+  state.project.media = [media('m1', 'long.mp4', 'video', 3600)];
+  state.project.subtitles = Array.from({ length: 3000 }, (_, i) => ({
+    id: 's' + i, start: i * 1.2, end: i * 1.2 + 1,
+    text: 'cue number ' + i + ' with a reasonably long line of subtitle text to measure bytes'
+  }));
+  const snapMb = JSON.stringify(state.project).length * 2 / 1024 / 1024;
+  assert.ok(snapMb > 0.5, `fixture must be transcript-heavy (got ${snapMb.toFixed(2)} MB/snapshot)`);
+  for (let i = 0; i < 200; i++) S.setClipProp('big0', 'volume', 0.4 + i / 10000);
+  let n = 0;
+  while (S.undo()) n++;
+  assert.equal(n, 60, 'the 60-step count cap must bind on a 1h+ project');
+});
+
+test('S35: shouldAutoProxy threshold (clip count / 4K media)', () => {
+  assert.equal(S.shouldAutoProxy([], 24), true, '24 clips trips the threshold');
+  assert.equal(S.shouldAutoProxy([], 23), false);
+  assert.equal(S.shouldAutoProxy([], 0), false);
+  assert.equal(S.shouldAutoProxy([media('m1', 'a.mp4', 'video', 10, { width: 3840, height: 2160 })], 1), true, '4K trips it');
+  assert.equal(S.shouldAutoProxy([media('m1', 'a.mp4', 'video', 10, { width: 2160, height: 3840 })], 0), true, 'portrait 4K counts');
+  assert.equal(S.shouldAutoProxy([media('m1', 'a.mp4', 'video', 10)], 0), false, '1080p does not');
+  assert.equal(S.shouldAutoProxy([media('m1', 'a.mp4', 'audio', 10)], 0), false, 'audio has no video stream');
+  assert.equal(S.shouldAutoProxy([media('m1', 'still.png', 'image', 5)], 0), false, 'images are excluded (ensureProxy rule)');
+  assert.equal(S.shouldAutoProxy(null, 'abc'), false, 'junk -> false');
+  assert.equal(S.shouldAutoProxy(undefined, null), false);
+});

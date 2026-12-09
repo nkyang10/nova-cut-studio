@@ -187,6 +187,15 @@
           </div>
         </div>
 
+        <!-- Sprint 35 (task-71 item 7): "don't make me think about proxies" -
+             the auto-proxy toggle (ui-prefs 'autoProxies', default ON). The
+             threshold + pass live in app.js maybeAutoProxy / store.shouldAutoProxy. -->
+        <div class="card">
+          <div class="card-head" data-i18n="proxy.auto.head">⚡ Playback proxies</div>
+          <label class="chk"><input type="checkbox" id="proj-autoproxy" checked> <span data-i18n="proxy.auto.toggle">Auto-generate smooth-preview proxies for big projects</span></label>
+          <div class="panel-hint" data-i18n="proxy.auto.hint">When a project has 24+ clips or any 4K media, proxies are generated automatically when you open or import it - the timeline stays smooth. Exports always use your original media.</div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.brand">💗 Brand watermark</div>
           <label class="chk"><input type="checkbox" id="brand-on"> <span data-i18n="studio.brand.show">Show my logo</span></label>
@@ -420,6 +429,9 @@
     <span id="status-msg" data-i18n="status.ready">Ready ✨</span>
     <span class="tb-spacer"></span>
     <span id="status-export" class="hidden"></span>
+    <!-- Sprint 35 (task-71 item 2): visible autosave trust indicator - refreshed
+         on every successful autosave tick (app.js updateAutosaveIndicator). -->
+    <span id="status-autosave" class="hidden"></span>
     <span id="status-version"></span>
   </div>
 </div>
@@ -467,6 +479,11 @@
   <div class="modal-box wide">
     <div class="modal-title"><span data-i18n="help.title">Shortcuts &amp; tips</span> <button id="help-close" class="mini close" data-i18n-aria="help.close.aria" data-i18n-title="help.close.title" aria-label="Close shortcuts and tips" title="Close (Esc)">✕</button></div>
     <div class="modal-body" id="help-body"></div>
+    <!-- Sprint 35 (task-71 item 3): the shortcut editor entry point. The help
+         modal lists the DEFAULT keys; remapping lives here. -->
+    <div class="help-diagnostics">
+      <button id="btn-shortcuts" class="tbtn" data-i18n="help.shortcuts.btn" data-i18n-title="help.shortcuts.title" title="View and remap the core-loop keyboard shortcuts">⌨ Keyboard shortcuts…</button>
+    </div>
     <!-- Sprint 20A (task-46): opt-in local crash reporting. The toggle rides
          the house ui-prefs file (userData/ui-prefs.json, crashReports key,
          default OFF); main.js reads it directly at crash time. "View crash
@@ -476,6 +493,24 @@
       <label class="chk"><input type="checkbox" id="crash-toggle"> <span data-i18n="help.crash.toggle">Save crash logs on this PC (opt-in — no telemetry, no network)</span></label>
       <div class="help-diagnostics-note" data-i18n="help.crash.note">If NovaCut ever crashes unexpectedly, the stack trace is written to a small local log file you can open below. Logs stay on this PC, never contain your media, and the newest 10 are kept.</div>
       <button id="crash-view" class="tbtn" data-i18n="help.crash.view" data-i18n-aria="help.crash.view.aria" title="Open the crash-logs folder" aria-label="Open the crash-logs folder">📂 View crash logs</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sprint 35 (task-71 item 3): remappable shortcuts editor. Rows are built
+     at runtime into #sc-list (app.js renderShortcutList); overrides persist
+     through the house ui-prefs file; conflict detection + reset live there. -->
+<div id="shortcuts-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="shortcuts.aria" aria-label="Keyboard shortcuts">
+  <div class="modal-box">
+    <div class="modal-title"><span data-i18n="shortcuts.title">⌨ Keyboard shortcuts</span> <button id="sc-close" class="mini close" data-i18n-aria="shortcuts.close.aria" data-i18n-title="shortcuts.close.title" aria-label="Close shortcut editor" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <div id="sc-hint" class="export-hint" data-i18n="shortcuts.hint">Click a key combo, then press the new combination. Conflicts are refused with a warning; Esc cancels recording. Changes apply immediately and persist on this PC.</div>
+      <div id="sc-list" class="sc-list" role="list"></div>
+      <div id="sc-status" class="export-summary hidden" aria-live="polite"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="sc-reset" class="tbtn" data-i18n="shortcuts.reset" data-i18n-title="shortcuts.reset.title" title="Restore every default key combination">↺ Reset to defaults</button>
+      <button id="sc-done" class="tbtn accent" data-i18n="shortcuts.done">Done</button>
     </div>
   </div>
 </div>
@@ -579,6 +614,10 @@
     <button id="eq-close" class="mini" data-i18n-aria="queue.close.aria" data-i18n-title="queue.close.title" aria-label="Close export queue panel" title="Clear finished jobs and close">✕</button>
   </div>
   <div id="eq-list" class="eq-list"></div>
+  <!-- Sprint 35 (task-71 item 4): jobs restored from the ui-prefs queue snapshot
+       after a restart. Listed as 'interrupted'; Requeue is the only path back
+       into the live queue (never automatic). -->
+  <div id="eq-restore" class="eq-restore hidden"></div>
 </div>
 
 <!-- export success -->
@@ -1170,6 +1209,11 @@
         <div class="cv-preview-wrap">
           <canvas id="cv-preview" width="380" height="214" aria-label="Live cover preview"></canvas>
           <label class="chk"><input type="checkbox" id="cv-safezone"> <span data-i18n="covers.safezone">Safe-zone guide</span></label>
+          <!-- Sprint 35 (task-71 item 8): phone-scale legibility preview - the
+               live plan rescaled to a ~320px phone-feed thumbnail with a verdict. -->
+          <label class="chk"><input type="checkbox" id="cv-phone"> <span data-i18n="covers.phone">Phone-scale preview</span></label>
+          <canvas id="cv-phone-canvas" class="cv-phone-canvas hidden" width="320" height="180" aria-label="Phone-scale cover preview"></canvas>
+          <div id="cv-phone-verdict" class="export-hint hidden"></div>
         </div>
         <div class="cv-frame-actions">
           <button id="cv-frame" class="mini pill" data-i18n="covers.useframe">📸 Use current frame</button>
@@ -1178,6 +1222,10 @@
         <div class="export-targets-head" data-i18n="covers.abset">A/B set</div>
         <div id="cv-variants" class="cv-variants"></div>
         <div id="cv-variants-hint" class="export-hint" data-i18n-html="covers.abhint">Generate a deterministic <b>Cover A / B / C</b> set (rotating palettes, mirrored odd variants) — YouTube “Test &amp; Compare” style — then export all three as full-size PNGs.</div>
+        <!-- Sprint 35 (task-71 item 8): exact export-spec line (1280×720 · <2 MB
+             target · per-channel filename conventions), kept in sync by
+             app.js updateCvPackSpec. -->
+        <div id="cv-pack-spec" class="export-hint"></div>
       </div>
       <!-- Sprint 23B: context previews (platform mockups + context-pack export) -->
       <div class="cv-context-section">

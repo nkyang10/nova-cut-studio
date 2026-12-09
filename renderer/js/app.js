@@ -17,6 +17,7 @@ import {
   setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword,
   relinkMediaBatch, MEDIA_KIND_EXTS, // Sprint 26C (task-58): batch relink wizard
   getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
+  ensureProxy, shouldAutoProxy, // Sprint 35 (task-71 item 7): auto-proxy pass
   addProtectedPause, removeProtectedPause, protectedPausesFor // Sprint 29B (task-64): Auto Cut Review Flow
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
@@ -86,7 +87,12 @@ import {
   coverWithFrame, coverVariantFileName,
   COVER_CONTEXT_IDS, COVER_CONTEXT_DEFAULT_SCALE, COVER_CONTEXT_SCALE_RANGE,
   coverContextFrame, coverThumbRect, contextPackNames,
-  coverGridCells, coverMockupSteps
+  coverGridCells, coverMockupSteps,
+  // Sprint 35 (task-71 item 8): thumbnail A/B pack - exact-spec export pack +
+  // phone-scale legibility preview (covers.js appends, still pure).
+  coverExportSpec, buildCoverExportPack, coverPackFileName,
+  coverDataUrlBytes, nextCoverExportQuality, phonePreviewMetrics,
+  PHONE_PREVIEW_WIDTH, PHONE_LEGIBLE_MIN_PX, COVER_EXPORT_TARGET_BYTES
 } from './covers.js';
 // Sprint 32B (task-68): the Shorts Factory v2 GUI rides the S32-A engine
 // (score breakdown ledger, reframeCropX bias geometry, coverSource/titleText
@@ -255,6 +261,12 @@ async function importMedia(paths) {
   // forms so the same file cannot be imported twice (L-12).
   const normPath = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
   const added = [];
+  // Sprint 35 (task-71 item 1): import robustness feedback. Odd/VFR rates and
+  // 10-bit media used to be absorbed silently (CapCut parity gap). store.
+  // snapImportFps (via addMediaInfo) snaps the rate; the probe carries vfr +
+  // bitDepth hints. Notes are collected per file and surface as ONE warning
+  // toast after the batch (no toast spam on a 50-file import).
+  const importNotes = [];
   for (const p of paths) {
     if (state.project.media.some(m => normPath(m.path) === normPath(p))) continue;
     try {
@@ -262,16 +274,89 @@ async function importMedia(paths) {
       const m = addMediaInfo(info);
       added.push(m);
       generateThumb(m);
+      if (info && typeof info === 'object') {
+        if (Number.isFinite(Number(info.fps)) && m.fps !== Number(info.fps)) {
+          importNotes.push(t('toast.import.fps', { name: m.name, from: info.fps, to: m.fps }));
+        }
+        if (info.vfr) importNotes.push(t('toast.import.vfr', { name: m.name }));
+        if (Number(info.bitDepth) >= 10) importNotes.push(t('toast.import.bit10', { name: m.name, bits: info.bitDepth }));
+      }
     } catch (e) {
       console.error('probe failed', p, e);
     }
   }
+  if (importNotes.length) toast(importNotes.join(' · '), 'warn', 7000);
   if (added.length) {
     emit('media');
     renderMediaBin();
     renderBrandPicker();
+    // S35 (task-71 item 7): a big import may cross the auto-proxy threshold.
+    void maybeAutoProxy('import');
   }
   return added;
+}
+
+// ---------- auto-proxies (Sprint 35, task-71 item 7) ----------
+// "Don't make me think about proxies." Before: the session proxy registry was
+// purely lazy - a proxy rendered the first time the preview needed one, so a
+// big project paid 4K decode cost on every scrub until then, and nobody knew
+// proxies existed. Now: store.shouldAutoProxy's threshold (>= 24 clips OR any
+// 4K+ video media) + the ui-prefs 'autoProxies' toggle (default ON, studio
+// panel) trigger an eager ensureProxy pass when a project is OPENED (file
+// open + recovery) or after a big IMPORT. Bounded concurrency (2 - proxy
+// renders are CPU-heavy; ensureProxy already dedupes in-flight per media),
+// status-bar progress feedback, and a session guard so one load never runs
+// the pass twice. Exports always use the originals (main.js media:proxy).
+const AUTO_PROXY_CONCURRENCY = 2;
+let autoProxyRunFor = null; // session guard: signature of the last pass
+
+async function readAutoProxyPref() {
+  try {
+    const prefs = await readUiPrefs();
+    return prefs.autoProxies !== false; // default ON; only an explicit false turns it off
+  } catch (e) { return true; }
+}
+
+async function maybeAutoProxy(reason) {
+  try {
+    if (!(await readAutoProxyPref())) return;
+    const clips = allClips();
+    if (!shouldAutoProxy(state.project.media, clips.length)) return;
+    // Cheap signature guard (not a hash): file + media count + clip count.
+    const sig = `${state.currentFile || ''}|${state.project.media.length}|${clips.length}|${reason}`;
+    if (autoProxyRunFor === sig) return;
+    const candidates = state.project.media.filter(m =>
+      m && m.hasVideo && m.kind !== 'image' && typeof m.path === 'string' && m.path
+      && !getProxyPath(m.id));
+    if (!candidates.length) return;
+    autoProxyRunFor = sig;
+    setStatus(t('proxy.auto.running', { n: candidates.length }));
+    let done = 0;
+    const queue = [...candidates];
+    const worker = async () => {
+      for (;;) {
+        const m = queue.shift();
+        if (!m) break;
+        await ensureProxy(m); // null on failure: preview keeps the original (no toast by design)
+        done++;
+        setStatus(t('proxy.auto.progress', { done, total: candidates.length }));
+      }
+    };
+    await Promise.all(Array.from(
+      { length: Math.min(AUTO_PROXY_CONCURRENCY, queue.length) }, () => worker()));
+    toast(t('proxy.auto.done', { n: candidates.length }), 'info', 5200);
+    setStatus(t('proxy.auto.done.status', { n: candidates.length }));
+  } catch (e) { /* auto-proxies must never block editing */ }
+}
+
+function wireProxyPrefs() {
+  const box = $('proj-autoproxy');
+  if (!box) return;
+  readAutoProxyPref().then(on => { box.checked = on; });
+  box.addEventListener('change', () => {
+    void writeUiPrefs({ autoProxies: box.checked });
+    if (box.checked) void maybeAutoProxy('toggle');
+  });
 }
 
 // ---------- media bin ----------
@@ -2103,6 +2188,9 @@ async function openProjectPath(p) {
     refreshPreviewEmpty();
     await rememberProject();
     setStatus(t('proj.opened', { path: p }));
+    // S35 (task-71 item 7): a big project gets its proxies pre-generated now,
+    // not on the first scrub (toggle + threshold live in maybeAutoProxy).
+    void maybeAutoProxy('open');
     return true;
   } catch (e) {
     toast(t('proj.openfail', { message: e.message }), 'bad', 6000);
@@ -2194,6 +2282,26 @@ function updateTitle() {
 // ---------- autosave + recovery ----------
 const AUTOSAVE_MS = 20000;
 let autosaveTimer = null;
+// Sprint 35 (task-71 item 2): autosave TRUST audit. Before: the failure path
+// was a bare catch ("autosave must never break editing") - a project could
+// fail autosave for minutes (full disk, locked userData) with zero feedback,
+// and the allClips() guard silently skipped subtitle/marker-only projects.
+// Now: consecutive failures are counted and surface ONE warning toast per
+// streak (state keeps working - the catch still never breaks editing), the
+// counter resets on the first success, and every success refreshes a visible
+// "Autosaved HH:MM:SS" indicator in the status bar (#status-autosave).
+let autosaveFailStreak = 0;
+let autosaveWarnedThisStreak = false;
+
+function updateAutosaveIndicator() {
+  const el = $('status-autosave');
+  if (!el) return;
+  if (!state.lastAutosave) { el.textContent = ''; el.classList.add('hidden'); return; }
+  try {
+    el.textContent = t('status.autosave.at', { time: new Date(state.lastAutosave).toLocaleTimeString() });
+    el.classList.remove('hidden');
+  } catch (e) { /* i18n must never break the indicator */ }
+}
 
 // Once the project is saved (or reset), the autosave snapshot is stale: clear
 // the pointer so offerRecovery() can never offer it on a later launch and
@@ -2204,7 +2312,10 @@ async function clearAutosavePointer() {
 
 async function autosaveTick() {
   if (!state.dirty) return;
-  if (!allClips().length) return;
+  // S35 (task-71 item 2): the old `!allClips().length` guard dropped
+  // subtitle-only / marker-only projects from autosave entirely - state.dirty
+  // is already the correct "there is unsaved work" gate (newProject seeds
+  // dirty=false, so an untouched project never autosaves).
   try {
     const ud = await window.api.userData();
     const p = ud + '\\autosave\\last.ncproj';
@@ -2213,7 +2324,16 @@ async function autosaveTick() {
     await window.api.sessionSet({
       autosave: { path: p, at: Date.now(), name: state.project.name, project: state.currentFile || '' }
     });
-  } catch (e) { /* autosave must never break editing */ }
+    autosaveFailStreak = 0;
+    autosaveWarnedThisStreak = false;
+    updateAutosaveIndicator();
+  } catch (e) {
+    autosaveFailStreak++;
+    if (autosaveFailStreak >= 3 && !autosaveWarnedThisStreak) {
+      autosaveWarnedThisStreak = true; // ONE warning per streak, not per tick
+      toast(t('status.autosave.fail'), 'bad', 9000);
+    }
+  }
 }
 
 async function offerRecovery() {
@@ -2250,6 +2370,7 @@ async function offerRecovery() {
       refreshPreviewEmpty();
       closeWelcome();
       toast(t('proj.recovery.done'), 'good');
+      void maybeAutoProxy('open'); // S35 (task-71 item 7): same auto-proxy pass as a file open
     } catch (e) {
       toast(t('proj.recovery.fail'), 'bad');
     }
@@ -3391,9 +3512,11 @@ function hideExportStatusBar() {
 }
 
 // S26-B: key-driven queue-state chips (the house t() contract).
+// S35 (task-71 item 4): 'interrupted' marks jobs restored from the ui-prefs
+// queue snapshot after a restart (they never auto-resume).
 const EQ_STATE_TEXT = {
   queued: 'queue.state.queued', rendering: 'queue.state.rendering', done: 'queue.state.done',
-  canceled: 'queue.state.canceled', failed: 'queue.state.failed'
+  canceled: 'queue.state.canceled', failed: 'queue.state.failed', interrupted: 'queue.state.interrupted'
 };
 
 function renderExportQueue(jobs) {
@@ -3495,6 +3618,10 @@ function handleExportQueueEvent(type, job) {
   if (type === 'progress') { updateQueueProgressUI(job); return; }
   const dock = $('export-queue');
   if (!dock) return;
+  // S35 (task-71 item 4): every structural queue event re-arms the debounced
+  // ui-prefs persistence, so a crash/kill at ANY point leaves the pending
+  // jobs on disk for the next launch (see the queue-survives-restart section).
+  scheduleQueuePersist();
 
   if (type === 'settle' && job) {
     if (job.status === 'done') {
@@ -3512,8 +3639,12 @@ function handleExportQueueEvent(type, job) {
 
   const jobs = getExportQueue();
   if (!jobs.length) {
-    dock.classList.add('hidden');
-    hideExportStatusBar();
+    // S35: an empty LIVE queue no longer hides the dock while interrupted
+    // (restored) jobs are still listed - the dock is the queue's home.
+    if (!interruptedJobs.length) {
+      dock.classList.add('hidden');
+      hideExportStatusBar();
+    }
     return;
   }
   showExportDock();
@@ -3531,6 +3662,142 @@ function handleExportQueueEvent(type, job) {
     }
     hideExportStatusBar();
   }
+}
+
+// ---------- queue survives restart (Sprint 35, task-71 item 4) ----------
+// CHOICE (documented): pending export jobs persist in the house ui-prefs file
+// (userData/ui-prefs.json, 'exportQueue' key) - NOT in the project file and
+// NOT in a store-side list. Reasons: the queue is app-level session state
+// (output paths are machine-local - the proxy registry's confinement logic
+// says shared .ncproj files must not carry them), and exporter.js (out of
+// S35 scope) owns the live queue with no injection API. Jobs that carried a
+// per-job project snapshot (the S24B shorts batch) are NOT persisted:
+// restoring one without its materialised timeline would render the wrong
+// content, and snapshots bloat the prefs file. Restore NEVER auto-resumes:
+// interrupted jobs are listed with an explicit per-job Requeue/Discard - the
+// task-71 contract. Measured kill-mid-queue path: every structural queue
+// event re-arms a 400ms debounced write, so pending jobs are on disk within
+// 400ms of being queued; a kill/reopen lists them under #eq-restore.
+const QUEUE_PREFS_MAX_BYTES = 256 * 1024;
+const QUEUE_RESTORE_MAX = 50;
+let interruptedJobs = [];   // restored [{ label, path, settings }] - never auto-run
+let queuePersistTimer = null;
+
+// Pending (queued/rendering) jobs that can be restored: settings are required
+// (enqueueExports rejects settings-less specs) and snapshot jobs are skipped.
+function persistableQueueJobs() {
+  const out = [];
+  for (const j of getExportQueue()) {
+    if (!j || (j.status !== 'queued' && j.status !== 'rendering')) continue;
+    if (j.project) continue; // snapshot jobs are not restorable (documented above)
+    if (!j.settings || typeof j.settings !== 'object') continue;
+    out.push({ label: j.label, path: j.path, settings: j.settings });
+  }
+  return out;
+}
+
+async function persistQueueSnapshot() {
+  try {
+    const jobs = persistableQueueJobs();
+    // over budget: keep the head (the oldest pending jobs), drop the tail
+    while (jobs.length > 1 && JSON.stringify(jobs).length > QUEUE_PREFS_MAX_BYTES) jobs.pop();
+    await writeUiPrefs({ exportQueue: jobs });
+  } catch (e) { /* queue persistence must never break the app */ }
+}
+
+function scheduleQueuePersist() {
+  if (queuePersistTimer) clearTimeout(queuePersistTimer);
+  queuePersistTimer = setTimeout(() => { queuePersistTimer = null; persistQueueSnapshot(); }, 400);
+}
+
+// Validate a persisted list (a hand-edited prefs file is junk-tolerant input,
+// the smartAlbums precedent): only well-formed {path, settings} entries ride.
+function normalizePersistedQueue(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const j of list) {
+    if (!j || typeof j !== 'object' || Array.isArray(j)) continue;
+    if (typeof j.path !== 'string' || !j.path) continue;
+    if (!j.settings || typeof j.settings !== 'object' || Array.isArray(j.settings)) continue;
+    out.push({
+      label: typeof j.label === 'string' && j.label ? j.label : j.path,
+      path: j.path,
+      settings: j.settings
+    });
+    if (out.length >= QUEUE_RESTORE_MAX) break;
+  }
+  return out;
+}
+
+async function restoreQueueFromPrefs() {
+  try {
+    const prefs = await readUiPrefs();
+    interruptedJobs = normalizePersistedQueue(prefs.exportQueue);
+  } catch (e) { interruptedJobs = []; }
+  renderInterruptedQueue();
+}
+
+function renderInterruptedQueue() {
+  const host = $('eq-restore');
+  if (!host) return;
+  host.textContent = '';
+  if (!interruptedJobs.length) {
+    host.classList.add('hidden');
+    return;
+  }
+  host.classList.remove('hidden');
+  const head = document.createElement('div');
+  head.className = 'eq-restore-head';
+  head.textContent = t('queue.restore.head', { n: interruptedJobs.length });
+  host.appendChild(head);
+  interruptedJobs.forEach((job, idx) => {
+    const row = document.createElement('div');
+    row.className = 'eq-row interrupted';
+    const info = document.createElement('div');
+    info.className = 'eq-info';
+    const name = document.createElement('span');
+    name.className = 'eq-name';
+    name.textContent = job.label;
+    name.title = job.path;
+    const meta = document.createElement('span');
+    meta.className = 'eq-meta';
+    const s = job.settings || {};
+    meta.textContent = s.width ? `${s.width}×${s.height}${s.format ? ' · ' + String(s.format).toUpperCase() : ''}` : '';
+    info.append(name, meta);
+    const state = document.createElement('span');
+    state.className = 'eq-state';
+    state.textContent = t('queue.state.interrupted');
+    const actions = document.createElement('div');
+    actions.className = 'eq-actions';
+    // Requeue is the ONLY path back into the live queue (user action, never
+    // automatic). Handlers are rebound on every re-render, so the captured
+    // idx is always current.
+    const requeue = document.createElement('button');
+    requeue.className = 'mini pill';
+    requeue.textContent = t('queue.restore.requeue');
+    requeue.setAttribute('aria-label', t('queue.restore.requeue.aria', { label: job.label }));
+    requeue.title = t('queue.restore.requeue.title');
+    requeue.addEventListener('click', () => {
+      interruptedJobs.splice(idx, 1);
+      enqueueExports([{ label: job.label, path: job.path, settings: job.settings }]);
+      void persistQueueSnapshot();
+      renderInterruptedQueue();
+      toast(t('queue.restore.requeued', { label: job.label }), 'info', 4200);
+    });
+    const discard = document.createElement('button');
+    discard.className = 'mini';
+    discard.textContent = t('queue.restore.discard');
+    discard.setAttribute('aria-label', t('queue.restore.discard.aria', { label: job.label }));
+    discard.title = t('queue.restore.discard.title');
+    discard.addEventListener('click', () => {
+      interruptedJobs.splice(idx, 1);
+      void persistQueueSnapshot();
+      renderInterruptedQueue();
+    });
+    actions.append(requeue, discard);
+    row.append(info, state, actions);
+    host.appendChild(row);
+  });
 }
 
 function showExportDone(paths) {
@@ -3616,8 +3883,14 @@ function wireExport() {
   $('eq-cancel-all').addEventListener('click', () => cancelAllExports());
   $('eq-close').addEventListener('click', () => {
     clearFinishedExports();
+    // S35 (task-71 item 4): closing the dock also dismisses the restored
+    // (interrupted) list - the user has seen it; a fresh restore still rides
+    // the next launch's ui-prefs read.
+    interruptedJobs = [];
+    void persistQueueSnapshot();
+    renderInterruptedQueue();
     const dock = $('export-queue');
-    if (dock && !getExportQueue().length) dock.classList.add('hidden');
+    if (dock && !getExportQueue().length && !interruptedJobs.length) dock.classList.add('hidden');
   });
   onExportQueueChange(handleExportQueueEvent);
 }
@@ -7396,6 +7669,67 @@ function drawCvPreview() {
   cv.width = w;
   cv.height = h;
   paintCoverPlan(cv.getContext('2d'), plan, w, h, cvSafeZone);
+  drawCvPhonePreview(); // S35 (task-71 item 8): keep the phone-scale preview in sync
+  updateCvPackSpec();   // S35: the export-pack spec line tracks size + headline
+}
+
+// ---------- S35 (task-71 item 8): phone-scale preview + export pack spec ----------
+// The covers modal shows the live plan at ~320 px wide (a phone feed thumbnail
+// scale) with a legibility verdict from covers.phonePreviewMetrics, and a spec
+// line stating the exact export target (1280x720 <2 MB for YouTube, per-channel
+// filename conventions). The budget walk (nextCoverExportQuality +
+// coverDataUrlBytes) is ready for the JPEG export path; the shipped saveCard
+// IPC hardcodes .png (main.js, out of S35 write scope), so the current exports
+// stay PNG and the renderer WARNS when a render passes the 2 MB target.
+let cvPhone = false;
+
+function drawCvPhonePreview() {
+  const cv = $('cv-phone-canvas');
+  const verdict = $('cv-phone-verdict');
+  if (!cv) return;
+  if (!cvPhone) {
+    cv.classList.add('hidden');
+    if (verdict) verdict.classList.add('hidden');
+    return;
+  }
+  const plan = cvPaintedPlan(cvCurrentPlan());
+  const metrics = phonePreviewMetrics(plan, PHONE_PREVIEW_WIDTH);
+  cv.width = metrics.width;
+  cv.height = metrics.height;
+  cv.classList.remove('hidden');
+  paintCoverPlan(cv.getContext('2d'), plan, metrics.width, metrics.height, false);
+  if (verdict) {
+    verdict.classList.remove('hidden');
+    verdict.classList.toggle('cv-phone-bad', metrics.legible === false);
+    verdict.classList.toggle('cv-phone-ok', metrics.legible === true);
+    if (metrics.legible === null) verdict.textContent = t('covers.phone.noheadline');
+    else if (metrics.legible) verdict.textContent = t('covers.phone.legible', { px: metrics.minHeadlinePx, w: metrics.width });
+    else verdict.textContent = t('covers.phone.small', { px: metrics.minHeadlinePx, w: metrics.width });
+  }
+}
+
+function updateCvPackSpec() {
+  const el = $('cv-pack-spec');
+  if (!el) return;
+  const { spec } = coverExportSpec(cvSizeId);
+  let names;
+  try {
+    names = cvVariants.length
+      ? buildCoverExportPack(cvVariants.map(v => ({ label: v.name })), cvSizeId).map(e => e.fileName)
+      : [coverPackFileName(cvCurrentPlan().headline || 'cover', cvSizeId, '')];
+  } catch (e) { names = []; }
+  const shown = names.slice(0, 3).join(', ') + (names.length > 3 ? ' …' : '');
+  el.textContent = t('covers.pack.spec', {
+    w: spec.width, h: spec.height, kb: Math.round(spec.targetBytes / 1024), names: shown
+  });
+}
+
+// One over-budget check for the shipped PNG export path (documented above):
+// returns true when the render is under the platform target (silent), false
+// when it passed it (the caller warns once per batch, not per variant).
+function cvWithinBudget(dataUrl) {
+  const bytes = coverDataUrlBytes(dataUrl);
+  return bytes > 0 && bytes <= COVER_EXPORT_TARGET_BYTES;
 }
 
 function scheduleCvPreview() {
@@ -7488,6 +7822,7 @@ function useCurrentFrame() {
 function generateCvVariants() {
   cvVariants = buildVariantSet(3, cvOpts());
   renderCvVariants();
+  updateCvPackSpec(); // S35 (task-71 item 8): the spec line lists the variant filenames
   toast(t('covers.abset.generated'), 'info', 3800);
   setStatus(t('covers.abset.generated.status'));
 }
@@ -7497,12 +7832,14 @@ async function exportAllCovers() {
   const btn = $('cv-export-all');
   btn.disabled = true;
   let saved = 0;
+  let overBudget = 0; // S35 (task-71 item 8): PNG renders above the platform target
   try {
     if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
     for (const v of cvVariants) {
       try {
         const dataUrl = cvRenderFullSize(cvPaintedPlan(v.plan));
         if (!dataUrl) continue;
+        if (!cvWithinBudget(dataUrl)) overBudget++;
         const p = await window.api.saveCard(dataUrl, coverVariantFileName(v, cvSizeId));
         if (p) saved++;
       } catch (e) { /* one bad variant never sinks the batch */ }
@@ -7512,6 +7849,9 @@ async function exportAllCovers() {
       setStatus(saved === 1 ? t('covers.exported.status.one') : t('covers.exported.status.many', { n: saved }));
     } else {
       toast(t('covers.saved.none'), 'warn');
+    }
+    if (overBudget) {
+      toast(t('covers.overbudget', { kb: Math.round(COVER_EXPORT_TARGET_BYTES / 1024), n: overBudget }), 'warn', 7000);
     }
   } finally {
     btn.disabled = false;
@@ -7523,6 +7863,12 @@ async function saveCurrentCover() {
   if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
   const dataUrl = cvRenderFullSize(plan);
   if (!dataUrl) { toast(t('covers.renderfail'), 'bad'); return; }
+  // S35 (task-71 item 8): warn (but still save) when the render passes the
+  // platform thumbnail target - the shipped saveCard IPC writes PNG, and a
+  // photo-backdrop cover can pass 2 MB.
+  if (!cvWithinBudget(dataUrl)) {
+    toast(t('covers.overbudget', { kb: Math.round(COVER_EXPORT_TARGET_BYTES / 1024), n: 1 }), 'warn', 7000);
+  }
   try {
     const p = await window.api.saveCard(dataUrl, coverFileName(plan, cvSizeId));
     if (p) {
@@ -7559,6 +7905,12 @@ function wireCovers() {
   $('cv-safezone').addEventListener('change', () => {
     cvSafeZone = $('cv-safezone').checked;
     drawCvPreview();
+  });
+  // S35 (task-71 item 8): phone-scale legibility preview toggle
+  const cvPhoneBox = $('cv-phone');
+  if (cvPhoneBox) cvPhoneBox.addEventListener('change', () => {
+    cvPhone = cvPhoneBox.checked;
+    drawCvPhonePreview();
   });
   for (const id of ['cv-headline', 'cv-subtext', 'cv-number', 'cv-before', 'cv-after', 'cv-caption']) {
     $(id).addEventListener('input', scheduleCvPreview);
@@ -11065,11 +11417,315 @@ function isTyping(e) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || e.target.isContentEditable;
 }
 
+// ---------- remappable shortcuts (Sprint 35, task-71 item 3) ----------
+// Before: every core-loop key was a hardcoded branch in wireKeys (Ctrl+Z undo,
+// Space play/pause, M marker, ...) - view-only, no remap. Now the core loop
+// keys live in DEFAULT_SHORTCUTS; wireKeys builds a combo->action dispatch map
+// from the defaults + the ui-prefs 'shortcuts' overrides (house readUiPrefs/
+// writeUiPrefs pattern - the same file as locale/smart albums/publish packs).
+// The editor modal (#shortcuts-modal) views + records new combos with conflict
+// detection (an in-use or reserved combo is refused with a warning, the old
+// binding stays) and a reset-to-defaults button. Overrides persist per action;
+// junk values are ignored at load (defaults win).
+const DEFAULT_SHORTCUTS = Object.freeze({
+  undo: 'Ctrl+Z',
+  redo: 'Ctrl+Y',
+  save: 'Ctrl+S',
+  saveAs: 'Ctrl+Shift+S',
+  openProject: 'Ctrl+O',
+  newProject: 'Ctrl+N',
+  import: 'Ctrl+I',
+  export: 'Ctrl+E',
+  split: 'Ctrl+K',
+  selectAll: 'Ctrl+A',
+  zoomFit: 'Ctrl+0',
+  playPause: 'Space',
+  deleteSelection: 'Delete',
+  stepBack: 'ArrowLeft',
+  stepFwd: 'ArrowRight',
+  goStart: 'Home',
+  goEnd: 'End',
+  marker: 'M',
+  selectTool: 'V',
+  razorTool: 'R',
+  help: 'F1'
+});
+// Combos the hardcoded branches still own (feature dialogs, J/K/L transport,
+// Backspace, saveFrame, keyframes...). A remap may never take one of these.
+const RESERVED_SHORTCUT_COMBOS = Object.freeze(new Set([
+  'Ctrl+Shift+K', 'Ctrl+Shift+X', 'Ctrl+Shift+D', 'Ctrl+Shift+H', 'Ctrl+Shift+T',
+  'Ctrl+T', 'Ctrl+Shift+B', 'Ctrl+Shift+G', 'Ctrl+M', 'Ctrl+Shift+E',
+  'Backspace', 'J', 'K', 'L', 'F', '?'
+]));
+const SHORTCUT_MODS = ['Ctrl', 'Shift', 'Alt'];
+const SHORTCUT_KEYS = new Set([
+  'Space', 'Enter', 'Escape', 'Tab', 'Delete', 'Backspace', 'Home', 'End',
+  'PageUp', 'PageDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+  ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''), ...'0123456789'.split(''),
+  ...Array.from({ length: 24 }, (_, i) => 'F' + (i + 1)), '?'
+]);
+
+function isValidShortcutCombo(combo) {
+  if (typeof combo !== 'string' || !combo) return false;
+  const parts = combo.split('+');
+  const key = parts.pop();
+  if (!SHORTCUT_KEYS.has(key)) return false;
+  const seen = new Set();
+  for (const p of parts) {
+    if (!SHORTCUT_MODS.includes(p) || seen.has(p)) return false;
+    seen.add(p);
+  }
+  return true;
+}
+
+let shortcutOverrides = {}; // actionId -> combo (ui-prefs 'shortcuts', validated at load)
+let shortcutMap = null;     // combo -> actionId (built by buildShortcutMap)
+let scRecording = null;     // action id currently being re-recorded (editor)
+
+// Canonical combo string from a KeyboardEvent-like object (test-friendly: no
+// DOM types required). Ctrl and Meta (Cmd) unify to 'Ctrl'; a bare Space is
+// 'Space'; single characters uppercase (so 'm' and 'M' are one binding);
+// modifier-only presses return null.
+function shortcutComboFromEvent(e) {
+  if (!e || typeof e.key !== 'string') return null;
+  if (e.key === 'Control' || e.key === 'Shift' || e.key === 'Alt' || e.key === 'Meta') return null;
+  const parts = [];
+  if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+  if (e.shiftKey) parts.push('Shift');
+  if (e.altKey) parts.push('Alt');
+  let key = e.key;
+  if (key === ' ') key = 'Space';
+  else if (key.length === 1) key = key.toUpperCase();
+  parts.push(key);
+  return parts.join('+');
+}
+
+function activeShortcutCombos() {
+  const out = {};
+  for (const [action, def] of Object.entries(DEFAULT_SHORTCUTS)) {
+    const o = shortcutOverrides ? shortcutOverrides[action] : null;
+    out[action] = (typeof o === 'string' && isValidShortcutCombo(o)) ? o : def;
+  }
+  return out;
+}
+
+function buildShortcutMap() {
+  const map = new Map();
+  const combos = activeShortcutCombos();
+  // Deterministic order (Object.keys of a frozen literal): the FIRST action
+  // claiming a combo wins - real conflicts are refused at record time, so the
+  // map only ever sees a consistent set.
+  for (const action of Object.keys(DEFAULT_SHORTCUTS)) {
+    const combo = combos[action];
+    if (!map.has(combo)) map.set(combo, action);
+  }
+  shortcutMap = map;
+}
+
+async function loadShortcutPrefs() {
+  shortcutOverrides = {};
+  try {
+    const prefs = await readUiPrefs();
+    const sc = prefs.shortcuts;
+    if (sc && typeof sc === 'object' && !Array.isArray(sc)) {
+      for (const [action, combo] of Object.entries(sc)) {
+        if (Object.prototype.hasOwnProperty.call(DEFAULT_SHORTCUTS, action)
+            && typeof combo === 'string' && isValidShortcutCombo(combo)) {
+          shortcutOverrides[action] = combo;
+        }
+      }
+    }
+  } catch (e) { /* junk prefs: defaults win */ }
+  buildShortcutMap();
+}
+
+// Literal key map - the labels are looked up by id, never built by string
+// concatenation inside the t() call (the i18n test extracts t() literals from
+// source, comments included, and a concatenated fragment reads as a catalog
+// key that does not exist).
+const SHORTCUT_ACTION_I18N = Object.freeze({
+  undo: 'shortcuts.action.undo',
+  redo: 'shortcuts.action.redo',
+  save: 'shortcuts.action.save',
+  saveAs: 'shortcuts.action.saveAs',
+  openProject: 'shortcuts.action.openProject',
+  newProject: 'shortcuts.action.newProject',
+  import: 'shortcuts.action.import',
+  export: 'shortcuts.action.export',
+  split: 'shortcuts.action.split',
+  selectAll: 'shortcuts.action.selectAll',
+  zoomFit: 'shortcuts.action.zoomFit',
+  playPause: 'shortcuts.action.playPause',
+  deleteSelection: 'shortcuts.action.deleteSelection',
+  stepBack: 'shortcuts.action.stepBack',
+  stepFwd: 'shortcuts.action.stepFwd',
+  goStart: 'shortcuts.action.goStart',
+  goEnd: 'shortcuts.action.goEnd',
+  marker: 'shortcuts.action.marker',
+  selectTool: 'shortcuts.action.selectTool',
+  razorTool: 'shortcuts.action.razorTool',
+  help: 'shortcuts.action.help'
+});
+
+function shortcutActionLabel(id) {
+  const key = SHORTCUT_ACTION_I18N[id];
+  return key ? t(key) : id;
+}
+
+// null when free, 'reserved' when the hardcoded branches own it, else the
+// action id that already uses the combo.
+function shortcutConflictFor(actionId, combo) {
+  if (RESERVED_SHORTCUT_COMBOS.has(combo)) return 'reserved';
+  const combos = activeShortcutCombos();
+  for (const [action, c] of Object.entries(combos)) {
+    if (action !== actionId && c === combo) return action;
+  }
+  return null;
+}
+
+// ---------- shortcut editor (modal) ----------
+function renderShortcutList() {
+  const host = $('sc-list');
+  if (!host) return;
+  host.textContent = '';
+  const combos = activeShortcutCombos();
+  for (const action of Object.keys(DEFAULT_SHORTCUTS)) {
+    const row = document.createElement('div');
+    row.className = 'sc-row';
+    const label = document.createElement('span');
+    label.className = 'sc-label';
+    label.textContent = shortcutActionLabel(action);
+    const btn = document.createElement('button');
+    btn.className = 'sc-combo' + (scRecording === action ? ' recording' : '');
+    btn.type = 'button';
+    btn.textContent = scRecording === action ? t('shortcuts.press') : combos[action];
+    btn.setAttribute('aria-label', t('shortcuts.combo.aria', { action: shortcutActionLabel(action), combo: combos[action] }));
+    btn.title = t('shortcuts.combo.title');
+    btn.addEventListener('click', () => {
+      scRecording = scRecording === action ? null : action; // toggle recording
+      const st = $('sc-status');
+      if (st) st.classList.add('hidden');
+      renderShortcutList();
+    });
+    row.append(label, btn);
+    host.appendChild(row);
+  }
+}
+
+function captureShortcutKey(e) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Escape') { scRecording = null; renderShortcutList(); return; }
+  const combo = shortcutComboFromEvent(e);
+  if (!combo) return; // modifier-only press: keep listening
+  const st = $('sc-status');
+  const conflict = shortcutConflictFor(scRecording, combo);
+  if (conflict) {
+    // CONFLICT DETECTION WITH WARNINGS: refuse + explain; the old binding stays.
+    if (st) {
+      st.textContent = conflict === 'reserved'
+        ? t('shortcuts.reserved', { combo })
+        : t('shortcuts.conflict', { combo, action: shortcutActionLabel(conflict) });
+      st.classList.remove('hidden');
+    }
+    return;
+  }
+  const action = scRecording;
+  shortcutOverrides[action] = combo;
+  scRecording = null;
+  void writeUiPrefs({ shortcuts: { ...shortcutOverrides } }); // house ui-prefs pattern
+  buildShortcutMap();
+  renderShortcutList();
+  if (st) {
+    st.textContent = t('shortcuts.applied', { action: shortcutActionLabel(action), combo });
+    st.classList.remove('hidden');
+  }
+}
+
+function openShortcuts() {
+  if (!$('shortcuts-modal')) return;
+  $('shortcuts-modal').classList.remove('hidden');
+  scRecording = null;
+  const st = $('sc-status');
+  if (st) st.classList.add('hidden');
+  renderShortcutList();
+}
+
+function closeShortcuts() {
+  scRecording = null;
+  const m = $('shortcuts-modal');
+  if (m) m.classList.add('hidden');
+}
+
+function wireShortcuts() {
+  const entry = $('btn-shortcuts');
+  if (entry) entry.addEventListener('click', openShortcuts);
+  const close = $('sc-close');
+  if (close) close.addEventListener('click', closeShortcuts);
+  const done = $('sc-done');
+  if (done) done.addEventListener('click', closeShortcuts);
+  const reset = $('sc-reset');
+  if (reset) reset.addEventListener('click', () => {
+    shortcutOverrides = {};
+    void writeUiPrefs({ shortcuts: {} }); // RESET-TO-DEFAULTS
+    buildShortcutMap();
+    renderShortcutList();
+    const st = $('sc-status');
+    if (st) {
+      st.textContent = t('shortcuts.resetdone');
+      st.classList.remove('hidden');
+    }
+  });
+}
+
+// Run one remappable action. Every branch preventDefaults (the historical
+// wireKeys contract) and returns true so the hardcoded fallbacks never double-
+// fire. Bodies are the historical wireKeys branches, moved verbatim.
+function runShortcutAction(action, e) {
+  switch (action) {
+    case 'undo': e.preventDefault(); if (!undo()) setStatus(t('status.undo.none')); return true;
+    case 'redo': e.preventDefault(); if (!redo()) setStatus(t('status.redo.none')); return true;
+    case 'save': e.preventDefault(); doSave(); return true;
+    case 'saveAs': e.preventDefault(); doSaveAs(); return true;
+    case 'openProject': e.preventDefault(); doOpen(); return true;
+    case 'newProject': e.preventDefault(); doNew(); return true;
+    case 'import': e.preventDefault(); doImport(); return true;
+    case 'export': e.preventDefault(); openExportModal(false); return true;
+    case 'split': e.preventDefault(); if (splitAtPlayhead().length) setStatus(t('status.split')); return true;
+    case 'selectAll':
+      e.preventDefault();
+      // selectClip(id, true) toggles, so clear first or an existing selection
+      // would be inverted instead of extended (matches the context-menu action).
+      clearSelection();
+      for (const tr of state.project.tracks) for (const c of tr.clips) selectClip(c.id, true);
+      return true;
+    case 'zoomFit': e.preventDefault(); zoomFit(); return true;
+    case 'playPause': e.preventDefault(); preview.togglePlay(); return true;
+    case 'deleteSelection':
+      e.preventDefault();
+      if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); }
+      return true;
+    case 'stepBack': e.preventDefault(); preview.stepFrame(e.shiftKey ? -10 : -1); return true;
+    case 'stepFwd': e.preventDefault(); preview.stepFrame(e.shiftKey ? 10 : 1); return true;
+    case 'goStart': e.preventDefault(); preview.stop(); return true;
+    case 'goEnd': e.preventDefault(); preview.seek(timelineDuration()); return true;
+    case 'marker': e.preventDefault(); addMarkerAtPlayhead(); return true;
+    case 'selectTool': setTool('select'); return true;
+    case 'razorTool': setTool('razor'); return true;
+    case 'help': e.preventDefault(); openHelp(); return true;
+    default: return false;
+  }
+}
+
 function wireKeys() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      // S35: Esc first cancels an in-progress shortcut recording (the modal
+      // stays open), then runs the historical close sweep.
+      if (scRecording) { scRecording = null; renderShortcutList(); return; }
       if (tourOpen) { endTour(true); return; } // Esc skips the tour (counts as done)
       $('help-modal').classList.add('hidden');
+      $('shortcuts-modal').classList.add('hidden');
       $('export-modal').classList.add('hidden');
       $('montage-modal').classList.add('hidden');
       $('autocut-modal').classList.add('hidden');
@@ -11113,23 +11769,29 @@ function wireKeys() {
     const actRole = e.target.getAttribute ? e.target.getAttribute('role') : null;
     if ((actTag === 'button' || actTag === 'a' || actTag === 'summary' || actRole === 'menuitem')
         && (e.key === ' ' || e.key === 'Enter')) return;
+
+    // S35 (task-71 item 3): the shortcut recorder owns the keyboard entirely
+    // while a combo is being captured.
+    if (scRecording) { captureShortcutKey(e); return; }
+
+    // Remappable dispatch: the ui-prefs-backed map wins over everything else.
+    const combo = shortcutComboFromEvent(e);
+    if (combo && shortcutMap && shortcutMap.has(combo)) {
+      if (runShortcutAction(shortcutMap.get(combo), e)) return;
+    }
+
     const mod = e.ctrlKey || e.metaKey;
 
-    if (e.key === 'F1' || (e.key === '?' && !mod)) { e.preventDefault(); openHelp(); return; }
+    if (e.key === '?' && !mod) { e.preventDefault(); openHelp(); return; }
 
     if (mod) {
       const key = e.key.toLowerCase();
-      if (key === 'z') { e.preventDefault(); if (!undo()) setStatus(t('status.undo.none')); return; }
-      if (key === 'y') { e.preventDefault(); if (!redo()) setStatus(t('status.redo.none')); return; }
-      if (key === 's') { e.preventDefault(); if (e.shiftKey) doSaveAs(); else doSave(); return; }
-      if (key === 'o') { e.preventDefault(); doOpen(); return; }
-      if (key === 'i') { e.preventDefault(); doImport(); return; }
-      if (key === 'e') { e.preventDefault(); if (e.shiftKey) saveFrame(); else openExportModal(false); return; }
+      // S35: the remappable mod branches (z/y/s/o/i/e/k/n/a/0) moved into
+      // DEFAULT_SHORTCUTS + runShortcutAction. What remains are the fixed
+      // feature shortcuts the editor refuses to hand out (RESERVED set).
       // Ctrl+Shift+K must be tested BEFORE the plain Ctrl+K split branch:
       // e.key lowercases, so the shift state is the only discriminator.
       if (key === 'k' && e.shiftKey) { e.preventDefault(); addKeyframesAtPlayhead(); return; }
-      if (key === 'k') { e.preventDefault(); if (splitAtPlayhead().length) setStatus(t('status.split')); return; }
-      if (key === 'n') { e.preventDefault(); doNew(); return; }
       if (key === 'm') { e.preventDefault(); openMontage(); return; }
       if (key === 'x' && e.shiftKey) { e.preventDefault(); openAutoCut(); return; }
       if (key === 'd' && e.shiftKey) { e.preventDefault(); openSceneCuts(); return; }
@@ -11140,31 +11802,20 @@ function wireKeys() {
       if (key === 't') { e.preventDefault(); openCardModal(); return; }
       if (key === 'b' && e.shiftKey) { e.preventDefault(); openTemplates(); return; }
       if (key === 'g' && e.shiftKey) { e.preventDefault(); $('btn-safe').click(); return; }
-      if (key === 'a') {
-        e.preventDefault();
-        // selectClip(id, true) toggles, so clear first or an existing selection
-        // would be inverted instead of extended (matches the context-menu action).
-        clearSelection();
-        for (const t of state.project.tracks) for (const c of t.clips) selectClip(c.id, true);
-        return;
-      }
-      if (key === '0') { e.preventDefault(); zoomFit(); return; }
+      if (key === 'e' && e.shiftKey) { e.preventDefault(); saveFrame(); return; }
       return;
     }
 
+    // Fallbacks for combos the map does not own (Backspace delete alias,
+    // Shift+arrows fine-step - the plain arrows are mapped - J/K/L transport,
+    // F fit-cycle).
     switch (e.key) {
-      case ' ': e.preventDefault(); preview.togglePlay(); return;
-      case 'Delete': case 'Backspace': e.preventDefault(); if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return;
-      case 'ArrowLeft': e.preventDefault(); preview.stepFrame(e.shiftKey ? -10 : -1); return;
-      case 'ArrowRight': e.preventDefault(); preview.stepFrame(e.shiftKey ? 10 : 1); return;
-      case 'Home': e.preventDefault(); preview.stop(); return;
-      case 'End': e.preventDefault(); preview.seek(timelineDuration()); return;
-      case 'v': case 'V': setTool('select'); return;
-      case 'r': case 'R': setTool('razor'); return;
+      case 'Backspace': e.preventDefault(); if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return;
+      case 'ArrowLeft': e.preventDefault(); preview.stepFrame(-10); return;
+      case 'ArrowRight': e.preventDefault(); preview.stepFrame(10); return;
       case 'j': case 'J': preview.seek(Math.max(0, state.playhead - 1)); return;
       case 'k': case 'K': preview.pause(); return;
       case 'l': case 'L': preview.play(); return;
-      case 'm': case 'M': addMarkerAtPlayhead(); return;
       case 'f': case 'F': cycleFit(); return;
     }
   });
@@ -11429,8 +12080,13 @@ async function boot() {
   wireTranscript(); // Sprint 22: transcript editor (word chips, fillers)
   wireWelcome();
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
+  wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
   wireTour();
+  // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
+  // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
+  await loadShortcutPrefs();
   wireKeys();
+  wireShortcuts(); // S35: the shortcut editor modal (view + remap + reset)
   // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees
   // the runtime-created rename dialog root (focus-in / trap / restore for free).
   wireRenameDialog();
@@ -11463,9 +12119,19 @@ async function boot() {
     $('status-version').textContent = `NovaCut Studio v${v}`;
   } catch (e) {}
 
+  // S35 (task-71 item 4): restore pending export jobs persisted in ui-prefs
+  // (listed as 'interrupted' in the dock, never auto-resumed) before the
+  // welcome screen so the queue state is ready when it closes.
+  try { await restoreQueueFromPrefs(); } catch (e) { /* queue restore must never block boot */ }
+  // S35 (task-71 item 2): refresh the autosave indicator if a previous session
+  // left state.lastAutosave unset (it is session-only, so this is a no-op).
+  updateAutosaveIndicator();
+
   // autosave every 20s while there is unsaved work
   autosaveTimer = setInterval(autosaveTick, AUTOSAVE_MS);
-  window.addEventListener('beforeunload', () => { autosaveTick(); });
+  // S35 (task-71 item 4): best-effort queue persistence on unload too (the
+  // debounced writer normally covers it; this catches a fast exit).
+  window.addEventListener('beforeunload', () => { autosaveTick(); persistQueueSnapshot(); });
 
   await openWelcome();
   setStatus(t('status.ready.begin'));

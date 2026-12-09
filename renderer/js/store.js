@@ -127,7 +127,15 @@ export function newProject(preset = null) {
 const history = [];
 const future = [];
 const HISTORY_MAX = 60;
-const HISTORY_MAX_BYTES = 48 * 1024 * 1024; // ~48 MB of JSON text
+// Sprint 35 (task-71 item 2): audited at 48 MB and raised to 96 MB. Measured
+// before: a 1h+ transcript-heavy project (240 clips + 3000 cues ~ 0.9 MB per
+// full-project snapshot) lost the byte race at 53 of the 60 promised undo
+// steps, and a 2 MB project bottomed out near 24. 96 MB restores the full 60
+// -step depth for 1h+ projects (and 48 steps at 2 MB/snapshot) while keeping
+// the worst-case renderer memory bounded (~96 MB of snapshot strings, well
+// inside an Electron renderer heap). The count cap still binds for small
+// projects, so the small-project contract (tests/store.test.mjs) is unchanged.
+const HISTORY_MAX_BYTES = 96 * 1024 * 1024; // ~96 MB of JSON text
 let historyBytes = 0;
 let futureBytes = 0;
 
@@ -222,11 +230,56 @@ export function getClipAt(track, time) {
 }
 
 // ---------- media ----------
+// Sprint 35 (task-71 item 1): import robustness - mixed frame rates / VFR
+// screen captures were absorbed silently (probeMedia just rounded avg_frame_rate
+// to 3 decimals, so a 27.5 or 126126/5005 rate rode straight into timeline
+// math). snapImportFps is the pure fix: every imported rate snaps to the
+// NEAREST nominal rate by RELATIVE distance (e.g. 27.5 -> 29.97: 8.24% away
+// vs 8.33% for 30), and junk/absent/>480 rates fall back to 30. Pull-down
+// rates (23.976 / 29.97 / 59.94) sit exactly on their nominal entry and are
+// kept untouched. The snapped rate only ever replaces media.fps at
+// IMPORT/RELINK time - loaded projects stay byte-stable (validate.js never
+// rewrites a media fps).
+export const NOMINAL_FPS = Object.freeze([
+  12, 15, 23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 120, 144, 240
+]);
+export const FPS_INVALID_DEFAULT = 30; // junk/absent rates normalize to 30 (the house default)
+
+// Pure + total: { fps, snapped, nominal, reason }. reason is null when the
+// rate passed through untouched (it sits exactly on a nominal rate), 'snap'
+// when it moved to the nearest nominal rate, 'invalid' when it fell back to
+// FPS_INVALID_DEFAULT. opts.vfr marks a variable-frame-rate source (the
+// main.js probe compares r_frame_rate against avg_frame_rate): the fps still
+// snaps to the average's nominal neighbour, but the caller can warn that the
+// source is VFR.
+export function snapImportFps(fps, opts = {}) {
+  const vfr = !!(opts && opts.vfr);
+  const n = Number(fps);
+  if (!Number.isFinite(n) || n <= 0 || n > 480) {
+    return { fps: FPS_INVALID_DEFAULT, snapped: true, nominal: FPS_INVALID_DEFAULT, reason: 'invalid', vfr };
+  }
+  // Nearest nominal rate by RELATIVE distance (so 27.5 prefers 30 over 25:
+  // 8.3% vs 10%). Strict < on an exact tie keeps the LOWER rate (the list is
+  // ascending); pull-down rates sit exactly on their entry and pass through.
+  let best = NOMINAL_FPS[0];
+  let bestD = Infinity;
+  for (const cand of NOMINAL_FPS) {
+    const d = Math.abs(n - cand) / cand;
+    if (d < bestD) { bestD = d; best = cand; }
+  }
+  if (best === n) return { fps: n, snapped: false, nominal: n, reason: null, vfr };
+  return { fps: best, snapped: true, nominal: best, reason: 'snap', vfr };
+}
+
 export function addMediaInfo(info) {
+  // S35 (task-71 item 1): odd/VFR rates snap to a nominal fps at import so
+  // timeline math stays sane; the media shape itself is unchanged (fps is
+  // already a media key - no new keys are seeded, byte stability holds).
+  const snap = snapImportFps(info.fps, { vfr: info && info.vfr });
   const m = {
     id: uid(), path: info.path, name: info.name, kind: info.kind,
     duration: info.duration, width: info.width, height: info.height,
-    fps: info.fps, hasVideo: info.hasVideo, hasAudio: info.hasAudio,
+    fps: snap.fps, hasVideo: info.hasVideo, hasAudio: info.hasAudio,
     thumbUrl: null
   };
   // Sprint 18A: organization metadata (tags/rating/keywords) is deliberately
@@ -529,7 +582,12 @@ function applyRelinkMeta(media, meta) {
   for (const k of ['duration', 'width', 'height', 'fps']) {
     if (meta[k] === undefined || meta[k] === null) continue;
     const v = Number(meta[k]);
-    if (Number.isFinite(v)) { media[k] = v; applied = true; }
+    if (!Number.isFinite(v)) continue;
+    // S35 (task-71 item 1): a relinked replacement file gets the same
+    // import-time fps normalization as addMediaInfo (odd/VFR rates snap to
+    // the nearest nominal rate - the relinked file is new source material).
+    media[k] = k === 'fps' ? snapImportFps(v).fps : v;
+    applied = true;
   }
   for (const k of ['hasVideo', 'hasAudio']) {
     if (typeof meta[k] === 'boolean') { media[k] = meta[k]; applied = true; }
@@ -646,6 +704,31 @@ export function setProxyPath(mediaId, p) {
 }
 export function clearProxies() {
   proxyPaths.clear();
+}
+
+// Sprint 35 (task-71 item 7): "don't make me think about proxies". The
+// registry above is lazy - a proxy is only generated when the preview first
+// needs it, so a big project pays decode cost on every scrub until then.
+// shouldAutoProxy is the pure threshold that turns the lazy registry into an
+// eager one: a project with AT LEAST PROXY_AUTO_MIN_CLIPS clips, or ANY 4K+
+// video media (width >= 3840 OR height >= 2160 - portrait 4K counts), should
+// pre-generate proxies. The app.js auto-proxy pass owns the toggle (ui-prefs
+// 'autoProxies', default on) and the status feedback; this helper stays pure
+// so tests can pin the threshold without a DOM. Junk input is false.
+export const PROXY_AUTO_MIN_CLIPS = 24;
+export const PROXY_4K_MIN_DIM = 2160;
+
+export function shouldAutoProxy(mediaList, clipCount) {
+  const n = Number(clipCount);
+  if (Number.isFinite(n) && n >= PROXY_AUTO_MIN_CLIPS) return true;
+  if (!Array.isArray(mediaList)) return false;
+  for (const m of mediaList) {
+    if (!m || typeof m !== 'object') continue;
+    if (!m.hasVideo || m.kind === 'image') continue; // ensureProxy's own rule
+    const w = Number(m.width), h = Number(m.height);
+    if ((Number.isFinite(w) && w >= 3840) || (Number.isFinite(h) && h >= PROXY_4K_MIN_DIM)) return true;
+  }
+  return false;
 }
 
 // Resolve the proxy path for a video media item, generating it on first use.
