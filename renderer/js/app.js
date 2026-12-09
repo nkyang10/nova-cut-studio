@@ -585,6 +585,16 @@ import {
   // palette colors ride the groups themselves)
   groupMedia, MEDIA_GROUP_MODES
 } from './mediaorg.js';
+// Sprint 85B (task-148): the S85-A scale model engine (renderer/js/scalemodel.js,
+// commit aae0837, READ-ONLY) - operation-cost estimates, the LOD tier prediction,
+// the budget predicates, tier-boundary warnings and the deterministic
+// synthetic-project generator. Pure ESM (imports mediaorg.js only); the
+// project-health dialog's 📈 scale section COMPOSES these predicates - it never
+// re-implements them (the S82-A engine import precedent).
+import {
+  shapeFromProject, estimateViewport, predictLodTier, staysWithinBudgets,
+  tierBoundaryWarnings, DEFAULT_VIEWPORT
+} from './scalemodel.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -11383,6 +11393,10 @@ function renderProjectHealth(report, ctx) {
     }
     sectionsBox.appendChild(row);
   }
+  // Sprint 85B (task-148): the 📈 scale-model section rides the same scan
+  // render (the S85-A engine's predictions - composed, never re-implemented);
+  // the onLocaleChange re-render path below covers the section for free.
+  renderScaleSection(d.list);
   // engine diagnostics (verbatim - the house engine-diagnostics pattern),
   // rendered OUTSIDE the role="list" sections box
   const warns = Array.isArray(report.warnings) ? report.warnings : [];
@@ -11483,6 +11497,217 @@ function wireProjectHealth() {
       else healthDlg.status.textContent = '';
     }
   });
+}
+
+// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------
+// The FIRST GUI of phase 11 (Performance & Scale): the 🩺 project-health scan
+// grows a 📈 SCALE section on the S85-A scale model engine (renderer/js/
+// scalemodel.js, commit aae0837, READ-ONLY - this section COMPOSES the
+// engine's predicates, it never re-implements them):
+//
+//   * the current N: clips / tracks / cues via shapeFromProject (the
+//     engine's junk-tolerant project bridge - the allClips()/tracks/cues
+//     counting precedent of the S27 scan now lives inside the engine),
+//   * the LOD tier the timeline.js lodTier stance puts the project in at the
+//     CURRENT viewport (the live #timeline-scroll box + state.zoom - the
+//     pacing handler's pps precedent reads the same host): the read-only
+//     source is the engine's estimateViewport + predictLodTier (the
+//     scalemodel LOD_MIRROR - timeline.js binds browser globals at import
+//     time and cannot be imported; the mirror is pinned behaviorally in
+//     tests/scalemodel.test.mjs),
+//   * the engine's budget predicates: staysWithinBudgets - paint/frame are
+//     ALWAYS checked; the startup/save checks are the engine's documented
+//     opt-ins (opts.startup / opts.save) and are ENABLED here: the health
+//     dialog is where the whole picture belongs, and the save bands extend
+//     the mediaorg stance the dialog already reports (the save-size section),
+//   * tier-boundary warnings from tierBoundaryWarnings: "at N+X you cross
+//     the 12 ms paint boundary" style rows - labeled MODEL PREDICTIONS,
+//     never measurements (the honesty contract; the calibration basis is
+//     the docs/PERF.md measured anchors the engine carries as CALIBRATION
+//     data - the engine's documented extrapolations beyond the measured
+//     band stay extrapolations in the UI text too).
+//
+// PLACEMENT: this section rides directly under the S27 health section;
+// renderProjectHealth calls renderScaleSection after the report's own rows
+// (the diagnostics block stays last), so the locale-change re-render covers
+// it for free. WHEN the dialog opens is UNCHANGED (the S27 flows stand);
+// only what it SHOWS grew.
+//
+// STYLING: the rows ride the dialog's existing conventions - the .dks-*
+// namespace (the style.css EOF block; collision-censused first) mirrors the
+// HEALTH_ROW_STYLE geometry, and the severity chips reuse the .dk-chip
+// color language + HEALTH_CHIP_STYLE inks (mint=ok, butter=warn, red=fail)
+// and the health.status.* labels. The clear/info crossing severities ride
+// the ok chip (the mediaorg stance: tier 1 is "by design, ok").
+//
+// HONESTY: every prediction row is labeled as a model prediction; this
+// section composes its lines from the engine's STRUCTURED data through t()
+// (the catalog-extracted stance for GUI copy) rather than the engine's
+// verbatim English diagnostics - the S22 verbatim pattern stays reserved
+// for the mediaorg report's own warnings block.
+//
+// The section carries ZERO setClipProp call sites (it writes NO clips - the
+// census bands do not move). The ?dev=1 hook getScaleReport (riding ABOVE
+// the S82B hook block - ingestLoudnessMeasure stays the last key) exposes
+// scaleReportData() for automation parity.
+const SCALE_STATUS_KEY = Object.freeze({
+  ok: 'health.status.ok', warn: 'health.status.warn', fail: 'health.status.fail'
+});
+
+// The crossing severities -> the dialog's chip statuses (clear/info ride
+// the ok chip - the mediaorg "by design, ok" stance; warn/fail map 1:1).
+function scaleChipStatus(severity) {
+  return severity === 'fail' ? 'fail' : severity === 'warn' ? 'warn' : 'ok';
+}
+
+// The current viewport for the tier/predicate predictions: the live timeline
+// scroll host's box + state.zoom; junk falls back to the engine's measured
+// probe viewport (DEFAULT_VIEWPORT) - the engine's own normalization stance.
+function scaleViewport() {
+  const scrollEl = $('timeline-scroll');
+  const width = scrollEl && scrollEl.clientWidth > 0 ? scrollEl.clientWidth : DEFAULT_VIEWPORT.width;
+  const height = scrollEl && scrollEl.clientHeight > 0 ? scrollEl.clientHeight : DEFAULT_VIEWPORT.height;
+  const zoom = Number(state.zoom);
+  return { width, height, zoom: Number.isFinite(zoom) && zoom > 0 ? zoom : 1 };
+}
+
+// scaleReportData() -> the section's data (also the getScaleReport hook's
+// payload): the engine shape, the viewport, the visible-clip geometry, the
+// tier prediction, the budget verdict (startup/save opt-ins ON) and the
+// tier-boundary crossings. null without a project (the dialog only opens
+// with one - the S27 openProjectHealth guard stands). Every value is a
+// frozen plain object (the engine deep-freezes its outputs) - the hook's
+// payload stays JSON-serializable for automation.
+function scaleReportData() {
+  if (!state.project) return null;
+  const { shape } = shapeFromProject(state.project);
+  const viewport = scaleViewport();
+  const vp = estimateViewport(shape, viewport);
+  const tier = predictLodTier({
+    visibleClipCount: vp.visibleClips, pxPerClip: vp.pxPerClip, zoom: vp.zoom
+  }).tier;
+  const verdict = staysWithinBudgets(shape, viewport, { startup: true, save: true });
+  const boundaries = tierBoundaryWarnings(shape, viewport);
+  return { shape, viewport, visibleClips: vp.visibleClips, pxPerClip: vp.pxPerClip, tier, verdict, boundaries };
+}
+
+// One scale row in the dialog's row convention: a severity chip + a bold
+// label + the soft value line (+ an optional 100%-basis note line).
+function healthScaleRow(chipStatus, labelText, valueText, noteText) {
+  const row = document.createElement('div');
+  row.className = 'dks-row';
+  row.setAttribute('role', 'listitem'); // the scale block is role="list"
+  const chip = document.createElement('span');
+  chip.className = 'dk-chip';
+  chip.setAttribute('style', 'font-size:9.5px;font-weight:800;border-radius:var(--r-pill);padding:2px 8px;white-space:nowrap;');
+  Object.assign(chip.style, HEALTH_CHIP_STYLE[chipStatus]);
+  chip.textContent = t(SCALE_STATUS_KEY[chipStatus]);
+  const label = document.createElement('span');
+  label.style.fontWeight = '800';
+  label.textContent = labelText;
+  row.append(chip, label);
+  if (valueText !== null && valueText !== undefined) {
+    const value = document.createElement('span');
+    value.className = 'dks-value';
+    value.textContent = valueText;
+    row.appendChild(value);
+  }
+  if (noteText) {
+    const note = document.createElement('span');
+    note.className = 'dks-note';
+    note.textContent = noteText;
+    row.appendChild(note);
+  }
+  return row;
+}
+
+// The tier-boundary crossing line per crossing id (single-quoted literal
+// keys; the MB/ms params are formatted here so the catalogs stay free of
+// unit arithmetic). An unknown id degrades to null - the row is skipped
+// (the engine emits exactly the seven ids below; this is junk insurance).
+function scaleCrossingText(c) {
+  const mb = (bytes) => Math.round((bytes / (1024 * 1024)) * 10) / 10;
+  switch (c.id) {
+    case 'tier1': return t('scale.crossing.tier1', { n: c.nAtCrossing, threshold: c.threshold });
+    case 'tier2': return t('scale.crossing.tier2', { n: c.nAtCrossing, threshold: c.threshold });
+    case 'paint': return t('scale.crossing.paint', { n: c.nAtCrossing, budget: c.threshold });
+    case 'frame': return t('scale.crossing.frame', { n: c.nAtCrossing, budget: Math.round(c.threshold * 10) / 10 });
+    case 'startup': return t('scale.crossing.startup', { n: c.nAtCrossing, budget: c.threshold });
+    case 'saveWarn': return t('scale.crossing.saveWarn', { n: c.nAtCrossing, budget: mb(c.threshold) });
+    case 'saveFail': return t('scale.crossing.saveFail', { n: c.nAtCrossing, budget: mb(c.threshold) });
+    default: return null;
+  }
+}
+
+// renderScaleSection(host) - the 📈 block appended to the health dialog's
+// list host (called from renderProjectHealth; the locale-change re-render
+// covers it). The head carries the OVERALL verdict chip; the readout rows
+// (counts / tier) ride the ok chip; the budget rows carry their own
+// check's severity; the boundary rows carry the engine's per-crossing
+// severity. A crossing whose geometry makes it unreachable (nAtCrossing
+// null) is skipped - the text would be a lie.
+function renderScaleSection(host) {
+  if (!host) return;
+  const data = scaleReportData();
+  if (!data) return;
+  const { shape, viewport, tier, verdict, boundaries } = data;
+  const list = document.createElement('div');
+  list.setAttribute('role', 'list');
+  list.className = 'dks-block';
+
+  const hasFail = Array.isArray(verdict.breaches) && verdict.breaches.some((b) => b.severity === 'fail');
+  const hasWarn = Array.isArray(verdict.breaches) && verdict.breaches.some((b) => b.severity === 'warn');
+  const headChip = verdict.ok ? 'ok' : (hasFail ? 'fail' : 'warn');
+  const verdictText = verdict.ok ? t('scale.verdict.ok') : (hasFail ? t('scale.verdict.fail') : t('scale.verdict.warn'));
+  list.appendChild(healthScaleRow(headChip, t('scale.section'), null, verdictText));
+  const note = document.createElement('div');
+  note.className = 'dks-note';
+  note.textContent = t('scale.modelnote');
+  list.appendChild(note);
+
+  // the readouts: the current N + the tier stance at the current viewport
+  list.appendChild(healthScaleRow('ok', t('scale.row.counts'),
+    t('scale.value.counts', { clips: shape.clips, tracks: shape.tracks, cues: shape.cues }), null));
+  list.appendChild(healthScaleRow('ok', t('scale.row.tier'),
+    t('scale.value.tier', { tier, visible: data.visibleClips, zoom: viewport.zoom }), null));
+
+  // the budget rows - each carries its own check's severity (the verdict's
+  // breaches are the engine's stance; paint/frame always ran, startup/save
+  // were opted in above)
+  const breachStatus = (id) => {
+    const b = (verdict.breaches || []).find((x) => x.id === id);
+    return b ? scaleChipStatus(b.severity) : 'ok';
+  };
+  // the paint row carries the WORSE of the two paint-side checks: a frame
+  // breach is the fail ink, a paint-budget breach the warn ink (the LOD
+  // guard stance), neither the ok chip
+  const paintStatus = breachStatus('frame') === 'fail' ? 'fail'
+    : breachStatus('paint') === 'warn' ? 'warn' : 'ok';
+  list.appendChild(healthScaleRow(paintStatus, t('scale.row.paint'),
+    t('scale.value.paint', {
+      ms: verdict.estimates.paintMs,
+      paintBudget: verdict.budgets.paintMs,
+      frameBudget: Math.round(verdict.budgets.frameMs * 10) / 10
+    }), null));
+  list.appendChild(healthScaleRow(breachStatus('startup'), t('scale.row.startup'),
+    t('scale.value.startup', { ms: verdict.estimates.startupMs, budget: verdict.budgets.startupMs }), null));
+  const saveStatus = breachStatus('saveFail') === 'fail' ? 'fail' : breachStatus('saveWarn') === 'warn' ? 'warn' : 'ok';
+  list.appendChild(healthScaleRow(saveStatus, t('scale.row.save'),
+    t('scale.value.save', {
+      size: formatBytes(verdict.estimates.saveBytes),
+      failMB: Math.round((verdict.budgets.saveFailBytes / (1024 * 1024)) * 10) / 10
+    }), null));
+
+  // the tier-boundary rows (the engine's crossings at the current
+  // viewport/zoom - MODEL PREDICTIONS, the head note says so)
+  for (const c of (Array.isArray(boundaries.crossings) ? boundaries.crossings : [])) {
+    if (c.nAtCrossing === null || c.nAtCrossing === undefined) continue; // unreachable geometry
+    const text = scaleCrossingText(c);
+    if (text === null) continue;
+    list.appendChild(healthScaleRow(scaleChipStatus(c.severity), t('scale.row.crossing'), text, null));
+  }
+
+  host.appendChild(list);
 }
 
 // ---------- 🕘 project versions ----------
@@ -17100,6 +17325,8 @@ function openHelp() {
       [t('help.row.relinkbatch'), t('help.row.relinkbatch.keys')],
       // Sprint 27: the project health scan (disk report action row)
       [t('help.row.health'), t('help.row.health.keys')],
+      // Sprint 85B (task-148): the 📈 scale-model section inside the health scan
+      [t('help.row.scale'), t('help.row.scale.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
     [t('help.group.projects'), [
@@ -29529,6 +29756,13 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 85B (task-148): Scale Reporting GUI - the health-dialog 📈
+      // scale section's data for automation parity (the S85-A engine stays a
+      // pure import; the section is the GUI's). The hook rides ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands) and
+      // ABOVE the S82B hook block (which keeps its own last-key adjacency);
+      // the hook line itself carries no setClipProp.
+      getScaleReport: () => scaleReportData(),
       // Sprint 82B (task-140): Text Presets Browser GUI - session inspection +
       // the select/apply/save/delete entry points for automation parity (the
       // S82-A engine stays a pure import; the library + card state are the

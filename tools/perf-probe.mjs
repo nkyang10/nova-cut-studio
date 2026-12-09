@@ -16,7 +16,22 @@
 //       PERF:MEASURED markers is refreshed on every run.
 //
 // Usage:
-//   node tools/perf-probe.mjs [--no-retry] [--keep-temp] [--port N]
+//   node tools/perf-probe.mjs [--no-retry] [--keep-temp] [--port N] [--ladder]
+//
+//   --ladder  Sprint 85B (task-148) scale ladder: AFTER the single-run probe
+//             (which stays exactly as it was), generate synthetic projects at
+//             N = 100/500/1000/2000/5000 clips with the S85-A scale model's
+//             deterministic generator (renderer/js/scalemodel.js, imported as
+//             pure ESM; the generator's default /nova-synthetic/ placeholder
+//             media tier - the ladder renders/plays nothing and placeholder
+//             paths are loader-valid POSIX absolutes) and measure each rung
+//             through the SAME machinery the single-run probe uses (one
+//             Electron launch per rung: spawn -> ?dev=1 ready -> the app's own
+//             readProject -> deserialize -> the draw()-sweep). The measured
+//             ladder lands in docs/PERF.md's measured section; per-rung
+//             failures are recorded with a reason and the ladder continues
+//             (honesty over coverage). The exit codes stay the single-run
+//             budget verdict - the ladder is measured data, not a gate.
 //
 // Run conditions (S20B handoff): the session sets ELECTRON_RUN_AS_NODE=1, which
 // makes electron.exe run as plain node - this probe DELETES that variable for
@@ -36,6 +51,14 @@ import { spawn, spawnSync } from 'node:child_process';
 import net from 'node:net';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+// Sprint 85B (task-148): the S85-A scale model engine - the ladder's generator
+// + the prediction side of the calibration cross-check. Pure ESM (no DOM, no
+// node built-ins, no I/O at import), safe to import from this Node-side tool.
+import {
+  generateSyntheticProjectSpec, shapeFromProject, estimateViewport,
+  predictLodTier, paintEstimateMs, estimateStartupMs, estimateDeserializeMs,
+  staysWithinBudgets, CALIBRATION, DEFAULT_VIEWPORT
+} from '../renderer/js/scalemodel.js';
 
 const ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
 const ELECTRON = nodePath.join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
@@ -54,8 +77,14 @@ const argv = process.argv.slice(2);
 const OPT = {
   noRetry: argv.includes('--no-retry'),
   keepTemp: argv.includes('--keep-temp'),
-  port: Number((argv.find((a, i) => a === '--port' && argv[i + 1]) || ['', ''])[1]) || 0
+  port: Number((argv.find((a, i) => a === '--port' && argv[i + 1]) || ['', ''])[1]) || 0,
+  ladder: argv.includes('--ladder') // Sprint 85B (task-148): the scale ladder (documented in the usage text above)
 };
+
+// Sprint 85B (task-148): the scale-ladder rungs - the total-clip counts the
+// ladder generates through the S85-A scale model generator (validate.js
+// LIMITS.clips is 5000, so 5000 is the ceiling the generator can emit).
+const LADDER_NS = [100, 500, 1000, 2000, 5000];
 
 const log = (...a) => console.error('[perf-probe]', ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -295,6 +324,138 @@ async function pollPainted(cdp, timeoutMs) {
 }
 
 // ---------------------------------------------------------------------------
+// 2b. Shared measurement machinery (Sprint 85B / task-148: extracted VERBATIM
+// from runSession's body so the scale ladder reuses the EXACT same harness -
+// the single-run probe's behavior is unchanged, same strings, same evaluation).
+// ---------------------------------------------------------------------------
+
+// The ?dev=1 readiness check.
+const DEV_READY_EXPR = `(() => {
+  const nc = window.__novacut;
+  if (!nc) return 'no-novacut';
+  const c = document.getElementById('timeline-canvas');
+  return (c && c.width) ? 'ready' : 'no-canvas';
+})()`;
+
+// The measurement expression (the single-run probe's timeline sweep, the
+// ladder's rung sweep - one string, both callers). The measurement: timeline.js
+// binds draw() to window 'resize' (initTimeline: window.addEventListener(
+// 'resize', draw)), so dispatching a resize event runs exactly one synchronous
+// draw() - the pure paint path, with no rAF indirection and no preview-loop
+// noise (preview.js runs a continuous rAF render loop that a rAF-based sampler
+// would drown in). The app-side tour resize handler only repositions an open
+// tour (cheap DOM).
+const buildMeasureExpr = (projectPath) => `(async () => {
+  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+  const nc = window.__novacut;
+  if (!nc) return JSON.stringify({ error: 'no __novacut' });
+  const scrollEl = document.getElementById('timeline-scroll');
+  if (!scrollEl) return JSON.stringify({ error: 'no #timeline-scroll' });
+
+  // load through the app's own IPC read path (openProjectPath's core:
+  // readProject -> deserialize; the store emits drive every repaint)
+  let deserMs = -1, warningCount = 0;
+  try {
+    const text = await window.api.readProject(${JSON.stringify(projectPath)});
+    if (!text) return JSON.stringify({ error: 'readProject returned empty (file missing?)' });
+    const t0 = performance.now();
+    const warnings = nc.deserialize(text);
+    deserMs = performance.now() - t0;
+    warningCount = Array.isArray(warnings) ? warnings.length : 0;
+  } catch (e) {
+    return JSON.stringify({ error: 'load failed: ' + String((e && e.message) || e) });
+  }
+  await sleep(250); // let the load's trailing repaints land
+
+  // viewport metrics mirroring timeline.js computeLodMetrics (HEADER_W=186,
+  // pps = 50 * zoom, visible = clip rect intersects [sl+HEADER_W, sl+clientWidth])
+  const HEADER_W = 186;
+  const metricsAt = () => {
+    const pps = 50 * nc.state.zoom;
+    const sl = scrollEl.scrollLeft;
+    const viewLeft = sl + HEADER_W, viewRight = sl + scrollEl.clientWidth;
+    let count = 0, sumW = 0, thumbs = false, keyframes = false, transitions = false;
+    for (const track of nc.state.project.tracks) {
+      for (const clip of track.clips) {
+        const x = HEADER_W + clip.start * pps;
+        const x1 = x + clip.duration * pps;
+        if (x1 < viewLeft || x > viewRight) continue;
+        count += 1;
+        sumW += Math.min(x1, viewRight) - Math.max(x, viewLeft);
+        const media = nc.getMedia(clip.mediaId);
+        if (media && ((media.hasVideo && media.thumbUrl) || media.kind === 'audio')) thumbs = true;
+        if (Array.isArray(clip.keyframes) && clip.keyframes.length > 0) keyframes = true;
+        if (clip.transition) transitions = true;
+      }
+    }
+    return { visibleClipCount: count, pxPerClip: count > 0 ? sumW / count : 0,
+      decorationFlags: { titles: count > 0, thumbs, keyframes, transitions } };
+  };
+
+  // one synchronous draw() per call (see the builder's comment)
+  const drawOnce = () => {
+    const t0 = performance.now();
+    window.dispatchEvent(new Event('resize'));
+    return performance.now() - t0;
+  };
+
+  const maxScroll = () => Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
+  const ZOOMS = [0.2, 0.5, 1, 2];
+  const FRACS = [0, 0.25, 0.5, 0.75, 1];
+  const sweep = [];
+  const allSamples = [];
+  for (const z of ZOOMS) {
+    nc.state.zoom = z;
+    for (const f of FRACS) {
+      scrollEl.scrollLeft = Math.round(f * maxScroll());
+      await sleep(30); // let scroll settle so draw() reads the final offsets
+      const ms = drawOnce();
+      allSamples.push(ms);
+      sweep.push({ zoom: z, frac: f, scrollLeft: scrollEl.scrollLeft, paintMs: Math.round(ms * 100) / 100, ...metricsAt() });
+      await sleep(20);
+    }
+  }
+  // default view back, one last clean sample
+  nc.state.zoom = 1;
+  scrollEl.scrollLeft = 0;
+  await sleep(30);
+  const finalMs = drawOnce();
+  allSamples.push(finalMs);
+
+  const p = nc.state.project;
+  return JSON.stringify({
+    deserMs: Math.round(deserMs * 100) / 100, warningCount,
+    samples: allSamples.map((x) => Math.round(x * 100) / 100),
+    sweep,
+    project: { tracks: p.tracks.length,
+      clips: p.tracks.reduce((n, t) => n + t.clips.length, 0),
+      durationSec: Math.round(nc.timelineDuration() * 10) / 10 },
+    viewport: { clientWidth: scrollEl.clientWidth, clientHeight: scrollEl.clientHeight }
+  });
+})()`;
+
+// The close sequence (extracted verbatim from runSession's body): Browser.close
+// on the browser-level CDP socket, then the exit wait with the kill fallback.
+// An exit code 1 after Browser.close is a normal Electron artifact (the S20B
+// stance); only an early exit (before measurements) matters, and that already
+// failed before the helper is reached. Returns the observed exit code.
+async function closeBrowserSession(port, child, notes, exited) {
+  let childExited = null;
+  child.on('exit', (code) => { if (childExited === null) childExited = code; });
+  try {
+    const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+    const bws = new WebSocket(v.webSocketDebuggerUrl);
+    await new Promise((res, rej) => { bws.onopen = res; bws.onerror = () => rej(new Error('browser ws failed')); });
+    bws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
+    await sleep(1200);
+    try { bws.close(); } catch { /* gone */ }
+  } catch (e) { notes.push(`Browser.close attempt: ${e.message} (killing child instead)`); try { child.kill(); } catch { /* gone */ } }
+  await Promise.race([exited, sleep(6000)]);
+  if (childExited === null) { try { child.kill(); } catch { /* gone */ } }
+  return childExited;
+}
+
+// ---------------------------------------------------------------------------
 // 3. The measured session: one Electron launch covers startup AND timeline.
 // ---------------------------------------------------------------------------
 async function runSession(port, project) {
@@ -329,12 +490,7 @@ async function runSession(port, project) {
   const origin = new URL(target.url).origin;
   await cdp.send('Page.navigate', { url: `${origin}/index.html?dev=1` });
   await sleep(300);
-  const devReady = await cdp.evaluate(`(() => {
-    const nc = window.__novacut;
-    if (!nc) return 'no-novacut';
-    const c = document.getElementById('timeline-canvas');
-    return (c && c.width) ? 'ready' : 'no-canvas';
-  })()`).catch(() => 'eval-failed');
+  const devReady = await cdp.evaluate(DEV_READY_EXPR).catch(() => 'eval-failed');
   if (devReady !== 'ready') { try { cdp.close(); } catch {} fail(`dev-mode boot incomplete: ${devReady}`); }
   const devPainted = await pollPainted(cdp, PAINT_TIMEOUT_MS);
   const devFmpMs = devPainted ? performance.now() - t0 : null;
@@ -343,100 +499,10 @@ async function runSession(port, project) {
   // -- timeline -------------------------------------------------------------
   log(`synthetic project: ${project.clipCount} clips / ${project.trackCount} tracks / ${project.durationSec}s / ${(project.bytes / 1024).toFixed(0)}KB -> ${project.dir}`);
 
-  // The measurement: timeline.js binds draw() to window 'resize'
-  // (initTimeline: window.addEventListener('resize', draw)), so dispatching a
-  // resize event runs exactly one synchronous draw() - the pure paint path,
-  // with no rAF indirection and no preview-loop noise (preview.js runs a
-  // continuous rAF render loop that a rAF-based sampler would drown in).
-  // The app-side tour resize handler only repositions an open tour (cheap DOM).
-  const measureExpr = `(async () => {
-    const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-    const nc = window.__novacut;
-    if (!nc) return JSON.stringify({ error: 'no __novacut' });
-    const scrollEl = document.getElementById('timeline-scroll');
-    if (!scrollEl) return JSON.stringify({ error: 'no #timeline-scroll' });
-
-    // load through the app's own IPC read path (openProjectPath's core:
-    // readProject -> deserialize; the store emits drive every repaint)
-    let deserMs = -1, warningCount = 0;
-    try {
-      const text = await window.api.readProject(${JSON.stringify(project.projectPath)});
-      if (!text) return JSON.stringify({ error: 'readProject returned empty (file missing?)' });
-      const t0 = performance.now();
-      const warnings = nc.deserialize(text);
-      deserMs = performance.now() - t0;
-      warningCount = Array.isArray(warnings) ? warnings.length : 0;
-    } catch (e) {
-      return JSON.stringify({ error: 'load failed: ' + String((e && e.message) || e) });
-    }
-    await sleep(250); // let the load's trailing repaints land
-
-    // viewport metrics mirroring timeline.js computeLodMetrics (HEADER_W=186,
-    // pps = 50 * zoom, visible = clip rect intersects [sl+HEADER_W, sl+clientWidth])
-    const HEADER_W = 186;
-    const metricsAt = () => {
-      const pps = 50 * nc.state.zoom;
-      const sl = scrollEl.scrollLeft;
-      const viewLeft = sl + HEADER_W, viewRight = sl + scrollEl.clientWidth;
-      let count = 0, sumW = 0, thumbs = false, keyframes = false, transitions = false;
-      for (const track of nc.state.project.tracks) {
-        for (const clip of track.clips) {
-          const x = HEADER_W + clip.start * pps;
-          const x1 = x + clip.duration * pps;
-          if (x1 < viewLeft || x > viewRight) continue;
-          count += 1;
-          sumW += Math.min(x1, viewRight) - Math.max(x, viewLeft);
-          const media = nc.getMedia(clip.mediaId);
-          if (media && ((media.hasVideo && media.thumbUrl) || media.kind === 'audio')) thumbs = true;
-          if (Array.isArray(clip.keyframes) && clip.keyframes.length > 0) keyframes = true;
-          if (clip.transition) transitions = true;
-        }
-      }
-      return { visibleClipCount: count, pxPerClip: count > 0 ? sumW / count : 0,
-        decorationFlags: { titles: count > 0, thumbs, keyframes, transitions } };
-    };
-
-    // one synchronous draw() per call (see header comment)
-    const drawOnce = () => {
-      const t0 = performance.now();
-      window.dispatchEvent(new Event('resize'));
-      return performance.now() - t0;
-    };
-
-    const maxScroll = () => Math.max(0, scrollEl.scrollWidth - scrollEl.clientWidth);
-    const ZOOMS = [0.2, 0.5, 1, 2];
-    const FRACS = [0, 0.25, 0.5, 0.75, 1];
-    const sweep = [];
-    const allSamples = [];
-    for (const z of ZOOMS) {
-      nc.state.zoom = z;
-      for (const f of FRACS) {
-        scrollEl.scrollLeft = Math.round(f * maxScroll());
-        await sleep(30); // let scroll settle so draw() reads the final offsets
-        const ms = drawOnce();
-        allSamples.push(ms);
-        sweep.push({ zoom: z, frac: f, scrollLeft: scrollEl.scrollLeft, paintMs: Math.round(ms * 100) / 100, ...metricsAt() });
-        await sleep(20);
-      }
-    }
-    // default view back, one last clean sample
-    nc.state.zoom = 1;
-    scrollEl.scrollLeft = 0;
-    await sleep(30);
-    const finalMs = drawOnce();
-    allSamples.push(finalMs);
-
-    const p = nc.state.project;
-    return JSON.stringify({
-      deserMs: Math.round(deserMs * 100) / 100, warningCount,
-      samples: allSamples.map((x) => Math.round(x * 100) / 100),
-      sweep,
-      project: { tracks: p.tracks.length,
-        clips: p.tracks.reduce((n, t) => n + t.clips.length, 0),
-        durationSec: Math.round(nc.timelineDuration() * 10) / 10 },
-      viewport: { clientWidth: scrollEl.clientWidth, clientHeight: scrollEl.clientHeight }
-    });
-  })()`;
+  // Sprint 85B: the measurement expression is the shared buildMeasureExpr()
+  // (module scope, verbatim extraction - the ladder reuses the exact same
+  // sweep; see the builder's comment for the resize-binding rationale).
+  const measureExpr = buildMeasureExpr(project.projectPath);
 
   let measured;
   try {
@@ -454,29 +520,226 @@ async function runSession(port, project) {
   if (data.error) { try { cdp.close(); } catch {} fail(`timeline measurement: ${data.error}`); }
 
   // -- close -----------------------------------------------------------------
+  // Sprint 85B: the close sequence is the shared closeBrowserSession() helper
+  // (verbatim extraction - the ladder reuses it; behavior unchanged).
   try { cdp.close(); } catch { /* already closed */ }
-  try {
-    const v = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
-    const bws = new WebSocket(v.webSocketDebuggerUrl);
-    await new Promise((res, rej) => { bws.onopen = res; bws.onerror = () => rej(new Error('browser ws failed')); });
-    bws.send(JSON.stringify({ id: 1, method: 'Browser.close' }));
-    await sleep(1200);
-    try { bws.close(); } catch { /* gone */ }
-  } catch (e) { notes.push(`Browser.close attempt: ${e.message} (killing child instead)`); try { child.kill(); } catch { /* gone */ } }
-  await Promise.race([exited, sleep(6000)]);
-  if (childExited === null) { try { child.kill(); } catch { /* gone */ } }
-  // An exit code 1 after Browser.close is a normal Electron artifact; only an
-  // early exit (before measurements) matters, and that already failed above.
+  const childExitCode = await closeBrowserSession(port, child, notes, exited);
 
   return {
     notes,
     startup: {
       initialPaintMs: Math.round(initialPaintMs),
       devFmpMs: devFmpMs === null ? null : Math.round(devFmpMs),
-      childExitCode: childExited
+      childExitCode
     },
     timeline: data
   };
+}
+
+// ---------------------------------------------------------------------------
+// 3b. Sprint 85B (task-148): the SCALE LADDER (--ladder). Synthetic projects
+// at N = LADDER_NS clips from the S85-A scale model's deterministic generator
+// (renderer/js/scalemodel.js generateSyntheticProjectSpec - xorshift32 over
+// integer ops, byte-identical per seed; seed `ladder-<n>`). Media paths: the
+// generator's DEFAULT placeholder tier (/nova-synthetic/ POSIX absolutes) -
+// the ladder renders/plays nothing, placeholder paths are loader-valid
+// (validate.js mediaPathProblem: absolute POSIX) and keep the media rows
+// (zero loader warnings expected); the real-file testmedia set stays the
+// single-run probe's business. Each rung rides ONE Electron launch through the
+// shared machinery (the ?dev=1 harness path + buildMeasureExpr's draw()-sweep
+// + the pure guard reducer). Per-rung failures record a reason and the ladder
+// continues - honesty over coverage.
+// ---------------------------------------------------------------------------
+
+// buildLadderProject(n, baseDir) -> the rung's .ncproj on disk + its facts.
+function buildLadderProject(n, baseDir) {
+  const spec = generateSyntheticProjectSpec({ clips: n, seed: `ladder-${n}`, wrap: true });
+  const dir = nodePath.join(baseDir, `ladder-${n}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const projectPath = nodePath.join(dir, 'project.ncproj');
+  fs.writeFileSync(projectPath, JSON.stringify(spec.project), 'utf8');
+  const { shape } = shapeFromProject(spec.project.project);
+  return {
+    n, projectPath, dir,
+    clipCount: shape.clips, trackCount: shape.tracks,
+    durationSec: Math.round(shape.durationSec * 10) / 10,
+    bytes: fs.statSync(projectPath).size,
+    shape, seedUsed: spec.seedUsed
+  };
+}
+
+// ladderPredictions(rung) - the model side of the calibration cross-check at
+// the measured probe viewport (DEFAULT_VIEWPORT): the visible geometry, the
+// tier prediction, the paint estimate, the startup/deserialize estimates and
+// the budget verdict (startup/save opt-ins ON - the engine's documented
+// semantics). These are PREDICTIONS; the measured figures come from the rung.
+function ladderPredictions(rung) {
+  const vp = estimateViewport(rung.shape, DEFAULT_VIEWPORT);
+  const tier = predictLodTier({
+    visibleClipCount: vp.visibleClips, pxPerClip: vp.pxPerClip, zoom: vp.zoom
+  }).tier;
+  const verdict = staysWithinBudgets(rung.shape, DEFAULT_VIEWPORT, { startup: true, save: true });
+  return {
+    viewport: { ...DEFAULT_VIEWPORT },
+    visibleClips: vp.visibleClips,
+    pxPerClip: Math.round(vp.pxPerClip * 10) / 10,
+    tier,
+    paintEstimateMs: Math.round(paintEstimateMs(vp.visibleClips, tier) * 100) / 100,
+    startupEstimateMs: Math.round(estimateStartupMs(rung.shape).ms),
+    deserializeEstimateMs: Math.round(estimateDeserializeMs(rung.shape).ms * 10) / 10,
+    verdictOk: verdict.ok
+  };
+}
+
+// runLadderSession(port, project) - one Electron launch for one rung, through
+// the shared machinery. The default-project startup phase is SKIPPED (the
+// single-run probe measures it once; the ladder's spawn figure is the harness
+// ceiling: spawn -> ?dev=1 ready, carrying the reload - never a real-path
+// budget verdict). The project load + draw()-sweep are buildMeasureExpr's.
+async function runLadderSession(port, project) {
+  const notes = [];
+  const t0 = performance.now();
+
+  const env = { ...process.env };
+  delete env.ELECTRON_RUN_AS_NODE;
+  env.NC_DEBUG_PORT = String(port);
+  const child = spawn(ELECTRON, ['.'], { cwd: ROOT, env, stdio: 'ignore' });
+  let childExited = null;
+  const exited = new Promise((res) => { child.on('exit', (code) => { childExited = code; res(code); }); });
+  child.on('error', (e) => notes.push(`spawn error: ${e.message}`));
+
+  const fail = (reason) => { try { child.kill(); } catch { /* gone */ } throw new Error(reason); };
+
+  const target = await waitForPageTarget(port, TARGET_TIMEOUT_MS);
+  if (!target) fail(childExited !== null
+    ? `Electron exited (code ${childExited}) before the debug port came up - another NovaCut instance likely holds the single-instance lock`
+    : 'no CDP page target appeared within 30s');
+  const cdp = await Cdp.connect(target.webSocketDebuggerUrl);
+  await cdp.send('Runtime.enable');
+
+  const origin = new URL(target.url).origin;
+  await cdp.send('Page.navigate', { url: `${origin}/index.html?dev=1` });
+  await sleep(300);
+  // Readiness poll: the single-run probe's one-shot check stands AFTER the
+  // default-load paint (the app has already booted there); the ladder
+  // navigates cold, so it polls the SAME DEV_READY_EXPR (same expression,
+  // same 'ready' verdict) until boot lands - the CDP evaluate may also hit
+  // the old context mid-navigation, which the poll simply retries.
+  const devReadyDeadline = Date.now() + PAINT_TIMEOUT_MS;
+  let devReady = 'eval-failed';
+  while (Date.now() < devReadyDeadline) {
+    devReady = await cdp.evaluate(DEV_READY_EXPR).catch(() => 'eval-failed');
+    if (devReady === 'ready') break;
+    await sleep(150);
+  }
+  if (devReady !== 'ready') { try { cdp.close(); } catch {} fail(`dev-mode boot incomplete: ${devReady}`); }
+  const spawnToReadyMs = performance.now() - t0;
+
+  const measureExpr = buildMeasureExpr(project.projectPath);
+  let measured;
+  try {
+    measured = await Promise.race([
+      cdp.evaluate(measureExpr, { awaitPromise: true }),
+      sleep(120000).then(() => { throw new Error('timeline measurement exceeded 120s'); })
+    ]);
+  } catch (e) {
+    try { cdp.close(); } catch {}
+    fail(`timeline measurement failed: ${e.message}`);
+  }
+  let data;
+  try { data = JSON.parse(measured); }
+  catch { try { cdp.close(); } catch {} fail('timeline measurement returned unparseable JSON'); }
+  if (data.error) { try { cdp.close(); } catch {} fail(`timeline measurement: ${data.error}`); }
+
+  try { cdp.close(); } catch { /* already closed */ }
+  const childExitCode = await closeBrowserSession(port, child, notes, exited);
+  return { notes, spawnToReadyMs: Math.round(spawnToReadyMs), timeline: data, childExitCode };
+}
+
+// The ladder run: every rung, in order. A failed rung records { status:
+// 'failed', reason } with its measures null (honesty over coverage); the
+// ladder continues with the next rung.
+async function runLadder(lodApi, keepTemp) {
+  const rungs = [];
+  const baseDir = nodePath.join(os.tmpdir(), `novacut-perf-ladder-${Date.now()}`);
+  fs.mkdirSync(baseDir, { recursive: true });
+  for (const n of LADDER_NS) {
+    log(`ladder rung ${n} clips: generating + spawning electron…`);
+    try {
+      const project = buildLadderProject(n, baseDir);
+      log(`ladder ${n}: ${project.trackCount} tracks / ${project.durationSec}s / ${(project.bytes / 1024).toFixed(0)}KB -> ${project.dir}`);
+      const port = await findFreePort(0);
+      const session = await runLadderSession(port, project);
+      const t = session.timeline;
+      const paintBudget = lodApi.LOD.PAINT_BUDGET_MS;
+      // the sweep rows carry the live timeline.js base tier (the same pure
+      // helpers the single-run report uses) + the engine's tier prediction on
+      // the SAME measured geometry - the mirror parity cross-check
+      const sweep = t.sweep.map((s) => {
+        const base = lodApi.lodTier({
+          visibleClipCount: s.visibleClipCount, pxPerClip: s.pxPerClip,
+          zoom: s.zoom, decorationFlags: s.decorationFlags
+        });
+        const engine = predictLodTier({
+          visibleClipCount: s.visibleClipCount, pxPerClip: s.pxPerClip,
+          zoom: s.zoom, decorationFlags: s.decorationFlags
+        }).tier;
+        return { ...s, pxPerClip: Math.round(s.pxPerClip * 10) / 10, baseTier: base, engineTier: engine, tierAgrees: engine === base };
+      });
+      // the guard simulation (the single-run report's stance: fresh state over
+      // the measured samples - a lower bound, the live guard absorbed boot paints)
+      let guard = lodApi.createLodGuard();
+      let maxPenalty = 0;
+      for (const ms of t.samples) {
+        guard = lodApi.advanceLodGuard(guard, ms);
+        maxPenalty = Math.max(maxPenalty, guard.penalty);
+      }
+      // the per-zoom table rows (the single-run PERF.md table's shape)
+      const byZoom = [];
+      for (const z of [0.2, 0.5, 1, 2]) {
+        const rows = sweep.filter((x) => x.zoom === z);
+        if (!rows.length) continue;
+        const ms = rows.map((x) => x.paintMs).sort((a, b) => a - b);
+        byZoom.push({ zoom: z, visibleClipCount: rows[0].visibleClipCount, pxPerClip: rows[0].pxPerClip, baseTier: rows[0].baseTier, p50: pct(ms, 50), max: ms[ms.length - 1] });
+      }
+      const defaultView = sweep.find((s) => s.zoom === 1 && s.frac === 0) || null;
+      rungs.push({
+        n: project.n,
+        clips: project.clipCount, tracks: project.trackCount,
+        durationSec: project.durationSec, bytes: project.bytes, seedUsed: project.seedUsed,
+        status: 'measured',
+        spawnToReadyMs: session.spawnToReadyMs,
+        loadRepaintMs: t.deserMs,
+        loadWarnings: t.warningCount,
+        samples: stats(t.samples),
+        overBudgetSamples: t.samples.filter((x) => x > paintBudget).length,
+        guard: { simulatedFinalPenalty: guard.penalty, simulatedMaxPenalty: maxPenalty },
+        sweepByZoom: byZoom,
+        defaultView: defaultView ? {
+          visibleClipCount: defaultView.visibleClipCount,
+          pxPerClip: defaultView.pxPerClip, baseTier: defaultView.baseTier,
+          paintMs: defaultView.paintMs
+        } : null,
+        predictions: ladderPredictions(project),
+        tierParity: { checked: sweep.length, agreed: sweep.filter((s) => s.tierAgrees).length },
+        notes: session.notes
+      });
+      log(`ladder rung ${n}: measured (load ${t.deserMs}ms, ${t.samples.length} paint samples)`);
+    } catch (e) {
+      const reason = String((e && e.message) || e);
+      log(`ladder rung ${n} FAILED: ${reason} (recorded honestly; the ladder continues)`);
+      rungs.push({
+        n, status: 'failed', reason,
+        clips: null, tracks: null, durationSec: null, bytes: null,
+        spawnToReadyMs: null, loadRepaintMs: null, loadWarnings: null,
+        samples: null, overBudgetSamples: null, guard: null,
+        sweepByZoom: null, defaultView: null, predictions: null, tierParity: null, notes: []
+      });
+    }
+  }
+  if (keepTemp) log(`--keep-temp: ladder projects kept at ${baseDir}`);
+  else { try { fs.rmSync(baseDir, { recursive: true, force: true }); } catch { /* best effort */ } }
+  return rungs;
 }
 
 // ---------------------------------------------------------------------------
@@ -493,7 +756,7 @@ function stats(samples) {
   return { n: s.length, p50: pct(s, 50), p90: pct(s, 90), p95: pct(s, 95), max: pct(s, 100) };
 }
 
-function buildReport(lodApi, hermetic, sessionResult, project) {
+function buildReport(lodApi, hermetic, sessionResult, project, ladder) {
   const paintBudget = lodApi.LOD.PAINT_BUDGET_MS;
   const startup = { status: 'measured', budgetMs: BUDGET_STARTUP_MS, notes: [] };
   const timeline = { status: 'measured', budgetMs: { paintMs: paintBudget, frameMs: Math.round(FRAME_MS * 10) / 10 }, notes: [] };
@@ -558,6 +821,15 @@ function buildReport(lodApi, hermetic, sessionResult, project) {
     lod: { hermetic, kfKeepW: lodApi.LOD.KF_KEEP_W },
     startup: measured ? startup : { status: 'skipped', budgetMs: BUDGET_STARTUP_MS, notes: sessionResult ? sessionResult.notes : [] },
     timeline: measured ? timeline : { status: 'skipped', notes: sessionResult ? sessionResult.notes : [] },
+    // Sprint 85B (task-148): the scale ladder (--ladder). Measured data, not
+    // a gate - the exit codes below stay the single-run budget verdict.
+    ladder: ladder ? {
+      spec: 1,
+      ns: LADDER_NS.slice(),
+      generator: 'renderer/js/scalemodel.js generateSyntheticProjectSpec (seed ladder-<n>; the default /nova-synthetic/ placeholder media tier - loader-valid POSIX absolutes, zero loader warnings expected)',
+      rungs: ladder,
+      calibrationBasis: CALIBRATION
+    } : null,
     result: measured ? (allPass ? 'pass' : 'budget-fail') : 'pending-gate',
     exitCode: measured ? (allPass ? 0 : 1) : 2
   };
@@ -627,6 +899,57 @@ function refreshPerfMd(report) {
     for (const n of r.timeline.notes) lines.push(`- ${n}`);
     if (!r.timeline.notes.length) lines.push('- The probe could not run in this environment (see the run conditions above). Re-run `node tools/perf-probe.mjs` at the release gate.');
   }
+  // Sprint 85B (task-148): the scale-ladder subsection (only when --ladder ran)
+  if (r.ladder) {
+    lines.push('');
+    lines.push(`### Scale ladder (Sprint 85B, --ladder) — N = ${r.ladder.ns.join(' / ')} clips`);
+    lines.push('');
+    if (r.ladder.status === 'skipped') {
+      for (const n of (r.ladder.notes || [])) lines.push(`- ${n}`);
+    } else {
+      lines.push(`One Electron launch per rung; each rung's project comes from the S85-A scale model's deterministic generator (\`renderer/js/scalemodel.js\`, seed \`ladder-<n>\`, the default \`/nova-synthetic/\` placeholder media tier — loader-valid POSIX absolutes; the ladder renders/plays nothing). Loaded through the app's own \`readProject\` → \`deserialize\` path; paint samples are the single-run probe's synchronous \`draw()\` sweep (4 zooms × 5 scroll fractions). The spawn figure is the **harness ceiling** (it includes the ?dev=1 reload), never a real-path budget verdict. The exit codes stay the single-run budget verdict — the ladder is measured data, not a gate.`);
+      const failedRungs = r.ladder.rungs.filter((x) => x.status === 'failed');
+      if (failedRungs.length) {
+        lines.push('');
+        lines.push(`**Failed rungs (recorded honestly; the ladder continued):** ${failedRungs.map((x) => `${x.n} clips — ${x.reason}`).join('; ')}`);
+      }
+      lines.push('');
+      lines.push('| N clips | Tracks | Duration s | File KB | Spawn→ready (harness) | Load+repaints ms | Warnings | Paint p50 | p95 | max | >12 ms | Model paint @1× |');
+      lines.push('|---|---|---|---|---|---|---|---|---|---|---|---|');
+      for (const rung of r.ladder.rungs) {
+        if (rung.status !== 'measured') continue;
+        const s = rung.samples;
+        lines.push(`| ${rung.clips} | ${rung.tracks} | ${rung.durationSec} | ${(rung.bytes / 1024).toFixed(0)} | ${rung.spawnToReadyMs} ms | ${rung.loadRepaintMs} ms | ${rung.loadWarnings} | ${s.p50} ms | ${s.p95} ms | ${s.max} ms | ${rung.overBudgetSamples}/${s.n} | ${rung.predictions.paintEstimateMs} ms |`);
+      }
+      const measuredRungs = r.ladder.rungs.filter((x) => x.status === 'measured');
+      if (measuredRungs.length) {
+        lines.push('');
+        lines.push('**Calibration cross-check (model vs measured — divergence is data, not failure):**');
+        lines.push('');
+        const parityChecked = measuredRungs.reduce((n, x) => n + (x.tierParity ? x.tierParity.checked : 0), 0);
+        const parityAgreed = measuredRungs.reduce((n, x) => n + (x.tierParity ? x.tierParity.agreed : 0), 0);
+        lines.push(`- Tier parity: ${parityAgreed}/${parityChecked} sweep points agree between the engine's \`predictLodTier\` (the scalemodel LOD mirror) and the live timeline.js helper on the same measured geometry.`);
+        const paintLines = [];
+        for (const x of measuredRungs) {
+          if (!x.defaultView || !x.predictions) continue;
+          const delta = Math.round((x.defaultView.paintMs - x.predictions.paintEstimateMs) * 100) / 100;
+          paintLines.push(`${x.clips} clips: measured ${x.defaultView.paintMs} ms vs model ${x.predictions.paintEstimateMs} ms (${delta >= 0 ? '+' : ''}${delta} ms)`);
+        }
+        if (paintLines.length) {
+          lines.push(`- Paint at the default viewport (zoom 1×, scroll 0; model at the measured probe viewport ${DEFAULT_VIEWPORT.width}×${DEFAULT_VIEWPORT.height}): ${paintLines.join('; ')}.`);
+        }
+        lines.push(`- The engine's documented 12 ms paint crossings at 850/2040/5100 VISIBLE clips (scalemodel.js COSTS, tiers 0/1/2) are not exercised at the ladder's geometries: the generator spreads the timeline with N, so the visible-clip regime stays in the low band — the crossings live in the single-run probe's dense 1160-clip/560 s regime. The ladder cross-checks the fixed-overhead + per-clip paint model and the tier mirror instead.`);
+        lines.push(`- Model limitation the ladder exposes: the model's paint term is fixed-overhead + per-VISIBLE-clip, but the generator stretches the TIMELINE with N (3697 s at 5000 clips) — chrome work that scales with timeline width sits outside the model's paint term at extreme N, so the largest rung carries the largest deltas. Recorded as divergence (the model is a planning tool; the CALIBRATION extrapolation labels cover this band).`);
+        const deserLines = measuredRungs
+          .filter((x) => x.predictions)
+          .map((x) => `${x.clips}: measured ${x.loadRepaintMs} ms vs model deserialize ${x.predictions.deserializeEstimateMs} ms`)
+          .join('; ');
+        if (deserLines) {
+          lines.push(`- Deserialize (the A2 anchor's shape): ${deserLines} — the model figure is the deserialize-only lower bound; the measured figure includes the store-driven trailing paints (the A2 joint-anchor stance).`);
+        }
+      }
+    }
+  }
   const body = lines.join('\n');
   let md;
   if (fs.existsSync(PERF_MD)) {
@@ -659,6 +982,10 @@ async function main() {
     const report = buildReport(lodApi, hermetic, null, null);
     report.startup.notes = [`Electron binary not found at ${ELECTRON} - run conditions: node_modules present? (npm install state)`];
     report.timeline.notes = ['skipped together with the startup measurement'];
+    if (OPT.ladder) {
+      // Sprint 85B: the ladder needs the same Electron binary - recorded honestly
+      report.ladder = { status: 'skipped', ns: LADDER_NS.slice(), rungs: [], notes: ['skipped: the Electron binary was not found (same run condition as the single-run probe)'] };
+    }
     console.log(JSON.stringify(report, null, 2));
     refreshPerfMd(report);
     process.exit(report.exitCode);
@@ -693,7 +1020,15 @@ async function main() {
   if (!sessionResult) {
     lastNotes = [...lastNotes, 'marked pending-gate per the S20B run conditions - the release gate re-runs the probe on a quiet tree'];
   }
-  const report = buildReport(lodApi, hermetic, sessionResult, project);
+  // Sprint 85B (task-148): the scale ladder (--ladder) runs AFTER the
+  // single-run probe (whose behavior/pins stand) - one Electron launch per
+  // rung, failures recorded honestly per rung.
+  let ladder = null;
+  if (OPT.ladder) {
+    log(`--ladder: the scale ladder runs ${LADDER_NS.join('/')} clips after the single-run probe`);
+    ladder = await runLadder(lodApi, OPT.keepTemp);
+  }
+  const report = buildReport(lodApi, hermetic, sessionResult, project, ladder);
   if (!sessionResult) {
     report.startup.notes = lastNotes;
     report.timeline.notes = ['skipped together with the startup measurement'];

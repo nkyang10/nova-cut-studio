@@ -9863,3 +9863,163 @@ test('S83: the coverage bar stands at 100% after the audit round', () => {
   assert.equal(rep.translated + rep.missing.length, rep.total);
   assert.ok(rep.total >= 3236, `the phase-10 catalog stands at ${rep.total} keys`);
 });
+
+// =====================================================================
+// Sprint 85B (task-148) - Scale Reporting in the Project-Health Dialog +
+// the perf-probe scale ladder: the FIRST GUI of phase 11 (Performance &
+// Scale) on the S85-A scale model engine (renderer/js/scalemodel.js,
+// commit aae0837, READ-ONLY - the GUI COMPOSES the engine's predicates,
+// it never re-implements them). Same hermetic static-assert pattern as
+// the blocks above; every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+test('S85-B: the section marker exists once, rides above every census marker, and carries ZERO setClipProp call sites', () => {
+  const s85Marker = '// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------';
+  assert.equal(appJs.split(s85Marker).length - 1, 1, 'the S85B marker must occur exactly once');
+  const s85Start = appJs.indexOf(s85Marker);
+  assert.ok(s85Start > 0, 'the S85B section must exist');
+  // the section writes NO clips: zero setClipProp call sites in its code
+  const s85End = appJs.indexOf('// ---------- 🕘 project versions ----------', s85Start);
+  assert.ok(s85End > s85Start, 'the section must close before the versions section');
+  const sectionCode = appJs
+    .slice(s85Start, s85End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 0, 'the scale section carries ZERO setClipProp call sites (it writes no clips - the census bands do not move)');
+  // the census bands stand: the section rides ABOVE every census marker
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s85Start < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S85B section rides above the S82B/S71B census markers');
+  // the dialog's OPEN flow is untouched (only what it SHOWS grew)
+  assert.match(appJs, /async function openProjectHealth\(\) \{\r?\n\s*if \(!state\.project \|\| !healthDlg\) return;/, 'the S27 open guard stands');
+});
+
+test('S85-B: the scalemodel predicates are COMPOSED (import pinned), not re-implemented', () => {
+  // the engine rides a separate named import (the S82-A engine precedent -
+  // the S41 import-adjacency pin stands untouched)
+  assert.match(appJs, /import \{\s*\n\s*shapeFromProject, estimateViewport, predictLodTier, staysWithinBudgets,\s*\n\s*tierBoundaryWarnings, DEFAULT_VIEWPORT\s*\n\} from '\.\/scalemodel\.js';/);
+  // the section composes the engine's functions on the live project shape
+  assert.match(appJs, /function scaleReportData\(\) \{/);
+  assert.match(appJs, /const \{ shape \} = shapeFromProject\(state\.project\);/);
+  assert.match(appJs, /const vp = estimateViewport\(shape, viewport\);/);
+  assert.match(appJs, /const tier = predictLodTier\(\{\r?\n\s*visibleClipCount: vp\.visibleClips, pxPerClip: vp\.pxPerClip, zoom: vp\.zoom\r?\n\s*\}\)\.tier;/);
+  // paint/frame are ALWAYS the engine's checks; startup/save are the
+  // engine's documented opt-ins (opts.startup / opts.save), enabled here
+  assert.match(appJs, /const verdict = staysWithinBudgets\(shape, viewport, \{ startup: true, save: true \}\);/);
+  assert.match(appJs, /const boundaries = tierBoundaryWarnings\(shape, viewport\);/);
+  // the tier source is the engine's mirror (timeline.js is DOM-bound and
+  // cannot be imported) - no re-derived LOD constants in the section
+  const s85Marker = '// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------';
+  const s85End = appJs.indexOf('// ---------- 🕘 project versions ----------', appJs.indexOf(s85Marker));
+  const sectionCode = appJs.slice(appJs.indexOf(s85Marker), s85End);
+  assert.ok(!/PAINT_BUDGET_MS|DENSE_TIER|1000 \/ 60/.test(sectionCode.replace(/\/\/.*$/gm, '')),
+    'the section must not re-implement the LOD/budget constants (the engine owns them)');
+});
+
+test('S85-B: the health-dialog scale rows render from the composed engine data (the S27 scan path)', () => {
+  // renderProjectHealth calls the scale renderer (the S27 scan path AND the
+  // onLocaleChange re-render cover the section)
+  assert.match(appJs, /renderScaleSection\(d\.list\);/);
+  assert.match(appJs, /function renderScaleSection\(host\) \{/);
+  // the rows ride the dialog's existing conventions: the .dks-* geometry +
+  // the .dk-chip color language (HEALTH_CHIP_STYLE) + health.status.* labels
+  assert.match(appJs, /row\.className = 'dks-row';/);
+  assert.match(appJs, /Object\.assign\(chip\.style, HEALTH_CHIP_STYLE\[chipStatus\]\);/);
+  assert.match(appJs, /const SCALE_STATUS_KEY = Object\.freeze\(\{\r?\n\s*ok: 'health\.status\.ok', warn: 'health\.status\.warn', fail: 'health\.status\.fail'\r?\n\}\);/);
+  // the honesty contract: every prediction block is labeled a model
+  // prediction (the modelnote rides the section head)
+  assert.match(appJs, /note\.textContent = t\('scale\.modelnote'\);/);
+  // the boundary rows skip unreachable geometry (nAtCrossing null would lie)
+  assert.match(appJs, /if \(c\.nAtCrossing === null \|\| c\.nAtCrossing === undefined\) continue;/);
+  // the dev hook exposes the section's data for automation parity
+  assert.match(appJs, /getScaleReport: \(\) => scaleReportData\(\),/);
+});
+
+test('S85-B: the getScaleReport hook rides above the S82B block (ingestLoudnessMeasure stays last)', () => {
+  // the S85B hook rides ABOVE the S82B hook block (the S62-B/S71-B way -
+  // the S82B/S81B adjacencies and the last-key pin all stand)
+  const m = appJs.match(/getScaleReport: \(\) => scaleReportData\(\),\r?\n\s*\/\/ Sprint 82B \(task-140\)/);
+  assert.ok(m, 'the S85B hook rides directly above the S82B hook block');
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/, 'the S82B pin stands');
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/, 'the S81B pin stands');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S85-B: the scale i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every scale.* literal t() key in app.js exists in BOTH catalogs
+  const keys = [...new Set([...appJs.matchAll(/\bt\(\s*'(scale\.[^']+)'/g)].map((m) => m[1]))];
+  assert.ok(keys.length >= 20, `expected the scale family in app.js, found ${keys.length} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'scale-family keys missing from the catalogs');
+  // the help row pair (the house pattern HAS a health-dialog help row -
+  // the scale feature rides its own pair, registered in the media group)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.scale', 'help.row.scale.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers in the media group, directly under the health row
+  assert.match(appJs, /\[t\('help\.row\.health'\), t\('help\.row\.health\.keys'\)\],\r?\n\s*\/\/ Sprint 85B \(task-148\): the 📈 scale-model section inside the health scan\r?\n\s*\[t\('help\.row\.scale'\), t\('help\.row\.scale\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of Object.keys(en)) {
+    if (!k.startsWith('scale.') && !k.startsWith('help.row.scale')) continue;
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S85-B zh strings must carry no straight quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family (the S19-A baseline)
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S85-B: the .dks-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 85B');
+  assert.ok(start > 0, 'the S85B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.dks-block \{/);
+  assert.match(stripped, /\.dks-row \{/);
+  assert.match(stripped, /\.dks-note \{/);
+  // the collision census (the S47+ convention): the block rides .dks-* only
+  // - the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-/.tly-/
+  // .tp-* namespaces stay with their owners
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-']) {
+    assert.ok(!stripped.includes(ns), `the S85-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S85-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S85-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S85-B CSS must not introduce keyframes');
+});
+
+test('S85-B: the perf-probe ladder flag exists in the tool + its usage text', () => {
+  const probe = fs.readFileSync(nodePath.join(ROOT, 'tools', 'perf-probe.mjs'), 'utf8');
+  // the usage line carries the flag (the tool's own header comment)
+  assert.match(probe, /node tools\/perf-probe\.mjs \[--no-retry\] \[--keep-temp\] \[--port N\] \[--ladder\]/, 'the usage line documents --ladder');
+  // the flag parses + the rungs are the spec's five
+  assert.match(probe, /ladder: argv\.includes\('--ladder'\)/);
+  assert.match(probe, /const LADDER_NS = \[100, 500, 1000, 2000, 5000\];/);
+  // the generator is the S85-A engine (imported as pure ESM, not re-implemented)
+  assert.match(probe, /from '\.\.\/renderer\/js\/scalemodel\.js';/);
+  assert.match(probe, /generateSyntheticProjectSpec\(\{ clips: n, seed: `ladder-\$\{n\}`, wrap: true \}\)/);
+  // the ladder REUSES the single-run machinery (the shared sweep builder -
+  // no new measurement harness beyond what the tool already had)
+  assert.match(probe, /const buildMeasureExpr = \(projectPath\)/);
+  assert.match(probe, /const measureExpr = buildMeasureExpr\(project\.projectPath\);/);
+  // the default probe run stays fast: the ladder only runs behind the flag
+  assert.match(probe, /if \(OPT\.ladder\) \{/);
+});

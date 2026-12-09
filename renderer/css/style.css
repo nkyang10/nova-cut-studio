@@ -4165,3 +4165,28 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Sprint 85B (task-148): project-health scale section ----------
+   Namespace: the .dks-* family. Collision census first (the S47+ convention):
+   .dks-* is zero across this file; the .sc-, .csc-, .lut-, .cm-, .ag-, .lk-,
+   .gg-, .kt-, .tt-, .cs-, .tl-, .tly-, .tp- and .dk-* namespaces stay with
+   their owners (the .dk-chip color language the scale rows reuse is the
+   disk-report family's - untouched). The rows mirror the health dialog's
+   HEALTH_ROW_STYLE geometry on the existing tokens (blush-50 rows, the
+   --nc-status-* inks, tabular-nums values); the note inks ride the same
+   muted/warn tokens the S27 detail rows use. No new @keyframes, no
+   transitions, no animations - the reduced-motion roster is unchanged. */
+.dks-block {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 8px;
+}
+.dks-row {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  padding: 8px 11px; background: var(--blush-50);
+  border: 1.5px solid var(--nc-border); border-radius: var(--r-sm);
+}
+.dks-row span { font-size: 11.5px; }
+.dks-row .dks-value { color: var(--nc-text-soft); font-variant-numeric: tabular-nums; }
+.dks-note {
+  flex-basis: 100%; font-size: 10.5px; color: var(--nc-text-muted);
+}
+.dks-block > .dks-note { flex-basis: auto; margin-top: -2px; }
