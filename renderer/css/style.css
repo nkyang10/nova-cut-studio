@@ -3218,3 +3218,45 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .cb-warn-line { font-size: 10.5px; color: var(--nc-text-muted); margin-top: 3px; }
 @media (max-width: 900px) { .cb-body { grid-template-columns: 1fr; } }
+
+/* ---- Sprint 61B (task-107): Per-Platform Loudness target picker ----------
+   Export dialog → Finishing touches: platform chips (the S40-B acb-stages
+   runtime-built row, chip pills), the custom LUFS/TP row, the target summary
+   + the measure readout. Tokens ride the S46/S59 palette (accent-ink text on
+   accent-tinted active chips; status-ok/warn inks for the verdict lines). */
+.loud-target {
+  display: flex; flex-direction: column; gap: 6px;
+  margin: 8px 0 4px; padding: 8px 10px;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.loud-target-head {
+  font-size: 11px; font-weight: 800; color: var(--nc-text-soft);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.loud-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.loud-chip {
+  padding: 2px 10px; height: 24px; border-radius: 999px;
+  border: 1px solid var(--nc-border-strong); background: var(--nc-panel);
+  color: var(--nc-text-soft); font-size: 11px; font-weight: 700; cursor: pointer;
+}
+.loud-chip:hover { border-color: var(--nc-accent); }
+.loud-chip:focus-visible { outline: 2px solid var(--nc-focus); outline-offset: 1px; }
+.loud-chip.active {
+  background: var(--nc-accent); border-color: var(--nc-accent);
+  color: var(--nc-on-accent);
+}
+.loud-custom { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.loud-custom .fld { margin-top: 0; }
+.loud-target-sum { font-size: 11px; color: var(--nc-text-muted); }
+.loud-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.loud-measure-out {
+  display: flex; flex-direction: column; gap: 3px;
+  font-size: 11px; color: var(--nc-text-soft);
+}
+.loud-line { overflow-wrap: anywhere; }
+.loud-contract {
+  font-family: 'Consolas', 'Menlo', monospace; font-size: 10.5px;
+  color: var(--nc-text-muted);
+}
+.loud-muted { color: var(--nc-text-muted); }

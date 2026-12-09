@@ -4110,3 +4110,161 @@ test('S59: i18n - the phase-7 zh strings hold the house quote style + the natura
   // the coverage bar stands with the new key (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S61-B
+   Per-Platform Loudness GUI (task-107, research N37 phase-8 deep audio): the
+   export-dialog LOUDNESS-TARGET picker on top of the S61-A engine
+   (renderer/js/loudness.js - READ-ONLY) + the S65-A metering cross-check
+   compose (renderer/js/metering.js - READ-ONLY). Static contract checks over
+   index.html / app.js / style.css / the catalogs / README. Documented
+   decisions the pins enforce:
+     - SURFACE: the picker rides the export dialog's Finishing-touches column
+       (the house's two candidates were this or the S40-B audio-chain card;
+       the target IS an export decision, and the loudnorm checkbox it
+       modifies already lives there). Fixed containers in HTML, chips
+       runtime-built (the #acb-stages precedent).
+     - TARGET DRIVES EXPORT: exportJobs carries loudnormTarget + the
+       loudnormArgs-built loudnessFilter on EVERY job (the READ-ONLY
+       exporter consumes only the boolean loudnorm - its final-mix stage is
+       byte-parity-pinned with audiochain; the job keys are the app-side
+       carrier). The GUI never hand-shapes a loudnorm string.
+     - MASTER: masterToTarget composes (single-pass / two-pass with the
+       session measurement), setMix arms loudnorm + persists the target in
+       ONE undo step (the house ONE-undo stance).
+     - MEASURED READOUT: measureLoudnessArgs is the contract shown; the
+       verdict parses the session measurement text (the ?dev=1
+       ingestLoudnessMeasure seam - a dedicated measure IPC is main.js/
+       preload.js territory, out of this sprint's write scope) with
+       readMeter('ebur128'/'astats') cross-checking the SAME text. */
+
+test('S61-B: the loudness target picker exists, is labelled, and covers the engine registry', () => {
+  // the fixed containers live in the export dialog (the documented surface
+  // decision); only these ids are declared - the chips are runtime-built
+  for (const id of ['exp-loud-target', 'exp-loud-chips', 'exp-loud-custom',
+    'exp-loud-lufs', 'exp-loud-tp', 'exp-loud-target-sum',
+    'exp-loud-master', 'exp-loud-measure', 'exp-loud-measure-out']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the chip container carries group semantics + an accessible name; the two
+  // dynamic lines announce (the S59-B a11y precedent)
+  assert.match(html, /id="exp-loud-chips" class="loud-chips" role="group" data-i18n-aria="loud\.chips\.aria"/);
+  assert.match(html, /id="exp-loud-target-sum" class="loud-target-sum" aria-live="polite"/);
+  assert.match(html, /id="exp-loud-measure-out" class="loud-measure-out hidden" aria-live="polite"/);
+  // the custom inputs carry the engine's product ranges as min/max
+  // (loudness.js LUFS -40..-5, TP -9..0 - the GUI never clamps by hand;
+  // targetFor repair owns the ranges)
+  assert.match(html, /id="exp-loud-lufs" min="-40" max="-5"/);
+  assert.match(html, /id="exp-loud-tp" min="-9" max="0"/);
+  // both action buttons are labelled + titled
+  assert.match(html, /id="exp-loud-master"[^>]*data-i18n="loud\.master"[^>]*data-i18n-title="loud\.master\.title"/);
+  assert.match(html, /id="exp-loud-measure"[^>]*data-i18n="loud\.measure"[^>]*data-i18n-title="loud\.measure\.title"/);
+  // the app imports the engine symbols (loudness.js READ-ONLY + the S65-A
+  // metering cross-check compose) and resolves the picker through targetFor
+  assert.match(appJs, /LOUDNESS_TARGET_IDS, targetFor, loudnormArgs,\s+measureLoudnessArgs, parseLoudnessMeasure, masterToTarget\s*\} from '\.\/loudness\.js';/);
+  assert.match(appJs, /import \{ readMeter \} from '\.\/metering\.js';/);
+  assert.match(appJs, /function resolveLoudTarget\(opts = \{\}\) \{/);
+  assert.match(appJs, /return targetFor\(\{\s+lufs: parseFloat\(\$\('exp-loud-lufs'\)\.value\),\s+tp: parseFloat\(\$\('exp-loud-tp'\)\.value\)\s+\}, opts\);/);
+  // the chip row covers EVERY registry id (runtime-built, deterministic -
+  // LOUDNESS_TARGET_IDS is frozen; aria-pressed is the selected state)
+  assert.match(appJs, /function loudChipIds\(\) \{ return LOUDNESS_TARGET_IDS\.slice\(\); \}/);
+  assert.match(appJs, /b\.dataset\.loudPlatform = id;/);
+  assert.match(appJs, /b\.setAttribute\('aria-pressed', String\(id === loudPlatformId\)\);/);
+  // the picker wiring rides the export funnel (one listener per control)
+  assert.match(appJs, /wireLoudTarget\(\);/);
+  assert.match(appJs, /\$\('exp-loud-lufs'\)\.addEventListener\('input', updateLoudTargetUI\);/);
+  assert.match(appJs, /\$\('exp-loud-master'\)\.addEventListener\('click', masterToTargetNow\);/);
+  assert.match(appJs, /\$\('exp-loud-measure'\)\.addEventListener\('click', measureLoudnessNow\);/);
+});
+
+test('S61-B: the target drives the export job contract; master-to-target + the measured readout pin the engine calls', () => {
+  // exportJobs rides the resolved target + the byte-parity loudnorm shape on
+  // EVERY job (base covers the primary render + the batch targets)
+  assert.match(appJs, /const loudTarget = resolveLoudTarget\(\);\s+base\.loudnormTarget = \{/);
+  assert.match(appJs, /base\.loudnessFilter = loudnormArgs\(loudTarget\);/);
+  assert.match(appJs, /platform: loudTarget\.platform, label: loudTarget\.label,/);
+  assert.match(appJs, /policy: loudTarget\.policy/);
+  // the export summary names the ARMED target (the pre-S61-B pinned -14
+  // literal must be gone - the target names itself now)
+  assert.ok(!appJs.includes("parts.push('loudness −14 LUFS');"),
+    'the pre-S61-B pinned summary literal must be replaced');
+  assert.match(appJs, /parts\.push\(t\('loud\.summary\.short', \{ lufs: loudDb\(lt\.lufs\), tp: loudDb\(lt\.tp\), label: loudPlatformLabel\(lt\.platform, lt\.label\) \}\)\);/);
+  // master-to-target: masterToTarget composes (opts.measurement = the session
+  // text when present), setMix arms loudnorm + persists the target in ONE
+  // undo step, the checkbox + summary re-sync, warnings surface verbatim
+  assert.match(appJs, /const res = masterToTarget\(target, loudMeasureText \? \{ measurement: loudMeasureText \} : \{\}\);/);
+  assert.match(appJs, /setMix\(\{\s+loudnorm: true,\s+loudnessTarget: \{/);
+  assert.match(appJs, /lra: target\.lra, policy: target\.policy, mode: res\.mode/);
+  assert.match(appJs, /\$\('exp-loudnorm'\)\.checked = true;/);
+  assert.match(appJs, /for \(const w of warns\) toast\(w, 'warn', 6500\);/);
+  // the measured readout: the measure contract (measureLoudnessArgs) is the
+  // shown command; the verdict parses the session text (parseLoudnessMeasure)
+  // and the S65-A engine cross-checks the SAME text (ebur128 agreement +
+  // the astats sample-peak note - astats measures no LUFS)
+  assert.match(appJs, /const contract = measureLoudnessArgs\(\);/);
+  assert.match(appJs, /const m = parseLoudnessMeasure\(loudMeasureText\);/);
+  assert.match(appJs, /const crossE = readMeter\('ebur128', loudMeasureText\);/);
+  assert.match(appJs, /const crossA = readMeter\('astats', loudMeasureText\);/);
+  assert.match(appJs, /const agree = crossE\.lufs === m\.integratedLufs && crossE\.peak === m\.truePeak;/);
+  // the newest finished export is the measure-source candidate (tracked in
+  // handleExportQueueEvent, named by the contract line)
+  assert.match(appJs, /loudLastExportPath = job\.path;/);
+  // ?dev=1 hooks: session inspection + the platform setter (registry-
+  // validated) + the two action entry points + the measure ingest seam
+  assert.match(appJs, /getLoudSession: \(\) => \(\{/);
+  assert.match(appJs, /setLoudPlatform: \(id\) => \{/);
+  assert.match(appJs, /LOUDNESS_TARGET_IDS\.includes\(id\)/);
+  assert.match(appJs, /masterToTargetClick: masterToTargetNow,/);
+  assert.match(appJs, /measureLoudnessClick: measureLoudnessNow,/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  // the picker CSS rides the S46/S59 tokens (active chip = accent ground,
+  // white ink; no new keyframes - the S43 reduced-motion gate stands)
+  assert.match(css, /\.loud-chip\.active \{/);
+  assert.match(css, /color: var\(--nc-on-accent\);/);
+});
+
+test('S61-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const loudKeys = [
+    'loud.title', 'loud.chips.aria', 'loud.platform.youtube', 'loud.platform.appleMusic',
+    'loud.platform.podcast', 'loud.platform.spotify', 'loud.platform.tiktok',
+    'loud.platform.broadcast', 'loud.platform.custom', 'loud.custom.lufs', 'loud.custom.tp',
+    'loud.custom.lufs.aria', 'loud.custom.tp.aria', 'loud.summary', 'loud.summary.short',
+    'loud.policy.attenuate-only', 'loud.policy.normalize', 'loud.master', 'loud.master.title',
+    'loud.master.done', 'loud.master.status', 'loud.master.composed',
+    'loud.master.mode.single-pass', 'loud.master.mode.two-pass', 'loud.measure',
+    'loud.measure.title', 'loud.measure.status.done', 'loud.measure.status.nosrc',
+    'loud.measure.src.timeline', 'loud.measure.contract', 'loud.measure.nosrc',
+    'loud.measure.reading', 'loud.measure.delta.on', 'loud.measure.delta.over',
+    'loud.measure.delta.under', 'loud.measure.verdict', 'loud.measure.tp.ok',
+    'loud.measure.tp.over', 'loud.measure.nodata', 'loud.measure.cross',
+    'loud.measure.cross.agree', 'loud.measure.cross.diff', 'loud.measure.samplepeak',
+    'loud.measure.source', 'help.row.loud', 'help.row.loud.keys'
+  ];
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of loudKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product terms (not transliterations, not the
+  // engine's English labels) + the S43 house quote style (no ASCII quotes)
+  const zh = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh['loud.platform.podcast'], '播客');
+  assert.equal(zh['loud.platform.broadcast'], '广播（EBU R128）');
+  assert.equal(zh['loud.platform.custom'], '自定义');
+  assert.equal(zh['loud.master'], '💿 一键对齐目标');
+  assert.equal(zh['loud.measure'], '📏 测量响度');
+  assert.ok(zh['loud.policy.attenuate-only'].includes('压低'));
+  assert.ok(zh['loud.policy.normalize'].includes('双向'));
+  const SQ = String.fromCharCode(34);
+  for (const k of loudKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.loud'\), t\('help\.row\.loud\.keys'\)\],/);
+  // the README grows the per-platform loudness bullet (the feature list is
+  // the product surface record)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Per-platform loudness targets \(S61-B\)/);
+  assert.match(readme, /loudnormTarget/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});

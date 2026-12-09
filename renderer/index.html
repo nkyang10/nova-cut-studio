@@ -756,6 +756,41 @@
       <div class="export-right">
         <div class="export-targets-head" data-i18n="export.finish.head">Finishing touches</div>
         <label class="chk"><input type="checkbox" id="exp-loudnorm"> <span data-i18n="export.loudnorm">Loudness normalise (−14 LUFS)</span></label>
+        <!-- Sprint 61B (task-107): Per-Platform Loudness target picker (research
+             N37, phase-8 deep audio) on top of the S61-A engine
+             (renderer/js/loudness.js - READ-ONLY: LOUDNESS_TARGETS registry,
+             targetFor, loudnormArgs, measureLoudnessArgs, parseLoudnessMeasure,
+             masterToTarget). SURFACE DECISION (documented): the picker rides the
+             EXPORT dialog's Finishing-touches column, directly under the
+             loudness checkbox it modifies - the house's two candidates were this
+             or the S40-B audio-chain card, and the export dialog wins because the
+             target IS an export decision ("which platform is this render for"),
+             the loudnorm checkbox already lives here, and "Master to target"
+             arms the project mix right where the export decision is made.
+             Platform chips are runtime-built in app.js (wireLoudTarget - the
+             S40-B #acb-stages runtime-built-rows precedent); only the fixed
+             containers live here. #exp-loud-target-sum + #exp-loud-measure-out
+             are t()-at-render dynamic text, so they carry NO data-i18n
+             attribute (the S54-B macro-state precedent) and both announce
+             (aria-live - the S59-B a11y precedent). -->
+        <div id="exp-loud-target" class="loud-target">
+          <div class="loud-target-head" data-i18n="loud.title">Loudness target</div>
+          <div id="exp-loud-chips" class="loud-chips" role="group" data-i18n-aria="loud.chips.aria" aria-label="Loudness platform targets"></div>
+          <div id="exp-loud-custom" class="loud-custom hidden">
+            <label class="fld"><span data-i18n="loud.custom.lufs">LUFS</span>
+              <input type="number" id="exp-loud-lufs" min="-40" max="-5" step="0.5" value="-16" data-i18n-aria="loud.custom.lufs.aria" aria-label="Custom integrated loudness target in LUFS, minus 40 to minus 5">
+            </label>
+            <label class="fld"><span data-i18n="loud.custom.tp">TP (dBTP)</span>
+              <input type="number" id="exp-loud-tp" min="-9" max="0" step="0.5" value="-1" data-i18n-aria="loud.custom.tp.aria" aria-label="Custom maximum true peak in dBTP, minus 9 to 0">
+            </label>
+          </div>
+          <div id="exp-loud-target-sum" class="loud-target-sum" aria-live="polite"></div>
+          <div class="loud-actions">
+            <button id="exp-loud-master" class="mini pill" data-i18n="loud.master" data-i18n-title="loud.master.title" title="Compose the platform loudnorm for the final mix and arm it (ONE undo step)">💿 Master to target</button>
+            <button id="exp-loud-measure" class="mini pill" data-i18n="loud.measure" data-i18n-title="loud.measure.title" title="Show the ebur128 + astats measure contract and compare any measurement reading with the target">📏 Measure loudness</button>
+          </div>
+          <div id="exp-loud-measure-out" class="loud-measure-out hidden" aria-live="polite"></div>
+        </div>
         <label class="chk"><input type="checkbox" id="exp-ducking"> <span data-i18n="export.ducking">Auto-duck music under voice</span></label>
         <div class="prop-row"><label id="lbl-exp-fit" for="exp-fit" data-i18n="export.fit">When the frame differs</label>
           <select id="exp-fit">

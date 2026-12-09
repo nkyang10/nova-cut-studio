@@ -245,6 +245,19 @@ import { executeRecipe, BUILTIN_RECIPES } from './recipes.js';
 // applier rides THE recipe execution path, ONE undo scope. (A second import
 // statement on purpose: the S55-B pin owns the line above byte-identically.)
 import { RECIPE_FORMAT, RECIPE_VERSION } from './recipes.js';
+// Sprint 61B (task-107): the S61-A Per-Platform Loudness Targets engine
+// (renderer/js/loudness.js - READ-ONLY this sprint; dependency-free pure ESM,
+// no cycle) + the S65-A metering engine's readMeter (renderer/js/metering.js -
+// READ-ONLY compose: the measured-readout cross-check runs the SAME measurement
+// text through both engines and renders the agreement). loudnormArgs is the
+// byte-parity-pinned filter builder (pinned against audiochain's loudnorm
+// stage in tests/loudness.test.mjs) - the GUI never hand-shapes a loudnorm
+// string.
+import {
+  LOUDNESS_TARGET_IDS, targetFor, loudnormArgs,
+  measureLoudnessArgs, parseLoudnessMeasure, masterToTarget
+} from './loudness.js';
+import { readMeter } from './metering.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -4124,6 +4137,269 @@ function setResolutionSelect() {
   $('exp-custom-row').classList.toggle('hidden', sel.value !== 'custom');
 }
 
+// ---------- Sprint 61B (task-107): Per-Platform Loudness GUI (research N37) ----------
+// The S61-A engine (renderer/js/loudness.js - READ-ONLY this sprint) owns the
+// target registry + arg shaping + parsing + the masterToTarget composer; this
+// layer is the surface: platform chips + custom LUFS/TP inputs (export dialog
+// → Finishing touches - the surface decision is documented in index.html),
+// the export job contract, the one-click master and the measured readout.
+//
+// HOW THE SELECTED TARGET DRIVES THE EXPORT LOUDNORM (documented contract):
+//   - resolveLoudTarget() resolves the picker through targetFor (a platform
+//     id, or a {lufs,tp} object for custom) - the engine's repair rules own
+//     the ranges (LUFS -40..-5, TP -9..0), so the GUI never clamps by hand.
+//   - exportJobs() carries the resolved target on EVERY job's settings as
+//     loudnormTarget + loudnessFilter (loudnormArgs - the byte-parity-pinned
+//     shape), and the export summary names the armed target. The READ-ONLY
+//     exporter's final-mix loudnorm stage is PINNED
+//     (loudnorm=I=-14:TP=-1.5:LRA=11:linear=true - the byte-parity contract
+//     with audiochain's loudnorm stage) and consumes only the boolean
+//     loudnorm key, so the job-contract keys are the app-side carrier of the
+//     platform target (queue restart snapshot + CLI/batch consumers + a
+//     future exporter target-awareness read them). The AUDIBLE one-click
+//     path this sprint is 💿 Master to target below.
+//   - 💿 Master to target: masterToTarget() composes the platform filter
+//     (single-pass, or two-pass when the session carries a usable
+//     measurement), then setMix({loudnorm:true, loudnessTarget}) arms the
+//     final-mix loudnorm stage AND persists the exact platform target on the
+//     project mix in ONE undo step (setMix commit=true pushes history once).
+//     The composed filter/mode/warnings land in the readout + a toast.
+//   - 📏 Measure loudness: measureLoudnessArgs() is the measure contract
+//     (ebur128=peak=true one-pass + the astats sample-peak/RMS cross-check).
+//     The readout renders that contract, and when a measurement text is
+//     available parseLoudnessMeasure turns it into integrated LUFS + true
+//     peak vs the target, with readMeter (the S65-A metering engine,
+//     READ-ONLY compose) cross-checking the SAME text. The measurement text
+//     arrives through the ?dev=1 ingest hook (ingestLoudnessMeasure) - a
+//     dedicated loudness-measure IPC is main.js/preload.js territory and out
+//     of this sprint's write scope, so that hook is the seam the future
+//     handler feeds (and today's automation surface). loudLastExportPath
+//     (newest finished export, tracked in handleExportQueueEvent) is the
+//     measure-source candidate the contract line names.
+//
+// SESSION STATE (documented): the picker selection is session-local - the
+// default 'youtube' matches the -14/-1 social-streaming consensus the
+// exporter's pinned stage approximates. master-to-target persists the target
+// it armed on project.mix.loudnessTarget (validate.js fills MIX_DEFAULTS keys
+// but never prunes unknown ones, so the extra key round-trips the .ncproj).
+
+let loudPlatformId = 'youtube';  // selected chip: a LOUDNESS_TARGET_IDS id ('custom' reveals the LUFS/TP inputs)
+let loudMeasureText = null;      // session measure text (the dev ingest hook feeds it; a future measure IPC would too)
+let loudLastExportPath = null;   // session: newest finished export path (the measure-source candidate)
+
+// Typographic-minus dB formatting for interpolated strings (the house strings
+// carry −14, not -14; the engine values stay plain numbers everywhere else).
+const loudDb = (n) => (Number.isFinite(n) && n < 0 ? '−' + Math.abs(n) : String(n));
+
+// The chip set = the frozen registry ids in order ('custom' rides last - the
+// LUFS/TP inputs are its surface). LOUDNESS_TARGET_IDS is frozen, so the row
+// is deterministic.
+function loudChipIds() { return LOUDNESS_TARGET_IDS.slice(); }
+
+// Resolve the picker into a canonical target (loudness.js targetFor rules).
+// opts rides through (the warnings array): the picker inputs carry the
+// engine's ranges as min/max and repair silently; the action handlers surface
+// any repair warnings as toasts.
+function resolveLoudTarget(opts = {}) {
+  if (loudPlatformId === 'custom') {
+    return targetFor({
+      lufs: parseFloat($('exp-loud-lufs').value),
+      tp: parseFloat($('exp-loud-tp').value)
+    }, opts);
+  }
+  return targetFor(loudPlatformId, opts);
+}
+
+// Full-literal key maps (the i18n.test t() scan reads literal keys only -
+// the PRIO_TEXT / LOUDNESS-family precedent): registry id / policy / master
+// mode -> catalog key. The registry labels stay the English brand names; the
+// catalog carries the product terms - 播客 for Podcast, 广播（EBU R128）
+// for Broadcast, 自定义 for the custom target.
+const LOUD_PLATFORM_KEYS = {
+  youtube: 'loud.platform.youtube', appleMusic: 'loud.platform.appleMusic',
+  podcast: 'loud.platform.podcast', spotify: 'loud.platform.spotify',
+  tiktok: 'loud.platform.tiktok', broadcast: 'loud.platform.broadcast',
+  custom: 'loud.platform.custom'
+};
+const LOUD_POLICY_KEYS = {
+  'attenuate-only': 'loud.policy.attenuate-only',
+  normalize: 'loud.policy.normalize'
+};
+const LOUD_MODE_KEYS = {
+  'single-pass': 'loud.master.mode.single-pass',
+  'two-pass': 'loud.master.mode.two-pass'
+};
+
+// Localized platform label; an id outside the map (the engine's 'default'
+// fallback platform can only arrive through junk input the picker never
+// sends) falls back to the engine's own label.
+function loudPlatformLabel(id, fallback) {
+  const key = LOUD_PLATFORM_KEYS[id];
+  return key ? t(key) : (fallback != null ? String(fallback) : String(id));
+}
+const loudPolicyLabel = (policy) => t(LOUD_POLICY_KEYS[policy] || LOUD_POLICY_KEYS.normalize);
+const loudModeLabel = (mode) => t(LOUD_MODE_KEYS[mode] || LOUD_MODE_KEYS['single-pass']);
+
+// Build the chip row once (wireLoudTarget): one toggle button per registry
+// id. aria-pressed is the selected state (native buttons + the container's
+// group role - the S59-B keyboard/AT contract).
+function renderLoudChips() {
+  const host = $('exp-loud-chips');
+  if (!host || host.childElementCount) return; // built once per app session
+  for (const id of loudChipIds()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'loud-chip';
+    b.dataset.loudPlatform = id;
+    b.textContent = loudPlatformLabel(id);
+    b.setAttribute('aria-pressed', String(id === loudPlatformId));
+    b.addEventListener('click', () => {
+      loudPlatformId = id;
+      updateLoudTargetUI();
+    });
+    host.appendChild(b);
+  }
+}
+
+// Picker state → DOM: chip selection, custom-row visibility, the summary
+// line, then the export summary (the armed target names itself there too).
+function updateLoudTargetUI() {
+  const host = $('exp-loud-chips');
+  if (host) {
+    for (const b of host.querySelectorAll('.loud-chip')) {
+      const on = b.dataset.loudPlatform === loudPlatformId;
+      b.setAttribute('aria-pressed', String(on));
+      b.classList.toggle('active', on);
+    }
+  }
+  const custom = $('exp-loud-custom');
+  if (custom) custom.classList.toggle('hidden', loudPlatformId !== 'custom');
+  const target = resolveLoudTarget();
+  const sum = $('exp-loud-target-sum');
+  if (sum) {
+    sum.textContent = t('loud.summary', {
+      label: loudPlatformLabel(target.platform, target.label),
+      lufs: loudDb(target.lufs), tp: loudDb(target.tp),
+      policy: loudPolicyLabel(target.policy)
+    });
+  }
+  updateExportSummary();
+}
+
+// 💿 Master to target: compose (masterToTarget) + arm (setMix) in ONE undo
+// step. opts.measurement = the session measure text when present (the engine
+// decides single-pass vs two-pass and carries its warnings in the result).
+function masterToTargetNow() {
+  const inputWarnings = [];
+  const target = resolveLoudTarget({ warnings: inputWarnings });
+  const res = masterToTarget(target, loudMeasureText ? { measurement: loudMeasureText } : {});
+  // ONE undo step: setMix(commit=true) pushes history once for BOTH keys -
+  // loudnorm:true arms the final-mix stage, loudnessTarget persists the
+  // exact platform target (platform/lufs/tp/lra/policy + the composed mode).
+  setMix({
+    loudnorm: true,
+    loudnessTarget: {
+      platform: target.platform, lufs: target.lufs, tp: target.tp,
+      lra: target.lra, policy: target.policy, mode: res.mode
+    }
+  });
+  $('exp-loudnorm').checked = true;
+  updateExportSummary();
+  renderLoudReadout(target, res);
+  const warns = inputWarnings.concat(res.warnings);
+  toast(t('loud.master.done', {
+    label: loudPlatformLabel(target.platform, target.label),
+    lufs: loudDb(target.lufs), tp: loudDb(target.tp),
+    mode: loudModeLabel(res.mode)
+  }), warns.length ? 'warn' : 'good', 5200);
+  setStatus(t('loud.master.status', { label: loudPlatformLabel(target.platform, target.label) }));
+  // Engine warnings surface verbatim (the S57-B stance) - one toast each.
+  for (const w of warns) toast(w, 'warn', 6500);
+}
+
+// 📏 Measure loudness: render the readout (measure contract + verdict when a
+// measurement text is available). The button itself runs no process - the
+// measure contract it shows is the exact argv a measure IPC would splice
+// (measureLoudnessArgs), and the verdict parses whatever text the session
+// carries (the ?dev=1 ingest hook feeds it today).
+function measureLoudnessNow() {
+  renderLoudReadout(resolveLoudTarget(), null);
+  const hasText = typeof loudMeasureText === 'string' && loudMeasureText.trim() !== '';
+  setStatus(hasText ? t('loud.measure.status.done') : t('loud.measure.status.nosrc'));
+}
+
+// The readout row (t()-at-render dynamic text - no data-i18n): the composed
+// master filter (when master-to-target just ran), the measure contract, and
+// the measurement verdict (parseLoudnessMeasure) with the S65-A readMeter
+// cross-check of the SAME text (ebur128 agreement + the astats sample-peak
+// note - astats measures no LUFS, its peak is a SAMPLE peak, never true peak;
+// the loudness.js header documents the unit split).
+function renderLoudReadout(target, res) {
+  const out = $('exp-loud-measure-out');
+  if (!out) return;
+  out.classList.remove('hidden');
+  const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const lines = [];
+  if (res) {
+    lines.push(`<div class="loud-line">${esc(t('loud.master.composed', { mode: loudModeLabel(res.mode), filter: res.filter }))}</div>`);
+  }
+  const contract = measureLoudnessArgs();
+  lines.push(`<div class="loud-line loud-contract">${esc(t('loud.measure.contract', { src: loudLastExportPath || t('loud.measure.src.timeline'), filter: contract.filter, cross: contract.crossCheckFilter }))}</div>`);
+  if (typeof loudMeasureText === 'string' && loudMeasureText.trim() !== '') {
+    const m = parseLoudnessMeasure(loudMeasureText);
+    const crossE = readMeter('ebur128', loudMeasureText);
+    const crossA = readMeter('astats', loudMeasureText);
+    if (m.integratedLufs !== null) {
+      lines.push(`<div class="loud-line">${esc(t('loud.measure.reading', { lufs: m.integratedLufs, tp: m.truePeak === null ? '—' : m.truePeak }))}</div>`);
+      const d = m.integratedLufs - target.lufs;
+      const verdictKey = Math.abs(d) <= 0.5 ? 'loud.measure.delta.on'
+        : (d > 0 ? 'loud.measure.delta.over' : 'loud.measure.delta.under');
+      lines.push(`<div class="loud-line">${esc(t('loud.measure.verdict', { delta: t(verdictKey, { d: Math.abs(d).toFixed(1) }), policy: loudPolicyLabel(target.policy) }))}</div>`);
+      if (m.truePeak !== null) {
+        lines.push(`<div class="loud-line">${esc(t(m.truePeak <= target.tp ? 'loud.measure.tp.ok' : 'loud.measure.tp.over', { tp: m.truePeak, targetTp: loudDb(target.tp) }))}</div>`);
+      }
+    } else {
+      lines.push(`<div class="loud-line loud-muted">${esc(t('loud.measure.nodata'))}</div>`);
+    }
+    const agree = crossE.lufs === m.integratedLufs && crossE.peak === m.truePeak;
+    lines.push(`<div class="loud-line">${esc(t('loud.measure.cross', { lufs: crossE.lufs === null ? '—' : crossE.lufs, peak: crossE.peak === null ? '—' : crossE.peak, agree: t(agree ? 'loud.measure.cross.agree' : 'loud.measure.cross.diff') }))}</div>`);
+    if (crossA.peak !== null) {
+      lines.push(`<div class="loud-line loud-muted">${esc(t('loud.measure.samplepeak', { peak: crossA.peak, rms: crossA.rms === null ? '—' : crossA.rms }))}</div>`);
+    }
+    if (m.source) {
+      lines.push(`<div class="loud-line loud-muted">${esc(t('loud.measure.source', { source: m.source }))}</div>`);
+    }
+  } else {
+    lines.push(`<div class="loud-line loud-muted">${esc(t('loud.measure.nosrc'))}</div>`);
+  }
+  out.innerHTML = lines.join('');
+}
+
+// ?dev=1 ingest seam: feed raw ffmpeg loudness-measure output (ebur128
+// stderr text, or an astats / loudnorm-json capture) and the readout renders
+// the verdict immediately (when the export modal is open). A dedicated
+// loudness-measure IPC (main.js/preload.js - out of this sprint's write
+// scope) will feed the same state; this hook is its seam + today's
+// automation surface. Returns true when the session now carries a reading.
+function ingestLoudnessMeasure(text) {
+  loudMeasureText = (typeof text === 'string' && text.trim() !== '') ? text : null;
+  if (!$('export-modal').classList.contains('hidden')) {
+    renderLoudReadout(resolveLoudTarget(), null);
+  }
+  return loudMeasureText !== null;
+}
+
+// The picker wiring rides wireExport (one funnel): chips + custom inputs +
+// the two action buttons.
+function wireLoudTarget() {
+  renderLoudChips();
+  $('exp-loud-lufs').addEventListener('input', updateLoudTargetUI);
+  $('exp-loud-tp').addEventListener('input', updateLoudTargetUI);
+  $('exp-loud-master').addEventListener('click', masterToTargetNow);
+  $('exp-loud-measure').addEventListener('click', measureLoudnessNow);
+  updateLoudTargetUI();
+}
+
 function openExportModal(fromStudio = false) {
   // No isExporting() guard any more: the background queue accepts more jobs
   // while renders are running - that is the whole point of Sprint 8B.
@@ -4132,6 +4408,10 @@ function openExportModal(fromStudio = false) {
   renderExportTargets();
   setResolutionSelect();
   $('exp-loudnorm').checked = !!(state.project.mix && state.project.mix.loudnorm);
+  // Sprint 61B (task-107): re-sync the loudness target picker (chips +
+  // summary + the armed-target line in the export summary).
+  renderLoudChips();
+  updateLoudTargetUI();
   $('exp-ducking').checked = !!(state.project.mix && state.project.mix.ducking);
   $('exp-fit').value = '';
   $('exp-batch').checked = false;
@@ -4191,7 +4471,14 @@ function updateExportSummary() {
   // Sprint 15D: the lookup covers the software families too (HW + SW names).
   const encName = selectedEncoderName();
   if (encName && encName !== 'libx264') parts.push(encoderDisplayName(encName));
-  if ($('exp-loudnorm').checked) parts.push('loudness −14 LUFS');
+  // Sprint 61B (task-107): the summary names the ARMED platform target (the
+  // loudnorm checkbox + picker pair). The exporter's pinned final-mix stage
+  // shape stays byte-parity with audiochain - the target rides the job
+  // contract (exportJobs) + the master-to-target path.
+  if ($('exp-loudnorm').checked) {
+    const lt = resolveLoudTarget();
+    parts.push(t('loud.summary.short', { lufs: loudDb(lt.lufs), tp: loudDb(lt.tp), label: loudPlatformLabel(lt.platform, lt.label) }));
+  }
   if ($('exp-ducking').checked) parts.push('auto-ducking');
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);
   const extras = [...exportTargetState.entries()].filter(([id, on]) => on && EXPORT_TARGETS.find(t => t.id === id)).map(([id]) => EXPORT_TARGETS.find(t => t.id === id));
@@ -4210,6 +4497,22 @@ function exportJobs(outPath) {
     loudnorm: $('exp-loudnorm').checked,
     ducking: $('exp-ducking').checked
   };
+  // Sprint 61B (task-107): the platform target rides EVERY job's settings -
+  // loudnormTarget (the resolved canonical target from targetFor) +
+  // loudnessFilter (loudnormArgs, the byte-parity-pinned loudnorm shape).
+  // The READ-ONLY exporter consumes only the boolean loudnorm key (its
+  // final-mix stage is pinned to the audiochain-parity shape); these keys are
+  // the app-side job contract - the queue restart snapshot, the CLI/batch
+  // consumers and a future exporter target-awareness read them, and the
+  // tests pin the shape here. The AUDIBLE platform-target path is the
+  // master-to-target action (masterToTargetNow below).
+  const loudTarget = resolveLoudTarget();
+  base.loudnormTarget = {
+    platform: loudTarget.platform, label: loudTarget.label,
+    lufs: loudTarget.lufs, tp: loudTarget.tp, lra: loudTarget.lra,
+    policy: loudTarget.policy
+  };
+  base.loudnessFilter = loudnormArgs(loudTarget);
   // Sprint 15B: encoder selection rides in the job settings (exporter.js
   // builds the argv segment; 'auto' is resolved to a concrete id already).
   const enc = selectedEncoderForExport();
@@ -4744,6 +5047,10 @@ function handleExportQueueEvent(type, job) {
   if (type === 'settle' && job) {
     if (job.status === 'done') {
       queueDrainPending.push(job.path);
+      // Sprint 61B (task-107): the newest finished export is the loudness
+      // measure-source candidate - the readout's measure-contract line names
+      // it (measureLoudnessArgs runs against the rendered/exported audio).
+      loudLastExportPath = job.path;
       toast(t('queue.done.toast', { label: job.label }), 'good', 4200);
       // Sprint 15B: the GPU encoder failed at runtime and this job was
       // re-rendered on x264 - tell the user so the slower render is explained.
@@ -5105,6 +5412,9 @@ function wireExport() {
     if (dock && !getExportQueue().length && !interruptedJobs.length) dock.classList.add('hidden');
   });
   onExportQueueChange(handleExportQueueEvent);
+  // Sprint 61B (task-107): the loudness target picker rides the export
+  // funnel (chips + custom LUFS/TP inputs + master/measure buttons).
+  wireLoudTarget();
 }
 
 // ---------- save frame / thumbnail ----------
@@ -14540,6 +14850,8 @@ function openHelp() {
       [t('help.row.projtpl'), t('help.row.projtpl.keys')],
       // Sprint 58B (task-101): Automation Chains GUI (ordered recipe/preset chains composed into ONE patch)
       [t('help.row.chain'), t('help.row.chain.keys')],
+      // Sprint 61B (task-107): Per-Platform Loudness GUI (export-dialog target picker + master + measure)
+      [t('help.row.loud'), t('help.row.loud.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -20156,7 +20468,27 @@ async function boot() {
           plan: cbLastPatch.patch ? cbLastPatch.patch.plan.map(p => ({ index: p.index, kind: p.kind, ref: p.ref, opNames: p.opNames.slice(), overrides: p.overrides })) : null
         } : null
       }),
-      getChainPatch: () => cbLastPatch
+      getChainPatch: () => cbLastPatch,
+      // Sprint 61B (task-107): per-platform loudness GUI - session inspection
+      // (platform + resolved target + measure text + last export source), the
+      // platform setter and the two action entry points, plus the measure
+      // ingest seam (the readout's feed until a dedicated loudness-measure IPC
+      // lands - main.js/preload.js are out of this sprint's write scope).
+      getLoudSession: () => ({
+        platform: loudPlatformId,
+        target: resolveLoudTarget(),
+        measureText: loudMeasureText,
+        lastExportPath: loudLastExportPath
+      }),
+      setLoudPlatform: (id) => {
+        if (typeof id !== 'string' || !LOUDNESS_TARGET_IDS.includes(id)) return false;
+        loudPlatformId = id;
+        updateLoudTargetUI();
+        return true;
+      },
+      masterToTargetClick: masterToTargetNow,
+      measureLoudnessClick: measureLoudnessNow,
+      ingestLoudnessMeasure
     };
   }
 }
