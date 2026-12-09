@@ -10023,3 +10023,269 @@ test('S85-B: the perf-probe ladder flag exists in the tool + its usage text', ()
   // the default probe run stays fast: the ladder only runs behind the flag
   assert.match(probe, /if \(OPT\.ladder\) \{/);
 });
+
+// =====================================================================
+// Sprint 86B (task-149) - Preview Cache GUI (Studio card) + the
+// store-change invalidation feed: the SECOND GUI of phase 11
+// (Performance & Scale) on the S86-A frame-cache engine (renderer/js/
+// previewcache.js, commit 18a9f5f, READ-ONLY - the GUI COMPOSES the
+// engine's policy, it never re-implements it; the executor wiring rides
+// preview.js's additive S86B block). Same hermetic static-assert pattern
+// as the blocks above; every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+test('S86-B: the section marker exists once, rides above every census marker, and carries ZERO setClipProp call sites', () => {
+  const s86Marker = '// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------';
+  assert.equal(appJs.split(s86Marker).length - 1, 1, 'the S86B marker must occur exactly once');
+  const s86Start = appJs.indexOf(s86Marker);
+  assert.ok(s86Start > 0, 'the S86B section must exist');
+  // the section writes NO clips: zero setClipProp call sites in its code
+  // (the census bands do not move) - and writes NO history either (the feed
+  // only reads the cache + the project)
+  const s86End = appJs.indexOf('// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------', s86Start);
+  assert.ok(s86End > s86Start, 'the section must close before the S82B census marker');
+  const sectionCode = appJs
+    .slice(s86Start, s86End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 0, 'the cache section carries ZERO setClipProp call sites (it writes no clips)');
+  const historyWrites = sectionCode.match(/pushHistory\(/g) || [];
+  assert.equal(historyWrites.length, 0, 'the cache section carries ZERO pushHistory call sites (the feed never mutates the project)');
+  // the census bands stand: the section rides ABOVE every census marker
+  // (the S85-B precedent - the newest section rides on top)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s86Start < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S86B section rides above the S82B/S71B census markers');
+  // the S85-B above-census pin stands untouched
+  const s85Start = appJs.indexOf('// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------');
+  assert.ok(s85Start > 0 && s85Start < appJs.indexOf(M82), 'the S85B above-census pin stands');
+  // the golden census bands (the S83 pin): my section moved no marker
+  assert.ok(appJs.indexOf(M82) < appJs.indexOf('// ---------- Sprint 81B (task-139): Text Effects GUI ----------'),
+    'the S82B marker still rides above the S81B marker');
+});
+
+test('S86-B: the card ids + boot wiring + the 1s stats tick exist (one Studio card, no health rows)', () => {
+  for (const id of ['pvc-card', 'pvc-enabled', 'pvc-budget', 'pvc-clear', 'pvc-stats', 'pvc-warmup', 'pvc-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  assert.match(html, /<div class="card" id="pvc-card">/);
+  assert.match(html, /data-i18n="pvc\.title">⚡ Preview cache<\/div>/);
+  // the toggle markup rides the autoProxies precedent (checked default - the
+  // engine's strict stance: only an explicit false disables)
+  assert.match(html, /<input type="checkbox" id="pvc-enabled" checked>/);
+  // the discrete action feedback is aria-live; the per-second stats block is
+  // deliberately NOT (the csc/tp status-line stance - it would spam AT)
+  assert.match(html, /id="pvc-status" class="pvc-status" aria-live="polite"/);
+  assert.ok(!/id="pvc-stats"[^>]*aria-live/.test(html), 'the stats readout must carry NO aria-live');
+  // boot wiring + the feed subscription + the live tick
+  assert.match(appJs, /wirePreviewCache\(\); \/\/ Sprint 86B \(task-149\)/, 'boot must wire the card');
+  assert.match(appJs, /function wirePreviewCache\(\) \{/);
+  assert.match(appJs, /pvcStatsTimer = setInterval\(renderPreviewCacheStats, 1000\);/, 'the readout rides a 1s tick (the autosave-timer precedent)');
+  assert.match(appJs, /on\('change', pvcOnStoreChange\); \/\/ the invalidation feed rides the store's change path/);
+  assert.match(appJs, /onLocaleChange\(\(\) => renderPreviewCacheStats\(\)\);/);
+  // the clear action is ONE click, in-app (no native dialogs - the trap pin)
+  const wireStart = appJs.indexOf('function wirePreviewCache() {');
+  const wireCode = appJs.slice(wireStart, wireStart + 3200);
+  assert.ok(!/confirm\(|prompt\(/.test(wireCode), 'the clear action must be one click, in-app');
+});
+
+test('S86-B: the executor wiring is additive - gate, off path, blit contract and eligibility pinned (preview.js source shape)', () => {
+  // the engine rides a separate named import (the S82-A/S85-A precedent)
+  assert.match(previewJs, /import \{ createFrameCache, buildFrameKey \} from '\.\/previewcache\.js';/);
+  // the gate rides BEFORE the decode work in paintClip
+  assert.match(previewJs, /if \(cachePaintGate\(clip, media, t, alpha, wipe\)\) return;\r?\n\s*const el = getEl\(media\);/);
+  // THE OFF PATH TAKES THE LEGACY BRANCH (byte stability): the gate's first
+  // check is the session/enabled guard - no engine traffic, no flag armed
+  assert.match(previewJs, /function cachePaintGate\(clip, media, t, alpha, wipe\) \{\r?\n\s*cacheMissPending = null;\r?\n\s*if \(!cacheSession \|\| !cacheSession\.config\.enabled\) return false;/);
+  // the layer never bakes alpha: the blit applies the SAME expression the
+  // legacy draw applies (the legacy line stands untouched)
+  assert.match(previewJs, /ctx\.globalAlpha = clamp\(alpha \* clip\.opacity, 0, 1\);/, 'the legacy alpha expression stands');
+  assert.match(previewJs, /cacheBlitLayer\(layer, clamp\(alpha \* clip\.opacity, 0, 1\), wipe\);/);
+  assert.match(previewJs, /function cacheBlitLayer\(layer, alphaTimesOpacity, wipe\) \{/);
+  assert.match(previewJs, /ctx\.globalAlpha = alphaTimesOpacity;/, 'the blit alpha is blit-time math');
+  // eligibility boundaries: keyframed clips (time-varying transform) + blur
+  // fill (alpha compositing) stay on the legacy path
+  assert.match(previewJs, /function cacheEligible\(clip\) \{/);
+  assert.match(previewJs, /if \(Array\.isArray\(clip\.keyframes\) && clip\.keyframes\.length > 0\) return false;/);
+  assert.match(previewJs, /return fit !== 'blur';/);
+  // the miss path: build the layer, put + blit; a null layer falls through
+  // to the untouched legacy draw (never a blank hole)
+  assert.match(previewJs, /if \(cacheMissPending && cacheMissPending\.clipId === clip\.id\) \{/);
+  assert.match(previewJs, /const cacheLayer = cacheBuildLayer\(clip, media, el, vw, vh, W, H, t\);/);
+  assert.match(previewJs, /cachePutAndBlit\(cacheLayer, clip, media, t, alpha, wipe, W, H\);/);
+  // the chroma perf guard refuses the put (never cache an unkeyed layer)
+  assert.match(previewJs, /if \(!keyed\) return null;/);
+  // the pixel mirror + watches drop together on every engine transition
+  assert.match(previewJs, /function cacheDropKeys\(keys\) \{/);
+  // the GUI/automation seams export
+  for (const fn of ['previewCacheConfigure', 'previewCacheSetBudgetNow', 'previewCacheClearNow', 'previewCacheInvalidate', 'previewCacheStats', 'previewCacheConfigView', 'previewCacheEntrySnapshot', 'previewCacheWatchSnapshot', 'previewCacheCompositeOf']) {
+    assert.match(previewJs, new RegExp(`export function ${fn}\\(`), `preview.js must export ${fn}`);
+  }
+});
+
+test('S86-B: the invalidation feed maps the edit kinds it classifies (the mapping table pinned)', () => {
+  assert.match(appJs, /function pvcInvalidateFromChange\(\) \{/);
+  assert.match(appJs, /function pvcFeedClipDiffs\(clip, entryList, totals\) \{/);
+  assert.match(appJs, /function pvcSyncBaselines\(referencedMedia, totals\) \{/);
+  // the engine's OWN vocabulary rides a named import (compose, never
+  // re-implement - the S85-B composed-predicates stance); planInvalidation
+  // rides it too (the feed merges the planner's warnings channel - the
+  // session wrapper's enabled path surfaces only directive-validation
+  // warnings, smoke-observed S86-B)
+  assert.match(appJs, /import \{\r?\n\s*COMPOSITE_INPUTS, classifyClipPropKey, computeCompositeHash, planInvalidation,\r?\n\s*DEFAULT_BUDGET_BYTES_EXPORT, DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT\r?\n\} from '\.\/previewcache\.js';/);
+  // the feed's single apply path: plan (warnings channel) + apply (executor
+  // seam) + merge - the planner's warnings are never swallowed
+  assert.match(appJs, /function pvcFeedRaw\(event\) \{\r?\n\s*const plan = planInvalidation\(event\);\r?\n\s*const r = preview\.previewCacheInvalidate\(event\);/);
+  assert.match(appJs, /warnings: \[\.\.\.plan\.warnings, \.\.\.\(r\.warnings \|\| \[\]\)\]/);
+  // clip vanished -> clipRemove (delete / track removal / split alike)
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'clipRemove', clipId \}, totals\);/);
+  // style edit -> clipProp with BOTH composite contexts (the engine's
+  // precise composite path: staleHash = the old hash when they differ)
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'clipProp', clipId: clip\.id, key: styleKey, previousComposite: prevComposite, nextComposite: live \}, totals\);/);
+  // timing edit -> clipProp timing (clip-scope: the mapping moved)
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'clipProp', clipId: clip\.id, key: timingKey \}, totals\);/);
+  // the timing fields the composite list cannot see (start/duration/inPoint)
+  assert.match(appJs, /for \(const tk of \['start', 'duration', 'inPoint'\]\) \{/);
+  // mediaId re-target -> the engine's unknown-key warning channel
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'clipProp', clipId: clip\.id, key: 'mediaId' \}, totals\);/);
+  // media lifecycle + project format
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'mediaReplace', mediaId: m\.id \}, totals\);/);
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'mediaRemove', mediaId: id \}, totals\);/);
+  assert.match(appJs, /pvcFeedEvent\(\{ kind: 'projectFormat', width: frame\.width, height: frame\.height, fps: frame\.fps \}, totals\);/);
+  // the feed NEVER emits the engine's documented no-ops as junk (subtitle/
+  // brand are per-frame overlays - the feed stays silent about them)
+  const feedCode = appJs.slice(appJs.indexOf('function pvcInvalidateFromChange() {'), appJs.indexOf('function wirePreviewCache() {'));
+  assert.ok(!/subtitleEdit|brandEdit/.test(feedCode), 'the feed must not emit the engine no-op kinds');
+  // the feed skips an off session (byte stability) + never breaks the emit
+  // chain (the i18n subscriber stance)
+  assert.match(appJs, /if \(!view \|\| !view\.enabled\) return \{ events: 0, directives: 0, dropped: 0, warnings: \[\] \};/);
+  assert.match(appJs, /function pvcOnStoreChange\(\) \{\r?\n\s*try \{\r?\n\s*pvcInvalidateFromChange\(\);/);
+});
+
+test('S86-B: the pvc i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every pvc.* literal t() key in app.js + every data-i18n pvc key in the
+  // markup exists in BOTH catalogs
+  const keys = new Set([...appJs.matchAll(/\bt\(\s*'(pvc\.[^']+)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title)?="(pvc\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 14, `expected the pvc family, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'pvc-family keys missing from the catalogs');
+  // the help row pair
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.cache', 'help.row.cache.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the text-presets row
+  assert.match(appJs, /\[t\('help\.row\.textpresets'\), t\('help\.row\.textpresets\.keys'\)\],\r?\n\s*\/\/ Sprint 86B \(task-149\): Preview cache GUI[^\r\n]*\r?\n\s*\[t\('help\.row\.cache'\), t\('help\.row\.cache\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of Object.keys(en)) {
+    if (!k.startsWith('pvc.') && !k.startsWith('help.row.cache')) continue;
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S86-B zh/en strings must carry no straight quotes / sprint tokens');
+  // the stats honesty strings: the hint names the live-traffic source in
+  // BOTH catalogs, the off line names the byte-stable legacy path
+  assert.match(en['pvc.hint'], /repaints/);
+  assert.ok(zh['pvc.hint'].includes('重绘'), 'the zh hint must name the repaint source');
+  assert.ok(en['pvc.off'].includes('byte-stable'));
+  assert.ok(zh['pvc.off'].includes('字节稳定'));
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S86-B: the stats readout renders the engine counters (no fabricated stats) + the warm-up line quotes the engine export', () => {
+  assert.match(appJs, /function renderPreviewCacheStats\(\) \{/);
+  assert.match(appJs, /const s = preview\.previewCacheStats\(\);/);
+  // the five rows ride the engine stat fields verbatim
+  assert.match(appJs, /\[t\('pvc\.stats\.hits'\), s \? String\(s\.hits\) : '0'\],/);
+  assert.match(appJs, /\[t\('pvc\.stats\.misses'\), s \? String\(s\.misses\) : '0'\],/);
+  assert.match(appJs, /\[t\('pvc\.stats\.rate'\), s \? Math\.round\(s\.hitRate \* 100\) \+ '%' : '0%'\],/);
+  assert.match(appJs, /\[t\('pvc\.stats\.inuse'\), `\$\{mib\(s \? s\.usedBytes : 0\)\} \/ \$\{mib\(view\.budgetBytes\)\} MiB`\],/);
+  assert.match(appJs, /\[t\('pvc\.stats\.entries'\), s \? String\(s\.entryCount\) : '0'\]/);
+  // the warm-up line quotes the engine's export (never a hardcoded window)
+  assert.match(appJs, /warm\.textContent = t\('pvc\.warmup', \{ n: DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT \}\);/);
+  // the disabled readout says the legacy path; the pre-configure frame stays
+  // empty (no session yet is NOT "off")
+  assert.match(appJs, /host\.textContent = t\('pvc\.off'\);/);
+  assert.match(appJs, /if \(!view\) \{ host\.textContent = ''; if \(warm\) warm\.textContent = ''; return; \}/);
+  // persistence: the prefs ride ui-prefs with the STRICT enabled stance
+  // (only an explicit false disables - the autoProxies precedent) and the
+  // pixels never persist (the session-only design comment stands)
+  assert.match(appJs, /prefs\.previewCacheEnabled !== false/);
+  assert.match(appJs, /writeUiPrefs\(\{ previewCacheEnabled: box\.checked \}\)/);
+  assert.match(appJs, /writeUiPrefs\(\{ previewCacheBudgetMiB: v \}\)/);
+  assert.match(appJs, /session-only by design \(the proxy-registry precedent\)/);
+});
+
+test('S86-B: the dev hooks exist and ride above ingestLoudnessMeasure (the adjacencies stand)', () => {
+  assert.match(appJs, /getCacheSession: \(\) => \{/);
+  assert.match(appJs, /cacheSetEnabledNow: \(on\) => \{/);
+  assert.match(appJs, /cacheSetBudgetNow: \(bytes\) => \{/);
+  assert.match(appJs, /cacheClearNow: \(\) => \{/);
+  assert.match(appJs, /cacheIngestEditNow: \(event\) => pvcFeedRaw\(event\),/);
+  // my hook block rides between tlySetLayoutNow and getScaleReport, and the
+  // S85B hook keeps its direct adjacency to the S82B block (the pin stands)
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getCacheSession/);
+  assert.match(appJs, /cacheIngestEditNow[\s\S]{0,4500}?getScaleReport/);
+  assert.match(appJs, /getScaleReport: \(\) => scaleReportData\(\),\r?\n\s*\/\/ Sprint 82B \(task-140\)/);
+  // the last-key pin + the S82B/S81B adjacencies stand
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  // the hook lines carry no setClipProp (comments stripped - the census
+  // discipline)
+  const hookStart = appJs.indexOf('getCacheSession: () => {');
+  const hookEnd = appJs.indexOf('getScaleReport: () => scaleReportData()');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the cache hooks carry no setClipProp');
+});
+
+test('S86-B: the .pvc-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 86B');
+  assert.ok(start > 0, 'the S86B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.pvc-stats \{/);
+  assert.match(stripped, /\.pvc-row \{/);
+  assert.match(stripped, /\.pvc-k \{/);
+  assert.match(stripped, /\.pvc-v \{/);
+  assert.match(stripped, /\.pvc-note \{/);
+  assert.match(stripped, /\.pvc-status \{/);
+  // the collision census (the S47+ convention): the block rides .pvc-* only
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-']) {
+    assert.ok(!stripped.includes(ns), `the S86-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S86-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S86-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S86-B CSS must not introduce keyframes');
+});
+
+test('S86-B: the README feature stack leads with the preview-cache bullet', () => {
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **⚡ Preview cache (S86-B)**');
+  assert.ok(idx > 0, 'the README must carry the S86-B feature bullet');
+  const scaleIdx = readme.indexOf('- **📈 Scale model in Project health (S85-B)**');
+  assert.ok(scaleIdx > 0 && idx < scaleIdx, 'the newest bullet rides on top of the feature stack');
+});

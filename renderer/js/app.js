@@ -595,6 +595,17 @@ import {
   shapeFromProject, estimateViewport, predictLodTier, staysWithinBudgets,
   tierBoundaryWarnings, DEFAULT_VIEWPORT
 } from './scalemodel.js';
+// Sprint 86B (task-149): the S86-A incremental preview-rendering engine
+// (renderer/js/previewcache.js, commit 18a9f5f, READ-ONLY - pure ESM, imports
+// nothing). The GUI COMPOSES the engine's vocabulary (the CLOSED composite
+// input list, the clipProp key classifier, the budget/warm-up exports, the
+// composite hash); the executor wiring lives in preview.js's S86B block and
+// the card + invalidation feed in this file's S86B section (the S82-A/S85-A
+// engine-import precedent - compose, never re-implement).
+import {
+  COMPOSITE_INPUTS, classifyClipPropKey, computeCompositeHash, planInvalidation,
+  DEFAULT_BUDGET_BYTES_EXPORT, DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT
+} from './previewcache.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -17294,6 +17305,8 @@ function openHelp() {
       [t('help.row.texteffects'), t('help.row.texteffects.keys')],
       // Sprint 82B (task-140): Text Presets Browser GUI (the phase-10 text wave's final GUI - eight built-in composed presets grouped by target family + custom library + WYSIWYG composed-patch preview + ONE-undo-step group apply splitting titles vs cues per surface)
       [t('help.row.textpresets'), t('help.row.textpresets.keys')],
+      // Sprint 86B (task-149): Preview cache GUI (the phase-11 frame-cache card: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed)
+      [t('help.row.cache'), t('help.row.cache.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22602,6 +22615,349 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------
+// The SECOND GUI of phase 11 (Performance & Scale): the Studio panel grows a
+// ⚡ PREVIEW CACHE card on the S86-A frame-cache engine (renderer/js/
+// previewcache.js, commit 18a9f5f, READ-ONLY - this section COMPOSES the
+// engine, it never re-implements its policy; the executor wiring lives in
+// preview.js's S86B block):
+//
+//   * the card: on/off toggle (the engine's STRICT enabled === false stance -
+//     absent/junk stays ON, the autoProxies precedent of wireProxyPrefs), a
+//     MiB byte-budget control (the engine's normalizeCacheConfig / setBudget),
+//     the live stats readout (hits / misses / hit rate / bytes in use / frames
+//     cached straight from the engine stats - these are the POLICY-MODEL
+//     counters of the executor wiring, labeled as such in the hint) and a
+//     one-click clear-cache action (no native dialogs). The warm-up policy
+//     line quotes the engine's DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT: the plan
+//     exists, but this session warms from LIVE repaint traffic - documented
+//     judgment: a speculative pre-draw would seek the decoder per adjacent
+//     slot, which is exactly the cost the cache exists to avoid.
+//   * SURFACE DECISION (documented): ONE Studio card next to ⚡ Playback
+//     proxies (both are editor-facing performance controls), and NO
+//     health-dialog rows - the cache is an editing-time control, not a
+//     system-health measurement; the 🩺 scan keeps the S85-B scale section as
+//     the phase's diagnostics surface.
+//   * the invalidation feed subscribes to the store's 'change' path: the
+//     store emits 'change' with NO payload (store.js emit), so the feed
+//     DERIVES edit events from the live project against the cache's own entry
+//     list (the engine state is the last-known-good record of what was
+//     cached) + the put-time watches preview.js keeps (the composite clone +
+//     the timing fields the composite list cannot see):
+//       - a watched clip vanished            -> clipRemove (covers delete /
+//         track removal / split halves alike - the engine's trackRemove and
+//         clipSplit kinds need context the change path cannot attribute; the
+//         dev hook cacheIngestEditNow can feed them explicitly),
+//       - a style composite field moved      -> clipProp with BOTH composite
+//         contexts (the engine's precise composite directive: staleHash =
+//         the old hash; equal hashes -> no directive - the engine's own
+//         rule decides),
+//       - a timing field moved (start / duration / inPoint / speed) ->
+//         clipProp timing (clip-scope: the timeline->source mapping moved),
+//       - volume / muted                     -> NO directive (the engine's
+//         documented audio-key no-op - the diff never even sees them: they
+//         are not composite inputs and not timing fields),
+//       - clip.mediaId re-targeted           -> clipProp 'mediaId': the
+//         engine's rule table has no kind for it, so it rides the UNKNOWN-key
+//         warning channel (conservative clip-scope + warning) - the honest
+//         mapping for an unattributable edit,
+//       - media gone / path changed          -> mediaRemove / mediaReplace
+//         (removeMedia / setMediaPath / relinkMediaBatch all emit 'change' -
+//         the store's own contract),
+//       - project width/height/fps moved     -> projectFormat (the engine's
+//         ALL drop - every entry is frame-keyed AND the slot grid may move).
+//     subtitleEdit / brandEdit are the engine's documented NO-OPs (the
+//     overlays are executor-drawn per-frame, never cache entries) - the feed
+//     never emits them; the dev hook can.
+//   * undo/redo ride the same feed for free (store.js undo()/redo() emit
+//     'change'); a diff miss can only UNDER-invalidate (the byte budget +
+//     the clear button bound the damage), never fabricate events.
+//   * persistence: session-only by design (the proxy-registry precedent) -
+//     the cached PIXELS never persist; the enabled/budget preferences ride
+//     the house ui-prefs file ('previewCacheEnabled' / 'previewCacheBudget-
+//     MiB'; absent stays absent until the first write - the house stance).
+//   * the readout's honesty: the counters move only on REAL executor traffic
+//     (playing / scrubbing / repaints) - idle reads zeros, and the hint
+//     string says so. No fabricated stats, ever. The toggle REBUILDS the
+//     session (the engine has no setEnabled op): a fresh stats baseline +
+//     the old layers released (documented in the toggle handler).
+//
+// The section carries ZERO setClipProp call sites (it writes NO clips - the
+// census bands do not move; it rides ABOVE the S82B census marker like the
+// S85-B scale section). The ?dev=1 hooks getCacheSession / cacheSetEnabledNow
+// / cacheSetBudgetNow / cacheClearNow / cacheIngestEditNow (riding ABOVE
+// ingestLoudnessMeasure - the S82B/S81B adjacencies and the last-key pin
+// stand) expose the session for automation parity.
+const PVC_DEFAULT_BUDGET_MIB = DEFAULT_BUDGET_BYTES_EXPORT / (1024 * 1024); // the engine's 128 MiB default
+let pvcStatsTimer = null;
+const pvcMediaPaths = new Map(); // mediaId -> path: the last-seen baseline
+let pvcLastFrame = null;         // { width, height, fps }: the last-seen baseline
+
+function pvcBudgetMiB() {
+  const view = preview.previewCacheConfigView();
+  if (!view) return PVC_DEFAULT_BUDGET_MIB;
+  return Math.round(view.budgetBytes / (1024 * 1024));
+}
+
+function pvcBudgetBytes() {
+  return Math.round(pvcBudgetMiB() * 1024 * 1024);
+}
+
+function pvcStatus(text) {
+  const el = $('pvc-status');
+  if (el) el.textContent = text;
+}
+
+// The card's stats readout: JS-built rows straight from the engine stats (the
+// policy-model counters of the executor wiring - the hint string labels the
+// source honestly). NO aria-live on the block: it repaints on a 1s tick and
+// would spam assistive tech (the csc/tp status-line stance); the discrete
+// action feedback rides the aria-live status line.
+function renderPreviewCacheStats() {
+  const host = $('pvc-stats');
+  const warm = $('pvc-warmup');
+  if (!host) return;
+  const view = preview.previewCacheConfigView();
+  if (!view) { host.textContent = ''; if (warm) warm.textContent = ''; return; } // pre-configure: no session yet
+  if (!view.enabled) {
+    host.textContent = t('pvc.off');
+    if (warm) warm.textContent = '';
+    return;
+  }
+  const s = preview.previewCacheStats();
+  const mib = (bytes) => (bytes / (1024 * 1024)).toFixed(1);
+  const rows = [
+    [t('pvc.stats.hits'), s ? String(s.hits) : '0'],
+    [t('pvc.stats.misses'), s ? String(s.misses) : '0'],
+    [t('pvc.stats.rate'), s ? Math.round(s.hitRate * 100) + '%' : '0%'],
+    [t('pvc.stats.inuse'), `${mib(s ? s.usedBytes : 0)} / ${mib(view.budgetBytes)} MiB`],
+    [t('pvc.stats.entries'), s ? String(s.entryCount) : '0']
+  ];
+  host.innerHTML = '';
+  for (const [k, v] of rows) {
+    const row = document.createElement('div');
+    row.className = 'pvc-row';
+    const ks = document.createElement('span');
+    ks.className = 'pvc-k';
+    ks.textContent = k;
+    const vs = document.createElement('span');
+    vs.className = 'pvc-v';
+    vs.textContent = v;
+    row.append(ks, vs);
+    host.appendChild(row);
+  }
+  if (warm) warm.textContent = t('pvc.warmup', { n: DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT });
+}
+
+// The feed's single apply path: plan the event with the engine's own
+// planner, then apply through the executor seam. The warnings channel is
+// the PLANNER's (planInvalidation.warnings: unknown kinds, junk ids, the
+// single-context fallback...): the engine's session wrapper surfaces only
+// the directive-VALIDATION warnings on its enabled path, so the plan's
+// warnings are merged here for honest reporting (smoke-observed S86-B).
+// planInvalidation is PURE - planning twice diverges nothing.
+function pvcFeedRaw(event) {
+  const plan = planInvalidation(event);
+  const r = preview.previewCacheInvalidate(event);
+  return {
+    ok: r.ok, directives: r.directives, dropped: r.dropped,
+    warnings: [...plan.warnings, ...(r.warnings || [])]
+  };
+}
+
+// The feed's totals accumulator: one pvcFeedRaw call per event
+// (the engine plans + applies each; its own stats surface invalidations /
+// invalidatedEntries on the card - the warnings ride back for the dev hook).
+function pvcFeedEvent(event, totals) {
+  const r = pvcFeedRaw(event);
+  totals.events += 1;
+  totals.directives += r.directives ? r.directives.length : 0;
+  totals.dropped += r.dropped || 0;
+  if (r.warnings && r.warnings.length) totals.warnings.push(...r.warnings);
+  return r;
+}
+
+// The baselines track every change (entry-less or not) so a later diff has
+// the last-known-good project shape to compare against.
+function pvcSyncBaselines(referencedMedia, totals) {
+  const p = state.project;
+  if (!p) return;
+  // project frame -> projectFormat (the engine's ALL drop: every entry is
+  // frame-keyed AND the slot grid may move with fps).
+  const frame = { width: p.width, height: p.height, fps: p.fps };
+  if (pvcLastFrame && (pvcLastFrame.width !== frame.width || pvcLastFrame.height !== frame.height || pvcLastFrame.fps !== frame.fps)) {
+    pvcFeedEvent({ kind: 'projectFormat', width: frame.width, height: frame.height, fps: frame.fps }, totals);
+  }
+  pvcLastFrame = frame;
+  // media paths -> mediaReplace / mediaRemove.
+  const media = Array.isArray(p.media) ? p.media : [];
+  const seen = new Set();
+  for (const m of media) {
+    if (!m || typeof m.id !== 'string') continue;
+    seen.add(m.id);
+    const prev = pvcMediaPaths.get(m.id);
+    if (prev !== undefined && prev !== m.path) {
+      pvcFeedEvent({ kind: 'mediaReplace', mediaId: m.id }, totals);
+    }
+    pvcMediaPaths.set(m.id, m.path);
+  }
+  for (const id of [...pvcMediaPaths.keys()]) {
+    if (seen.has(id)) continue;
+    pvcMediaPaths.delete(id);
+    // only worth an event when something was cached for it.
+    if (referencedMedia.has(id)) pvcFeedEvent({ kind: 'mediaRemove', mediaId: id }, totals);
+  }
+}
+
+// One watched clip's diff: style / timing / mediaId-re-target events. The
+// engine's OWN classifier decides the key class (compose, never re-implement);
+// the per-field comparison rides the engine's canonical hash (semantically-
+// equal values compare equal - the engine's determinism note).
+function pvcFeedClipDiffs(clip, entryList, totals) {
+  const first = entryList[0];
+  // mediaId re-target: the engine's rule table has no kind for it - it rides
+  // the clipProp unknown-key channel (conservative clip-scope + warning).
+  if (first && typeof clip.mediaId === 'string' && clip.mediaId !== first.mediaId) {
+    pvcFeedEvent({ kind: 'clipProp', clipId: clip.id, key: 'mediaId' }, totals);
+    return; // the clip-scope drop supersedes any per-entry diff
+  }
+  const live = preview.previewCacheCompositeOf(clip);
+  const liveHash = computeCompositeHash(live);
+  const liveTiming = { start: clip.start, duration: clip.duration, inPoint: clip.inPoint, speed: clip.speed };
+  let styleKey = null, prevComposite = null, timingKey = null, watchLost = false;
+  for (const e of entryList) {
+    const w = preview.previewCacheWatchSnapshot(e.key);
+    if (!w || !w.composite) { watchLost = true; continue; } // defensive: the whole-clip fallback below
+    // the composite fields: which class moved? (speed rides the composite
+    // list AND classifies as timing - the engine's classifier wins.)
+    for (const field of COMPOSITE_INPUTS) {
+      const a = w.composite[field], b = live[field];
+      if (computeCompositeHash({ [field]: a }) === computeCompositeHash({ [field]: b })) continue;
+      const cls = classifyClipPropKey(field);
+      if (cls === 'style' && styleKey === null) { styleKey = field; prevComposite = w.composite; }
+      else if (cls === 'timing' && timingKey === null) { timingKey = field; }
+      // 'audio' / 'unknown' among COMPOSITE_INPUTS: impossible today (the
+      // list is closed) - the classifier still guards if it ever grows.
+    }
+    // the timing keys the composite list cannot see (start / duration /
+    // inPoint): the put-time watch carries them.
+    if (timingKey === null && w.timing) {
+      for (const tk of ['start', 'duration', 'inPoint']) {
+        if (w.timing[tk] !== liveTiming[tk]) { timingKey = tk; break; }
+      }
+    }
+  }
+  if (styleKey !== null) {
+    // BOTH contexts (the engine's precise path): staleHash = the old hash
+    // when the hashes differ; the engine's own rule decides (equal hashes
+    // -> no directive).
+    pvcFeedEvent({ kind: 'clipProp', clipId: clip.id, key: styleKey, previousComposite: prevComposite, nextComposite: live }, totals);
+  }
+  if (timingKey !== null) {
+    pvcFeedEvent({ kind: 'clipProp', clipId: clip.id, key: timingKey }, totals);
+  }
+  if (watchLost && styleKey === null && timingKey === null) {
+    // the mirror lost the watch context: the engine's no-key clipProp is its
+    // documented conservative whole-clip fallback (with the warning).
+    pvcFeedEvent({ kind: 'clipProp', clipId: clip.id }, totals);
+  }
+}
+
+// The feed: derive edit events from the live project vs the cache's entry
+// list + the put-time watches. Returns the totals (the dev hook reads them);
+// silent in normal operation (the engine stats show invalidations /
+// invalidatedEntries on the card). Junk-tolerant by construction: a diff miss
+// can only under-invalidate, never fabricate events.
+function pvcInvalidateFromChange() {
+  const view = preview.previewCacheConfigView();
+  if (!view || !view.enabled) return { events: 0, directives: 0, dropped: 0, warnings: [] };
+  const entries = preview.previewCacheEntrySnapshot();
+  const totals = { events: 0, directives: 0, dropped: 0, warnings: [] };
+  const referencedMedia = new Set(entries.map(e => e.mediaId));
+  pvcSyncBaselines(referencedMedia, totals);
+  if (!entries.length) return totals;
+  const liveIds = new Set(allClips().map(c => c.id));
+  const byClip = new Map();
+  for (const e of entries) {
+    if (!byClip.has(e.clipId)) byClip.set(e.clipId, []);
+    byClip.get(e.clipId).push(e);
+  }
+  for (const [clipId, list] of byClip) {
+    if (!liveIds.has(clipId)) {
+      pvcFeedEvent({ kind: 'clipRemove', clipId }, totals); // vanished: delete / track removal / split alike
+      continue;
+    }
+    pvcFeedClipDiffs(getClip(clipId), list, totals);
+  }
+  return totals;
+}
+
+// The 'change' subscription: the feed + the readout refresh, wrapped so the
+// cache GUI can NEVER break the store's emit chain (the i18n subscriber
+// stance - a throwing subscriber must not skip the others).
+function pvcOnStoreChange() {
+  try {
+    pvcInvalidateFromChange();
+    renderPreviewCacheStats();
+  } catch (e) { /* the feed must never break the store's emit chain */ }
+}
+
+function wirePreviewCache() {
+  const box = $('pvc-enabled');
+  const budget = $('pvc-budget');
+  const clear = $('pvc-clear');
+  if (!box || !budget || !clear) return;
+  // The persisted preferences (house ui-prefs stance: absent stays absent
+  // until the first write). Enabled: ONLY an explicit false turns it off
+  // (the engine's strict stance + the autoProxies precedent). Budget: a
+  // finite positive MiB number, else the engine's default.
+  readUiPrefs().then((prefs) => {
+    const enabled = prefs.previewCacheEnabled !== false;
+    const budgetRaw = Number(prefs.previewCacheBudgetMiB);
+    const budgetMiB = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : PVC_DEFAULT_BUDGET_MIB;
+    box.checked = enabled;
+    budget.value = String(budgetMiB);
+    preview.previewCacheConfigure({ enabled, budgetBytes: Math.round(budgetMiB * 1024 * 1024) });
+    renderPreviewCacheStats();
+  }).catch(() => {
+    preview.previewCacheConfigure({}); // the engine's defaults (enabled ON)
+    renderPreviewCacheStats();
+  });
+  box.addEventListener('change', () => {
+    void writeUiPrefs({ previewCacheEnabled: box.checked });
+    // the toggle REBUILDS the session (the engine has no setEnabled op): a
+    // fresh stats baseline + the old layers released (documented).
+    preview.previewCacheConfigure({ enabled: box.checked, budgetBytes: pvcBudgetBytes() });
+    pvcStatus('');
+    renderPreviewCacheStats();
+  });
+  budget.addEventListener('change', () => {
+    const v = Number(budget.value);
+    if (!Number.isFinite(v) || v <= 0) {
+      budget.value = String(pvcBudgetMiB()); // snap back (no junk write)
+      pvcStatus(t('pvc.budget.bad'));
+      return;
+    }
+    void writeUiPrefs({ previewCacheBudgetMiB: v });
+    const r = preview.previewCacheSetBudgetNow(Math.round(v * 1024 * 1024));
+    pvcStatus(r.ok ? t('pvc.budget.set', { n: v }) : t('pvc.budget.bad'));
+    renderPreviewCacheStats();
+  });
+  clear.addEventListener('click', () => {
+    const r = preview.previewCacheClearNow();
+    pvcStatus(r.cleared
+      ? (r.dropped > 0 ? t('pvc.cleared', { n: r.dropped }) : t('pvc.cleared.empty'))
+      : t('pvc.off'));
+    renderPreviewCacheStats();
+  });
+  on('change', pvcOnStoreChange); // the invalidation feed rides the store's change path
+  onLocaleChange(() => renderPreviewCacheStats());
+  // the live readout: a 1s tick (the autosave-timer precedent) - the counters
+  // move only on real repaint traffic; idle reads zeros (the hint says so).
+  pvcStatsTimer = setInterval(renderPreviewCacheStats, 1000);
+  renderPreviewCacheStats(); // pre-configure frame: no session yet -> empty (not "off")
 }
 
 // ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------
@@ -28939,6 +29295,7 @@ async function boot() {
   wireWelcome();
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
+  wirePreviewCache(); // Sprint 86B (task-149): Preview cache card (Studio panel - the S86-A frame-cache executor surface: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed + the 1s stats tick)
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
   wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
@@ -29756,6 +30113,56 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 86B (task-149): Preview cache GUI - session inspection + the
+      // enable/budget/clear/edit-feed entry points for automation parity (the
+      // S86-A engine stays a pure import; the card + feed are the GUI's). The
+      // hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its pin
+      // stands) and ABOVE the S85B getScaleReport hook (which keeps its own
+      // adjacency to the S82B block); the hook lines carry no setClipProp.
+      // cacheSetEnabledNow REBUILDS the session (the engine has no setEnabled
+      // op - a fresh stats baseline, the old layers released); it drives the
+      // session only (no ui-prefs write - automation never persists prefs).
+      getCacheSession: () => {
+        const view = preview.previewCacheConfigView();
+        const s = preview.previewCacheStats();
+        return {
+          configured: !!view,
+          enabled: view ? view.enabled : null,
+          budgetBytes: view ? view.budgetBytes : null,
+          frame: view ? view.frame : null,
+          quantumMode: view ? view.quantumMode : null,
+          warmupWindowFrames: DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT,
+          entries: preview.previewCacheEntrySnapshot(),
+          stats: s ? {
+            requests: s.requests, hits: s.hits, misses: s.misses, hitRate: s.hitRate,
+            missReasons: { ...s.missReasons },
+            puts: s.puts, putsRejected: s.putsRejected, evictions: s.evictions,
+            invalidations: s.invalidations, invalidatedEntries: s.invalidatedEntries,
+            clears: s.clears, usedBytes: s.usedBytes, entryCount: s.entryCount
+          } : null
+        };
+      },
+      cacheSetEnabledNow: (on) => {
+        const r = preview.previewCacheConfigure({ enabled: on === true, budgetBytes: pvcBudgetBytes() });
+        renderPreviewCacheStats();
+        return { ok: true, warnings: r.warnings };
+      },
+      cacheSetBudgetNow: (bytes) => {
+        const r = preview.previewCacheSetBudgetNow(bytes);
+        renderPreviewCacheStats();
+        return r;
+      },
+      cacheClearNow: () => {
+        const r = preview.previewCacheClearNow();
+        renderPreviewCacheStats();
+        return r;
+      },
+      // feed an editEvent manually (the engine's EDIT_KINDS vocabulary): the
+      // automation seam for the kinds the change-path diff cannot attribute
+      // (trackRemove / clipSplit / transitionEdit / subtitleEdit / brandEdit)
+      // and for driving the classified kinds directly. Rides pvcFeedRaw so
+      // the planner's warnings channel comes back too.
+      cacheIngestEditNow: (event) => pvcFeedRaw(event),
       // Sprint 85B (task-148): Scale Reporting GUI - the health-dialog 📈
       // scale section's data for automation parity (the S85-A engine stays a
       // pure import; the section is the GUI's). The hook rides ABOVE

@@ -4190,3 +4190,35 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   flex-basis: 100%; font-size: 10.5px; color: var(--nc-text-muted);
 }
 .dks-block > .dks-note { flex-basis: auto; margin-top: -2px; }
+
+/* ---------- Sprint 86B (task-149): preview cache card ----------
+   Namespace: the .pvc-* family. Collision census first (the S47+
+   convention): .pvc-* is zero across this file and the whole renderer (the
+   .sc-, .csc-, .lut-, .cm-, .ag-, .lk-, .gg-, .kt-, .tt-, .cs-, .tl-,
+   .tly-, .tp-, .dks- and .dk-* namespaces stay with their owners; the
+   transport bar's tp-* element ids are a different namespace and none of
+   them collides with this card's pvc-* element ids). No transitions, no
+   animations, no keyframes (the S43/S67 motion stance - the card's motion
+   lives in the stats re-renders, never in CSS). The card reuses the house
+   blocks (.card / .card-head / .chk / .row-split / .fld / .panel-hint /
+   .mini pill); the stats rows + the warm-up note + the status line are
+   new. Every color rides the house tokens (no hardcoded hex, the S69-B
+   token stance); the ink tiers are the S46-audited --nc-text-soft labels /
+   --nc-text-muted notes; the tabular-nums values ride the readout
+   precedent. */
+.pvc-stats {
+  display: flex; flex-direction: column; gap: 3px; margin-top: 8px;
+}
+.pvc-row {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 8px; font-size: 11px;
+}
+.pvc-k { color: var(--nc-text-soft); font-weight: 700; }
+.pvc-v { color: var(--nc-text); font-variant-numeric: tabular-nums; }
+.pvc-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 6px;
+}
+.pvc-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

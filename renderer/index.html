@@ -341,6 +341,29 @@
           <div class="panel-hint" data-i18n="proxy.auto.hint">When a project has 24+ clips or any 4K media, proxies are generated automatically when you open or import it - the timeline stays smooth. Exports always use your original media.</div>
         </div>
 
+        <!-- Sprint 86B (task-149): "⚡ Preview cache" - the phase-11 frame-cache
+             card (the S86-A engine's executor surface; the executor wiring lives
+             in preview.js's S86B block, the card + feed in app.js's S86B
+             section). SURFACE DECISION (documented): ONE Studio card next to
+             ⚡ Playback proxies (both are editor-facing performance controls) -
+             no health-dialog rows (the 🩺 scan keeps the S85-B scale section as
+             the phase's diagnostics surface). The stats readout deliberately
+             carries NO aria-live: it repaints on a 1s tick and would spam
+             assistive tech (the csc/tp status-line stance); the discrete
+             action feedback rides the aria-live status line. -->
+        <div class="card" id="pvc-card">
+          <div class="card-head" data-i18n="pvc.title">⚡ Preview cache</div>
+          <label class="chk"><input type="checkbox" id="pvc-enabled" checked> <span data-i18n="pvc.enabled">Cache repeated preview frames in memory</span></label>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="pvc.budget">Budget (MiB)</span> <input type="number" id="pvc-budget" min="8" max="2048" step="8" value="128"></label>
+            <button id="pvc-clear" class="mini pill" data-i18n="pvc.clear" data-i18n-title="pvc.clear.title" title="Drop every cached preview frame (one click, in-app)">🧹 Clear cache</button>
+          </div>
+          <div id="pvc-stats" class="pvc-stats"></div>
+          <div id="pvc-warmup" class="pvc-note"></div>
+          <div class="panel-hint" data-i18n="pvc.hint">The readout counts real preview repaints only — it moves while you play or scrub and reads zeros when idle. Cached frames live in this session only (never in the project file); editing a clip re-caches it automatically.</div>
+          <div id="pvc-status" class="pvc-status" aria-live="polite"></div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.brand">💗 Brand watermark</div>
           <label class="chk"><input type="checkbox" id="brand-on"> <span data-i18n="studio.brand.show">Show my logo</span></label>

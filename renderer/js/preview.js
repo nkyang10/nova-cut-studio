@@ -23,6 +23,17 @@ import { previewFilterString } from './color.js';
 // is the mirror authority: the test suite cross-evaluates its generated
 // drawtext expressions against kineticStateAt.
 import { KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, kineticStateAt } from './kinetictext.js';
+// Sprint 86B (task-149): the S86-A incremental preview-rendering engine
+// (renderer/js/previewcache.js - commit 18a9f5f, READ-ONLY, pure ESM,
+// imports NOTHING). preview.js is the EXECUTOR this sprint wires: the engine
+// owns the POLICY (cache keys, byte-budgeted LRU, per-edit-kind invalidation,
+// stats); the S86B block below is the only preview.js surface it touches.
+// The engine's seam contract (its header): time domain = SOURCE time
+// (srcT = clip.inPoint + (t - clip.start) * clip.speed), the CLOSED
+// COMPOSITE_INPUTS list read off the clip, and the blit contract - a cached
+// entry is the UN-ALPHA'D clip layer; time-varying alpha stays per-frame
+// blit math and is NEVER baked into a layer.
+import { createFrameCache, buildFrameKey } from './previewcache.js';
 
 const canvas = document.getElementById('preview-canvas');
 const ctx = canvas.getContext('2d');
@@ -526,6 +537,13 @@ function paintChromaBackground(clip, alpha) {
 // Draw one clip with the same fit rules the exporter uses.
 function paintClip(clip, media, t, alpha, wipe) {
   if (media.kind === 'audio' || !media.hasVideo) return;
+  // Sprint 86B (task-149): ADDITIVE preview frame-cache gate - consult the
+  // cache BEFORE any decode work; a hit blits the cached offscreen layer and
+  // returns. Cache off (only an explicit enabled === false disables - the
+  // engine's strict stance) / no session configured / ineligible clip ->
+  // false: the flow below is then byte-identical to the pre-S86-B paint
+  // path (the byte-stability contract, pinned in tests/ui-wiring).
+  if (cachePaintGate(clip, media, t, alpha, wipe)) return;
   const el = getEl(media);
   const srcT = clip.inPoint + (t - clip.start) * clip.speed;
 
@@ -557,6 +575,21 @@ function paintClip(clip, media, t, alpha, wipe) {
   const vw = el.videoWidth || media.width || 16;
   const vh = el.videoHeight || media.height || 9;
   const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
+  // Sprint 86B (task-149): the cache-eligible MISS - the gate above armed
+  // cacheMissPending for THIS clip; draw the clip layer offscreen (the same
+  // draw ops as the legacy path below, minus the per-frame alpha, the wipe
+  // region and the blur fill), put it into the engine and blit it. A null
+  // layer (chroma perf guard / not drawable) falls through to the legacy
+  // draw - the cache never turns a frame into a blank hole, never puts an
+  // unkeyed layer as keyed.
+  if (cacheMissPending && cacheMissPending.clipId === clip.id) {
+    cacheMissPending = null;
+    const cacheLayer = cacheBuildLayer(clip, media, el, vw, vh, W, H, t);
+    if (cacheLayer) {
+      cachePutAndBlit(cacheLayer, clip, media, t, alpha, wipe, W, H);
+      return;
+    }
+  }
   // Sprint 9: keyframed clips animate x/y/scale/rotation - resolve them at
   // the clip-relative time and let the resolved values drive the SAME static
   // placement code below. No keyframes -> the static transform values, i.e.
@@ -614,6 +647,309 @@ function paintClip(clip, media, t, alpha, wipe) {
   } catch (e) { /* not drawable yet */ }
   if (colorFilter) ctx.filter = 'none';
   ctx.restore();
+}
+
+// ---------- Sprint 86B (task-149): preview frame cache (the S86-A engine's executor) ----------
+// The S86-A engine (previewcache.js - READ-ONLY, pure ESM, imports nothing)
+// owns the POLICY: cache keys over (mediaId, source-time slot, frame,
+// composite hash), the byte-budgeted deterministic LRU, the per-edit-kind
+// invalidation rules and the stats. This block is the EXECUTOR wiring:
+//
+//   * the clip-paint consults the cache BEFORE the decode work (the gate in
+//     paintClip): a HIT blits the cached offscreen layer - no element seek,
+//     no keying, no filter work - and returns. A MISS runs the untouched
+//     legacy seek path, then draws the clip layer into an offscreen canvas
+//     (cacheBuildLayer: the same draw ops as the legacy path, MINUS the
+//     per-frame alpha and the wipe region), puts it into the engine and
+//     blits it (cachePutAndBlit).
+//   * BYTE STABILITY when off: only an explicit enabled === false disables
+//     (the engine's strict stance - no fuzzy truthiness). With the cache off
+//     (or before the GUI configures the session) cachePaintGate returns
+//     false immediately and every clip paints through the untouched legacy
+//     path - the pre-S86-B flow, byte for byte (pinned).
+//   * THE BLIT CONTRACT (the engine's documented boundary): a cached layer
+//     is the UN-ALPHA'D clip layer. Time-varying alpha (fadeIn/fadeOut
+//     ramps, transition fades/wipes - alphaFor/transitionProgress) stays
+//     per-frame blit math and is NEVER baked into a layer; the fade/
+//     transition PARAMETERS still ride the composite hash so editing them
+//     invalidates conservatively.
+//   * ELIGIBILITY (documented boundaries): keyframed clips stay on the
+//     legacy path - resolveTransform() varies with clip-local time and the
+//     key cannot disambiguate the keyframe phase (two clips can legitimately
+//     share (media, slot, composite) at different local times). Blur-fill
+//     clips stay on the legacy path too - their full-frame fill composites
+//     at the blit alpha, which layer caching would change. While the chroma
+//     perf guard skips keying (keyClipFrame null), the miss does not put -
+//     an unkeyed layer is never cached as keyed.
+//   * the pixel mirror (cacheLayers) tracks every engine transition: puts
+//     store, evictions/invalidations/clears drop (the engine lastResult
+//     mirrors the keys); a policy hit whose canvas is missing self-heals
+//     through the miss path (the stats may double-count that defensive
+//     path - the only honest option without an engine uncount op).
+//   * session-only by design (the proxy-registry precedent): the cached
+//     pixels never persist; the enabled/budget preferences ride ui-prefs
+//     (app.js's S86B section configures the session at boot).
+
+const cacheLayerFormat = 'rgba'; // the size estimator's conservative default
+let cacheSession = null;         // createFrameCache(...) - null until the GUI configures
+let cacheMissPending = null;     // { clipId } - the gate arms it, the draw path consumes it
+const cacheLayers = new Map();   // cache key -> HTMLCanvasElement (the pixel mirror)
+const cacheWatches = new Map();  // cache key -> { composite, timing } put-time snapshots
+                                 // (the invalidation feed's previousComposite/timing
+                                 //  contexts - deep-cloned: the store mutates in place)
+
+// The engine's CLOSED top-level composite list read off the clip verbatim
+// (seam item 2): carriers canonicalize open, so new sub-keys ride the hash
+// automatically. The alpha inputs (opacity/fadeIn/fadeOut/transition) ride
+// the hash for conservative invalidation but NEVER touch the layer pixels.
+export function previewCacheCompositeOf(clip) {
+  return {
+    fit: clip.fit, opacity: clip.opacity, fadeIn: clip.fadeIn, fadeOut: clip.fadeOut,
+    speed: clip.speed, transform: clip.transform, keyframes: clip.keyframes,
+    color: clip.color, chroma: clip.chroma, title: clip.title, transition: clip.transition
+  };
+}
+
+// The project fps for the per-call frame override (the key's @fps and the
+// slot grid can never drift apart - the engine's buildFrameKey rule). Junk /
+// out-of-range -> 0: the gate refuses and the legacy path paints.
+function cacheFps() {
+  const p = state.project;
+  const n = Number(p && p.fps);
+  return Number.isFinite(n) && n >= 1 && n <= 240 ? n : 0;
+}
+
+// The documented eligibility boundaries (see the block header): time-
+// invariant layers only - no keyframes (the transform varies with clip-local
+// time), no blur fill (its alpha compositing is blit-time work).
+function cacheEligible(clip) {
+  if (Array.isArray(clip.keyframes) && clip.keyframes.length > 0) return false;
+  const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
+  return fit !== 'blur';
+}
+
+// Blit one cached (or freshly built) layer: the per-frame alpha (fades +
+// transitions + clip opacity - the SAME expression the legacy path applies)
+// and the wipe region stay blit-time math; the layer itself is alpha-free.
+function cacheBlitLayer(layer, alphaTimesOpacity, wipe) {
+  const W = canvas.width, H = canvas.height;
+  ctx.save();
+  if (wipe) applyWipeClip(wipe, W, H);
+  ctx.globalAlpha = alphaTimesOpacity;
+  try { ctx.drawImage(layer, 0, 0); } catch (e) { /* not drawable yet */ }
+  ctx.restore();
+}
+
+// The gate: BEFORE any decode work. Returns true when the cached layer was
+// blitted (the caller returns), false when the legacy path must paint (the
+// gate arms cacheMissPending on an eligible miss). The off path (first
+// check) is the byte-stability contract: no session / disabled -> the
+// untouched legacy flow, zero engine traffic.
+function cachePaintGate(clip, media, t, alpha, wipe) {
+  cacheMissPending = null;
+  if (!cacheSession || !cacheSession.config.enabled) return false;
+  if (!cacheEligible(clip)) return false;
+  const W = canvas.width, H = canvas.height;
+  if (!W || !H) return false;
+  const fps = cacheFps();
+  if (!fps) return false;
+  const srcT = clip.inPoint + (t - clip.start) * clip.speed;
+  const built = buildFrameKey({
+    mediaId: media.id, sourceTimeSec: srcT,
+    frame: { width: W, height: H, fps },
+    composite: previewCacheCompositeOf(clip),
+    config: cacheSession.config
+  });
+  if (!built.key) return false; // junk source time: the legacy path, no stats noise
+  const res = cacheSession.get(built.key);
+  if (res.hit && res.entry) {
+    const layer = cacheLayers.get(res.entry.key);
+    if (layer) {
+      cacheBlitLayer(layer, clamp(alpha * clip.opacity, 0, 1), wipe);
+      return true;
+    }
+    // policy hit, pixel mirror lost the canvas (defensive self-heal): fall
+    // through to the miss path - the re-put restores both mirrors.
+  }
+  cacheMissPending = { clipId: clip.id };
+  return false;
+}
+
+// Build the cached layer: the SAME draw ops as the legacy path in paintClip
+// above, minus the per-frame alpha, the wipe region, the slide offsets and
+// the blur fill (blur-fit clips never reach here - cacheEligible refuses
+// them). NO alpha, NO wipe is ever baked in (the engine's blit contract).
+// Keep in sync when the legacy draw changes (the S86-B documented duty).
+// Returns null when the layer cannot be built (perf guard / not drawable) -
+// the caller then falls through to the legacy draw.
+function cacheBuildLayer(clip, media, el, vw, vh, W, H, t) {
+  const layer = document.createElement('canvas');
+  layer.width = W;
+  layer.height = H;
+  const lctx = layer.getContext('2d');
+  if (!lctx) return null;
+  const tf = resolveTransform(clip, t - clip.start);
+  const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
+  const g = fitRect({ W, H, mw: vw, mh: vh, fit, scale: tf.scale, tx: tf.x, ty: tf.y });
+  const px = W / 2 + tf.x, py = H / 2 + tf.y; // rotation pivot (unchanged)
+  // Chroma key: swap the raw frame for the keyed buffer when the clip is keyed
+  // (the same shared buffer the legacy path uses). The perf guard's null is
+  // a refusal here too: never cache an unkeyed layer as keyed.
+  let drawSrc = el;
+  const spec = media.kind !== 'image' ? chromaSpecOf(clip) : null;
+  if (spec) {
+    const keyed = keyClipFrame(el, vw, vh, spec);
+    if (!keyed) return null;
+    drawSrc = keyed;
+  }
+  // The color grade wraps exactly this draw (the S10 stance), scoped to the
+  // layer context; the filter rides the resolved placement.
+  const colorFilter = typeof lctx.filter === 'string' ? previewFilterString(clip.color) : '';
+  if (colorFilter) lctx.filter = colorFilter;
+  try {
+    lctx.save();
+    lctx.translate(px, py);
+    if (tf.rotation) lctx.rotate((tf.rotation * Math.PI) / 180);
+    lctx.drawImage(drawSrc, g.x - px, g.y - py, g.dw, g.dh);
+    lctx.restore();
+  } catch (e) {
+    return null; // not drawable yet -> the legacy path
+  }
+  if (colorFilter) lctx.filter = 'none';
+  return layer;
+}
+
+// Put the built layer into the engine + mirror the pixel store + blit. The
+// put input carries the SAME key inputs the gate's get built (same frame /
+// composite / source time -> same key, the engine's determinism note).
+function cachePutAndBlit(layer, clip, media, t, alpha, wipe, W, H) {
+  if (!cacheSession || !cacheSession.config.enabled) {
+    // defensive: the gate armed this paint while the session was on; a
+    // concurrent toggle off mid-paint just shows the layer, no write.
+    cacheBlitLayer(layer, clamp(alpha * clip.opacity, 0, 1), wipe);
+    return;
+  }
+  const fps = cacheFps();
+  const srcT = clip.inPoint + (t - clip.start) * clip.speed;
+  const composite = previewCacheCompositeOf(clip);
+  const put = cacheSession.put({
+    mediaId: media.id, sourceTimeSec: srcT,
+    frame: { width: W, height: H, fps },
+    composite, clipId: clip.id, format: cacheLayerFormat
+  });
+  const lr = cacheSession.state.lastResult;
+  if (put.stored && lr && lr.op === 'put') {
+    cacheLayers.set(put.key, layer);
+    cacheWatches.set(put.key, cacheSnapshotOf(composite, clip));
+    if (Array.isArray(lr.evicted)) cacheDropKeys(lr.evicted);
+  }
+  cacheBlitLayer(layer, clamp(alpha * clip.opacity, 0, 1), wipe);
+}
+
+// The put-time watch snapshot for the invalidation feed (app.js's S86B
+// section): the composite clone (the previousComposite context) + the timing
+// fields the composite list cannot see (start / duration / inPoint - speed
+// rides the composite). The store mutates clips IN PLACE, so the snapshot
+// must be a clone; junk falls back to null (the feed rides the engine's
+// whole-clip fallback - documented).
+function cacheSnapshotOf(composite, clip) {
+  let clone = null;
+  try { clone = structuredClone(composite); } catch (e) {
+    try { clone = JSON.parse(JSON.stringify(composite)); } catch (e2) { clone = null; }
+  }
+  if (clone === null) return null;
+  return {
+    composite: clone,
+    timing: { start: clip.start, duration: clip.duration, inPoint: clip.inPoint, speed: clip.speed }
+  };
+}
+
+// Drop pixel-mirror + watch entries together (the engine state is the
+// authority; the mirrors follow every transition that drops a key).
+function cacheDropKeys(keys) {
+  for (const k of keys) {
+    cacheLayers.delete(k);
+    cacheWatches.delete(k);
+  }
+}
+
+// ---------- the GUI / automation seams (app.js's S86B section drives these) ----------
+
+// (Re)build the session with a fresh normalized config. The engine's stance:
+// ONLY an explicit enabled === false disables. A rebuild is a fresh baseline:
+// the policy stats restart at zero and the previous layers are released (the
+// GUI toggle rides here; budget changes ride previewCacheSetBudgetNow - no
+// reset). Returns the engine's own initial warnings.
+export function previewCacheConfigure(rawConfig) {
+  cacheSession = createFrameCache(rawConfig);
+  cacheMissPending = null;
+  cacheLayers.clear();
+  cacheWatches.clear();
+  return { ok: true, warnings: cacheSession.initialWarnings.slice() };
+}
+
+export function previewCacheSetBudgetNow(bytes) {
+  if (!cacheSession) {
+    return { ok: false, budgetBytes: null, evicted: [], warnings: ['No cache session configured yet.'] };
+  }
+  const r = cacheSession.setBudget(bytes);
+  if (r.ok && Array.isArray(r.evicted) && r.evicted.length) cacheDropKeys(r.evicted);
+  return { ok: r.ok, budgetBytes: r.budgetBytes, evicted: r.evicted.slice(), warnings: r.warnings.slice() };
+}
+
+export function previewCacheClearNow() {
+  if (!cacheSession) {
+    return { cleared: false, dropped: 0, warnings: ['No cache session configured yet.'] };
+  }
+  const r = cacheSession.clear();
+  if (r.cleared) { cacheLayers.clear(); cacheWatches.clear(); }
+  return { cleared: r.cleared, dropped: r.dropped, warnings: r.warnings.slice() };
+}
+
+// The invalidation feed's apply seam: plan + apply one editEvent (the engine
+// owns the rules) + mirror the pixel drops. An OFF session plans (pure) but
+// drops nothing - the mirror stays untouched (byte stability).
+export function previewCacheInvalidate(event) {
+  if (!cacheSession) {
+    return { ok: false, directives: [], dropped: 0, warnings: ['No cache session configured yet.'] };
+  }
+  const r = cacheSession.invalidate(event);
+  if (cacheSession.config.enabled) {
+    const lr = cacheSession.state.lastResult;
+    if (lr && lr.op === 'invalidate' && Array.isArray(lr.droppedKeys)) cacheDropKeys(lr.droppedKeys);
+  }
+  return { ok: true, directives: r.directives.slice(), dropped: r.dropped, warnings: r.warnings.slice() };
+}
+
+export function previewCacheStats() {
+  return cacheSession ? cacheSession.stats() : null;
+}
+
+// The config view for the card + the getCacheSession hook (plain, JSON-safe).
+export function previewCacheConfigView() {
+  if (!cacheSession) return null;
+  const c = cacheSession.config;
+  return {
+    enabled: c.enabled, budgetBytes: c.budgetBytes,
+    frame: { width: c.frame.width, height: c.frame.height, fps: c.frame.fps },
+    quantumMode: c.quantumMode, quantum: c.quantum
+  };
+}
+
+// The entry list for the invalidation feed (plain, JSON-safe): the engine
+// state IS the last-known-good record of what was cached.
+export function previewCacheEntrySnapshot() {
+  if (!cacheSession) return [];
+  return cacheSession.state.entries.map(e => ({
+    key: e.key, clipId: e.clipId, mediaId: e.mediaId, compositeHash: e.compositeHash
+  }));
+}
+
+// The put-time watch for one key (the feed's previousComposite/timing
+// contexts), or null when the watch was dropped with the entry.
+export function previewCacheWatchSnapshot(key) {
+  const w = cacheWatches.get(key);
+  return w ? { composite: w.composite, timing: w.timing } : null;
 }
 
 // ---------- text helpers (mirror exporter wrap + styling) ----------

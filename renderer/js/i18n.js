@@ -3534,7 +3534,27 @@ export const CATALOGS = {
     'scale.crossing.saveWarn': 'The {budget} MB save warn band is reached around {n} total clips — model prediction',
     'scale.crossing.saveFail': 'The {budget} MB save fail band is reached around {n} total clips — model prediction',
     'help.row.scale': 'Scale model predictions inside the project-health scan — the LOD tier at the current viewport, the budget headroom and the tier-boundary crossings at the current size',
-    'help.row.scale.keys': '🩺 Project health → 📈 scale section'
+    'help.row.scale.keys': '🩺 Project health → 📈 scale section',
+    // ----- Sprint 86B (task-149): preview cache card (Studio panel) -----
+    'pvc.title': '⚡ Preview cache',
+    'pvc.enabled': 'Cache repeated preview frames in memory',
+    'pvc.budget': 'Budget (MiB)',
+    'pvc.clear': '🧹 Clear cache',
+    'pvc.clear.title': 'Drop every cached preview frame (one click, in-app)',
+    'pvc.stats.hits': 'Hits',
+    'pvc.stats.misses': 'Misses',
+    'pvc.stats.rate': 'Hit rate',
+    'pvc.stats.inuse': 'In use',
+    'pvc.stats.entries': 'Frames cached',
+    'pvc.warmup': 'Warm-up window: ±{n} frames — the engine plans playhead-adjacent frames; this session warms from live repaint traffic',
+    'pvc.hint': 'The readout counts real preview repaints only — it moves while you play or scrub and reads zeros when idle. Cached frames live in this session only (never in the project file); editing a clip re-caches it automatically.',
+    'pvc.off': 'Cache off — the preview paints directly (the legacy path, byte-stable)',
+    'pvc.cleared': 'Cache cleared — {n} frames dropped.',
+    'pvc.cleared.empty': 'Cache already empty.',
+    'pvc.budget.bad': 'Budget must be a positive number of MiB.',
+    'pvc.budget.set': 'Budget set to {n} MiB.',
+    'help.row.cache': '⚡ Preview cache — the in-memory frame cache for the preview (Studio panel)',
+    'help.row.cache.keys': 'Studio panel · ⚡ Preview cache'
   },
 
   'zh-CN': {
@@ -7013,7 +7033,27 @@ export const CATALOGS = {
     'scale.crossing.saveWarn': '约 {n} 个片段时触及 {budget} MB 保存警告带 —— 模型预测',
     'scale.crossing.saveFail': '约 {n} 个片段时触及 {budget} MB 保存失败带 —— 模型预测',
     'help.row.scale': '项目体检扫描内的规模模型预测 —— 当前视口下的 LOD 层级、预算余量与当前规模下的层级边界交叉点',
-    'help.row.scale.keys': '🩺 项目体检 → 📈 规模小节'
+    'help.row.scale.keys': '🩺 项目体检 → 📈 规模小节',
+    // ----- Sprint 86B (task-149): 预览缓存卡片（Studio 面板）-----
+    'pvc.title': '⚡ 预览缓存',
+    'pvc.enabled': '在内存中缓存重复的预览帧',
+    'pvc.budget': '预算（MiB）',
+    'pvc.clear': '🧹 清除缓存',
+    'pvc.clear.title': '一键丢弃全部已缓存的预览帧（应用内操作）',
+    'pvc.stats.hits': '命中',
+    'pvc.stats.misses': '未命中',
+    'pvc.stats.rate': '命中率',
+    'pvc.stats.inuse': '已占用',
+    'pvc.stats.entries': '已缓存帧',
+    'pvc.warmup': '预热窗口：±{n} 帧 —— 引擎会规划播放头邻近帧；本会话从实时重绘流量填充缓存',
+    'pvc.hint': '读数只统计真实的预览重绘 —— 播放或拖动时变化，空闲时为零。缓存帧仅存在于本次会话（绝不写入项目文件）；编辑片段后会自动重新缓存。',
+    'pvc.off': '缓存已关闭 —— 预览直接绘制（遗留路径，字节稳定）',
+    'pvc.cleared': '缓存已清除 —— 丢弃 {n} 帧。',
+    'pvc.cleared.empty': '缓存本来就是空的。',
+    'pvc.budget.bad': '预算必须是正数的 MiB。',
+    'pvc.budget.set': '预算已设为 {n} MiB。',
+    'help.row.cache': '⚡ 预览缓存 —— 预览的内存帧缓存（Studio 面板）',
+    'help.row.cache.keys': 'Studio 面板 · ⚡ 预览缓存'
   }
 };
 
