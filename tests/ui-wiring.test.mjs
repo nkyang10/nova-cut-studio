@@ -4216,9 +4216,13 @@ test('S61-B: the target drives the export job contract; master-to-target + the m
   assert.match(appJs, /masterToTargetClick: masterToTargetNow,/);
   assert.match(appJs, /measureLoudnessClick: measureLoudnessNow,/);
   assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
-  // the picker CSS rides the S46/S59 tokens (active chip = accent ground,
-  // white ink; no new keyframes - the S43 reduced-motion gate stands)
-  assert.match(css, /\.loud-chip\.active \{/);
+  // the picker CSS rides the S46/S59 tokens (no new keyframes - the S43
+  // reduced-motion gate stands). S67 (task-115) contrast fix: the active
+  // chip's ground moved off the flat brand pink (white ink measured 2.91:1)
+  // onto --nc-accent-ink #C2255C (hue 339.0 locked, white ink 5.66:1) - the
+  // S59 recording-gradient stance (darken the ground for its white ink).
+  // The S67 contrast pin below recomputes the ratio.
+  assert.match(css, /\.loud-chip\.active \{[\s\S]*?background: var\(--nc-accent-ink\);/);
   assert.match(css, /color: var\(--nc-on-accent\);/);
 });
 
@@ -5431,5 +5435,261 @@ test('S66-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   assert.match(readme2, /audioRepairFilters/);
   assert.match(readme2, /ONE undo step/);
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+// =====================================================================
+// Sprint 67 (task-115) - Phase-8 Polish + Audit: the pre-gate round-5 pass
+// over EVERY phase-8 surface (S61-B loudness picker, S62-B ducking editor,
+// S63-B repair presets, S64-B mastering chain, S65-B metering, S66-B cleanup
+// flow). Same hermetic static-assert pattern as the S43/S46/S51/S59 blocks:
+// the contrast pin RECOMPUTES the ratios from the shipped CSS (a future
+// color edit cannot silently regress them), the a11y pin locks the
+// keyboard/label/aria-live/Esc contracts, the naturalness pin locks the
+// zh-CN fixes. Nothing launches Electron.
+// =====================================================================
+
+test('S67: contrast - the phase-8 chip/row/bar inks hold WCAG AA on their real grounds', () => {
+  // The S67 audit measured every phase-8 text-adjacent color against its
+  // ACTUAL background (the S43/S46/S51/S59 recomputing-test pattern). The
+  // gaps it found + fixed:
+  //   - .loud-chip.active carried WHITE ink on the flat brand pink ground
+  //     (#FF5C93 measured 2.91:1, AA needs 4.5) - the ground moved onto
+  //     --nc-accent-ink #C2255C (hue 339.0 locked, the same family; white
+  //     ink 5.66:1), the S59 recording-gradient stance (darken the ground
+  //     for its white ink). The filled-pill design intent stands.
+  //   - .arp-row.off .arp-params dimmed the WHOLE param subtree via
+  //     opacity .45 while the controls stayed operable - the soft labels
+  //     landed at an effective 2.00:1. The S59 §3 stance (the skipped plan
+  //     row dropped its opacity dim for the same reason): the dim is gone,
+  //     the off state rides the unchecked toggle + the preview lines
+  //     excluding the repair, and the param labels drop to the muted tier
+  //     (5.34:1 on white, AA).
+  //   - .met-bar-fill rode the flat brand pink (2.91:1) - WCAG 1.4.11
+  //     non-text contrast wants 3:1 for the graphical indicator; the fill
+  //     moved one lightness step deeper onto --nc-accent-deep (3.67:1 on
+  //     the white bar track, same pink hue family).
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex6 = (h) => {
+    const s = h.trim();
+    const x = s.length === 4 ? '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3] : s;
+    return [parseInt(x.slice(1, 3), 16), parseInt(x.slice(3, 5), 16), parseInt(x.slice(5, 7), 16)];
+  };
+  const blend = (fg, alpha, bg) => fg.map((c, i) => Math.round(c * alpha + bg[i] * (1 - alpha)));
+  // var() resolution through the :root token chain (S43 pattern - the first
+  // definition in file order wins, which is the default theme)
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined in :root`);
+    return resolve(m[1]);
+  };
+  const ruleOf = (sel) => {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    return rule[1];
+  };
+  const colorOf = (sel) => {
+    const m = ruleOf(sel).match(/color:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a color`);
+    return hex6(resolve(m[1]));
+  };
+  const bgOf = (sel) => {
+    const m = ruleOf(sel).match(/background:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a background`);
+    return m[1].trim();
+  };
+  const rgbaOf = (v) => {
+    const m = v.match(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+    assert.ok(m, `expected an rgba() value, got: ${v}`);
+    const aStr = m[4];
+    return { rgb: [+m[1], +m[2], +m[3]], alpha: aStr.startsWith('.') ? parseFloat('0' + aStr) : parseFloat(aStr) };
+  };
+
+  // ---- the real grounds the phase-8 inks ride ----
+  const WHITE = hex6(resolve('var(--nc-surface)'));               // the Studio cards + the export dialog
+  const panel = rgbaOf(resolve('var(--nc-panel)'));               // rgba(255,255,255,.96) over the white card
+  const PANEL = blend(panel.rgb, panel.alpha, WHITE);
+  const ACCENT_INK = hex6(resolve('var(--nc-accent-ink)'));
+  const ON_ACCENT = hex6(resolve('var(--nc-on-accent)'));
+  const ACCENT_DEEP = hex6(resolve('var(--nc-accent-deep)'));
+  const SOFT = hex6(resolve('var(--nc-text-soft)'));
+  const MUTED = hex6(resolve('var(--nc-text-muted)'));
+
+  // ---- 1. the loudness platform chips (export dialog) ----
+  // the ACTIVE chip: white ink on the accent-ink ground (the S67 fix)
+  const activeRule = ruleOf('.loud-chip.active');
+  assert.ok(/background: var\(--nc-accent-ink\);/.test(activeRule),
+    '.loud-chip.active must ride the accent-ink ground (the S67 contrast fix)');
+  assert.ok(!/background: var\(--nc-accent\);/.test(activeRule),
+    '.loud-chip.active must NOT ride the flat brand pink (white ink measured 2.91:1)');
+  assert.ok(ratio(ON_ACCENT, ACCENT_INK) >= 4.5,
+    `white on accent-ink (loud-chip.active) = ${ratio(ON_ACCENT, ACCENT_INK).toFixed(2)} < 4.5 (WCAG AA)`);
+  // the INACTIVE chip: soft ink on the panel wash over the white card
+  assert.ok(ratio(SOFT, PANEL) >= 4.5,
+    `soft on panel-over-white (loud-chip) = ${ratio(SOFT, PANEL).toFixed(2)} < 4.5 (WCAG AA)`);
+  assert.ok(ratio(MUTED, WHITE) >= 4.5,
+    `muted on white = ${ratio(MUTED, WHITE).toFixed(2)} < 4.5 (WCAG AA)`);
+
+  // ---- 2. the repair param rows (the off-state dim is GONE) ----
+  // the S59 §3 stance: no opacity dim on an operable subtree
+  assert.ok(!/\.arp-row\.off \.arp-params \{[^}]*opacity/.test(css),
+    'the arp off-row must not dim its operable params via opacity (contrast)');
+  // the off-state label rides the muted tier on the white card (5.34:1)
+  assert.ok(ratio(colorOf('.arp-row.off .arp-param-label'), WHITE) >= 4.5,
+    '.arp-row.off .arp-param-label ink vs white = below 4.5 (WCAG AA)');
+  // the on-state label + the number inputs keep full contrast
+  assert.ok(ratio(colorOf('.arp-param-label'), WHITE) >= 4.5,
+    '.arp-param-label ink vs white = below 4.5 (WCAG AA)');
+
+  // ---- 3. the meter bars (non-text contrast, WCAG 1.4.11) ----
+  // the fill rides accent-deep on the white track: >= 3:1 (the aria-hidden
+  // bar reinforces the numeric readout - the text value stays authoritative)
+  assert.ok(/background: var\(--nc-accent-deep\);/.test(ruleOf('.met-bar-fill')),
+    '.met-bar-fill must ride the accent-deep fill (the S67 non-text contrast fix)');
+  assert.ok(ratio(ACCENT_DEEP, WHITE) >= 3.0,
+    `accent-deep on white (met-bar-fill) = ${ratio(ACCENT_DEEP, WHITE).toFixed(2)} < 3.0 (WCAG 1.4.11)`);
+
+  // ---- 4. the cleanup suggestion rows + the info lines ----
+  // the reason line rides soft ink on the suggestion's own surface ground
+  assert.ok(ratio(colorOf('.cln-sugg-reason'), WHITE) >= 4.5,
+    '.cln-sugg-reason ink vs surface = below 4.5 (WCAG AA)');
+  // every phase-8 muted/soft info line holds AA on the white card (the S46
+  // token audit owns the tiers; these selectors pin that phase 8 RIDES them)
+  for (const sel of ['.dk-trigger-sum', '.arp-order', '.arp-composed', '.mst-order', '.met-scale',
+                     '.met-row-note', '.met-source', '.cln-warnings', '.cln-plan-sum',
+                     '.loud-target-sum', '.loud-contract', '.loud-muted', '.dk-preview-off']) {
+    assert.ok(ratio(colorOf(sel), WHITE) >= 4.5, `${sel} ink vs white = below 4.5 (WCAG AA)`);
+  }
+  for (const sel of ['.mst-target-sum', '.cln-checklist-head']) {
+    assert.ok(ratio(colorOf(sel), WHITE) >= 4.5, `${sel} soft ink vs white = below 4.5 (WCAG AA)`);
+  }
+
+  // ---- 5. the token guard: phase-8 CSS rides the semantic tokens ONLY ----
+  // (prefers-contrast: more re-points every token - a hardcoded hex in a
+  // phase-8 rule would silently skip the high-contrast theme, the S19-B
+  // stance). The phase-8 region = the S61-B block to EOF (the appended
+  // phase-8 blocks, the S47 collision-guard convention).
+  const phase8Start = css.indexOf('/* ---- Sprint 61B');
+  assert.ok(phase8Start > 0, 'the S61-B phase-8 CSS block must be present');
+  const phase8 = css.slice(phase8Start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  const hardcoded = [];
+  for (const m of phase8.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'phase-8 color declarations must ride tokens (the prefers-contrast re-pointing)');
+});
+
+test('S67: a11y round 5 - the phase-8 surfaces are keyboard-operable, labelled, announced and Esc-covered', () => {
+  // ---- 1. the loudness chips: real buttons + the group contract ----
+  // renderLoudChips builds <button>s (Enter/Space activate natively) with
+  // aria-pressed as the selected state; the container carries role=group +
+  // the translated group label (the S59-B keyboard/AT contract)
+  assert.match(appJs, /function renderLoudChips\(\) \{[\s\S]*?const b = document\.createElement\('button'\);[\s\S]*?b\.setAttribute\('aria-pressed', String\(id === loudPlatformId\)\);/);
+  assert.match(html, /id="exp-loud-chips" class="loud-chips" role="group" data-i18n-aria="loud\.chips\.aria"/);
+  // the custom LUFS/TP inputs are label-wired + aria-named (index.html)
+  assert.match(html, /id="exp-loud-lufs"[\s\S]*?data-i18n-aria="loud\.custom\.lufs\.aria"/);
+  assert.match(html, /id="exp-loud-tp"[\s\S]*?data-i18n-aria="loud\.custom\.tp\.aria"/);
+
+  // ---- 2. the repair params: the runtime-built controls name themselves ----
+  // (the S43 a11y lesson: the visible label is a bare span, so the control
+  // carries the accessible name - range + number + enum select alike)
+  assert.match(appJs, /range\.setAttribute\('aria-label', paramName\);/);
+  assert.match(appJs, /numInp\.setAttribute\('aria-label', paramName\);/);
+  assert.match(appJs, /sel\.setAttribute\('aria-label', paramName\);/);
+  // the boolean params ride a label-wrapped checkbox (implicit name)
+  assert.match(appJs, /lab\.append\(inp, txt\);/);
+
+  // ---- 3. the cleanup checklist: list semantics + the announce contract ----
+  assert.match(html, /id="cln-suggestions" class="cln-suggestions" role="list" aria-live="polite"/);
+  assert.match(appJs, /row\.setAttribute\('role', 'listitem'\);/);
+
+  // ---- 4. the aria-live inventory: every phase-8 dynamic region announces ----
+  // (the S59-B precedent; the S67 addition is #cln-empty - the empty-state
+  // transition. The suggestion list empties in the same repaint, so the two
+  // live regions never double-announce.)
+  for (const id of ['exp-loud-target-sum', 'exp-loud-measure-out', 'dk-trigger-sum',
+                    'arp-composed', 'mst-target-sum', 'met-readout', 'cln-suggestions',
+                    'cln-warnings', 'cln-plan-sum', 'cln-empty']) {
+    assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="polite"`),
+      `#${id} must carry aria-live="polite" (the phase-8 announce contract)`);
+  }
+  // the meter bars stay aria-hidden - the numeric readout is authoritative
+  assert.equal((html.match(/class="met-bar" aria-hidden="true"/g) || []).length, 2);
+
+  // ---- 5. Esc coverage + the focus manager ----
+  // the phase-8 surfaces ship NO new modals - the five cards are plain
+  // Studio cards (not .modal/.overlay roots), and the only dialog the phase
+  // rides is the export dialog: the S19-B Esc sweep closes it and the
+  // MutationObserver focus manager watches its .modal root
+  for (const id of ['dk-card', 'arp-card', 'mst-card', 'met-card', 'cln-card']) {
+    assert.match(html, new RegExp(`class="card" id="${id}"`), `#${id} must ship as a plain card (no modal)`);
+  }
+  assert.match(appJs, /\$\('export-modal'\)\.classList\.add\('hidden'\);/); // the wireKeys sweep
+  assert.match(html, /id="export-modal" class="modal hidden"/);             // the .modal root the manager watches
+  assert.match(appJs, /const MODAL_ROOT_SELECTOR = '\.modal, \.overlay, #tour';/);
+
+  // ---- 6. reduced motion: the phase-8 CSS adds no animation of any kind ----
+  // (no new keyframes, no transitions - the readings repaint discretely on
+  // ingest, the S43 motion stance; the S43 roster pin owns the global gate)
+  const phase8Css = css.slice(css.indexOf('/* ---- Sprint 61B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(!/transition\s*:/.test(phase8Css), 'phase-8 CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(phase8Css), 'phase-8 CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(phase8Css), 'phase-8 CSS must not introduce keyframes');
+});
+
+test('S67: zh-CN naturalness - the phase-8 strings ride product Chinese (the S43/S51/S59 pattern)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // ---- the S67 fixes, pinned (the S43 naturalness-test pattern) ----
+  // the cleanup suggest button: the bare 「从粘贴内容建议」 read as a broken
+  // verb phrase - the fix names the output (suggestions generated FROM paste)
+  assert.equal(zh['cln.suggest'], '🔍 从粘贴内容生成建议');
+  // the canonical-order line: 「除咔嗒/除哼声/除齿音」 were transliterations -
+  // the product vocabulary is 去X (the preset names ride 去除)
+  assert.ok(zh['arp.order'].startsWith('规范顺序：去咔嗒 → 去哼声 → 降噪 → 去齿音'));
+  // the ducking hint: 「手艺」 was the literal "craft" - 诀窍 is product Chinese
+  assert.ok(zh['dk.hint'].includes('诀窍') && !zh['dk.hint'].includes('手艺'));
+  // 「契约」 (a legal contract) was the machine-translation feel of "contract"
+  // in the meter family - the measure line is a COMMAND (the loudness family
+  // already rode 约定/测量命令); the engine-contract tooltips ride 约定
+  assert.equal(zh['met.contract'], 'FFmpeg 测量命令');
+  assert.equal(zh['met.copy.aria'], '复制测量命令');
+  assert.ok(zh['met.hint'].includes('约定') && !zh['met.hint'].includes('契约'));
+  assert.ok(zh['help.row.met'].includes('约定') && !zh['help.row.met'].includes('契约'));
+  assert.ok(zh['dk.reset.title'].includes('约定') && !zh['dk.reset.title'].includes('契约'));
+  // 「已母带」 verb-ified the noun to match English - 母带已应用 is natural
+  assert.equal(zh['mst.track.hasmaster'], '母带已应用');
+  // the engine-notes pointer left the cross-check string (both catalogs):
+  // the unit quirk stands alone; the engine notes stay internal docs
+  assert.ok(!zh['loud.measure.cross.diff'].includes('引擎注释'));
+  assert.ok(!en['loud.measure.cross.diff'].includes('engine notes'));
+  // the broadcast master label aligns en <-> zh (the EBU R128 stance rides
+  // both, like loud.platform.broadcast)
+  assert.equal(en['mst.preset.broadcastMaster'], 'Broadcast Master (EBU R128)');
+  assert.equal(zh['mst.preset.broadcastMaster'], '广播母带（EBU R128）');
+  // ---- the whole-catalog gates stand over the phase-8 families ----
+  const phase8Re = /^(dk|arp|mst|met|cln|loud)\.|^export\.(ducking\.edited|repairs|mastering)$|^help\.row\.(dk|arp|mst|met|clean|loud)(\.keys)?$/;
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const [k, v] of Object.entries(zh)) {
+    if (!phase8Re.test(k)) continue;
+    assert.ok(!v.includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(v), `zh.${k} must not carry internal sprint tokens`);
+    assert.ok(!v.includes('契约'), `zh.${k} must not carry the machine-translation 契约 (ride 约定/命令)`);
+  }
+  for (const [k, v] of Object.entries(en)) {
+    if (!phase8Re.test(k)) continue;
+    assert.ok(!tokenRe.test(v), `en.${k} must not carry internal sprint tokens`);
+  }
+  // the coverage bar stands (no key added or dropped by the naturalness pass)
   assert.equal(I18N.coverageReport().pct, 100);
 });

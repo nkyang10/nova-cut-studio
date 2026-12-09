@@ -3242,8 +3242,13 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .loud-chip:hover { border-color: var(--nc-accent); }
 .loud-chip:focus-visible { outline: 2px solid var(--nc-focus); outline-offset: 1px; }
+/* S67 (task-115) contrast fix: the filled accent ground carried WHITE ink at
+   2.91:1 (AA needs 4.5) - the S59 stance darkens the GROUND for its white
+   ink (the recording-gradient precedent): --nc-accent-ink #C2255C (hue 339.0
+   locked, the same family) carries white at 5.66:1. The filled-pill design
+   intent (accent ground + light ink) stands. */
 .loud-chip.active {
-  background: var(--nc-accent); border-color: var(--nc-accent);
+  background: var(--nc-accent-ink); border-color: var(--nc-accent-ink);
   color: var(--nc-on-accent);
 }
 .loud-custom { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -3298,7 +3303,13 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .arp-row + .arp-row { border-top: 1px dashed var(--nc-border); padding-top: 10px; }
 .arp-pick { font-weight: 700; }
 .arp-params { margin-top: 4px; }
-.arp-row.off .arp-params { opacity: 0.45; pointer-events: auto; }
+/* S67 (task-115) contrast fix: the .45 opacity dim dragged the param labels
+   to an effective 2.00:1 on white WHILE the controls stayed operable
+   (pointer-events) - the S59 §3 stance (the skipped plan row dropped its
+   opacity dim for the same reason). The off state rides the unchecked
+   toggle + the preview/composed lines excluding the repair; the param
+   labels drop to the muted tier (5.34:1 on white, AA) instead. */
+.arp-row.off .arp-param-label { color: var(--nc-text-muted); }
 .arp-param { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
 .arp-param-label {
   font-size: 11px; font-weight: 700; color: var(--nc-text-soft);
@@ -3353,7 +3364,11 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   background: var(--nc-surface); border: 1px solid var(--nc-border);
   border-radius: var(--r-sm);
 }
-.met-bar-fill { height: 100%; width: 0%; background: var(--nc-accent); }
+/* S67 (task-115): the fill rides --nc-accent-deep (3.67:1 on the white bar
+   track) instead of the flat brand pink (2.91:1) - WCAG 1.4.11 non-text
+   contrast wants 3:1 for the graphical indicator; same pink hue family,
+   one lightness step deeper (the S59 recording-gradient stance). */
+.met-bar-fill { height: 100%; width: 0%; background: var(--nc-accent-deep); }
 .met-scale {
   display: flex; justify-content: space-between; margin-top: 2px;
   font-size: 9.5px; color: var(--nc-text-muted);

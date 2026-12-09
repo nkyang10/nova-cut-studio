@@ -281,15 +281,15 @@ The core-loop keys below are **remappable** (S35): open **Shortcuts & tips (`F1`
 
 ## Accessibility
 
-NovaCut Studio is built for keyboard-first editing, with an accessibility pass (S8), a round-2 pass (S19-B) and a pre-release round-3 polish pass (S43) over every phase-5 surface (find-moment, beat-sync, pacing, audio chain, cover plans, transcript round 2), plus a round-4 audit (S59) over every phase-7 surface (queue v2, macro recorder, batch-from-data, project template library, unattended batch render, automation chains):
+NovaCut Studio is built for keyboard-first editing, with an accessibility pass (S8), a round-2 pass (S19-B) and a pre-release round-3 polish pass (S43) over every phase-5 surface (find-moment, beat-sync, pacing, audio chain, cover plans, transcript round 2), plus a round-4 audit (S59) over every phase-7 surface (queue v2, macro recorder, batch-from-data, project template library, unattended batch render, automation chains) and a round-5 pre-gate audit (S67) over every phase-8 deep-audio surface (loudness target picker, ducking editor, repair presets, mastering chain, audio meter, guided cleanup):
 
 - **Keyboard-only editing** — every toolbar button is a native `<button>` (Enter/Space activate), the core loop has shortcuts (import `Ctrl+I`, split `Ctrl+K`, trim via the Inspector's Start/Duration fields, props in the Inspector, export `Ctrl+E`), the media bin is Tab-discoverable (**Enter** adds at the playhead, **Space** selects), rating stars and tag/keyword chips are real buttons, and every dialog manages focus: focus moves in on open, `Tab` is trapped while open, `Esc` closes and focus returns where it came from. Context-menu items are keyboard-operable when open (↑/↓ + Home/End + Enter/Space, `Esc` closes).
 - **Screen readers** — toasts announce through a polite `aria-live` region without stealing focus; async status lines (Auto Cut / Scene cuts / Shorts scoring / Disk scan / Versions / multicam sync) announce as they update; lists (media bin, smart albums, disk report, project versions, review pins) carry list semantics; icon-only buttons carry translated `aria-label`s; sliders and inputs are label-wired (`for=`/`aria-labelledby`); the UI language drives `<html lang>`.
 - **High-contrast theme** — the UI rides a semantic token set (`--nc-bg/--nc-surface/--nc-text/--nc-accent/--nc-border/…`); when the OS asks for more contrast (`prefers-contrast: more`) the app switches to a high-contrast palette: body text **17.8:1** on the page background (WCAG AAA), secondary text ≥ 9:1, solid (gradient-free) accent buttons, a solid near-black focus ring, and the decorative sparkle pattern removed.
-- **Reduced motion** — `prefers-reduced-motion: reduce` collapses every animation and transition (verified across the S13–S18 surfaces, which reuse the shared keyframes, re-audited for the phase-5 surfaces in S43, and for the phase-7 surfaces in S59 — the recording pulse is the one new phase-7 keyframe and it carries its own gate) and skips the DOM confetti entirely. The one phase-5 keyframe (the media-bin jump flash) keeps a static fallback ring with animation off.
-- **Contrast** — every text-adjacent color introduced in phase 5 (snap/snapped badges, pacing verdict + suggestion badges, transcript search-hit highlight) is measured against its real background and holds WCAG AA (≥ 4.5:1); the S43 pass darkened the badge inks that fell short. The S59 round-4 audit re-measured every phase-7 chip/badge/overlay ink the same way (queue dependency chips + priority selects, macro recording states, batch preview chips, batch-render plan status chips, chain step badges + op chips): the brand pink and mint inks that fell under AA as TEXT were re-pointed at hue-locked AA-clearing tokens (`--nc-accent-ink`, `--nc-status-ok`, a darkened `--nc-danger`), and the recording gradients were darkened for their white ink — all ratios recomputed from the shipped CSS in `tests/ui-wiring.test.mjs`, so a future color edit cannot silently regress them. Canvas-painted aids (beat ticks, suggestion diamonds, hold shading) ride behind DOM equivalents — the toolbar controls, the pacing suggestion list and the badge chips — so nothing actionable is paint-only.
+- **Reduced motion** — `prefers-reduced-motion: reduce` collapses every animation and transition (verified across the S13–S18 surfaces, which reuse the shared keyframes, re-audited for the phase-5 surfaces in S43, and for the phase-7 surfaces in S59 — the recording pulse is the one new phase-7 keyframe and it carries its own gate; the phase-8 audio surfaces add no keyframes or transitions at all — the meter bars and cleanup rows repaint discretely on ingest) and skips the DOM confetti entirely. The one phase-5 keyframe (the media-bin jump flash) keeps a static fallback ring with animation off.
+- **Contrast** — every text-adjacent color introduced in phase 5 (snap/snapped badges, pacing verdict + suggestion badges, transcript search-hit highlight) is measured against its real background and holds WCAG AA (≥ 4.5:1); the S43 pass darkened the badge inks that fell short. The S59 round-4 audit re-measured every phase-7 chip/badge/overlay ink the same way (queue dependency chips + priority selects, macro recording states, batch preview chips, batch-render plan status chips, chain step badges + op chips): the brand pink and mint inks that fell under AA as TEXT were re-pointed at hue-locked AA-clearing tokens (`--nc-accent-ink`, `--nc-status-ok`, a darkened `--nc-danger`), and the recording gradients were darkened for their white ink — all ratios recomputed from the shipped CSS in `tests/ui-wiring.test.mjs`, so a future color edit cannot silently regress them. The S67 round-5 audit re-measured every phase-8 surface the same way: the loudness picker's active chip moved off the flat brand pink (white ink measured 2.91:1) onto `--nc-accent-ink` (5.66:1, hue locked), the meter bar fill stepped one lightness deeper (`--nc-accent-deep`, 3.67:1 — WCAG 1.4.11 non-text), and the repair card's off-state opacity dim was dropped for the S59 stance (the operable param labels ride the muted tier instead) — the phase-8 CSS rides the semantic tokens only, so `prefers-contrast: more` re-points every phase-8 color too. Canvas-painted aids (beat ticks, suggestion diamonds, hold shading) ride behind DOM equivalents — the toolbar controls, the pacing suggestion list and the badge chips — so nothing actionable is paint-only.
 - **Theme stance** — NovaCut ships one deliberate light “Sugar Studio” theme; there is **no automatic dark inversion** (a dark pastel re-tune is its own sprint, not a half-shipped toggle) and `color-scheme: light` keeps form controls pinned to the light theme on dark-mode systems.
-- **Languages** — EN + zh-CN with a toolbar locale switcher; every extracted surface, accessible name included, re-renders in the active language. The catalogs sit at **100% zh-CN coverage** (the `coverageReport` audit is pinned in `tests/i18n.test.mjs`), and the phase-5 and phase-7 strings carry a naturalness pass (product Chinese, house quote style, no internal sprint tokens in user-facing copy).
+- **Languages** — EN + zh-CN with a toolbar locale switcher; every extracted surface, accessible name included, re-renders in the active language. The catalogs sit at **100% zh-CN coverage** (the `coverageReport` audit is pinned in `tests/i18n.test.mjs`), and the phase-5, phase-7 and phase-8 strings carry a naturalness pass (product Chinese, house quote style, no internal sprint tokens in user-facing copy — the S67 pass de-machine-translated the phase-8 audio copy: 「诀窍」 not 「手艺」, 测量命令 not 测量命令「契约」, 母带已应用 not 已母带).
 
 ---
 
@@ -486,6 +486,30 @@ decision), restoring the full 60-step depth on the post-phase-5 reference
 fixture (60 × 4.75 MB = 285 MB ≤ 288 MB); the cap-agnostic mechanism + the
 restored promise are pinned in `tests/store.test.mjs`, and delta snapshots
 remain the longer-term fix if heavy projects grow past this.
+
+**Sprint 67 friction audit (phase-8 re-measure).** The S35/S51-style
+audit-table method was re-run before the release gate over every phase-8
+deep-audio surface (loudness target picker, ducking editor, repair presets,
+mastering chain, audio meter, guided cleanup) and every item was measured
+hermetically (the static contract suites + the shipped CSS): real gaps fixed,
+the rest deferred with reasons. Headlines — the six new engine modules
+(loudness / ducking / audiorepair / mastering / metering / audiocleanup,
+~131 KB of pure ESM) load in ~5 ms with zero import-time side effects (no
+listeners, no timers, no IPC — the startup and memory picture is unchanged;
+the GUI surfaces are session-local cards over frozen registries); the
+i18n catalogs hold at **100% zh-CN coverage** (2583/2583 keys) with the
+phase-8 copy through a naturalness pass; three WCAG contrast gaps were found
+and fixed (the loudness active chip 2.91 → 5.66:1, the meter bar fill to
+3.67:1 non-text, the repair off-row opacity dim dropped for the S59 stance)
+and the a11y round-5 pass verified keyboard/label/announce/Esc coverage
+across all six surfaces (the phase-8 CSS adds no motion of any kind).
+Deferred with reasons: a copy button on the export dialog's loudness measure
+contract (the 📊 meter card already ships the copyable-contract idiom and
+the export line is selectable text — a post-gate UX addition); a
+`#met-source` live region (the meter readout already announces the reading;
+the source line is context, not a state change); an audible ducking filter
+preview (the card teaches through the resolved trigger line + the exact
+sidechaincompress string — real playback needs the measure IPC seam first).
 
 ## License
 

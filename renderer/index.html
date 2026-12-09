@@ -593,7 +593,11 @@
           </div>
           <div id="cln-checklist-head" class="cln-checklist-head hidden" data-i18n="cln.checklist">Suggested repairs — untick what you do not want applied</div>
           <div id="cln-suggestions" class="cln-suggestions" role="list" aria-live="polite"></div>
-          <div id="cln-empty" class="beats-info hidden"></div>
+          <!-- S67 (task-115) a11y: the empty-state line announces its own
+               transitions (no measurement vs everything inside threshold) -
+               the suggestion list empties in the same repaint, so the two
+               live regions never double-announce. -->
+          <div id="cln-empty" class="beats-info hidden" aria-live="polite"></div>
           <div id="cln-warnings" class="cln-warnings" aria-live="polite"></div>
           <div class="acb-preview-head">
             <span class="acb-preview-label" data-i18n="acb.preview">FFmpeg filter preview</span>
