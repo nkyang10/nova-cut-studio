@@ -2130,9 +2130,11 @@ test('S15-D: unknown ids still exit 2 with the standard shape', () => {
   const out = nodePath.join(TMP, 's15d-unknown.mp4');
   // 'libsvt-av1' took the S15-B "not catalogued" message before S15-D; it is
   // not an alias now, so it lands on the generic unknown-encoder error.
-  // 'hevc_amf' is a real ffmpeg encoder the catalog deliberately does not
-  // carry (S15-D scope: the enumerated HEVC/AV1 families only) - same shape.
-  for (const id of ['libsvt-av1', 'hevc_amf', 'vp9', 'x265x']) {
+  // (S15-D note: 'hevc_amf' used to sit in this list - the S15-D catalog
+  // deliberately stopped short of the AMF HEVC/AV1 variants. Sprint 26A
+  // (task-55) adds them to the catalog, so it moved to the acceptance tests
+  // below; the unknown-shape contract itself is unchanged.)
+  for (const id of ['libsvt-av1', 'vp9', 'x265x', 'amf', 'aom-av1x']) {
     const r = runStub(['export', '--project', p, '--out', out, '--encoder', id],
       { NC_TEST_ENCODERS: S15D_ENCODERS });
     assert.equal(r.code, 2, `${id} must exit 2, got ${r.code}: ${r.stdout}`);
@@ -2162,6 +2164,174 @@ test('S15-D: help documents the expanded catalog', () => {
   assert.ok(blob.includes('libsvtav1') && blob.includes('hevc_nvenc') && blob.includes('av1_qsv'),
     'help must carry the new ids');
   assert.ok(!blob.includes('not in the encoders.js catalog yet'), 'the S15-B exit-2 note must be gone');
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 26A (task-55): AMF HEVC/AV1 + libaom-av1 on the CLI surface.
+// Hermetic stub strategy + fixtures as the S15-D section above: the --require
+// spawn hook intercepts every ffmpeg invocation, so no real encode runs.
+// Machine reality (bundled 6.1.1-essentials, verified empirically): hevc_amf
+// and av1_amf are compiled in (av1_amf additionally FAILS AT RUNTIME on
+// pre-RDNA2 GPUs - this dev machine; the hardware-id runtime fallback covers
+// it) and libaom-av1 IS compiled in (unlike libsvtav1). The not-compiled-in
+// path runs against the S15-B default fixture (which lacks all S26-A ids).
+// ---------------------------------------------------------------------------
+
+const S26A_ENCODERS = [
+  'Encoders:',
+  '  ------',
+  '  V....D libx264              libx264 H.264 / AVC (codec h264)',
+  '  V....D hevc_amf             AMD AMF HEVC encoder (codec hevc)',
+  '  V....D av1_amf              AMD AMF AV1 encoder (codec av1)',
+  '  V....D libaom-av1           libaom AV1 (codec av1)',
+  '  A..... aac                  AAC (Advanced Audio Coding)'
+].join('\n');
+
+test('S26-A: --encoder accepts the new catalog ids (alias resolution)', () => {
+  const p = s15Fixture('t-s26a-accept.ncproj');
+  const out = nodePath.join(TMP, 's26a-accept.mp4');
+  // [alias as typed, concrete encoders.js id it must resolve to]
+  const cases = [
+    ['hevc_amf', 'hevc_amf'], ['hevc-amf', 'hevc_amf'], ['amf-hevc', 'hevc_amf'],
+    ['av1_amf', 'av1_amf'], ['av1-amf', 'av1_amf'],
+    ['libaom-av1', 'libaom-av1'], ['aom-av1', 'libaom-av1'], ['aom', 'libaom-av1']
+  ];
+  for (const [alias, want] of cases) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', alias],
+      { NC_TEST_ENCODERS: S26A_ENCODERS });
+    assert.equal(r.code, 0, `--encoder ${alias} must succeed, got ${r.code}: ${r.stdout} ${r.stderr}`);
+    assert.equal(r.json.ok, true, r.json.error);
+    assert.equal(r.json.data.encoder, want, `alias "${alias}" must resolve to ${want}`);
+    assert.ok(!r.json.data.warnings.some(w => /falling back|failed at runtime/.test(w)),
+      `alias ${alias} must not trigger a fallback on a complete fixture: ${JSON.stringify(r.json.data.warnings)}`);
+  }
+  // 'av1' alone keeps the frozen S15-D mapping to libsvtav1 (not av1_amf)
+  const rAv1 = runStub(['export', '--project', p, '--out', out, '--encoder', 'av1'],
+    { NC_TEST_ENCODERS: S26A_ENCODERS });
+  assert.equal(rAv1.code, 0, rAv1.stdout);
+  assert.equal(rAv1.json.data.encoder, 'libx264', "'av1' still means libsvtav1 -> not compiled in -> libx264");
+});
+
+test('S26-A: --encoder-preset ladders per new family', () => {
+  const p = s15Fixture('t-s26a-presets.ncproj');
+  const out = nodePath.join(TMP, 's26a-presets.mp4');
+  // valid ladder entries per family (exit 0, concrete id reported)
+  const valid = [
+    ['hevc_amf', 'speed'], ['hevc_amf', 'quality'],
+    ['av1_amf', 'balanced'], ['av1_amf', 'speed'],
+    ['libaom-av1', '8'], ['libaom-av1', '0'], ['libaom-av1', '4']
+  ];
+  for (const [enc, preset] of valid) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', enc, '--encoder-preset', preset],
+      { NC_TEST_ENCODERS: S26A_ENCODERS });
+    assert.equal(r.code, 0, `--encoder ${enc} --encoder-preset ${preset}: ${r.stdout} ${r.stderr}`);
+    assert.equal(r.json.data.encoder, enc, 'the concrete encoder id must be reported');
+  }
+  // invalid entries per family (exit 2, standard shape)
+  const invalid = [
+    ['hevc_amf', 'p5'],          // AMF families take the named enum only
+    ['hevc_amf', 'veryslow'],
+    ['av1_amf', 'fast'],
+    ['libaom-av1', 'p5'],        // libaom presets are numeric 8..0
+    ['libaom-av1', '9'],         // beyond the ladder
+    ['libaom-av1', '-1'],        // below the ladder
+    ['libaom-av1', 'placebo']
+  ];
+  for (const [enc, preset] of invalid) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', enc, '--encoder-preset', preset],
+      { NC_TEST_ENCODERS: S26A_ENCODERS });
+    assert.equal(r.code, 2, `--encoder ${enc} --encoder-preset ${preset} must exit 2, got ${r.code}: ${r.stdout}`);
+    assert.ok(r.json.ok === false && typeof r.json.error === 'string');
+    assert.ok(/invalid --encoder-preset/.test(r.json.error), r.json.error);
+  }
+});
+
+test('S26-A: libaom-av1 not compiled in falls back with the standard warning', () => {
+  // default stub fixture: no libaom-av1 (builds without it are the norm for
+  // other installs - the S15-D note that this machine DOES have it compiled
+  // in does not change the fallback contract) -> compiled-in check -> libx264.
+  const p = s15Fixture('t-s26a-fallback.ncproj');
+  const out = nodePath.join(TMP, 's26a-fallback.mp4');
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'aom']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /libaom-av1 is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  // an aom preset meant for the missing family drops with its own warning
+  // (shape unchanged from S15-B/S15-D).
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'aom-av1', '--encoder-preset', '4']);
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /libaom-av1 is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+  assert.ok(r2.json.data.warnings.some(w => /--encoder-preset "4" belongs to libaom-av1; dropped for the libx264 fallback run/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+});
+
+test('S26-A: runtime fallback for the AMF HEVC/AV1 hardware ids', () => {
+  const p = s15Fixture('t-s26a-runtime.ncproj');
+  const out = nodePath.join(TMP, 's26a-runtime.mp4');
+  // hevc_amf compiled in but failing at runtime -> libx264 retry, warning
+  // shape byte-identical to the S15-B hardware fallback message.
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'hevc_amf', '--benchmark'],
+    { NC_TEST_ENCODERS: S26A_ENCODERS, NC_TEST_HW_FAIL: '1' }, 10);
+  assert.equal(r.code, 0, `runtime fallback must keep the export alive, got ${r.code}: ${r.stdout} ${r.stderr}`);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /encoder hevc_amf failed at runtime \(exit 1\).*retried with libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  assert.equal(r.json.data.benchmark.encoder, 'libx264');
+  assert.equal(r.json.data.benchmark.speedupVsSoftware, 1);
+  // av1_amf: the real-machine failure mode (pre-RDNA2 GPUs reject
+  // AMFVideoEncoderHW_AV1 at CreateComponent) rides the same hardware-id
+  // runtime fallback.
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'av1-amf'],
+    { NC_TEST_ENCODERS: S26A_ENCODERS, NC_TEST_HW_FAIL: '1' });
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /encoder av1_amf failed at runtime \(exit 1\).*retried with libx264/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+  // healthy run: the benchmark reports the concrete id; the S26-A families
+  // have no speedup estimate on file -> 1 (documented CLI contract).
+  const r3 = runStub(['export', '--project', p, '--out', out, '--encoder', 'hevc_amf', '--benchmark'],
+    { NC_TEST_ENCODERS: S26A_ENCODERS });
+  assert.equal(r3.code, 0, r3.stdout + r3.stderr);
+  assert.equal(r3.json.data.benchmark.encoder, 'hevc_amf');
+  assert.equal(r3.json.data.benchmark.speedupVsSoftware, 1);
+});
+
+test('S26-A: unknown ids still exit 2 with the standard shape', () => {
+  const p = s15Fixture('t-s26a-unknown.ncproj');
+  const out = nodePath.join(TMP, 's26a-unknown.mp4');
+  // near-miss forms are NOT aliases: bare 'amf' (the H.264 AMF sibling stays
+  // the un-suffixed 'h264_amf' id), typo suffixes, and the S15-B-era shapes.
+  for (const id of ['amf', 'aom-av1x', 'hevc_amf2', 'av1_amfx', 'libaom', 'vp9']) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', id],
+      { NC_TEST_ENCODERS: S26A_ENCODERS });
+    assert.equal(r.code, 2, `${id} must exit 2, got ${r.code}: ${r.stdout}`);
+    assert.equal(r.json.ok, false);
+    assert.ok(/unknown encoder/.test(r.json.error), r.json.error);
+    assert.ok(/\|auto/.test(r.json.error), r.json.error);
+  }
+});
+
+test('S26-A: new families are MP4/MOV-only like the H.264 ones', () => {
+  const p = s15Fixture('t-s26a-webm.ncproj');
+  const out = nodePath.join(TMP, 's26a-webm.webm');
+  const r = runStub(['export', '--project', p, '--out', out, '--format', 'webm', '--encoder', 'hevc_amf', '--encoder-preset', 'quality'],
+    { NC_TEST_ENCODERS: S26A_ENCODERS });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.json.data.warnings.some(w => /apply to MP4\/MOV only - ignored for --format webm/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  assert.equal(r.json.data.encoder, 'libx264', 'no encoder selection rides in settings for webm');
+});
+
+test('S26-A: help documents the expanded catalog', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('Sprint 26A adds hevc_amf|amf-hevc|hevc-amf'), 'help must document the S26-A families');
+  assert.ok(blob.includes('libaom-av1|aom-av1|aom'), 'help must carry the libaom aliases');
+  assert.ok(blob.includes('libaom-av1 8..0'), 'help must list the libaom ladder');
 });
 
 // ---------------------------------------------------------------------------

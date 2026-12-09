@@ -644,7 +644,7 @@ function cmdHelp() {
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
       'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
       'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
-      'export --encoder nvenc|qsv|h264_amf|h264_vaapi|h264_videotoolbox|libx264|auto picks the H.264 encoder (auto = best hardware available via encoders.js ranking, else x264). Sprint 15D adds the HEVC/AV1 catalog: x265|hevc|libx265 (HEVC software), svt-av1|av1|libsvtav1 (AV1 software - NOT compiled into the bundled essentials build, so it falls back to libx264 with a warning here), plus the hardware variants hevc_nvenc, av1_nvenc (needs an Ada+/Blackwell-class GPU), hevc_qsv, av1_qsv; hyphenated forms (hevc-nvenc, av1-qsv, ...) are accepted too. --encoder-preset validates per family (nvenc/hevc_nvenc/av1_nvenc p1..p7, qsv/hevc_qsv/av1_qsv veryfast..veryslow, amf speed|balanced|quality, libx264 ultrafast..placebo, libx265 veryfast..placebo, libsvtav1 0..13 fastest-first). An encoder that is not compiled in, or fails at runtime, falls back to libx264 with a warning - the export never fails because of encoder selection. --benchmark times the primary render and adds data.benchmark { encoder, elapsedMs, fps (encoded frames per wall-second), sizeBytes, speedupVsSoftware (ESTIMATED from ranking notes, not a second run; the S15-D families report 1 - no estimate on file yet) }.',
+      'export --encoder nvenc|qsv|h264_amf|h264_vaapi|h264_videotoolbox|libx264|auto picks the H.264 encoder (auto = best hardware available via encoders.js ranking, else x264). Sprint 15D adds the HEVC/AV1 catalog: x265|hevc|libx265 (HEVC software), svt-av1|av1|libsvtav1 (AV1 software - NOT compiled into the bundled essentials build, so it falls back to libx264 with a warning here), plus the hardware variants hevc_nvenc, av1_nvenc (needs an Ada+/Blackwell-class GPU), hevc_qsv, av1_qsv; hyphenated forms (hevc-nvenc, av1-qsv, ...) are accepted too. Sprint 26A adds hevc_amf|amf-hevc|hevc-amf, av1_amf|av1-amf (AMD AMF HEVC/AV1 - av1_amf needs an RDNA2+-class GPU; older GPUs fail at runtime and fall back to libx264) and libaom-av1|aom-av1|aom (libaom software AV1 - compiled into the bundled build here, unlike libsvtav1; builds without it fall back to libx264 with a warning). --encoder-preset validates per family (nvenc/hevc_nvenc/av1_nvenc p1..p7, qsv/hevc_qsv/av1_qsv veryfast..veryslow, amf/hevc_amf/av1_amf speed|balanced|quality, libx264 ultrafast..placebo, libx265 veryfast..placebo, libsvtav1 0..13 and libaom-av1 8..0 both fastest-first). An encoder that is not compiled in, or fails at runtime, falls back to libx264 with a warning - the export never fails because of encoder selection. --benchmark times the primary render and adds data.benchmark { encoder, elapsedMs, fps (encoded frames per wall-second), sizeBytes, speedupVsSoftware (ESTIMATED from ranking notes, not a second run; the S15-D/S26-A families report 1 - no estimate on file yet) }.',
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
@@ -1344,7 +1344,18 @@ const ENCODER_ALIASES = new Map([
   ['hevc_qsv', 'hevc_qsv'],
   ['hevc-qsv', 'hevc_qsv'],
   ['av1_qsv', 'av1_qsv'],
-  ['av1-qsv', 'av1_qsv']
+  ['av1-qsv', 'av1_qsv'],
+  // Sprint 26A (task-55): AMF HEVC/AV1 variants + libaom-av1 software AV1.
+  // 'av1' alone still means SVT-AV1 (the S15-D mapping is frozen); libaom
+  // takes the 'aom' short forms.
+  ['hevc_amf', 'hevc_amf'],
+  ['hevc-amf', 'hevc_amf'],
+  ['amf-hevc', 'hevc_amf'],
+  ['av1_amf', 'av1_amf'],
+  ['av1-amf', 'av1_amf'],
+  ['libaom-av1', 'libaom-av1'],
+  ['aom-av1', 'libaom-av1'],
+  ['aom', 'libaom-av1']
 ]);
 const ENCODER_ID_HINT = [...ENCODER_ALIASES.keys()].join('|');
 // Preset ladders mirrored from renderer/js/encoders.js (NVENC_PRESETS,
@@ -1369,7 +1380,14 @@ const ENCODER_PRESETS = {
   hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
-  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  // Sprint 26A (task-55): AMF HEVC/AV1 reuse the speed/balanced/quality enum
+  // (their -quality option accepts the same names - -h verified on the
+  // bundled 6.1.1 build); libaom-av1 is the -cpu-used ladder written
+  // fastest-first ('8'..'0' - libaom direction: higher -cpu-used = faster).
+  hevc_amf: ['speed', 'balanced', 'quality'],
+  av1_amf: ['speed', 'balanced', 'quality'],
+  'libaom-av1': ['8', '7', '6', '5', '4', '3', '2', '1', '0']
 };
 // <<< encoder preset ladders <<<
 // Estimated speedup vs the x264 'medium' reference for --benchmark. A real

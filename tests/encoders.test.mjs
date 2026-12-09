@@ -365,11 +365,13 @@ const S15D_NEW_IDS = ['libx265', 'libsvtav1', ...HW_HEVC_PREFERENCE, ...HW_AV1_P
 
 test('S15-D: extended registry structures; frozen contracts unchanged', () => {
   // HW_PREFERENCE stays frozen at the H.264 list (the GUI dialog + main.js
-  // mirror key off it); the extended families live beside it.
+  // mirror key off it); the extended families live beside it. Sprint 26A
+  // (task-55): hevc_amf/av1_amf join the END of their family blocks (after
+  // their H.264 AMF sibling, which sits in the frozen H.264 block).
   assert.deepEqual(HW_PREFERENCE, ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox']);
-  assert.deepEqual(HW_HEVC_PREFERENCE, ['hevc_nvenc', 'hevc_qsv']);
-  assert.deepEqual(HW_AV1_PREFERENCE, ['av1_nvenc', 'av1_qsv']);
-  assert.deepEqual(HW_PREFERENCE_ALL, [...HW_PREFERENCE, 'hevc_nvenc', 'hevc_qsv', 'av1_nvenc', 'av1_qsv']);
+  assert.deepEqual(HW_HEVC_PREFERENCE, ['hevc_nvenc', 'hevc_qsv', 'hevc_amf']);
+  assert.deepEqual(HW_AV1_PREFERENCE, ['av1_nvenc', 'av1_qsv', 'av1_amf']);
+  assert.deepEqual(HW_PREFERENCE_ALL, [...HW_PREFERENCE, 'hevc_nvenc', 'hevc_qsv', 'hevc_amf', 'av1_nvenc', 'av1_qsv', 'av1_amf']);
   // ENCODER_FALLBACK is untouched by the expansion.
   assert.deepEqual(ENCODER_FALLBACK, { name: 'libx264', label: 'x264 (CPU)', isHardware: false });
   // every cataloged id builds argv (KNOWN_ENCODERS membership is observable
@@ -729,4 +731,238 @@ test('main.js media:encoders handler routes through the mirror', () => {
   assert.ok(main.includes('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>'), 'kept-in-sync marker must survive');
   const handler = main.slice(main.indexOf("handle('media:encoders'"), main.indexOf('// ---------- proxy media'));
   assert.ok(!handler.includes('rank.has(e.name) ? '), 'ranking must live in the mirror block, not the handler');
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 26A (task-55): AMF HEVC/AV1 + libaom-av1 catalog expansion.
+// Empirical basis (bundled FFmpeg 6.1.1-essentials on the dev machine):
+//   - hevc_amf: compiled in; -h shows -quality <int> 0..10 (speed=10,
+//     balanced=5, quality=0) but the AVOption layer accepts the NAME strings
+//     exactly like h264_amf; a real `-quality balanced -rc cqp -qp_i/-qp_p 23`
+//     encode exited 0. -qp_i/-qp_p are -1..51.
+//   - av1_amf: compiled in; -h shows -quality <int> 0..100 INVERTED
+//     (high_quality=0, quality=30, balanced=70, speed=100); named AND numeric
+//     values parse (an out-of-range numeric is rejected with "out of range
+//     [0 - 100]"). -qp_i/-qp_p are -1..255 (the AV1 QP scale). Runtime caveat:
+//     pre-RDNA2 GPUs fail CreateComponent(AMFVideoEncoderHW_AV1) with error 30
+//     (this dev machine) - a hardware-id runtime failure the established
+//     runtime libx264 fallback covers.
+//   - libaom-av1: CONTRARY to the task note it IS compiled into the bundled
+//     essentials build here (the -encoders list carries it; probe encode with
+//     -cpu-used 4 -row-mt 1 -crf 35 exited 0) - unlike libsvtav1. -h verified:
+//     -cpu-used 0..8 (default 1, higher = faster), -row-mt boolean (default
+//     auto), -crf -1..63 (default -1; empirical size probe: the default lands
+//     between crf 30 and 35, so the SVT-style default +-5 anchors carry over).
+//     The compiled-in fallback path stands exactly like libsvtav1's for builds
+//     that lack it.
+// ---------------------------------------------------------------------------
+
+const { HW_HEVC_PREFERENCE: S26A_HEVC, HW_AV1_PREFERENCE: S26A_AV1 } = E;
+
+test('S26-A: extended registry structures; frozen contracts unchanged', () => {
+  // the frozen H.264 block + HW_PREFERENCE stay untouched; the AMF variants
+  // join the END of their family blocks (after their H.264 AMF sibling).
+  assert.deepEqual(HW_PREFERENCE, ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox']);
+  assert.deepEqual(S26A_HEVC, ['hevc_nvenc', 'hevc_qsv', 'hevc_amf']);
+  assert.deepEqual(S26A_AV1, ['av1_nvenc', 'av1_qsv', 'av1_amf']);
+  assert.deepEqual(HW_PREFERENCE_ALL, [
+    'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox',
+    'hevc_nvenc', 'hevc_qsv', 'hevc_amf',
+    'av1_nvenc', 'av1_qsv', 'av1_amf'
+  ]);
+  // ENCODER_FALLBACK is untouched by the expansion.
+  assert.deepEqual(ENCODER_FALLBACK, { name: 'libx264', label: 'x264 (CPU)', isHardware: false });
+  // every S26-A id builds argv (KNOWN_ENCODERS membership is observable
+  // through encoderArgs - unknown names throw).
+  for (const id of ['hevc_amf', 'av1_amf', 'libaom-av1']) {
+    assert.doesNotThrow(() => encoderArgs(id, 'medium'), `${id} must be in the catalog`);
+  }
+  // bestEncoder labels cover the new hardware ids (explicit selections only -
+  // bestEncoder never RETURNS them; the frozen ranking is H.264-only).
+  assert.deepEqual(bestEncoder(entries('libx264', 'hevc_amf'), { preferHardware: false }), ENCODER_FALLBACK);
+});
+
+test('S26-A: encoderArgs exact argv per new vendor (quality buckets)', () => {
+  // hevc_amf: the h264_amf shape unchanged (-h verified: the -quality names
+  // parse on the 0..10 int option; qp anchors share AMF_QP, -1..51 range).
+  assert.deepEqual(encoderArgs('hevc_amf', 'low'), ['-c:v', 'hevc_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '28', '-qp_p', '28']);
+  assert.deepEqual(encoderArgs('hevc_amf', 'medium'), ['-c:v', 'hevc_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '23', '-qp_p', '23']);
+  assert.deepEqual(encoderArgs('hevc_amf', 'high'), ['-c:v', 'hevc_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', '18', '-qp_p', '18']);
+  // av1_amf: bucket mode reuses the AMF_QUALITY names (= 100/70/30 on the
+  // native 0..100 inverted enum).
+  assert.deepEqual(encoderArgs('av1_amf', 'low'), ['-c:v', 'av1_amf', '-quality', 'speed', '-rc', 'cqp', '-qp_i', '28', '-qp_p', '28']);
+  assert.deepEqual(encoderArgs('av1_amf', 'medium'), ['-c:v', 'av1_amf', '-quality', 'balanced', '-rc', 'cqp', '-qp_i', '23', '-qp_p', '23']);
+  assert.deepEqual(encoderArgs('av1_amf', 'high'), ['-c:v', 'av1_amf', '-quality', 'quality', '-rc', 'cqp', '-qp_i', '18', '-qp_p', '18']);
+  // libaom-av1: cpu-used + row-mt + crf (SVT-AV1 curation pattern: higher
+  // -cpu-used = faster; '1' = the FFmpeg/libaom default operating point).
+  assert.deepEqual(encoderArgs('libaom-av1', 'low'), ['-c:v', 'libaom-av1', '-cpu-used', '6', '-row-mt', '1', '-crf', '40']);
+  assert.deepEqual(encoderArgs('libaom-av1', 'medium'), ['-c:v', 'libaom-av1', '-cpu-used', '3', '-row-mt', '1', '-crf', '35']);
+  assert.deepEqual(encoderArgs('libaom-av1', 'high'), ['-c:v', 'libaom-av1', '-cpu-used', '1', '-row-mt', '1', '-crf', '30']);
+});
+
+test('S26-A: quality monotonicity + numeric mode for the new families', () => {
+  const num = (enc, q, flag) => Number(flagValue(encoderArgs(enc, q), flag));
+  // quantizer flags run "higher number = lower quality" like the rest
+  for (const [enc, flag] of [['hevc_amf', '-qp_i'], ['av1_amf', '-qp_i'], ['libaom-av1', '-crf']]) {
+    const l = num(enc, 'low', flag), m = num(enc, 'medium', flag), h = num(enc, 'high', flag);
+    assert.ok(l > m && m > h, `${enc} ${flag}: expected low > medium > high, got ${l}/${m}/${h}`);
+  }
+  // libaom -cpu-used runs the SVT-AV1 direction: higher = FASTER = the
+  // low-quality bucket.
+  const aomPreset = q => Number(flagValue(encoderArgs('libaom-av1', q), '-cpu-used'));
+  assert.ok(aomPreset('low') > aomPreset('medium') && aomPreset('medium') > aomPreset('high'),
+    'libaom cpu-used: low > medium > high (higher = faster)');
+  // AMF named quality moves speed -> quality with the buckets
+  assert.deepEqual(['low', 'medium', 'high'].map(q => flagValue(encoderArgs('hevc_amf', q), '-quality')), ['speed', 'balanced', 'quality']);
+  assert.deepEqual(['low', 'medium', 'high'].map(q => flagValue(encoderArgs('av1_amf', q), '-quality')), ['speed', 'balanced', 'quality']);
+  // hevc_amf numeric: the shared named ladder (h264_amf precedent)
+  assert.equal(flagValue(encoderArgs('hevc_amf', 0), '-quality'), 'speed');
+  assert.equal(flagValue(encoderArgs('hevc_amf', 100), '-quality'), 'quality');
+  assert.equal(flagValue(encoderArgs('hevc_amf', 0), '-qp_i'), '28');
+  assert.equal(flagValue(encoderArgs('hevc_amf', 100), '-qp_i'), '18');
+  // av1_amf numeric: the native 0..100 scale INVERTED, continuous with the
+  // named anchors (q=0 -> 100 'speed', q=100 -> 30 'quality')
+  assert.equal(flagValue(encoderArgs('av1_amf', 0), '-quality'), '100');
+  assert.equal(flagValue(encoderArgs('av1_amf', 100), '-quality'), '30');
+  assert.equal(flagValue(encoderArgs('av1_amf', 50), '-quality'), '65');
+  assert.ok(num('av1_amf', 0, '-quality') > num('av1_amf', 100, '-quality'),
+    'higher numeric quality -> lower (better) AMF quality value');
+  assert.equal(flagValue(encoderArgs('av1_amf', 150), '-quality'), '30'); // clamp
+  assert.equal(flagValue(encoderArgs('av1_amf', -20), '-quality'), '100');
+  // libaom-av1 numeric: ladder '8' (fastest, q=0) .. '0' (slowest, q=100),
+  // crf anchors 40 .. 30
+  assert.equal(flagValue(encoderArgs('libaom-av1', 0), '-cpu-used'), '8');
+  assert.equal(flagValue(encoderArgs('libaom-av1', 100), '-cpu-used'), '0');
+  assert.equal(flagValue(encoderArgs('libaom-av1', 0), '-crf'), '40');
+  assert.equal(flagValue(encoderArgs('libaom-av1', 100), '-crf'), '30');
+  assert.ok(Number(flagValue(encoderArgs('libaom-av1', 90), '-cpu-used')) < Number(flagValue(encoderArgs('libaom-av1', 10), '-cpu-used')),
+    'higher numeric quality -> slower (lower) libaom cpu-used');
+  // -row-mt is a fixed literal on every quality
+  assert.deepEqual(['low', 'medium', 'high', 0, 100].map(q => flagValue(encoderArgs('libaom-av1', q), '-row-mt')), ['1', '1', '1', '1', '1']);
+});
+
+test('S26-A: ranking with the new HW ids; libaom-av1 stays software', () => {
+  // extended view: H.264 block first (frozen order), then HEVC, then AV1;
+  // hevc_amf ranks AFTER its H.264 AMF sibling and after hevc_nvenc/hevc_qsv.
+  const list = entries('av1_amf', 'hevc_amf', 'h264_amf', 'h264_nvenc', 'hevc_nvenc');
+  const ranked = rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  assert.deepEqual(ranked.map(e => e.name), ['h264_nvenc', 'h264_amf', 'hevc_nvenc', 'hevc_amf', 'av1_amf']);
+  // libaom-av1 is software: never ranked as hardware
+  assert.ok(!rankHardwareEncoders(entries('libaom-av1', 'libx265', 'libsvtav1'), HW_PREFERENCE_ALL).length);
+  // DEFAULT ranking still ignores every extended family (frozen H.264-only)
+  assert.deepEqual(rankHardwareEncoders(entries('hevc_amf', 'av1_amf', 'h264_qsv')).map(e => e.name), ['h264_qsv']);
+  // bestEncoder still returns only frozen-contract names even when the list
+  // carries the new hardware: auto-selection must not change codec families.
+  assert.deepEqual(bestEncoder(entries('libx264', 'hevc_amf', 'av1_amf')), ENCODER_FALLBACK);
+  assert.deepEqual(bestEncoder(entries('h264_nvenc', 'hevc_amf')), { name: 'h264_nvenc', label: 'NVIDIA NVENC (GPU)', isHardware: true });
+  // ranking never mutates its input
+  const snap = JSON.stringify(list);
+  rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  assert.equal(JSON.stringify(list), snap);
+});
+
+test('S26-A: injection safety + strict ids for the new families', () => {
+  const safe = /^[\w.:+-]+$/;
+  for (const enc of ['hevc_amf', 'av1_amf', 'libaom-av1']) {
+    for (const q of ['low', 'medium', 'high', 0, 37, 100]) {
+      for (const frag of encoderArgs(enc, q)) {
+        assert.match(frag, safe, `${enc} @ ${JSON.stringify(q)}: unsafe fragment ${JSON.stringify(frag)}`);
+      }
+    }
+  }
+  // encoders.js takes EXACT catalog ids only - the CLI alias layer (amf-hevc,
+  // aom, ...) is not part of the argv engine.
+  for (const bad of ['amf', 'amf-hevc', 'hevc-amf', 'av1-amf', 'aom', 'aom-av1', 'libaom', 'hevc_amf ', 'av1_amf; rm -rf /']) {
+    assert.throws(() => encoderArgs(bad, 'high'), /unsupported encoder/, `${JSON.stringify(bad)} must be rejected`);
+  }
+  // invalid quality values throw for the new families too (never interpolated)
+  for (const enc of ['hevc_amf', 'av1_amf', 'libaom-av1']) {
+    assert.throws(() => encoderArgs(enc, 'banana'), /quality must be/);
+    assert.throws(() => encoderArgs(enc, NaN), /finite number/);
+    assert.throws(() => encoderArgs(enc, {}), /quality must be/);
+  }
+});
+
+test('S26-A: new ids flow through exporter.js argv + preset override', {
+  skip: X ? false : 'exporter.js not importable headlessly'
+}, () => {
+  const p = project([track('vt', 'video', [clip('a', 'm1', 0, 5)])], [media('m1', 'c.mp4', 'video', 10)]);
+  const segOf = (settingsExtra, q) => {
+    const r = X.buildExportArgs(p, settings({ quality: q, format: 'mp4', ...settingsExtra }), 'out.mp4', { warnings: [] });
+    // 10-token window covers the longest new-family segment (AMF shape)
+    return r.args.slice(r.args.indexOf('-c:v'), r.args.indexOf('-c:v') + 10);
+  };
+  // medium-bucket segments match encoderArgs() exactly (container flags follow;
+  // slice lengths = the full segment: AMF shape 10 tokens, libaom 8)
+  assert.deepEqual(segOf({ encoder: 'hevc_amf' }, 'medium').slice(0, 10), encoderArgs('hevc_amf', 'medium'));
+  assert.deepEqual(segOf({ encoder: 'av1_amf' }, 'medium').slice(0, 10), encoderArgs('av1_amf', 'medium'));
+  assert.deepEqual(segOf({ encoder: 'libaom-av1' }, 'medium').slice(0, 8), encoderArgs('libaom-av1', 'medium'));
+  // validated preset overrides replace the speed token (exporter ladder mirror:
+  // AMF rides -quality, libaom-av1 rides -cpu-used)
+  assert.equal(flagValue(segOf({ encoder: 'hevc_amf', encoderPreset: 'quality' }, 'medium'), '-quality'), 'quality');
+  assert.equal(flagValue(segOf({ encoder: 'av1_amf', encoderPreset: 'speed' }, 'medium'), '-quality'), 'speed');
+  assert.equal(flagValue(segOf({ encoder: 'libaom-av1', encoderPreset: '6' }, 'medium'), '-cpu-used'), '6');
+  // a preset outside the family ladder warns and keeps the builder value
+  const warnings = [];
+  const r = X.buildExportArgs(p, settings({ quality: 'medium', format: 'mp4', encoder: 'libaom-av1', encoderPreset: 'p5' }), 'out.mp4', { warnings });
+  assert.ok(warnings.some(w => /not declared for libaom-av1/.test(w)), JSON.stringify(warnings));
+  assert.equal(flagValue(r.args.slice(r.args.indexOf('-c:v')), '-cpu-used'), '3');
+  const warnings2 = [];
+  X.buildExportArgs(p, settings({ quality: 'medium', format: 'mp4', encoder: 'hevc_amf', encoderPreset: 'p5' }), 'out.mp4', { warnings: warnings2 });
+  assert.ok(warnings2.some(w => /not declared for hevc_amf/.test(w)), JSON.stringify(warnings2));
+});
+
+test('S26-A: main.js mirror carries hevc_amf/av1_amf (order + vendor tags)', () => {
+  const main = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+  const start = main.indexOf('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>');
+  const end = main.indexOf('// <<< encoder probe mirror <<<');
+  assert.ok(start >= 0 && end > start, 'main.js must carry the marked encoder probe mirror');
+  const snippet = main.slice(start, end);
+  assert.ok(!/require\(|electron|runProcess|__dirname|process\./.test(snippet), 'mirror block must stay pure');
+  const M = new Function(`${snippet}\nreturn { parseEncodersMirror, buildEncoderListMirror, ENCODER_HW_PREFERENCE_ALL_MIRROR, ENCODER_HW_HEVC_PREFERENCE_MIRROR, ENCODER_HW_AV1_PREFERENCE_MIRROR };`)();
+  // the mirror preference lists equal the encoders.js ones (incl. S26-A ids)
+  assert.deepEqual(M.ENCODER_HW_HEVC_PREFERENCE_MIRROR, HW_HEVC_PREFERENCE);
+  assert.deepEqual(M.ENCODER_HW_AV1_PREFERENCE_MIRROR, HW_AV1_PREFERENCE);
+  assert.deepEqual(M.ENCODER_HW_PREFERENCE_ALL_MIRROR, HW_PREFERENCE_ALL);
+  // dialog list on an S26-A-shaped fixture: hw order follows HW_PREFERENCE_ALL
+  // (hevc_amf after hevc_nvenc/hevc_qsv, av1_amf last), vendor tags amf -> amd,
+  // libaom-av1 rides as untagged software.
+  const fixture = [
+    '  V....D libx264              libx264 H.264 / AVC (codec h264)',
+    '  V....D h264_amf             AMD AMF H.264 Encoder (codec h264)',
+    '  V....D hevc_nvenc           NVIDIA NVENC hevc encoder (codec hevc)',
+    '  V....D hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)',
+    '  V....D hevc_amf             AMD AMF HEVC encoder (codec hevc)',
+    '  V....D av1_amf              AMD AMF AV1 encoder (codec av1)',
+    '  V....D libaom-av1           libaom AV1 (codec av1)',
+    '  A..... aac                  AAC (Advanced Audio Coding)'
+  ].join('\n');
+  const list = M.buildEncoderListMirror(M.parseEncodersMirror(fixture));
+  const gotHw = list.filter(e => e.type === 'hw').map(e => e.id);
+  assert.deepEqual(gotHw, ['h264_amf', 'hevc_nvenc', 'hevc_qsv', 'hevc_amf', 'av1_amf']);
+  const gotSw = list.filter(e => e.type === 'sw').map(e => e.id);
+  assert.deepEqual(gotSw, ['libx264', 'libaom-av1']);
+  const vend = id => list.find(e => e.id === id).vendors;
+  assert.deepEqual(vend('hevc_amf'), ['amd']);
+  assert.deepEqual(vend('av1_amf'), ['amd']);
+  assert.deepEqual(vend('libaom-av1'), []);
+});
+
+test('S26-A: real probe parses the new ids gracefully (presence-dependent)', async () => {
+  const list = await probeEncoders({ ffmpegPath: FFMPEG });
+  const names = list.map(e => e.name);
+  // machine reality on the dev machine (bundled 6.1.1-essentials): hevc_amf,
+  // av1_amf AND libaom-av1 are all compiled in; other builds may differ, so
+  // presence is logged, not asserted.
+  console.log(`[encoders.test] S26-A ids compiled in: ${['hevc_amf', 'av1_amf', 'libaom-av1'].filter(n => names.includes(n)).join(', ') || '(none)'}`);
+  // whatever the build has, the extended ranking stays consistent with
+  // HW_PREFERENCE_ALL order and only ever returns hardware names.
+  const ranked = rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  for (let i = 1; i < ranked.length; i++) {
+    assert.ok(HW_PREFERENCE_ALL.indexOf(ranked[i - 1].name) < HW_PREFERENCE_ALL.indexOf(ranked[i].name),
+      'extended ranking must follow HW_PREFERENCE_ALL order');
+  }
+  // the frozen default ranking/bestEncoder contract holds on the real list too
+  const best = bestEncoder(list);
+  assert.ok(best.isHardware ? HW_PREFERENCE.includes(best.name) : best.name === 'libx264');
 });

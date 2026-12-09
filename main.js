@@ -982,9 +982,11 @@ handle('media:colorstats', async (_e, { src, time }) => {
 // HW_AV1_PREFERENCE + HW_PREFERENCE_ALL ([...HW_PREFERENCE, ...HEVC, ...AV1]).
 // The H.264 block of the list is the frozen encoders.js HW_PREFERENCE order
 // (bestEncoder/auto keep ranking H.264-only; the extended families are opt-in
-// and never win Auto - see renderer/js/app.js).
-const ENCODER_HW_HEVC_PREFERENCE_MIRROR = ['hevc_nvenc', 'hevc_qsv'];
-const ENCODER_HW_AV1_PREFERENCE_MIRROR = ['av1_nvenc', 'av1_qsv'];
+// and never win Auto - see renderer/js/app.js). Sprint 26A (task-55):
+// hevc_amf/av1_amf join at the end of their family blocks (after their H.264
+// AMF sibling, which sits in the frozen H.264 block that always comes first).
+const ENCODER_HW_HEVC_PREFERENCE_MIRROR = ['hevc_nvenc', 'hevc_qsv', 'hevc_amf'];
+const ENCODER_HW_AV1_PREFERENCE_MIRROR = ['av1_nvenc', 'av1_qsv', 'av1_amf'];
 const ENCODER_HW_PREFERENCE_ALL_MIRROR = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox', ...ENCODER_HW_HEVC_PREFERENCE_MIRROR, ...ENCODER_HW_AV1_PREFERENCE_MIRROR];
 // Same tolerant line pattern as encoders.js ENCODER_LINE_RE: 6 capability
 // chars, the encoder name, free-form description. Video encoders only.
@@ -999,7 +1001,10 @@ const ENCODER_VENDORS_MIRROR = {
   hevc_nvenc: ['nvidia'],
   av1_nvenc: ['nvidia'],
   hevc_qsv: ['intel'],
-  av1_qsv: ['intel']
+  av1_qsv: ['intel'],
+  // Sprint 26A (task-55): AMF HEVC/AV1 reuse the AMD tag (amf -> amd).
+  hevc_amf: ['amd'],
+  av1_amf: ['amd']
 };
 
 function parseEncodersMirror(text) {

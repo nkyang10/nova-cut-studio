@@ -730,7 +730,12 @@ export const VOICE_PRESET_FILTERS = {
 // CLI/GUI add on top. Sprint 15D: libsvtav1's ladder is the SVT-AV1 numeric
 // presets written fastest-first ('13'..'0' - SVT-AV1 direction: higher
 // preset = faster); hevc/av1_nvenc reuse the NVENC p-ladder and hevc/av1_qsv
-// the QSV ladder (same enums, -h verified on 6.1.1).
+// the QSV ladder (same enums, -h verified on 6.1.1). Sprint 26A (task-55):
+// hevc_amf/av1_amf reuse the AMF speed/balanced/quality enum (their -quality
+// option accepts the same names - -h verified on the bundled 6.1.1 build);
+// libaom-av1's ladder is the libaom -cpu-used presets written fastest-first
+// ('8'..'0' - libaom direction: higher -cpu-used = faster), same pattern as
+// libsvtav1.
 // >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
 const ENCODER_PRESET_LADDERS = {
   h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
@@ -743,19 +748,27 @@ const ENCODER_PRESET_LADDERS = {
   hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
-  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  // Sprint 26A (task-55)
+  hevc_amf: ['speed', 'balanced', 'quality'],
+  av1_amf: ['speed', 'balanced', 'quality'],
+  'libaom-av1': ['8', '7', '6', '5', '4', '3', '2', '1', '0']
 };
 // The argv flag each family's ladder rides on (AMF's quality knob is -quality,
-// not -preset). Families absent here (h264_vaapi, h264_videotoolbox) have no
-// speed knob in the encoderArgs shape - a preset for them is ignored with a
-// warning. Injection safety: only literals from the ladders above ever replace
-// a token in the segment (encoderArgs output is literal-only, see its header).
+// not -preset; libaom-av1's speed knob is -cpu-used). Families absent here
+// (h264_vaapi, h264_videotoolbox) have no speed knob in the encoderArgs shape
+// - a preset for them is ignored with a warning. Injection safety: only
+// literals from the ladders above ever replace a token in the segment
+// (encoderArgs output is literal-only, see its header).
 const ENCODER_PRESET_FLAG = {
   h264_nvenc: '-preset', h264_qsv: '-preset', h264_amf: '-quality', libx264: '-preset',
   // Sprint 15D (task-38): every new family's speed knob is -preset.
   libx265: '-preset', libsvtav1: '-preset',
   hevc_nvenc: '-preset', av1_nvenc: '-preset',
-  hevc_qsv: '-preset', av1_qsv: '-preset'
+  hevc_qsv: '-preset', av1_qsv: '-preset',
+  // Sprint 26A (task-55): AMF HEVC/AV1 ride -quality like h264_amf;
+  // libaom-av1 rides -cpu-used.
+  hevc_amf: '-quality', av1_amf: '-quality', 'libaom-av1': '-cpu-used'
 };
 
 function applyEncoderPreset(seg, encName, preset, warnings) {

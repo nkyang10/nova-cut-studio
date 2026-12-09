@@ -123,6 +123,64 @@
 //                      the runtime libx264 fallback covers the device-less
 //                      failure.
 //
+// Sprint 26A (task-55) additions - AMF HEVC/AV1 + libaom-av1:
+//   hevc_amf          -quality speed/balanced/quality + -rc cqp + -qp_i/-qp_p -
+//                      the h264_amf shape unchanged. EMPIRICAL (-h on the
+//                      bundled 6.1.1-essentials build + real probe encodes on
+//                      the dev machine): -quality is an <int> 0..10 option on
+//                      this codec (speed=10, balanced=5, quality=0 - the scale
+//                      diverges from h264_amf's 0..2) but FFmpeg's AVOption
+//                      layer accepts the NAME strings exactly like h264_amf,
+//                      so the shared AMF_QUALITY enum carries over; a real
+//                      `-quality balanced -rc cqp -qp_i/-qp_p 23` encode
+//                      succeeded (exit 0). -qp_i/-qp_p are -1..51 like
+//                      h264_amf (AMF_QP anchors 28/23/18 in range). hevc_amf
+//                      has no -qp_b/-bf_delta_qp (same as h264_amf's B-frame
+//                      extras) - only qp_i/qp_p are emitted, so nothing lost.
+//   av1_amf           -quality + -rc cqp + -qp_i/-qp_p. EMPIRICAL (-h + range
+//                      probe): -quality is an <int> **0..100** on this codec
+//                      (high_quality=0, quality=30, balanced=70, speed=100 -
+//                      INVERTED: lower = better) - the "0..100 AMF quality
+//                      enum" that diverges from the H.264 ladder. The names
+//                      speed/balanced/quality parse (both named and numeric
+//                      values reach the encoder), so: bucket mode reuses the
+//                      AMF_QUALITY names (speed/balanced/quality = 100/70/30),
+//                      numeric mode rides the native 0..100 scale inverted
+//                      (quantize(q, 100, 30): q=0 -> 100 'speed', q=100 -> 30
+//                      'quality', continuous with the named anchors at both
+//                      ends; the extra high_quality=0 mode stays outside the
+//                      curated buckets). -qp_i/-qp_p are **-1..255** here
+//                      (the AV1 QP scale, NOT the H.264/HEVC 0..51 scale) -
+//                      the 28/23/18 anchors are valid values but the AV1
+//                      qp->fidelity mapping is shifted (same calibration
+//                      caveat as av1_nvenc's cq->qindex shift); calibrate on
+//                      real content. RUNTIME caveat (dev machine): av1_amf is
+//                      compiled in but CreateComponent(AMFVideoEncoderHW_AV1)
+//                      fails with error 30 on pre-RDNA2 GPUs (no AV1 encode
+//                      hardware) - a hardware-id runtime failure, so the
+//                      established runtime libx264 fallback covers it.
+//   libaom-av1        -cpu-used <0..8> + -row-mt 1 + -crf. libaom/aom
+//                      direction (official docs + -h): HIGHER -cpu-used =
+//                      FASTER encode with a quality tradeoff; FFmpeg default
+//                      cpu-used 1. Buckets: cpu-used low '6' / medium '3' /
+//                      high '1' (high = the FFmpeg/libaom default operating
+//                      point; the ladder runs '8'.. '0' fastest-first like
+//                      SVT_PRESETS). -row-mt is emitted explicitly '1'
+//                      (deterministic row-based multithreading; the -h default
+//                      is 'auto'). -crf is -1..63 on this build (default -1 =
+//                      library default; EMPIRICAL size probe on the bundled
+//                      6.1.1 build: the default lands between crf 30 and 35,
+//                      so the SVT-style default +-5 anchors 40/35/30 carry
+//                      over - both are software AV1 encoders on the same
+//                      YouTube-delivery target). CONTRARY to the task note,
+//                      libaom-av1 IS compiled into the bundled gyan
+//                      6.1.1-essentials build on this machine (the -encoders
+//                      list carries it; a probe encode with -cpu-used 4
+//                      -row-mt 1 -crf 35 exited 0) - unlike libsvtav1. The
+//                      compiled-in fallback path still stands exactly like
+//                      libsvtav1's: other builds (or older installs) may lack
+//                      it and the CLI falls back to libx264 with a warning.
+//
 // Ranking notes (S15-D): AV1 is the YouTube-preferred upload codec (smaller
 // files at parity quality) and HEVC wins quality-per-bit over H.264 - but the
 // DEFAULT ranking (bestEncoder / rankHardwareEncoders over HW_PREFERENCE)
@@ -132,6 +190,12 @@
 // HW_PREFERENCE_ALL / a custom prefs array). ENCODER_FALLBACK stays libx264
 // and no-flag exports stay byte-identical (the legacy default segment lives
 // in exporter.js, untouched by the catalog).
+// Sprint 26A (task-55) ordering note: hevc_amf/av1_amf join the extended
+// ranking at the END of their family blocks - i.e. after their H.264 AMF
+// sibling (h264_amf sits in the frozen H.264 block that always comes first)
+// and after their NVENC/QSV family siblings. The frozen HW_PREFERENCE block
+// is untouched, so no AMF HEVC/AV1 variant can ever outrank an H.264 encoder
+// in the extended view.
 
 export const HW_PREFERENCE = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox'];
 
@@ -141,8 +205,10 @@ export const HW_PREFERENCE = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi'
 // preference lists plus a combined view for "is this name hardware?" checks
 // (cli.mjs encoderIsHardware, exporter.js runtime fallback). Order within
 // HW_PREFERENCE_ALL only matters for rankHardwareEncoders(list, prefs) callers.
-export const HW_HEVC_PREFERENCE = ['hevc_nvenc', 'hevc_qsv'];
-export const HW_AV1_PREFERENCE = ['av1_nvenc', 'av1_qsv'];
+// Sprint 26A (task-55): hevc_amf/av1_amf join at the end of their family
+// blocks (see the ranking note above).
+export const HW_HEVC_PREFERENCE = ['hevc_nvenc', 'hevc_qsv', 'hevc_amf'];
+export const HW_AV1_PREFERENCE = ['av1_nvenc', 'av1_qsv', 'av1_amf'];
 export const HW_PREFERENCE_ALL = [...HW_PREFERENCE, ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE];
 
 export const ENCODER_FALLBACK = { name: 'libx264', label: 'x264 (CPU)', isHardware: false };
@@ -160,16 +226,20 @@ const HW_LABELS = {
   hevc_nvenc: 'NVIDIA NVENC HEVC (GPU)',
   hevc_qsv: 'Intel Quick Sync HEVC (GPU)',
   av1_nvenc: 'NVIDIA NVENC AV1 (GPU)',
-  av1_qsv: 'Intel Quick Sync AV1 (GPU)'
+  av1_qsv: 'Intel Quick Sync AV1 (GPU)',
+  // Sprint 26A (task-55)
+  hevc_amf: 'AMD AMF HEVC (GPU)',
+  av1_amf: 'AMD AMF AV1 (GPU)'
 };
 
 // Names encoderArgs knows how to build argv for. A Set lookup (never property
 // access) keeps unknown/attacker-controlled names out of the builders.
 // Sprint 15D: libx265 (HEVC software), libsvtav1 (SVT-AV1 software) and the
-// hardware HEVC/AV1 variants join the frozen H.264 set.
+// hardware HEVC/AV1 variants join the frozen H.264 set. Sprint 26A: libaom-av1
+// (libaom software AV1) joins; hevc_amf/av1_amf ride the extended HW lists.
 const KNOWN_ENCODERS = new Set([
   'libx264', ...HW_PREFERENCE,
-  'libx265', 'libsvtav1',
+  'libx265', 'libsvtav1', 'libaom-av1',
   ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE
 ]);
 
@@ -191,6 +261,16 @@ const X265_CRF = { low: 31, medium: 26, high: 23 };
 const SVT_CRF = { low: 40, medium: 35, high: 30 };         // family default 35 +-5
 const SVT_PRESET = { low: '10', medium: '8', high: '5' };  // 8 = SVT-AV1 app default
 const SVT_PRESETS = ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'];
+// Sprint 26A (task-55): libaom-av1. Same curation pattern as SVT-AV1: the
+// speed knob runs fast -> slow in the ladder ('8' first - libaom direction:
+// HIGHER -cpu-used = faster, FFmpeg default 1) and the bucket mapping leans
+// the other way (low quality = fast preset). high '1' = the FFmpeg/libaom
+// default operating point. CRF anchors mirror the SVT default +-5 pattern
+// (empirical default probe on the bundled 6.1.1 build lands between crf 30
+// and 35). -row-mt is always emitted '1' (deterministic).
+const AOM_CRF = { low: 40, medium: 35, high: 30 };
+const AOM_CPU_USED = { low: '6', medium: '3', high: '1' }; // 1 = FFmpeg/libaom default
+const AOM_PRESETS = ['8', '7', '6', '5', '4', '3', '2', '1', '0']; // fastest first
 const NVENC_CQ = { low: 28, medium: 23, high: 18 };
 const NVENC_PRESET = { low: 'p1', medium: 'p5', high: 'p7' };
 const NVENC_PRESETS = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'];
@@ -406,6 +486,36 @@ export function encoderArgs(encoderName, quality) {
       const preset = numeric ? ladder(q, QSV_PRESETS) : QSV_PRESET[q];
       const gq = numeric ? quantize(q, 32, 21) : QSV_GQ[q];
       return ['-c:v', 'av1_qsv', '-preset', preset, '-global_quality', String(gq)];
+    }
+    // ---------- Sprint 26A (task-55): AMF HEVC/AV1 + libaom-av1 ----------
+    case 'hevc_amf': {
+      // h264_amf shape unchanged. -h on the bundled 6.1.1 build: -quality is
+      // an <int> 0..10 here (speed=10/balanced=5/quality=0 - divergent scale)
+      // but the AVOption layer accepts the NAME strings exactly like h264_amf
+      // (real cqp encode verified, exit 0); -qp_i/-qp_p are -1..51.
+      const quality2 = numeric ? ladder(q, AMF_QUALITIES) : AMF_QUALITY[q];
+      const qp = numeric ? quantize(q, 28, 18) : AMF_QP[q];
+      return ['-c:v', 'hevc_amf', '-quality', quality2, '-rc', 'cqp', '-qp_i', String(qp), '-qp_p', String(qp)];
+    }
+    case 'av1_amf': {
+      // -h on the bundled 6.1.1 build: -quality is an <int> 0..100 INVERTED
+      // (high_quality=0/quality=30/balanced=70/speed=100). Bucket mode uses
+      // the shared AMF_QUALITY names (= 100/70/30); numeric mode rides the
+      // native 0..100 scale inverted, continuous with the named anchors at
+      // both ends (q=0 -> 100 'speed', q=100 -> 30 'quality'). -qp_i/-qp_p
+      // are -1..255 (the AV1 QP scale - the 28/23/18 anchors are valid but
+      // the fidelity mapping is shifted; calibration caveat, header note).
+      const quality2 = numeric ? String(quantize(q, 100, 30)) : AMF_QUALITY[q];
+      const qp = numeric ? quantize(q, 28, 18) : AMF_QP[q];
+      return ['-c:v', 'av1_amf', '-quality', quality2, '-rc', 'cqp', '-qp_i', String(qp), '-qp_p', String(qp)];
+    }
+    case 'libaom-av1': {
+      // cpu-used + crf both move (SVT-AV1 pattern). libaom direction: higher
+      // -cpu-used = faster; the ladder runs '8'.. '0' fastest-first. -row-mt
+      // is a fixed '1' (deterministic row-based multithreading).
+      const preset = numeric ? ladder(q, AOM_PRESETS) : AOM_CPU_USED[q];
+      const crf = numeric ? quantize(q, 40, 30) : AOM_CRF[q];
+      return ['-c:v', 'libaom-av1', '-cpu-used', preset, '-row-mt', '1', '-crf', String(crf)];
     }
     default:
       // KNOWN_ENCODERS makes this unreachable; kept for exhaustiveness.
