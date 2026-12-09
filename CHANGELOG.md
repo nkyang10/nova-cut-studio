@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.3.0 — the find-it-fast release (sprints 37–43, phase 5)
+
+NovaCut Studio v2.3.0 makes the editing day faster at the moments that cost the most: find any spoken moment across all your footage, cut to the beat, see your pacing like an editor, build a real audio chain per track, estimate word timings in bulk, and replace a spoken word with your own voice — all local, deterministic, no subscription.
+
+### 🔍 Sprint 37 — Spoken-Word Footage Search (flagship)
+- "🔍 Find moment": search every imported transcript (whisper-timed verbatim or envelope-estimated) across all media; ranked hits with `*marked*` context snippets, jump-to-moment, add-at-playhead, b-roll tag suggestions, per-media index status with the ASR hand-off hint.
+- CLI twin: `transcript-search --project P --query Q`. Performance: index build 20–26ms, warm queries 5–16ms on a 71,200-word synthetic.
+
+### 🥁 Sprint 38 — Beat-Synced Cutting
+- Beat-grid lane on music clips (LOD-gated ticks + bpm/confidence badge), onset peak-picking verified ±20ms at 90–140bpm (9.2ms on a 60s synthetic).
+- "Snap cuts to beats" with a delta preview before applying (one history step); "⚡ Auto-montage to beat" materializing through the existing montage applier with live beat-coverage preview.
+
+### 📈 Sprint 39 — Retention & Pacing Toolkit
+- Pacing panel: cut-density histogram, hold shading, verdict badge (fast/slow/mixed per the 10–15s/≤40s craft bands).
+- Pattern-interrupt suggestion diamonds on the timeline — every type applies through existing mechanisms (hold-localised punch-in, split+scale, Find moment for B-roll, Templates for graphics).
+
+### 🎛 Sprint 40 — Audio Chain Builder
+- Per-track audio chains (gate/noise-remove/EQ/compressor/loudnorm/volume) with schema-driven params, presets, bypass-skip semantics, and a live filter-string preview.
+- Contained exporter splice: denoise → CHAIN → ducking (hears the processed voice) → loudnorm; legacy byte-identity proven for chain-less projects.
+
+### 🧹 Sprint 41 — Phase-4 Backlog Bundle (all five fixed)
+- The v2.2.0 double-sample-load hang root-caused (synchronous confirm() under automation) and guarded; real <2MB JPEG cover exports via the budget walk; Cover Studio named-plan registry (Shorts 'plan' source resolves); profiled VTT wired to Captions + publish pack; FULL motion-aware cropX pipeline (column-energy centroid → bias hint, user choice always wins).
+
+### ⏱ Sprint 42 — Transcript Round 2
+- Bulk "estimate all timings" (PCM-envelope path, one-history-step batch, cancelable, failure-isolated).
+- Overdub-style word replacement SHIPPED (non-destructive): TTS-synthesized replacement aligned on a dedicated voice-role track.
+- Cue-scoped transcript search reusing the S37 index (mint highlight, Find-moment cross-ref).
+
+### 🌏 Sprint 43 — i18n + A11y Round 3
+- Coverage held at 100% (2007/2007 keys); 7 WCAG-AA contrast fixes measured against real backgrounds; 16 zh-CN naturalness fixes + two new global pins (no ASCII straight quotes in zh, no internal sprint tokens); screen-reader labels on chain-builder params; keyboard entry for pacing popovers; reduced-motion roster pin.
+
+### Quality gate
+- `npm test`: **1300/1300** across 33 suites; `tools/export-smoke.mjs` all scenarios; `tools/perf-probe.mjs` pass.
+- Live-app staged CDP smoke: sample load + double-load idempotence (no hang), find-moment end-to-end (zh query → hit at 2.56s with marked context), pacing analysis (verdict 'fast'), transcript search, all phase-5 modals/panels, zero page errors.
+
 ## v2.2.0 — the friction-kill release (sprints 29–35, phase 4)
 
 NovaCut Studio v2.2.0 removes the workflow taxes a real editing day accumulates: reviewable auto-cuts with protected pauses, one-action bilingual subtitle deliverables, transparent Shorts scoring with cover/title baked in, podcast angle-switching that proposes itself, whole-week bundles in one click, sponsor blocks and upload metadata on tap — plus a table-stakes audit that made the basics simply work. Features, UI and flow only: no subscriptions were sold to build any of it.
