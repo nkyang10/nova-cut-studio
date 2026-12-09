@@ -124,6 +124,13 @@ import {
   packCustomPresetNormalize, packVideoQueueSettings, packBurnInQueueSettings,
   packBatchPaths
 } from './publishpack.js';
+// Sprint 37B (task-76): the S37-A Spoken-Word Footage Search engine (commit
+// 9f15904 - buildSearchIndex / querySearch / suggestBrollFromQuery; research
+// signal N22). Pure ESM (imports wordtiming.js + util.js + mediaorg.js only),
+// so the same module serves the renderer, the headless CLI (`transcript-
+// search`) and the hermetic tests. The GUI half lives in the find-moment
+// section below.
+import { buildSearchIndex, querySearch, suggestBrollFromQuery } from './footageSearch.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
   TEMPLATE_CATALOG, templateById, buildTemplate,
@@ -10226,6 +10233,465 @@ function wirePublishPack() {
   });
 }
 
+// ---------- Sprint 37B (task-76): FIND MOMENT GUI ----------
+// The GUI half of the S37-A Spoken-Word Footage Search engine
+// (footageSearch.js, commit 9f15904 - research signal N22: "searching footage
+// by spoken words is the fastest way to find any spoken moment in your raw
+// footage"; Resolve IntelliSearch / Reelback / ClipCatalog). The "🔍 Find
+// moment" toolbar button (spoken-word family - it sits next to 📝 Transcript,
+// both surfaces live on the caption cues) opens a dialog that indexes every
+// captioned clip LIVE and ranks cue-level hits for a text query.
+//
+// DIALOG (index.html #find-modal; result rows are JS-built on the
+// pp-preview / media-bin row pattern, the two-pane grid mirrors the S31-B
+// publish-pack dialog):
+//   - left pane: the query input (live ~250ms debounce, [data-autofocus] so
+//     the S19-B focus manager lands on it on open), the whole-word toggle,
+//     the hit count, the ranked hit list (media thumb + name, mm:ss.s
+//     timecode, the engine's *marked* context snippet, "＋ Add at playhead"
+//     per hit) and the engine warnings.
+//   - right pane: the transcript index status (per-media timed/estimated/
+//     none badges), the unindexed-media guidance list (names + the S34 🎙
+//     ASR-audio hand-off hint, reused from the subs.asr.next key family) and
+//     the B-roll suggestion strip (suggestBrollFromQuery: kind badge + name +
+//     coverage + "＋ Add at playhead", limit 6).
+//
+// INNERHTML SAFETY: the engine's context snippet is PLAIN display text with
+// *asterisk* term markers. fmMarkContext() escapes every character first
+// (& < > "), then wraps the marker pairs in <mark> - the hit rows are this
+// section's ONLY innerHTML site and the only markup they can ever produce is
+// <mark>. Everything else rides textContent.
+//
+// JUMP-TO-MOMENT: setPlayhead(hit.time) - the same store seek the 💬 Review
+// jump button uses - plus two cheap extras: selectClip(hit.clipId) when the
+// hit resolves to a clip (the 'selection' event repaints the timeline with
+// the clip highlighted = the brief "flash"), and the timeline scroll
+// container is nudged so the moment is on screen (window.__ncTL.timeToX /
+// scrollEl - timeline.js's existing export hook, read-only). The media-bin
+// row for the hit's media scrolls into view with a brief .fm-flash ring.
+//
+// ADD-AT-PLAYHEAD: addMediaAtPlayhead(media) - the media-bin double-click
+// path (firstTrackFor -> addClipToTrack at state.playhead; ONE undo step per
+// clip, exactly like the bin). Used by BOTH the hit rows and the B-roll
+// strip; the bin is the documented precedent for "add clip at playhead".
+//
+// samplesByMedia DECISION (documented per the task brief): WIRED, lazily.
+// buildSearchIndex accepts a PCM provider (mediaId -> {samples, sampleRate},
+// FULL-FILE) for envelope-accurate estimated words. The GUI reuses the S33-B
+// getWordAudio path (/__media/ fetch -> decodeAudioData -> mono mixdown,
+// cached per mediaId in wordAudioCache, cleared on project change) and only
+// decodes media the CURRENT index pass flags `estimated` - once per media per
+// session (fmPcmTried; a decode that fails is never retried, the
+// timeAllCues failedMedia precedent), fire-and-forget: the first result set
+// renders on the engine's documented even-distribution fallback, and when a
+// decode lands the live query re-runs with the sharper timings. Decode
+// failures warn once per media; the words stay searchable either way. For
+// giant transcripts the headless CLI path (`transcript-search`) remains the
+// heavy route - the GUI never blocks a keystroke on a decode.
+//
+// INDEX FRESHNESS: buildSearchIndex re-runs per search (pure, bounded by the
+// transcript size) - the transcript editor and the caption tools mutate cues
+// between searches, and a cached index would hunt words that no longer
+// exist. The index + last results are exposed as ?dev=1 hooks.
+
+let fmLastResults = null;        // last {query, hits, warnings, suggestions, indexedMedia, unindexedMedia} (dev hook)
+let fmLastIndex = null;          // last buildSearchIndex result (dev hook)
+let fmDebounce = null;           // live-query debounce handle (~250ms)
+let fmPcmLoading = false;        // re-entrance guard for the lazy PCM pass
+// PCM decode attempts: once per media per session (a failed decode is never
+// retried - the timeAllCues failedMedia precedent; media ids never cross
+// projects, so a stale id is harmless). wordAudioCache itself is cleared on
+// project change, so a re-decode after a project swap still happens.
+const fmPcmTried = new Set();
+
+const FM_DEBOUNCE_MS = 250;   // live search debounce (the task spec's ~250ms)
+const FM_BROLL_LIMIT = 6;     // b-roll strip rows (the engine default is 10)
+const FM_BADGE_KEY = {        // explicit key map: every t() call stays literal
+  timed: 'find.badge.timed',
+  estimated: 'find.badge.estimated',
+  none: 'find.badge.none'
+};
+
+// mm:ss.s timecode for the hit rows (the spec's format; an hours prefix
+// appears past 1h). Rounded to tenths via integer math so 59.96 never reads
+// "00:60.0".
+function fmTC(sec) {
+  let s = Number(sec);
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  const tenths = Math.round(s * 10);
+  const h = Math.floor(tenths / 36000);
+  const m = Math.floor((tenths % 36000) / 600);
+  const rest = ((tenths % 600) / 10).toFixed(1);
+  return (h > 0 ? h + ':' : '') + String(m).padStart(2, '0') + ':' + rest.padStart(4, '0');
+}
+
+// The engine's context snippet is plain display text with *asterisk* term
+// markers. ESCAPE EVERYTHING first (&, <, >, "), then the only markup this
+// can ever produce is <mark> around the engine's own term pairs - the hit
+// rows stay injection-proof no matter what the transcript says.
+function fmMarkContext(context) {
+  const esc = String(context == null ? '' : context)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  return esc.replace(/\*([^*]+)\*/g, '<mark>$1</mark>');
+}
+
+function fmBadge(kind) {
+  const b = document.createElement('span');
+  b.className = 'fm-badge ' + kind;
+  b.textContent = t(FM_BADGE_KEY[kind] || FM_BADGE_KEY.none);
+  return b;
+}
+
+// Project media the index does NOT cover (the CLI transcript-search
+// indexedMedia/unindexedMedia split, GUI-local): drives the guidance list.
+function fmUnindexedMedia(index) {
+  return (Array.isArray(state.project.media) ? state.project.media : [])
+    .filter(m => m && typeof m.id === 'string' && !index.byMedia.has(m.id))
+    .map(m => ({ id: m.id, name: typeof m.name === 'string' ? m.name : m.id }));
+}
+
+// Lazy PCM pass (the samplesByMedia decision above): decode every estimated
+// media the index flags, once per media per session, fire-and-forget. When at
+// least one decode lands, the live query re-runs so the hit list picks up the
+// envelope-accurate timings. Never throws: failures warn once per media.
+async function fmLoadPcmFor(ids) {
+  if (fmPcmLoading || !ids.length) return;
+  fmPcmLoading = true;
+  let loaded = 0;
+  try {
+    for (const id of ids) {
+      const media = getMedia(id);
+      if (!media || wordAudioCache.has(id) || fmPcmTried.has(id)) continue;
+      try {
+        await getWordAudio(media); // cached per mediaId; throws on fetch/decode failure
+        loaded++;
+      } catch (e) {
+        fmPcmTried.add(id);
+        toast(t('find.pcm.fail', { name: media.name }), 'warn', 4600);
+      }
+    }
+  } finally {
+    fmPcmLoading = false;
+  }
+  if (loaded && $('find-modal') && !$('find-modal').classList.contains('hidden')) {
+    toast(t('find.pcm.done'), 'good', 2600);
+    fmRunSearch(); // sharper timings: re-run the live query
+  }
+}
+
+// The hit count line (plural-free EN copy + zh {n}): one row, three states.
+function fmCountText(n, hasQuery) {
+  if (!hasQuery) return t('find.results.noquery');
+  if (n === 1) return t('find.count.one');
+  if (n > 1) return t('find.count.many', { n });
+  return t('find.count.none');
+}
+
+// One result row: thumb (media-bin pattern) + name/timecode head + the
+// escaped-and-marked context snippet + "＋ Add at playhead". Row click /
+// Enter / Space = jump-to-moment; the add button stops propagation.
+function fmRenderHits(hits) {
+  const host = $('fm-results');
+  if (!host) return;
+  host.innerHTML = '';
+  if (!hits.length) {
+    const empty = document.createElement('div');
+    empty.className = 'fm-results-empty';
+    empty.textContent = t('find.results.empty');
+    host.appendChild(empty);
+    return;
+  }
+  for (const hit of hits) {
+    const media = getMedia(hit.mediaId);
+    const row = document.createElement('div');
+    row.className = 'fm-hit';
+    row.setAttribute('role', 'listitem');
+    row.tabIndex = 0;
+    row.dataset.fmid = hit.mediaId; // result-row pin (tests/automation scan dataset, not selectors)
+    row.title = t('find.jump.title');
+    // thumb: the media-bin thumbnail pattern (thumbUrl image, else kind icon)
+    if (media && media.thumbUrl) {
+      const img = document.createElement('img');
+      img.className = 'media-thumb fm-hit-thumb';
+      img.src = withToken(media.thumbUrl);
+      img.alt = '';
+      row.appendChild(img);
+    } else {
+      const thumb = document.createElement('div');
+      thumb.className = 'media-thumb icon fm-hit-thumb';
+      thumb.textContent = !media ? '❓' : media.kind === 'video' ? '🎬' : media.kind === 'audio' ? '🎵' : '🖼️';
+      row.appendChild(thumb);
+    }
+    const main = document.createElement('div');
+    main.className = 'fm-hit-main';
+    const head = document.createElement('div');
+    head.className = 'fm-hit-head';
+    const name = document.createElement('span');
+    name.className = 'fm-hit-name';
+    name.textContent = media ? media.name : hit.mediaId;
+    const tc = document.createElement('span');
+    tc.className = 'fm-hit-tc';
+    tc.textContent = fmTC(hit.time);
+    head.append(name, tc);
+    const ctx = document.createElement('div');
+    ctx.className = 'fm-hit-ctx';
+    ctx.innerHTML = fmMarkContext(hit.context); // the section's ONLY innerHTML: escaped + <mark>
+    main.append(head, ctx);
+    const add = document.createElement('button');
+    add.className = 'mini pill';
+    add.type = 'button';
+    add.textContent = t('find.add');
+    add.title = t('find.add.title');
+    add.addEventListener('click', (e) => { e.stopPropagation(); fmAddHitMedia(hit.mediaId); });
+    row.append(main, add);
+    const jump = () => fmJumpToHit(hit);
+    row.addEventListener('click', jump);
+    // The media-bin row precedent: nested controls own their keys, and
+    // stopPropagation keeps the global wireKeys shortcuts (Space = play/
+    // pause) from double-firing on the row.
+    row.addEventListener('keydown', (e) => {
+      if (e.target !== row) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); jump(); }
+    });
+    host.appendChild(row);
+  }
+}
+
+// Jump-to-moment: the store seek + the clip highlight repaint + the timeline
+// scroll nudge + the media-bin scroll/flash (all cheap, all documented above).
+function fmJumpToHit(hit) {
+  setPlayhead(hit.time);
+  if (hit.clipId) {
+    clearSelection();
+    selectClip(hit.clipId, false); // the 'selection' repaint = the brief flash
+  }
+  // Timeline scroll nudge (window.__ncTL is timeline.js's existing export
+  // hook - read-only use): only when the moment sits outside a comfortable
+  // band, so nearby hits never yank the view.
+  const tl = window.__ncTL;
+  if (tl && tl.scrollEl && typeof tl.timeToX === 'function') {
+    try {
+      const x = tl.timeToX(hit.time);
+      const sl = tl.scrollEl.scrollLeft;
+      const vw = tl.scrollEl.clientWidth;
+      if (x - sl < 120 || x - sl > vw - 120) {
+        tl.scrollEl.scrollLeft = Math.max(0, x - vw * 0.35);
+      }
+    } catch (e) { /* the nudge is a courtesy, never a blocker */ }
+  }
+  // Media bin: scroll the hit's media row into view + a brief flash ring
+  // (dataset scan, not a selector - media ids come from project files).
+  const list = $('media-list');
+  if (list) {
+    const binRow = [...list.children].find(el => el.dataset && el.dataset.mid === hit.mediaId);
+    if (binRow) {
+      try { binRow.scrollIntoView({ block: 'nearest' }); } catch (e) { /* ignore */ }
+      binRow.classList.remove('fm-flash');
+      void binRow.offsetWidth; // restart the animation on repeat jumps
+      binRow.classList.add('fm-flash');
+      setTimeout(() => binRow.classList.remove('fm-flash'), 1000);
+    }
+  }
+  const media = getMedia(hit.mediaId);
+  setStatus(t('find.jumped', { tc: fmTC(hit.time), name: media ? media.name : hit.mediaId }));
+}
+
+// "＋ Add at playhead" for a hit/row media id: the media-bin double-click
+// path (addMediaAtPlayhead -> firstTrackFor -> addClipToTrack at the
+// playhead; ONE undo step, the bin's own contract).
+function fmAddHitMedia(mediaId) {
+  const media = getMedia(mediaId);
+  if (!media) { toast(t('find.mediagone'), 'warn'); return; }
+  addMediaAtPlayhead(media);
+  toast(t('find.added', { name: media.name }), 'good', 2600);
+}
+
+// Index status panel: one row per project media (name + timed/estimated/
+// none badges from the index) and, when anything is unindexed, the guidance
+// list with the S34 🎙 ASR-audio hand-off hint (subs.asr.next, reused).
+function fmRenderIndexStatus(index) {
+  const host = $('fm-index');
+  const unHost = $('fm-unindexed');
+  if (!host) return;
+  host.innerHTML = '';
+  if (unHost) { unHost.innerHTML = ''; unHost.classList.add('hidden'); }
+  const media = Array.isArray(state.project.media) ? state.project.media : [];
+  if (!media.length) {
+    const empty = document.createElement('div');
+    empty.className = 'fm-results-empty';
+    empty.textContent = t('find.index.empty');
+    host.appendChild(empty);
+    return;
+  }
+  for (const m of media) {
+    if (!m || typeof m.id !== 'string') continue;
+    const entry = index.byMedia.get(m.id);
+    const row = document.createElement('div');
+    row.className = 'fm-idx-row';
+    const name = document.createElement('span');
+    name.className = 'fm-idx-name';
+    name.textContent = typeof m.name === 'string' ? m.name : m.id;
+    row.appendChild(name);
+    if (entry) {
+      // a mixed media carries both flags (timed + estimated cues)
+      if (entry.timed) row.appendChild(fmBadge('timed'));
+      if (entry.estimated) row.appendChild(fmBadge('estimated'));
+    } else {
+      row.appendChild(fmBadge('none'));
+    }
+    host.appendChild(row);
+  }
+  const unindexed = fmUnindexedMedia(index);
+  if (unindexed.length && unHost) {
+    unHost.classList.remove('hidden');
+    const head = document.createElement('div');
+    head.className = 'fm-unindexed-head';
+    head.textContent = t('find.unindexed.head');
+    const ul = document.createElement('ul');
+    for (const m of unindexed) {
+      const li = document.createElement('li');
+      li.textContent = m.name;
+      ul.appendChild(li);
+    }
+    const hint = document.createElement('div');
+    hint.className = 'fm-unindexed-hint';
+    hint.textContent = t('subs.asr.next'); // the S34 hand-off hint, reused as-is
+    unHost.append(head, ul, hint);
+  }
+}
+
+// B-roll suggestion strip (suggestBrollFromQuery): kind badge + name +
+// transcript-coverage note + "＋ Add at playhead". Empty = the static hint.
+function fmRenderBroll(suggestions) {
+  const host = $('fm-broll');
+  const empty = $('fm-broll-empty');
+  if (!host) return;
+  host.innerHTML = '';
+  if (!suggestions.length) {
+    if (empty) empty.classList.remove('hidden');
+    return;
+  }
+  if (empty) empty.classList.add('hidden');
+  for (const s of suggestions) {
+    const row = document.createElement('div');
+    row.className = 'fm-broll-row';
+    const kind = document.createElement('span');
+    kind.className = 'fm-broll-kind';
+    kind.textContent = mediaKindBadge({ kind: s.kind }); // bin-consistent VIDEO/IMAGE/AUDIO token
+    const main = document.createElement('div');
+    main.className = 'fm-broll-main';
+    const name = document.createElement('span');
+    name.className = 'fm-broll-name';
+    name.textContent = s.name || s.id;
+    const meta = document.createElement('span');
+    meta.className = 'fm-broll-meta';
+    meta.textContent = s.indexed ? t('find.broll.indexed') : t('find.broll.notindexed');
+    main.append(name, meta);
+    const add = document.createElement('button');
+    add.className = 'mini pill';
+    add.type = 'button';
+    add.textContent = t('find.add');
+    add.title = t('find.add.title');
+    add.addEventListener('click', () => fmAddHitMedia(s.id));
+    row.append(kind, main, add);
+    host.appendChild(row);
+  }
+}
+
+// The live search: rebuild the index, kick the lazy PCM pass, run querySearch
+// + suggestBrollFromQuery, paint everything. Called by the debounced input,
+// the whole-word toggle, the open action and the PCM re-run.
+function fmRunSearch() {
+  if (!state.project || !$('fm-results')) return;
+  const query = String($('fm-query').value || '');
+  const wholeWord = $('fm-ww').checked;
+
+  const index = buildSearchIndex(state.project); // fresh per search (documented above)
+  fmLastIndex = index;
+  fmRenderIndexStatus(index);
+
+  // Lazy PCM: estimated media decode in the background (once per media); the
+  // pass below already runs on the even-distribution fallback.
+  const needPcm = [];
+  for (const [mediaId, entry] of index.byMedia) {
+    if (entry && entry.estimated && !wordAudioCache.has(mediaId) && !fmPcmTried.has(mediaId) && getMedia(mediaId)) {
+      needPcm.push(mediaId);
+    }
+  }
+  if (needPcm.length && !fmPcmLoading) {
+    setStatus(t('find.pcm.status'));
+    void fmLoadPcmFor(needPcm); // fire-and-forget; re-runs the query when PCM lands
+  }
+
+  const warnings = index.warnings.slice();
+  let hits = [];
+  let suggestions = [];
+  if (query.trim()) {
+    // PCM provider: whatever the cache holds for the indexed media (the
+    // engine ignores ids it does not know; FULL-FILE samples, its contract).
+    const samplesByMedia = new Map();
+    for (const [mediaId] of index.byMedia) {
+      const rec = wordAudioCache.get(mediaId);
+      if (rec) samplesByMedia.set(mediaId, rec);
+    }
+    const res = querySearch(index, state.project, query, { wholeWord });
+    hits = res.hits;
+    warnings.push(...res.warnings);
+    suggestions = suggestBrollFromQuery(index, state.project.media || [], query, { limit: FM_BROLL_LIMIT }).suggestions;
+  }
+
+  fmLastResults = {
+    query,
+    hits,
+    warnings,
+    suggestions,
+    indexedMedia: [...index.byMedia.keys()].map(id => {
+      const m = getMedia(id);
+      return { id, name: m ? m.name : id };
+    }),
+    unindexedMedia: fmUnindexedMedia(index)
+  };
+
+  fmRenderHits(hits);
+  fmRenderBroll(suggestions);
+  const countEl = $('fm-count');
+  if (countEl) countEl.textContent = fmCountText(hits.length, !!query.trim());
+  const warnEl = $('fm-warnings');
+  if (warnEl) {
+    warnEl.textContent = warnings.length ? t('find.warnings', { list: warnings.join(' · ') }) : '';
+  }
+}
+
+function openFindMoment() {
+  if (!state.project) return;
+  $('fm-query').value = '';
+  $('fm-ww').checked = false;
+  if (fmDebounce) { clearTimeout(fmDebounce); fmDebounce = null; }
+  $('find-modal').classList.remove('hidden');
+  fmRunSearch(); // paints the index status + the no-query guidance
+}
+
+function closeFindMoment() {
+  const m = $('find-modal');
+  if (m) m.classList.add('hidden');
+}
+
+function wireFindMoment() {
+  $('btn-findmoment').addEventListener('click', openFindMoment);
+  $('fm-close').addEventListener('click', closeFindMoment);
+  $('fm-cancel').addEventListener('click', closeFindMoment);
+  // Live search: ~250ms debounce on the query (the task spec's cadence),
+  // the whole-word toggle re-runs immediately (one checkbox, one query).
+  $('fm-query').addEventListener('input', () => {
+    if (fmDebounce) clearTimeout(fmDebounce);
+    fmDebounce = setTimeout(fmRunSearch, FM_DEBOUNCE_MS);
+  });
+  $('fm-ww').addEventListener('change', () => fmRunSearch());
+}
+
 function openShorts() {
   if (!state.project) return;
   $('sh-count').value = String(shCount);
@@ -10930,6 +11396,8 @@ function openHelp() {
       [t('help.row.sponsor'), t('help.row.sponsor.keys')],
       [t('help.row.chapters'), t('help.row.chapters.keys')],
       [t('help.row.asr'), t('help.row.asr.keys')],
+      // Sprint 37B: spoken-word footage search (Find moment dialog)
+      [t('help.row.findmoment'), t('help.row.findmoment.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -11739,6 +12207,7 @@ function wireKeys() {
       $('bulk-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('publishpack-modal').classList.add('hidden'); // Sprint 31B
+      $('find-modal').classList.add('hidden'); // Sprint 37B
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
       $('sfx-modal').classList.add('hidden');
@@ -12071,6 +12540,7 @@ async function boot() {
   wireVersions();   // Sprint 18B: 🕘 project versions
   wireShorts();
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
+  wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -12177,6 +12647,11 @@ async function boot() {
       getPublishPackPlan: () => ppLastPlan,
       getPublishPackPresets: () => ppPresets.slice(),
       getPublishPackSelection: () => (ppSelected ? ppSelectedTargets() : []),
+      // Sprint 37B (task-76): find moment - open/close + session inspection
+      // (last results, last index) for automation parity
+      openFindMoment, closeFindMoment,
+      getFindMomentResults: () => fmLastResults,
+      getFindMomentIndex: () => fmLastIndex,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,

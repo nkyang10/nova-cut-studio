@@ -2385,3 +2385,126 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   white-space: nowrap;
 }
 #status-autosave.hidden { display: none; }
+
+/* =====================================================================
+   Sprint 37B (task-76): Find Moment - spoken-word footage search
+   - .fm-body      : two-pane dialog grid (publish-pack precedent)
+   - .fm-hit*      : ranked result rows (thumb + timecode + marked context)
+   - .fm-badge     : per-media index coverage (timed / estimated / none)
+   - .fm-broll*    : B-roll suggestion strip
+   - .fm-flash     : the brief media-bin ring on jump-to-moment
+   ===================================================================== */
+
+.fm-body { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; }
+.fm-left, .fm-right { min-width: 0; }
+.fm-left .export-targets-head, .fm-right .export-targets-head { margin-top: 13px; }
+.fm-left .export-targets-head:first-child, .fm-right .export-targets-head:first-child { margin-top: 0; }
+
+/* query input (the [data-autofocus] target) + whole-word toggle */
+#fm-query {
+  width: 100%; box-sizing: border-box; font-family: inherit; font-size: 12.5px;
+  padding: 7px 9px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+#fm-query:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+.fm-ww-row { margin-top: 7px; }
+
+/* hit count + warnings ride the house sh-fit-note / export-summary classes */
+
+/* ranked result rows: thumb | main (name + timecode / context) | add */
+.fm-results {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 6px;
+  max-height: 260px; overflow-y: auto; padding: 2px;
+}
+.fm-results-empty { font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); padding: 6px 2px; }
+.fm-hit {
+  display: grid; grid-template-columns: 62px minmax(0, 1fr) auto;
+  gap: 9px; align-items: center;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 6px 8px; cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+.fm-hit:hover { border-color: var(--blush-300); background: #FFFCFE; }
+.fm-hit:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+.fm-hit-thumb { width: 62px; height: 40px; }
+.fm-hit-main { min-width: 0; }
+.fm-hit-head { display: flex; gap: 7px; align-items: baseline; min-width: 0; }
+.fm-hit-name {
+  font-size: 11.5px; font-weight: 800; color: var(--nc-text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fm-hit-tc {
+  flex-shrink: 0; font-family: 'Consolas', 'Menlo', monospace;
+  font-size: 10.5px; font-weight: 800; color: var(--nc-accent);
+  background: var(--blush-50); border-radius: 999px; padding: 0 7px;
+  font-variant-numeric: tabular-nums;
+}
+.fm-hit-ctx {
+  font-size: 11px; font-weight: 600; color: var(--nc-text-muted);
+  margin-top: 2px; overflow: hidden; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+/* the ONLY markup fmMarkContext can produce: the engine's *term* markers */
+.fm-hit-ctx mark {
+  background: var(--blush-100); color: var(--nc-accent);
+  font-weight: 800; border-radius: 3px; padding: 0 2px;
+}
+
+/* index status panel: per-media coverage badges */
+.fm-index {
+  display: flex; flex-direction: column; gap: 4px; margin-top: 6px;
+  max-height: 160px; overflow-y: auto; padding: 2px;
+}
+.fm-idx-row { display: flex; gap: 7px; align-items: center; min-width: 0; }
+.fm-idx-name {
+  flex: 1; min-width: 0; font-size: 11.5px; font-weight: 700; color: var(--nc-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fm-badge {
+  flex-shrink: 0; font-size: 9.5px; font-weight: 800; letter-spacing: .04em;
+  text-transform: uppercase; border-radius: 999px; padding: 1px 7px;
+  border: 1px solid transparent;
+}
+.fm-badge.timed { color: #276749; background: #E6F6EC; border-color: #B7E4C7; }
+.fm-badge.estimated { color: #B7791F; background: #FDF3E3; border-color: #F0D9AE; }
+.fm-badge.none { color: var(--nc-text-muted); background: var(--blush-50); border-color: var(--nc-border); }
+
+/* unindexed-media guidance list (the 🎙 ASR-audio hand-off hint) */
+.fm-unindexed { margin-top: 8px; font-size: 11px; color: var(--nc-text-muted); }
+.fm-unindexed.hidden { display: none; }
+.fm-unindexed-head {
+  font-size: 10.5px; font-weight: 800; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--nc-text-muted); margin-bottom: 3px;
+}
+.fm-unindexed ul { margin: 0 0 5px; padding-left: 16px; }
+.fm-unindexed li { margin: 1px 0; font-weight: 700; }
+.fm-unindexed-hint { font-weight: 600; line-height: 1.45; }
+
+/* B-roll suggestion strip */
+.fm-broll { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.fm-broll-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 8px; align-items: center;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 5px 8px;
+}
+.fm-broll-kind {
+  font-size: 9.5px; font-weight: 800; letter-spacing: .04em;
+  color: var(--nc-accent); background: var(--blush-50);
+  border-radius: 999px; padding: 1px 7px;
+}
+.fm-broll-main { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.fm-broll-name {
+  font-size: 11.5px; font-weight: 800; color: var(--nc-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fm-broll-meta { font-size: 10px; font-weight: 700; color: var(--nc-text-muted); }
+.fm-broll-empty { font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); padding: 6px 2px; }
+.fm-broll-empty.hidden { display: none; }
+
+/* the brief media-bin ring on jump-to-moment (reduced-motion: static ring) */
+.fm-flash { animation: fm-flash-anim 0.9s ease; }
+@keyframes fm-flash-anim { 0%, 100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0); } 30% { box-shadow: 0 0 0 3px var(--nc-accent); } }
+@media (prefers-reduced-motion: reduce) { .fm-flash { animation: none; box-shadow: 0 0 0 2px var(--nc-accent); } }
+
+@media (max-width: 900px) { .fm-body { grid-template-columns: 1fr; } }

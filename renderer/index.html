@@ -55,6 +55,10 @@
       <button id="btn-review" class="tbtn cute" data-i18n="toolbar.review" data-i18n-title="toolbar.review.title" title="Review &amp; Feedback — time-stamped 💬 comments, annotated frame exports &amp; contact sheets">💬 Review</button>
       <!-- Sprint 22: transcript editing (word chips, selection delete, filler cleanup) -->
       <button id="btn-transcript" class="tbtn cute" data-i18n="toolbar.transcript" data-i18n-title="toolbar.transcript.title" title="Transcript editing — delete words, clean fillers (Ctrl+Shift+T)">📝 Transcript</button>
+      <!-- Sprint 37B (task-76): spoken-word footage search. Placed spoken-word
+           family: it sits next to 📝 Transcript - both surfaces live on the
+           caption cues (search reads them, the editor rewrites them). -->
+      <button id="btn-findmoment" class="tbtn cute" data-i18n="toolbar.findmoment" data-i18n-title="toolbar.findmoment.title" title="Find moment — search your footage by the words spoken in it">🔍 Find moment</button>
       <button id="btn-titlecard" class="tbtn cute" data-i18n="toolbar.titlecard" data-i18n-title="toolbar.titlecard.title" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
       <button id="btn-safe" class="tbtn icon" data-i18n-aria="toolbar.safe.aria" data-i18n-title="toolbar.safe.title" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
       <button id="btn-help" class="tbtn icon" data-i18n-aria="toolbar.help.aria" data-i18n-title="toolbar.help.title" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
@@ -1064,6 +1068,47 @@
     <div class="modal-actions">
       <button id="pp-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
       <button id="pp-queue" class="tbtn accent big" data-i18n="publishpack.queue">📦 Queue pack</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= FIND MOMENT (Sprint 37B): search footage by spoken words ======= -->
+<div id="find-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="find.aria" aria-label="Find moment">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="find.title">🔍 Find moment</span> <button id="fm-close" class="mini close" data-i18n-aria="find.close.aria" data-i18n-title="find.close.title" aria-label="Close find moment dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body fm-body">
+      <div class="fm-left">
+        <div class="export-targets-head" id="lbl-fm-query" data-i18n="find.query.label">Search spoken words</div>
+        <!-- The query input carries [data-autofocus]: the S19-B focus manager
+             lands on it the moment the dialog opens. Results are JS-built
+             (fmRenderHits) from querySearch: ranked cue-level hits. -->
+        <input type="text" id="fm-query" data-autofocus spellcheck="false" data-i18n-ph="find.query.ph" data-i18n-aria="find.query.aria" aria-label="Spoken-word query" placeholder="what was said… (e.g. “launch day”)">
+        <label class="chk fm-ww-row"><input type="checkbox" id="fm-ww"> <span data-i18n="find.wholeword">Whole word</span></label>
+        <div class="export-targets-head" data-i18n="find.results.head">Results</div>
+        <div id="fm-count" class="sh-fit-note" aria-live="polite"></div>
+        <!-- Result rows are JS-built (fmRenderHits): media thumb + name,
+             mm:ss.s timecode, the engine's *marked* context snippet (escaped,
+             then <mark> around the term pairs only) and ＋ Add at playhead. -->
+        <div id="fm-results" class="fm-results" role="list" aria-labelledby="lbl-fm-query"></div>
+        <div id="fm-warnings" class="export-summary" aria-live="polite"></div>
+      </div>
+      <div class="fm-right">
+        <div class="export-targets-head" data-i18n="find.index.head">Transcript index</div>
+        <!-- Per-media coverage badges are JS-built (fmRenderIndexStatus):
+             word-timings / estimated / not-indexed. -->
+        <div id="fm-index" class="fm-index"></div>
+        <!-- Unindexed-media guidance list (names + the 🎙 ASR-audio hand-off
+             hint, reused from the subs.asr.next key family). -->
+        <div id="fm-unindexed" class="fm-unindexed hidden"></div>
+        <div class="export-targets-head" data-i18n="find.broll.head">B-roll suggestions</div>
+        <!-- B-roll strip is JS-built (fmRenderBroll) from
+             suggestBrollFromQuery: kind badge + name + coverage + ＋ Add. -->
+        <div id="fm-broll" class="fm-broll"></div>
+        <div id="fm-broll-empty" class="fm-broll-empty" data-i18n="find.broll.empty">B-roll matches when your query shares a tag or keyword with the media.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="fm-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
     </div>
   </div>
 </div>

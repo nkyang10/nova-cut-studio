@@ -1031,3 +1031,151 @@ test('S35: import robustness - fps snap warnings + probe hints', () => {
   assert.match(main, /vfr: fr\.vfr/, 'the probe result carries the VFR hint');
   assert.match(main, /bitDepth: fr\.bitDepth/, 'the probe result carries the bit-depth hint');
 });
+
+// =====================================================================
+// Sprint 37B (task-76): Find-moment GUI wiring pins.
+//  - modal ids + result-list element pins (the file's static-htmlIds/appJs
+//    regex pattern), engine import + boot/Esc wiring
+//  - the innerHTML-safety contract: fmMarkContext (the REAL app.js function,
+//    extracted + run here) escapes everything but the engine's *term*
+//    markers, and the S37-A engine really does hand plain *marked* snippets
+//  - the add-at-playhead API (addMediaAtPlayhead - the media-bin path) and
+//    the lazy samplesByMedia PCM decision (getWordAudio/wordAudioCache)
+//  - the find.* key family resolves in BOTH catalogs + the ?dev=1 hooks
+// =====================================================================
+
+const FS37 = await import('../renderer/js/footageSearch.js');
+
+test('S37-B: find-moment modal ids + result-list element pins exist', () => {
+  for (const id of [
+    'btn-findmoment', 'find-modal', 'fm-close', 'fm-cancel', 'fm-query', 'fm-ww',
+    'fm-count', 'fm-results', 'fm-warnings', 'fm-index', 'fm-unindexed',
+    'fm-broll', 'fm-broll-empty'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the result list is a role=list host; rows are JS-built listitems
+  assert.match(html, /<div id="fm-results" class="fm-results" role="list"/, 'the results host carries role=list');
+  assert.match(appJs, /row\.setAttribute\('role', 'listitem'\)/, 'hit rows are listitems');
+  assert.match(appJs, /row\.dataset\.fmid = hit\.mediaId/, 'hit rows pin their media id (dataset, not selector)');
+});
+
+test('S37-B: engine import + boot/Esc/toolbar wiring is present', () => {
+  assert.match(appJs, /import \{ buildSearchIndex, querySearch, suggestBrollFromQuery \} from '\.\/footageSearch\.js';/, 'the S37-A engine is imported');
+  assert.match(appJs, /wireFindMoment\(\); {2}\/\/ Sprint 37B/, 'boot() wires the dialog');
+  assert.match(appJs, /\$\('find-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 37B/, 'the Esc sweep closes the find dialog');
+  assert.match(appJs, /\$\('btn-findmoment'\)\.addEventListener\('click', openFindMoment\)/, 'the toolbar button opens the dialog');
+  assert.match(appJs, /const FM_DEBOUNCE_MS = 250;/, 'the live query debounces at ~250ms');
+  assert.match(appJs, /buildSearchIndex\(state\.project\)/, 'the index is rebuilt from the live project');
+  assert.match(appJs, /querySearch\(index, state\.project, query, \{ wholeWord \}\)/, 'queries ride the engine (whole-word toggle wired)');
+  assert.match(appJs, /suggestBrollFromQuery\(index, state\.project\.media \|\| \[\], query, \{ limit: FM_BROLL_LIMIT \}\)/, 'the b-roll strip rides the engine');
+});
+
+test('S37-B: fmMarkContext escapes everything but the engine *terms* (the real function)', () => {
+  // Extract the SHIPPED function from app.js and run it here (app.js itself
+  // is DOM-bound and not importable; the function body is pure).
+  const m = appJs.match(/function fmMarkContext\(context\) \{[\s\S]*?\n\}/);
+  assert.ok(m, 'fmMarkContext must exist in app.js');
+  const fmMarkContext = new Function(`${m[0]}; return fmMarkContext;`)();
+  const hostile = '<img src=x onerror="alert(1)"> & "quoted" *launch* day';
+  const out = fmMarkContext(hostile);
+  assert.ok(!out.includes('<img'), 'raw tags must be escaped');
+  assert.ok(!out.includes('onerror="'), 'attribute quotes must be escaped');
+  assert.match(out, /&lt;img src=x onerror=&quot;alert\(1\)&quot;&gt;/, 'the hostile snippet rides as text');
+  assert.match(out, /&amp;/, 'ampersands escape (no double-escape of the entities)');
+  assert.match(out, /<mark>launch<\/mark>/, 'the engine term markers become <mark>');
+  // the ONLY tag the function can produce is <mark>
+  const tags = out.match(/<\/?[a-zA-Z][^>]*>/g) || [];
+  assert.deepEqual(tags, ['<mark>', '</mark>'], 'no markup other than <mark> may ever be produced');
+  // null/undefined degrade to empty text (the engine never emits junk, but)
+  assert.equal(fmMarkContext(null), '');
+  assert.equal(fmMarkContext(undefined), '');
+});
+
+test('S37-B: the hit rows are the section\'s only innerHTML site, via fmMarkContext', () => {
+  // the context snippet assignment must route through the escaper
+  assert.match(appJs, /ctx\.innerHTML = fmMarkContext\(hit\.context\);/, 'the snippet innerHTML is escaper-routed');
+  // the find section never assigns innerHTML from raw engine/project text
+  const section = appJs.match(/\/\/ ---------- Sprint 37B[\s\S]*?function openShorts\(\)/);
+  assert.ok(section, 'the find-moment section must be locatable');
+  const assigns = [...section[0].matchAll(/\.innerHTML\s*=\s*([^;]+);/g)].map(x => x[1].trim());
+  for (const a of assigns) {
+    assert.ok(a === "''" || a === 'fmMarkContext(hit.context)', `unexpected innerHTML assignment: ${a}`);
+  }
+});
+
+test('S37-B: jump-to-moment rides the store seek + add uses the media-bin path', () => {
+  assert.match(appJs, /function fmJumpToHit\(hit\) \{\r?\n  setPlayhead\(hit\.time\);/, 'the hit jump is the setPlayhead store seek');
+  assert.match(appJs, /selectClip\(hit\.clipId, false\)/, 'the clip highlight is the cheap flash');
+  assert.match(appJs, /window\.__ncTL/, 'the timeline scroll nudge rides the timeline.js export hook');
+  assert.match(appJs, /addMediaAtPlayhead\(media\);/, 'add-at-playhead is the media-bin double-click path');
+  assert.match(appJs, /function fmAddHitMedia\(mediaId\) \{/, 'the add helper exists for hits + b-roll rows');
+});
+
+test('S37-B: samplesByMedia is wired lazily through the S33-B getWordAudio path', () => {
+  assert.match(appJs, /await getWordAudio\(media\); \/\/ cached per mediaId/, 'the PCM provider reuses getWordAudio');
+  assert.match(appJs, /wordAudioCache\.has\(mediaId\)/, 'already-decoded media are never re-decoded');
+  assert.match(appJs, /fmPcmTried\.add\(id\)/, 'a failed decode is tried once per media per session');
+  assert.match(appJs, /samplesByMedia\.set\(mediaId, rec\)/, 'decoded PCM rides the engine provider');
+  assert.match(appJs, /entry\.estimated && !wordAudioCache\.has/, 'only estimated media trigger the decode pass');
+});
+
+test('S37-B: the engine hands the GUI plain *marked* snippets (contract the escaper pins)', () => {
+  // The GUI's escape-then-mark contract only makes sense if the engine's
+  // context is plain display text with *asterisk* markers - pin that shape
+  // here (the engine's own tests live in footageSearch.test.mjs).
+  const project = {
+    media: [{ id: 'm1', name: 'A-roll', kind: 'video', hasAudio: true, tags: ['launch'], keywords: [] }],
+    tracks: [{ id: 't1', kind: 'video', clips: [{ id: 'c1', mediaId: 'm1', start: 0, duration: 30, speed: 1, inPoint: 0 }] }],
+    subtitles: [{ id: 's1', start: 2, end: 6, text: 'the *launch* day was <b>huge</b>' }]
+  };
+  const index = FS37.buildSearchIndex(project);
+  const res = FS37.querySearch(index, project, 'launch', {});
+  assert.equal(res.hits.length, 1);
+  const hit = res.hits[0];
+  assert.equal(hit.mediaId, 'm1');
+  assert.equal(hit.clipId, 'c1');
+  assert.ok(hit.context.includes('*launch*'), 'the context carries the engine term markers');
+  assert.ok(hit.context.includes('<b>huge</b>'), 'raw text rides verbatim (the GUI escaper handles it)');
+  assert.deepEqual(res.warnings, [], 'a clean project must not warn');
+  const broll = FS37.suggestBrollFromQuery(index, project.media, 'launch', { limit: 6 });
+  assert.equal(broll.suggestions.length, 1);
+  assert.equal(broll.suggestions[0].id, 'm1');
+  assert.equal(broll.suggestions[0].indexed, true);
+});
+
+test('S37-B: the find.* key family resolves in both catalogs + the dev hooks exist', () => {
+  const keys = [
+    'toolbar.findmoment', 'toolbar.findmoment.title', 'find.aria', 'find.title',
+    'find.close.aria', 'find.close.title', 'find.query.label', 'find.query.ph',
+    'find.query.aria', 'find.wholeword', 'find.results.head', 'find.results.noquery',
+    'find.results.empty', 'find.count.one', 'find.count.many', 'find.count.none',
+    'find.warnings', 'find.jump.title', 'find.jumped', 'find.add', 'find.add.title',
+    'find.added', 'find.mediagone', 'find.index.head', 'find.index.empty',
+    'find.badge.timed', 'find.badge.estimated', 'find.badge.none',
+    'find.unindexed.head', 'find.broll.head', 'find.broll.empty',
+    'find.broll.indexed', 'find.broll.notindexed', 'find.pcm.status',
+    'find.pcm.done', 'find.pcm.fail', 'help.row.findmoment', 'help.row.findmoment.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S37-B keys missing from the catalogs');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['toolbar.findmoment'], '🔍 找瞬间');
+  assert.equal(I18N.CATALOGS['zh-CN']['find.wholeword'], '全词匹配');
+  assert.equal(I18N.CATALOGS['zh-CN']['find.badge.timed'], '词级时间');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['find.count.many'], '{n} moments found');
+  // the unindexed guidance reuses the S34 🎙 ASR-audio hand-off hint
+  assert.match(appJs, /hint\.textContent = t\('subs\.asr\.next'\);/, 'the ASR hand-off hint is reused');
+  // ?dev=1 automation hooks
+  assert.match(appJs, /openFindMoment, closeFindMoment,/, 'the dev hooks expose open/close');
+  assert.match(appJs, /getFindMomentResults: \(\) => fmLastResults,/, 'the dev hooks expose the last results');
+  assert.match(appJs, /getFindMomentIndex: \(\) => fmLastIndex,/, 'the dev hooks expose the last index');
+  // the help row is in the creator group
+  assert.match(appJs, /\[t\('help\.row\.findmoment'\), t\('help\.row\.findmoment\.keys'\)\],/, 'the help row exists');
+});
