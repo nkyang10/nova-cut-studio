@@ -121,7 +121,7 @@ import {
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
 // walker + onLocaleChange subscriber re-render every extracted surface.
 import {
-  t, getLocale, setLocale, initLocale, setLocaleStore, onLocaleChange,
+  t, dataLabel, getLocale, setLocale, initLocale, setLocaleStore, onLocaleChange,
   LOCALE_LABELS, SUPPORTED_LOCALES
 } from './i18n.js';
 
@@ -263,7 +263,7 @@ function renderMediaBin() {
     item.tabIndex = 0;
     item.setAttribute('role', 'listitem');
     item.setAttribute('aria-label',
-      `${m.name}, ${m.kind === 'image' ? 'Still image' : fmtDur(m.duration)} - ${t('media.item.keys.aria')}`);
+      `${m.name}, ${m.kind === 'image' ? t('media.kind.still') : fmtDur(m.duration)} - ${t('media.item.keys.aria')}`);
     item.title = `${m.name}\n${m.path}\nDrag to the timeline · double-click to add at the playhead\nClick to select · Ctrl+click adds · hover for tags ★ rating keywords`;
     // top row: thumb + name/dur + badge + stars (the original layout + stars)
     const top = document.createElement('div');
@@ -287,7 +287,7 @@ function renderMediaBin() {
     name.textContent = m.name;
     const dur = document.createElement('div');
     dur.className = 'media-dur';
-    dur.textContent = m.kind === 'image' ? 'Still image' : fmtDur(m.duration);
+    dur.textContent = m.kind === 'image' ? t('media.kind.still') : fmtDur(m.duration);
     meta.append(name, dur);
     const badge = document.createElement('span');
     badge.className = 'media-badge';
@@ -364,7 +364,7 @@ function renderMediaBin() {
           preview.releaseMedia(m.id);
           renderMediaBin();
           renderBrandPicker();
-          setStatus(`Removed "${m.name}" from the library`);
+          setStatus(t('status.media.removed', { name: m.name }));
         } }
       ];
       renderCtxMenu($('ctxmenu'), e.clientX, e.clientY, items);
@@ -382,7 +382,7 @@ function renderMediaStars(m) {
   wrap.className = 'media-stars';
   wrap.setAttribute('role', 'group');
   wrap.setAttribute('aria-label', t('media.rating.aria'));
-  wrap.title = 'Click a star to rate · click the current rating to clear';
+  wrap.title = t('media.stars.title');
   const rating = clampMediaRating(m.rating); // null when unrated/junk
   for (let i = 1; i <= 5; i++) {
     const s = document.createElement('button');
@@ -412,20 +412,20 @@ function renderMediaStars(m) {
 // exactly that token (the store APIs normalize case, so "Beach" === "beach").
 function renderMediaOrgRow(m, org) {
   const tags = Array.isArray(m.tags) ? m.tags : [];
-  for (const t of tags) {
+  for (const tag of tags) {
     const chip = document.createElement('span');
     chip.className = 'org-chip tag';
     const label = document.createElement('span');
-    label.textContent = '#' + t;
+    label.textContent = '#' + tag;
     const x = document.createElement('button');
     x.className = 'chip-x';
     x.type = 'button';
     x.textContent = '✕';
-    x.title = `Remove tag "${t}"`;
+    x.title = t('media.tag.remove', { tag });
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', (e) => {
       e.stopPropagation();
-      setMediaTags(m.id, tags.filter(v => v !== t));
+      setMediaTags(m.id, tags.filter(v => v !== tag));
       renderMediaBin();
     });
     chip.append(label, x);
@@ -441,7 +441,7 @@ function renderMediaOrgRow(m, org) {
     x.className = 'chip-x';
     x.type = 'button';
     x.textContent = '✕';
-    x.title = `Remove keyword "${k}"`;
+    x.title = t('media.kw.remove', { kw: k });
     x.setAttribute('aria-label', x.title);
     x.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -463,16 +463,16 @@ function addOrgTokenButton(m, kind, org) {
   const btn = document.createElement('button');
   btn.className = 'mini pill org-add';
   btn.type = 'button';
-  btn.textContent = kind === 'tag' ? '＋ tag' : '＋ keyword';
+  btn.textContent = kind === 'tag' ? t('media.org.addtag') : t('media.org.addkw');
   btn.title = kind === 'tag'
-    ? `Add a tag — case-insensitive, up to ${MEDIA_TAG_MAX} per media, ${MEDIA_TAG_CHAR_MAX} chars each`
-    : `Add a search keyword — case-insensitive, up to ${MEDIA_KEYWORD_MAX} per media`;
+    ? t('media.org.addtag.title', { max: MEDIA_TAG_MAX, chars: MEDIA_TAG_CHAR_MAX })
+    : t('media.org.addkw.title', { max: MEDIA_KEYWORD_MAX });
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'org-input';
-    input.placeholder = kind === 'tag' ? 'new tag…' : 'new keyword…';
+    input.placeholder = kind === 'tag' ? t('media.org.tag.ph') : t('media.org.kw.ph');
     input.maxLength = kind === 'tag' ? MEDIA_TAG_CHAR_MAX : MEDIA_KEYWORD_CHAR_MAX;
     input.setAttribute('aria-label', input.placeholder);
     let closed = false;
@@ -496,8 +496,8 @@ function addOrgTokenButton(m, kind, org) {
       }
       if (!ok) {
         toast(kind === 'tag'
-          ? `"${v.slice(0, MEDIA_TAG_CHAR_MAX)}" — duplicate, or the ${MEDIA_TAG_MAX}-tag cap is reached`
-          : `"${v.slice(0, MEDIA_KEYWORD_CHAR_MAX)}" — duplicate, or the ${MEDIA_KEYWORD_MAX}-keyword cap is reached`, 'warn', 3200);
+          ? t('media.org.dup.tag', { v: v.slice(0, MEDIA_TAG_CHAR_MAX), max: MEDIA_TAG_MAX })
+          : t('media.org.dup.kw', { v: v.slice(0, MEDIA_KEYWORD_CHAR_MAX), max: MEDIA_KEYWORD_MAX }), 'warn', 3200);
       }
       close();
       renderMediaBin();
@@ -536,36 +536,27 @@ function updateMediaBulkBar() {
   if (count) count.textContent = t('bulk.count', { n: mediaSelection.size });
 }
 
+// S26-B: the per-mode copy is key-driven (the house t() contract) - the modal
+// title/hint/placeholder resolve at render time in openBulkOrg(). The titles
+// carry the {n} selection count so the Chinese word order stays natural.
 const BULK_ORG_COPY = {
-  tag: {
-    title: '🏷 Tag media',
-    hint: 'Case-insensitive - existing tags are kept and duplicates drop silently. Up to 12 tags per media.',
-    input: 'new tag…'
-  },
-  rate: {
-    title: '★ Rate media',
-    hint: 'The rating applied to every selected media - "Clear rating" removes it. (Clicking a star on a media item works too.)',
-    input: ''
-  },
-  kw: {
-    title: '🔑 Keyword media',
-    hint: 'Case-insensitive search token - duplicates drop silently. Up to 24 keywords per media.',
-    input: 'new keyword…'
-  }
+  tag: { titleKey: 'bulk.org.tag.title', hintKey: 'bulk.org.tag.hint', phKey: 'bulk.org.tag.ph' },
+  rate: { titleKey: 'bulk.org.rate.title', hintKey: 'bulk.org.rate.hint', phKey: '' },
+  kw: { titleKey: 'bulk.org.kw.title', hintKey: 'bulk.org.kw.hint', phKey: 'bulk.org.kw.ph' }
 };
 
 function openBulkOrg(mode, ids) {
   const list = ids.filter(id => getMedia(id));
-  if (!list.length) { toast('Select media first (click + Ctrl+click in the media panel)', 'warn'); return; }
+  if (!list.length) { toast(t('bulk.selfirst'), 'warn'); return; }
   bulkMode = mode;
   bulkIds = list;
   const copy = BULK_ORG_COPY[mode];
-  $('bulk-title').firstChild.textContent = `${copy.title} ${list.length} media `;
-  $('bulk-hint').textContent = copy.hint;
+  $('bulk-title').firstChild.textContent = t(copy.titleKey, { n: list.length });
+  $('bulk-hint').textContent = t(copy.hintKey);
   $('bulk-input-row').classList.toggle('hidden', mode === 'rate');
   $('bulk-rate-row').classList.toggle('hidden', mode !== 'rate');
   $('bulk-input').value = '';
-  $('bulk-input').placeholder = copy.input || 'type here…';
+  $('bulk-input').placeholder = copy.phKey ? t(copy.phKey) : t('bulk.ph.default');
   if (mode === 'rate') $('bulk-rate').value = '3';
   $('bulk-modal').classList.remove('hidden');
   if (mode !== 'rate') $('bulk-input').focus();
@@ -584,29 +575,29 @@ function applyBulkOrg() {
   let noneMsg = '';
   if (bulkMode === 'tag') {
     const token = $('bulk-input').value.trim();
-    if (!token) { toast('Type a tag first', 'warn'); return; }
+    if (!token) { toast(t('bulk.typetag'), 'warn'); return; }
     for (const id of ids) {
       const m = getMedia(id);
       const tags = Array.isArray(m.tags) ? m.tags : [];
       if (setMediaTags(id, [...tags, token])) changed++;
     }
-    doneMsg = `Tag "${token.toLowerCase()}" applied to ${changed} media 🏷`;
-    noneMsg = 'Nothing changed — already tagged (or the 12-tag cap is reached)';
-    setStatus(`Bulk tag: ${changed} media updated`);
+    doneMsg = t('bulk.tag.done', { token: token.toLowerCase(), n: changed });
+    noneMsg = t('bulk.tag.none');
+    setStatus(t('bulk.tag.status', { n: changed }));
   } else if (bulkMode === 'rate') {
     const v = $('bulk-rate').value;
     const rating = v === 'clear' ? null : Number(v);
     for (const id of ids) if (setMediaRating(id, rating)) changed++;
-    doneMsg = rating === null ? `Rating cleared on ${changed} media` : `${changed} media rated ${rating}★`;
-    noneMsg = 'Nothing changed — every selected media already had that rating';
-    setStatus(`Bulk rating: ${changed} media updated`);
+    doneMsg = rating === null ? t('bulk.rate.cleared', { n: changed }) : t('bulk.rate.rated', { n: changed, rating });
+    noneMsg = t('bulk.rate.none');
+    setStatus(t('bulk.rate.status', { n: changed }));
   } else {
     const token = $('bulk-input').value.trim();
-    if (!token) { toast('Type a keyword first', 'warn'); return; }
+    if (!token) { toast(t('bulk.typekw'), 'warn'); return; }
     for (const id of ids) if (addMediaKeyword(id, token)) changed++;
-    doneMsg = `Keyword "${token.toLowerCase()}" added to ${changed} media 🔑`;
-    noneMsg = 'Nothing changed — already present (or the 24-keyword cap is reached)';
-    setStatus(`Bulk keyword: ${changed} media updated`);
+    doneMsg = t('bulk.kw.done', { token: token.toLowerCase(), n: changed });
+    noneMsg = t('bulk.kw.none');
+    setStatus(t('bulk.kw.status', { n: changed }));
   }
   closeBulkOrg();
   renderMediaBin();
@@ -645,23 +636,23 @@ function firstTrackFor(m) {
 
 function addMediaAtPlayhead(m) {
   const track = firstTrackFor(m);
-  if (!track) { toast('No compatible track available', 'warn'); return; }
+  if (!track) { toast(t('toast.notrack'), 'warn'); return; }
   const eps = 1e-6;
   const occupied = track.clips.some(c => state.playhead >= c.start - eps && state.playhead < clipEnd(c) - eps);
   addClipToTrack(track.id, m.id, state.playhead);
   setStatus(occupied
-    ? `Added "${m.name}" to ${track.name} — the playhead was busy, so a transition was created`
-    : `Added "${m.name}" to ${track.name}`);
+    ? t('status.media.added.transition', { name: m.name, track: track.name })
+    : t('status.media.added', { name: m.name, track: track.name }));
   refreshPreviewEmpty();
 }
 
 function addMediaAtEnd(m) {
   const track = firstTrackFor(m);
-  if (!track) { toast('No compatible track available', 'warn'); return; }
+  if (!track) { toast(t('toast.notrack'), 'warn'); return; }
   let end = 0;
   for (const c of track.clips) end = Math.max(end, clipEnd(c));
   addClipToTrack(track.id, m.id, end);
-  setStatus(`Added "${m.name}" at the end of ${track.name}`);
+  setStatus(t('status.media.addedend', { name: m.name, track: track.name }));
   refreshPreviewEmpty();
 }
 
@@ -671,11 +662,11 @@ async function doImport() {
   const subPaths = paths.filter(isSubtitleFile);
   const mediaPaths = paths.filter(p => !isSubtitleFile(p));
   if (mediaPaths.length) {
-    setStatus(`Importing ${mediaPaths.length} file(s)…`);
+    setStatus(t('status.importing', { n: mediaPaths.length }));
     const added = await importMedia(mediaPaths);
     renderMediaBin();
-    if (added.length) toast(`Imported ${added.length} file(s)`, 'good');
-    setStatus(`Imported ${added.length} file(s)`);
+    if (added.length) toast(t('toast.imported', { n: added.length }), 'good');
+    setStatus(t('status.imported', { n: added.length }));
   }
   for (const sp of subPaths) {
     try {
@@ -685,9 +676,9 @@ async function doImport() {
       importSubtitleCues(cues);
       switchTab('subs');
       renderSubs();
-      toast(`Imported ${cues.length} caption cues`, 'good');
+      toast(t('subs.imported.cues', { n: cues.length }), 'good');
     } catch (e) {
-      setStatus('Failed to read subtitles: ' + e.message);
+      setStatus(t('subs.readfail', { message: e.message }));
     }
   }
 }
@@ -695,7 +686,7 @@ async function doImport() {
 async function importSubtitles() {
   const paths = await window.api.openMediaDialog();
   const subs = paths.filter(isSubtitleFile);
-  if (!subs.length) { toast('No .srt / .vtt / .ass file selected', 'warn'); return; }
+  if (!subs.length) { toast(t('subs.nofile'), 'warn'); return; }
   let total = 0;
   for (const sp of subs) {
     try {
@@ -703,10 +694,10 @@ async function importSubtitles() {
       const cues = parseSubtitles(text, sp.slice(sp.lastIndexOf('.')));
       importSubtitleCues(cues);
       total += cues.length;
-    } catch (e) { toast('Failed to read ' + sp, 'bad'); }
+    } catch (e) { toast(t('subs.readfailpath', { path: sp }), 'bad'); }
   }
   renderSubs();
-  toast(`Imported ${total} caption cues`, 'good');
+  toast(t('subs.imported.cues', { n: total }), 'good');
 }
 
 // ---------- left panel tabs ----------
@@ -743,13 +734,15 @@ function renderCaptionStyles() {
       sw.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = st.label;
+    // S26-B: data-driven label - the CAPTION_STYLES record stays pure data,
+    // the name resolves through the catalog key map at render time.
+    label.textContent = dataLabel('capstyle', st.id, null, st.label);
     b.append(sw, label);
     b.addEventListener('click', () => {
       applyCaptionStyle(st.patch, st.id);
       renderCaptionStyles();
       syncCaptionControls();
-      toast(`Caption style: ${st.label}`, 'good', 1800);
+      toast(t('subs.style.toast', { label: dataLabel('capstyle', st.id, null, st.label) }), 'good', 1800);
     });
     host.appendChild(b);
   }
@@ -785,27 +778,27 @@ function renderSubs() {
     const times = document.createElement('div');
     times.className = 'sub-times';
     const si = document.createElement('input');
-    si.type = 'number'; si.step = '0.1'; si.min = '0'; si.value = Math.round(cue.start * 100) / 100; si.title = 'Start (seconds)';
+    si.type = 'number'; si.step = '0.1'; si.min = '0'; si.value = Math.round(cue.start * 100) / 100; si.title = t('subs.startsec');
     const arrow = document.createElement('span');
     arrow.textContent = '→'; arrow.style.color = 'var(--muted)';
     const ei = document.createElement('input');
-    ei.type = 'number'; ei.step = '0.1'; ei.min = '0'; ei.value = Math.round(cue.end * 100) / 100; ei.title = 'End (seconds)';
+    ei.type = 'number'; ei.step = '0.1'; ei.min = '0'; ei.value = Math.round(cue.end * 100) / 100; ei.title = t('subs.endsec');
     // ⏱ auto-time this cue from the audio underneath it (Sprint 11B)
     const auto = document.createElement('button');
     auto.className = 'mini sub-auto'; auto.textContent = '⏱';
-    auto.title = 'Auto-time words from the audio under this cue';
-    auto.setAttribute('aria-label', 'Auto-time words for this cue');
+    auto.title = t('subs.autotime.cue.title');
+    auto.setAttribute('aria-label', t('subs.autotime.cue.aria'));
     auto.addEventListener('click', async () => {
       auto.disabled = true;
       try {
         const ok = await timeCueFromAudio(cue);
-        if (ok) toast('Word timings attached', 'good', 2200);
+        if (ok) toast(t('subs.wordtimings.attached'), 'good', 2200);
       } finally {
         auto.disabled = false; // the list may have been rebuilt meanwhile; harmless either way
       }
     });
     const del = document.createElement('button');
-    del.className = 'mini sub-del'; del.textContent = '✕'; del.title = 'Delete cue';
+    del.className = 'mini sub-del'; del.textContent = '✕'; del.title = t('subs.delcue');
     si.addEventListener('change', () => {
       const s = Math.max(0, parseFloat(si.value) || 0);
       let e = cue.end;
@@ -838,8 +831,8 @@ function renderSubs() {
         label.textContent = `⏱ ${ws.length} word${ws.length === 1 ? '' : 's'} · ${ws[0].start.toFixed(2)}–${ws[ws.length - 1].end.toFixed(2)}s`;
         const clr = document.createElement('button');
         clr.className = 'mini sub-wordclear'; clr.textContent = '✕';
-        clr.title = 'Remove word timings from this cue';
-        clr.setAttribute('aria-label', 'Remove word timings from this cue');
+        clr.title = t('subs.wordtimings.remove');
+        clr.setAttribute('aria-label', t('subs.wordtimings.remove'));
         clr.addEventListener('click', () => {
           updateSubtitleCue(cue.id, clearWords(cue)); // one history step; clearWords drops the words key
         });
@@ -852,11 +845,11 @@ function renderSubs() {
   if (!cues.length) {
     const hint = document.createElement('div');
     hint.className = 'empty-sub';
-    hint.textContent = 'No captions yet — press ＋ Cue to add one at the playhead, or ⬆ Import an .srt file.';
+    hint.textContent = t('subs.empty.hint');
     list.appendChild(hint);
   }
   const hintEl = $('subs-hint');
-  if (hintEl) hintEl.textContent = `${cues.length} cue${cues.length === 1 ? '' : 's'} · styles apply to every caption`;
+  if (hintEl) hintEl.textContent = cues.length === 1 ? t('subs.hint.count.one') : t('subs.hint.count.many', { n: cues.length });
   renderCaptionStyles();
   syncCaptionControls();
 }
@@ -903,10 +896,10 @@ function splitLongCues() {
       });
     });
   }
-  if (!changed) { toast('No long captions to split', 'warn'); return; }
+  if (!changed) { toast(t('subs.split.none'), 'warn'); return; }
   replaceSubtitleCues(out);
   renderSubs();
-  toast(`Split into ${out.length} shorter cues`, 'good');
+  toast(t('subs.split.done', { n: out.length }), 'good');
 }
 
 // ✂ Punchy: break every cue into short phrases (≤5 words / ≤32 chars, see
@@ -938,10 +931,10 @@ function splitCuesPunchy() {
       out.push({ id: i === 0 ? cue.id : uid(), start: bounds[i], end: bounds[i + 1], text: t });
     });
   }
-  if (!splitCount) { toast('No captions need a punchy split', 'warn'); return; }
+  if (!splitCount) { toast(t('subs.punchy.none'), 'warn'); return; }
   replaceSubtitleCues(out);
   renderSubs();
-  toast(`Punchy split: ${splitCount} cue${splitCount === 1 ? '' : 's'} → ${out.length} short phrases`, 'good');
+  toast(splitCount === 1 ? t('subs.punchy.done.one', { cues: splitCount, phrases: out.length }) : t('subs.punchy.done.many', { cues: splitCount, phrases: out.length }), 'good');
 }
 
 // ---------- word-level timing (Sprint 11B: transcript-era captions) ----------
@@ -1055,17 +1048,17 @@ function sliceCueWindow(audio, found, cueStart, cueEnd) {
 // cue-edit history pattern: one undo step per run.
 async function timeCueFromAudio(cue) {
   const tokens = tokenizeCue(cue.text);
-  if (!tokens.length) { toast('That cue has no words to time', 'warn'); return false; }
+  if (!tokens.length) { toast(t('subs.autotime.cue.nowords'), 'warn'); return false; }
   const found = findSpeechClip(cue.start, cue.end);
   if (!found) {
-    toast('No audio under this cue — place a voiceover or music clip across it first', 'warn', 4600);
+    toast(t('subs.autotime.cue.noaudio'), 'warn', 4600);
     return false;
   }
   let audio;
   try {
     audio = await getWordAudio(found.media);
   } catch (e) {
-    toast(`Could not decode "${found.media.name}": ${e.message}`, 'bad', 4600);
+    toast(t('subs.autotime.cue.decodefail', { name: found.media.name, message: e.message }), 'bad', 4600);
     return false;
   }
   const samples = sliceCueWindow(audio, found, cue.start, cue.end);
@@ -1073,7 +1066,7 @@ async function timeCueFromAudio(cue) {
     samples, sampleRate: audio.sampleRate, words: tokens, cueStart: cue.start, cueEnd: cue.end
   });
   const words = timings.length ? attachWords(cue, timings).words : null;
-  if (!words) { toast('Could not estimate timings for this cue', 'warn'); return false; }
+  if (!words) { toast(t('subs.autotime.cue.estfail'), 'warn'); return false; }
   updateSubtitleCue(cue.id, { words });
   return true;
 }
@@ -1083,8 +1076,8 @@ async function timeCueFromAudio(cue) {
 // underneath, undecodable media) are skipped and counted, never fatal.
 async function timeAllCues() {
   const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
-  if (!cues.length) { toast('No captions to time yet', 'warn'); return; }
-  setStatus('Auto-timing words…');
+  if (!cues.length) { toast(t('subs.autotime.none'), 'warn'); return; }
+  setStatus(t('subs.autotime.status'));
   const patches = []; // { cue, words } - applied in ONE history step below
   let skipped = 0;
   const failedMedia = new Set(); // a source that failed to decode once will not retry within this run
@@ -1108,8 +1101,8 @@ async function timeAllCues() {
     }
   }
   if (!patches.length) {
-    toast('No cues could be timed — check that audio covers the captions', 'warn', 4600);
-    setStatus('Auto-time: nothing to time');
+    toast(t('subs.autotime.nonefailed'), 'warn', 4600);
+    setStatus(t('subs.autotime.status.none'));
     return;
   }
   pushHistory(); // ONE undo step for the whole bulk run
@@ -1117,8 +1110,8 @@ async function timeAllCues() {
   emit('change');
   renderSubs();
   const timed = patches.length;
-  toast(`Timed words in ${timed} cue${timed === 1 ? '' : 's'}` + (skipped ? ` · ${skipped} skipped` : ''), 'good');
-  setStatus(`Auto-time: ${timed} cue${timed === 1 ? '' : 's'} timed`);
+  toast((timed === 1 ? t('subs.autotime.done.one', { n: timed }) : t('subs.autotime.done.many', { n: timed })) + (skipped ? t('subs.autotime.skipped', { n: skipped }) : ''), 'good');
+  setStatus(timed === 1 ? t('subs.autotime.status.one', { n: timed }) : t('subs.autotime.status.many', { n: timed }));
 }
 
 // ⬆ Import word timings: whisper-style JSON -> alignWordTimings against EVERY
@@ -1145,16 +1138,16 @@ async function importWordTimings() {
   try {
     text = await window.api.readProject(p);
   } catch (e) {
-    toast('Failed to read ' + p, 'bad');
+    toast(t('subs.readfailpath', { path: p }), 'bad');
     return;
   }
   const parsed = parseWordTimings(text);
   if (!parsed) {
-    toast('No usable word timings in that file — expected whisper-style JSON ([{word,start,end}], {words:[…]} or {alignment:{words:[…]}})', 'bad', 5600);
+    toast(t('subs.wordimport.badfile'), 'bad', 5600);
     return;
   }
   const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
-  if (!cues.length) { toast('No captions to align — add or import cues first', 'warn'); return; }
+  if (!cues.length) { toast(t('subs.wordimport.nocues'), 'warn'); return; }
   // full token list across cues in timeline order -> one global alignment
   const groups = [];
   const allTokens = [];
@@ -1177,7 +1170,7 @@ async function importWordTimings() {
     if (words) patches.push({ cue: g.cue, words });
   }
   if (!patches.length) {
-    toast('None of the file\'s words matched the caption text', 'warn', 4600);
+    toast(t('subs.wordimport.nomatch'), 'warn', 4600);
     return;
   }
   pushHistory(); // ONE undo step for the whole import
@@ -1186,11 +1179,11 @@ async function importWordTimings() {
   renderSubs();
   const notes = [];
   const unmatched = allTokens.length - matched;
-  if (unmatched > 0) notes.push(`${unmatched} caption word${unmatched === 1 ? '' : 's'} had no timing`);
+  if (unmatched > 0) notes.push(unmatched === 1 ? t('subs.wordimport.note.unmatched.one', { n: unmatched }) : t('subs.wordimport.note.unmatched.many', { n: unmatched }));
   const unused = parsed.length - matched;
-  if (unused > 0) notes.push(`${unused} file word${unused === 1 ? '' : 's'} matched no caption`);
-  toast(`Imported timings for ${patches.length} of ${cues.length} cues` + (notes.length ? ' · ' + notes.join(' · ') : ''), notes.length ? 'info' : 'good', 5200);
-  setStatus(`Word timings imported: ${patches.length} cue${patches.length === 1 ? '' : 's'}`);
+  if (unused > 0) notes.push(unused === 1 ? t('subs.wordimport.note.unused.one', { n: unused }) : t('subs.wordimport.note.unused.many', { n: unused }));
+  toast(t('subs.wordimport.done', { n: patches.length, total: cues.length }) + (notes.length ? ' · ' + notes.join(' · ') : ''), notes.length ? 'info' : 'good', 5200);
+  setStatus(patches.length === 1 ? t('subs.wordimport.status.one', { n: patches.length }) : t('subs.wordimport.status.many', { n: patches.length }));
 }
 
 // ⬇ Export: download the whole cue list as .srt or .vtt (format chosen by the
@@ -1198,15 +1191,15 @@ async function importWordTimings() {
 // and strip control chars; *emphasis* markup is preserved verbatim.
 function exportCaptions() {
   const cues = state.project.subtitles;
-  if (!cues.length) { toast('No captions to export yet', 'warn'); return; }
+  if (!cues.length) { toast(t('subs.export.none'), 'warn'); return; }
   const fmtEl = $('sub-export-fmt');
   const fmt = fmtEl && fmtEl.value === 'vtt' ? 'vtt' : 'srt';
   const text = fmt === 'vtt' ? cuesToVtt(cues) : cuesToSrt(cues);
   const name = (state.project.name || 'captions').replace(/[\\/:*?"<>|]+/g, '-') + '.' + fmt;
   download(name, text);
   const written = cues.filter(c => String(c.text || '').trim()).length;
-  toast(`Exported ${written} cue${written === 1 ? '' : 's'} as .${fmt.toUpperCase()}`, 'good');
-  setStatus(`Captions exported: ${name}`);
+  toast(written === 1 ? t('subs.export.done.one', { n: written, fmt: fmt.toUpperCase() }) : t('subs.export.done.many', { n: written, fmt: fmt.toUpperCase() }), 'good');
+  setStatus(t('subs.export.status', { name }));
 }
 
 function wireSubsUI() {
@@ -1216,7 +1209,7 @@ function wireSubsUI() {
   $('btn-subs-add').addEventListener('click', () => {
     addSubtitleCue({ start: state.playhead, end: state.playhead + 3, text: 'New caption' });
     renderSubs();
-    setStatus('Caption cue added at the playhead');
+    setStatus(t('subs.cue.added'));
   });
   $('btn-subs-import').addEventListener('click', importSubtitles);
   $('btn-subs-split').addEventListener('click', splitLongCues);
@@ -1246,11 +1239,11 @@ function renderPresetGrid(host, onPick) {
     const b = document.createElement('button');
     b.className = 'preset-btn' + (activeId === p.id ? ' active' : '');
     const b1 = document.createElement('b');
-    b1.textContent = `${p.emoji} ${p.label}`;
+    b1.textContent = `${p.emoji} ${dataLabel('preset', p.id, 'label', p.label)}`;
     const b2 = document.createElement('span');
     b2.textContent = `${p.aspect} · ${p.width}×${p.height}`;
     b.append(b1, b2);
-    b.title = p.blurb;
+    b.title = dataLabel('preset', p.id, 'blurb', p.blurb);
     b.addEventListener('click', () => onPick(p));
     host.appendChild(b);
   }
@@ -1261,10 +1254,10 @@ function renderStudio() {
   if (!p) return;
   const preset = getPreset(p.preset);
   $('fmt-big').textContent = aspectLabel(p.width, p.height);
-  $('fmt-sub').textContent = `${preset ? preset.label + ' · ' : ''}${p.width}×${p.height} · ${Math.round(p.fps)} fps`;
+  $('fmt-sub').textContent = `${preset ? dataLabel('preset', preset.id, 'label', preset.label) + ' · ' : ''}${p.width}×${p.height} · ${Math.round(p.fps)} fps`;
   renderPresetGrid($('preset-grid'), (pr) => {
     setProjectPreset(pr);
-    toast(`Format: ${pr.label} (${pr.aspect})`, 'good');
+    toast(t('studio.format.applied', { label: dataLabel('preset', pr.id, 'label', pr.label), aspect: pr.aspect }), 'good');
   });
   $('proj-w').value = p.width;
   $('proj-h').value = p.height;
@@ -1293,18 +1286,20 @@ function renderStudio() {
 
 // Sprint 5: one-line explainer under the voice-preset select, kept in sync
 // with the exporter's fixed chains (VOICE_PRESET_FILTERS in exporter.js).
+// S26-B: key-driven (the house t() contract) - the hints resolve at render
+// time in updatePresetHint().
 const VOICE_PRESET_HINTS = {
-  podcast: 'Podcast: warm low-mid body, gentle compression and a presence lift — speech that feels “in the room”.',
-  punchy: 'Punchy: fast compressor, treble sparkle and extra gain — hooks and intros that jump out.',
-  asmr: 'ASMR: soft low-pass and a slow, gentle compressor — whisper-quiet, close and calm.'
+  podcast: 'studio.voicepreset.hint.podcast',
+  punchy: 'studio.voicepreset.hint.punchy',
+  asmr: 'studio.voicepreset.hint.asmr'
 };
 function updatePresetHint() {
   const el = $('mix-preset-hint');
   if (!el) return;
   const v = state.project.mix ? state.project.mix.voicePreset : null;
   el.textContent = v && VOICE_PRESET_HINTS[v]
-    ? VOICE_PRESET_HINTS[v]
-    : 'Presets shape your voice-role tracks on export. None leaves the voice untouched.';
+    ? t(VOICE_PRESET_HINTS[v])
+    : t('studio.voicepreset.hint');
 }
 
 function renderBrandPicker() {
@@ -1314,7 +1309,7 @@ function renderBrandPicker() {
   sel.innerHTML = '';
   const none = document.createElement('option');
   none.value = '';
-  none.textContent = '— choose an image from the media bin —';
+  none.textContent = t('studio.brand.logo.placeholder');
   sel.appendChild(none);
   const images = state.project.media.filter(m => m.kind === 'image');
   for (const m of images) {
@@ -1325,22 +1320,22 @@ function renderBrandPicker() {
   }
   sel.value = images.some(m => m.id === current) ? current : '';
   if (!images.length) {
-    none.textContent = '— import a PNG/JPG logo first —';
+    none.textContent = t('studio.brand.logo.empty');
   }
 }
 
 function useAsBrand(media) {
-  if (media.kind !== 'image') { toast('Pick an image (PNG/JPG) as your logo', 'warn'); return; }
+  if (media.kind !== 'image') { toast(t('studio.brand.pickimage'), 'warn'); return; }
   setBrand({ mediaId: media.id, on: true });
   renderStudio();
-  toast(`Watermark: ${media.name}`, 'good');
+  toast(t('studio.brand.set', { name: media.name }), 'good');
 }
 
 function updateFormatChip() {
   const p = state.project;
   const preset = getPreset(p.preset);
   const chip = $('btn-format');
-  if (chip) chip.textContent = `${aspectLabel(p.width, p.height)} · ${preset ? preset.label : 'Custom'}`;
+  if (chip) chip.textContent = `${aspectLabel(p.width, p.height)} · ${preset ? dataLabel('preset', preset.id, 'label', preset.label) : t('studio.format.custom')}`;
 }
 
 function renderBeatsInfo() {
@@ -1355,11 +1350,11 @@ function renderBeatsInfo() {
   if (count > 1) {
     el.innerHTML = '';
     const b = document.createElement('b');
-    b.textContent = bpm ? `${bpm} BPM` : 'Beat grid';
-    el.append(b, document.createTextNode(` · ${count} beats` + (media ? ` · ${media.name}` : '')));
+    b.textContent = bpm ? `${bpm} BPM` : t('studio.beats.grid');
+    el.append(b, document.createTextNode(t('studio.beats.count', { n: count }) + (media ? ` · ${media.name}` : '')));
     if (info && info.reason) el.append(document.createTextNode(` · ${info.reason}`));
   } else {
-    el.textContent = 'Pick a music track, then analyse its tempo.';
+    el.textContent = t('studio.beats.info');
   }
   const grid = $('chk-beats');
   if (grid) grid.checked = !!state.showBeats;
@@ -1369,8 +1364,8 @@ function renderBeatsInfo() {
 
 async function analyseBeats() {
   const music = state.project.media.find(m => m.kind === 'audio');
-  if (!music) { toast('Import a music track first', 'warn'); return; }
-  setStatus('Analysing the beat…');
+  if (!music) { toast(t('studio.beats.nomusic'), 'warn'); return; }
+  setStatus(t('studio.beats.status'));
   try {
     const res = await fetch(mediaUrl(music));
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -1390,38 +1385,38 @@ async function analyseBeats() {
       setBeats(analysis, music.id);
       toggleBeatGrid(true);
       renderBeatsInfo();
-      toast(analysis.bpm ? `Found ${analysis.bpm} BPM — beat grid on` : 'Beat analysis finished', 'good');
-      setStatus(`Beat analysis: ${analysis.bpm || '?'} BPM, ${(analysis.beats || []).length} beats`);
+      toast(analysis.bpm ? t('studio.beats.found', { bpm: analysis.bpm }) : t('studio.beats.finished'), 'good');
+      setStatus(t('studio.beats.result', { bpm: analysis.bpm || '?', n: (analysis.beats || []).length }));
     } finally {
       // always release the context: leaked contexts accumulate and Chromium
       // eventually refuses to create new ones after repeated failures
       try { await ac.close(); } catch (e) { /* already closed */ }
     }
   } catch (e) {
-    toast('Beat analysis failed: ' + e.message, 'bad', 5000);
-    setStatus('Beat analysis failed');
+    toast(t('studio.beats.failtoast', { message: e.message }), 'bad', 5000);
+    setStatus(t('studio.beats.failstatus'));
   }
 }
 
 function wireStudio() {
-  renderPresetGrid($('preset-grid'), (p) => { setProjectPreset(p); toast(`Format: ${p.label}`, 'good'); });
+  renderPresetGrid($('preset-grid'), (p) => { setProjectPreset(p); toast(t('studio.format.label', { label: p.label }), 'good'); });
   $('btn-apply-size').addEventListener('click', () => {
     const w = parseInt($('proj-w').value), h = parseInt($('proj-h').value), fps = parseFloat($('proj-fps').value);
-    if (!(w > 1) || !(h > 1)) { toast('Enter a valid width and height', 'warn'); return; }
+    if (!(w > 1) || !(h > 1)) { toast(t('studio.format.invalidsize'), 'warn'); return; }
     setProjectFormat(w, h, fps);
-    toast(`Frame set to ${w}×${h}`, 'good');
+    toast(t('studio.format.set', { w, h }), 'good');
   });
 
   $('brand-on').addEventListener('change', (e) => {
     const id = $('brand-pick').value || state.project.brand.mediaId;
-    if (e.target.checked && !id) { e.target.checked = false; toast('Choose a logo image first', 'warn'); return; }
+    if (e.target.checked && !id) { e.target.checked = false; toast(t('studio.brand.needlogo'), 'warn'); return; }
     setBrand({ on: e.target.checked, mediaId: id || null });
   });
   $('brand-pick').addEventListener('change', (e) => {
     const id = e.target.value;
     setBrand({ mediaId: id || null, on: !!id });
     renderStudio();
-    if (id) toast('Watermark logo updated', 'good', 1800);
+    if (id) toast(t('studio.brand.updated'), 'good', 1800);
   });
   $('brand-corner').addEventListener('change', (e) => setBrand({ corner: e.target.value }));
   const brandSlider = (id, key, scale = 1) => {
@@ -1440,17 +1435,17 @@ function wireStudio() {
   brandSlider('brand-opacity', 'opacity');
   $('brand-margin').addEventListener('change', (e) => setBrand({ margin: clamp(parseInt(e.target.value) || 0, 0, 2000) }));
 
-  $('mix-ducking').addEventListener('change', e => { setMix({ ducking: e.target.checked }); toast(e.target.checked ? 'Music will duck under voice' : 'Auto-duck off', 'info', 2200); });
+  $('mix-ducking').addEventListener('change', e => { setMix({ ducking: e.target.checked }); toast(e.target.checked ? t('studio.ducking.on') : t('studio.ducking.off'), 'info', 2200); });
   $('mix-loudnorm').addEventListener('change', e => setMix({ loudnorm: e.target.checked }));
   $('mix-noise').addEventListener('change', e => {
     setMix({ noiseRemove: e.target.checked });
-    toast(e.target.checked ? 'Noise removal on — hiss and hum get cleaned up' : 'Noise removal off', 'info', 2200);
+    toast(e.target.checked ? t('studio.noise.on') : t('studio.noise.off'), 'info', 2200);
   });
   $('mix-voice-preset').addEventListener('change', e => {
     const v = e.target.value;
     setMix({ voicePreset: v === 'none' ? null : v });
     updatePresetHint();
-    if (v !== 'none') toast(`Voice preset: ${v} — applied to voice tracks on export`, 'info', 2600);
+    if (v !== 'none') toast(t('studio.voicepreset.applied', { v }), 'info', 2600);
   });
   const mixSlider = (id, key) => {
     const el = $(id);
@@ -1487,7 +1482,7 @@ async function toggleRecord() {
   try {
     recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
   } catch (e) {
-    toast('Microphone unavailable: ' + e.message, 'bad');
+    toast(t('rec.micfail', { message: e.message }), 'bad');
     return;
   }
   recChunks = [];
@@ -1499,14 +1494,14 @@ async function toggleRecord() {
       recStream.getTracks().forEach(t => t.stop());
       recStream = null;
     }
-    toast('Recording not supported: ' + e.message, 'bad');
+    toast(t('rec.unsupported', { message: e.message }), 'bad');
     return;
   }
   recorder.ondataavailable = (e) => { if (e.data && e.data.size) recChunks.push(e.data); };
   recorder.onstop = async () => {
     clearInterval(recTimerInt);
     btn.classList.remove('recording');
-    btn.textContent = '🎙 Voice';
+    btn.textContent = t('transport.record');
     if (recStream) recStream.getTracks().forEach(t => t.stop());
     const mt = recorder.mimeType || 'audio/webm';
     const blob = new Blob(recChunks, { type: mt });
@@ -1530,10 +1525,10 @@ async function toggleRecord() {
         let end = 0;
         for (const c of at.clips) end = Math.max(end, clipEnd(c));
         addClipToTrack(at.id, m.id, end);
-        toast(`Voiceover added to ${at.name}`, 'good');
+        toast(t('rec.added', { name: at.name }), 'good');
       }
     } catch (e) {
-      toast('Failed to save recording: ' + e.message, 'bad');
+      toast(t('rec.savefail', { message: e.message }), 'bad');
     }
   };
   recorder.start();
@@ -1543,7 +1538,7 @@ async function toggleRecord() {
     const s = Math.floor((Date.now() - t0) / 1000);
     btn.textContent = `● ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   }, 250);
-  setStatus('Recording voiceover… press 🎙 again to stop');
+  setStatus(t('rec.status'));
 }
 
 // ---------- Voice Kit: 🗣 Narrate (Sprint 12B) ----------
@@ -1569,14 +1564,14 @@ async function loadTtsVoices() {
   const keep = sel.value;
   sel.innerHTML = '';
   if (!window.api || typeof window.api.ttsVoices !== 'function') {
-    status.textContent = 'The voice list is unavailable in this build (the app bridge does not expose ttsVoices).';
+    status.textContent = t('tts.voices.unavailable');
     return;
   }
   try {
     const res = await window.api.ttsVoices();
     const voices = (res && Array.isArray(res.voices)) ? res.voices : [];
     if (!voices.length) {
-      status.textContent = 'No installed Windows voices were found — check Settings → Time & language → Speech.';
+      status.textContent = t('tts.voices.none');
       return;
     }
     for (const v of voices) {
@@ -1587,9 +1582,9 @@ async function loadTtsVoices() {
       sel.appendChild(opt);
     }
     if (keep && voices.some(v => v.name === keep)) sel.value = keep;
-    status.textContent = `${voices.length} voice${voices.length === 1 ? '' : 's'} installed — pick one or keep the default.`;
+    status.textContent = voices.length === 1 ? t('tts.voices.count.one', { n: voices.length }) : t('tts.voices.count.many', { n: voices.length });
   } catch (e) {
-    status.textContent = 'Could not list the installed voices: ' + e.message;
+    status.textContent = t('tts.voices.listfail', { message: e.message });
   }
 }
 
@@ -1608,13 +1603,13 @@ async function generateNarration(btn) {
   const textEl = $('tts-text');
   const clean = sanitizeTtsText(textEl.value);
   if (!clean.text) {
-    toast('Type some text to narrate first', 'warn', 2600);
+    toast(t('tts.needtext'), 'warn', 2600);
     return;
   }
   btn.disabled = true;
   const label = btn.textContent;
-  btn.textContent = 'Generating…';
-  setStatus('Synthesising narration…');
+  btn.textContent = t('tts.generating');
+  setStatus(t('tts.status'));
   try {
     const ud = await window.api.userData();
     if (!ud) throw new Error('the app data folder is unavailable');
@@ -1652,14 +1647,14 @@ async function generateNarration(btn) {
     addClipToTrack(at.id, m.id, state.playhead);
     renderMediaBin();
     $('tts-modal').classList.add('hidden');
-    toast(`Narration added to ${at.name} at the playhead`, 'good');
+    toast(t('tts.added', { name: at.name }), 'good');
     for (const w of ((res && res.warnings) || [])) toast(w, 'warn', 4600);
-    setStatus(`Narration synthesised — added to ${at.name}`);
+    setStatus(t('tts.done', { name: at.name }));
   } catch (e) {
     // never leave a phantom clip: the import+placement above only runs after
     // a successful ttsSpeak, so a failure here means nothing touched the timeline.
-    toast('Narration failed: ' + e.message, 'bad');
-    setStatus('Narration failed');
+    toast(t('tts.failtoast', { message: e.message }), 'bad');
+    setStatus(t('tts.failstatus'));
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -1694,7 +1689,7 @@ function openSfxModal() {
     info.className = 'sfx-info';
     const head = document.createElement('div');
     head.className = 'sfx-head';
-    head.textContent = e.name;
+    head.textContent = dataLabel('sfx', e.id, null, e.name);
     const dur = document.createElement('span');
     dur.className = 'sfx-dur';
     // SFX are sub-2s: fmtDur's mm:ss would just read "00:00", so label in seconds
@@ -1708,8 +1703,8 @@ function openSfxModal() {
     info.append(head, desc);
     const btn = document.createElement('button');
     btn.className = 'mini pill';
-    btn.textContent = 'Generate';
-    btn.title = `Synthesise ${e.name} and add it at the playhead`;
+    btn.textContent = t('sfx.generate');
+    btn.title = t('sfx.gen.title', { name: dataLabel('sfx', e.id, null, e.name) });
     btn.addEventListener('click', () => generateSfx(e, btn));
     row.append(info, btn);
     host.appendChild(row);
@@ -1721,8 +1716,8 @@ async function generateSfx(entry, btn) {
   if (btn.disabled) return;
   btn.disabled = true;
   const label = btn.textContent;
-  btn.textContent = 'Generating…';
-  setStatus(`Synthesising ${entry.name}…`);
+  btn.textContent = t('sfx.generating');
+  setStatus(t('sfx.status', { name: dataLabel('sfx', entry.id, null, entry.name) }));
   try {
     const ud = await window.api.userData();
     if (!ud) throw new Error('the app data folder is unavailable');
@@ -1744,11 +1739,11 @@ async function generateSfx(entry, btn) {
     }
     addClipToTrack(at.id, m.id, state.playhead);
     renderMediaBin();
-    toast(`${entry.name} added to ${at.name} at the playhead`, 'good');
-    setStatus(`${entry.name} synthesised — ${(res.seconds || entry.duration).toFixed(2)}s of audio`);
+    toast(t('sfx.added', { name: dataLabel('sfx', entry.id, null, entry.name), track: at.name }), 'good');
+    setStatus(t('sfx.synthesised', { name: dataLabel('sfx', entry.id, null, entry.name), sec: (res.seconds || entry.duration).toFixed(2) }));
   } catch (e) {
-    toast('SFX generation failed: ' + e.message, 'bad');
-    setStatus('SFX generation failed');
+    toast(t('sfx.failtoast', { message: e.message }), 'bad');
+    setStatus(t('sfx.failstatus'));
   } finally {
     btn.disabled = false;
     btn.textContent = label;
@@ -1801,7 +1796,7 @@ async function doSave() {
   updateTitle();
   await rememberProject();
   await clearAutosavePointer();
-  setStatus(`Project saved: ${p}`);
+  setStatus(t('proj.saved', { path: p }));
   return true;
 }
 
@@ -1817,7 +1812,7 @@ async function doSaveAs() {
 }
 
 async function doOpen() {
-  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return false;
+  if (state.dirty && !confirm(t('proj.unsaved'))) return false;
   const p = await window.api.openProjectDialog();
   if (!p) return false;
   return openProjectPath(p);
@@ -1836,10 +1831,10 @@ async function openProjectPath(p) {
     updateTitle();
     refreshPreviewEmpty();
     await rememberProject();
-    setStatus(`Project opened: ${p}`);
+    setStatus(t('proj.opened', { path: p }));
     return true;
   } catch (e) {
-    toast('Failed to open project: ' + e.message, 'bad', 6000);
+    toast(t('proj.openfail', { message: e.message }), 'bad', 6000);
     return false;
   }
 }
@@ -1848,7 +1843,7 @@ async function openProjectPath(p) {
 // confirm was declined (Sprint 20A: loadSampleProject needs to know - the
 // other callers ignore the return value, as before).
 function doNew(preset = null) {
-  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return false;
+  if (state.dirty && !confirm(t('proj.unsaved'))) return false;
   newProject(preset);
   clearSceneData(); // a new project has no analyzed media yet
   clearWordAudioCache(); // a new project has no decoded audio yet
@@ -1859,7 +1854,7 @@ function doNew(preset = null) {
   renderSubs();
   updateTitle();
   refreshPreviewEmpty();
-  setStatus('New project');
+  setStatus(t('proj.new'));
   return true;
 }
 
@@ -1962,16 +1957,16 @@ async function offerRecovery() {
   const text = document.createElement('div');
   text.className = 'recovery-text';
   const when = new Date(auto.at);
-  text.innerHTML = '<b>Unsaved edit found</b>';
+  text.innerHTML = t('proj.recovery.head');
   const span = document.createElement('span');
-  span.textContent = ` ${auto.name || 'Autosave'} · ${when.toLocaleString()}`;
+  span.textContent = ` ${auto.name || t('proj.recovery.autosave')} · ${when.toLocaleString()}`;
   text.appendChild(span);
   const recover = document.createElement('button');
   recover.className = 'tbtn accent';
-  recover.textContent = 'Recover it';
+  recover.textContent = t('proj.recovery.recover');
   const dismiss = document.createElement('button');
   dismiss.className = 'mini pill';
-  dismiss.textContent = 'Dismiss';
+  dismiss.textContent = t('proj.recovery.dismiss');
   recover.addEventListener('click', async () => {
     try {
       const json = await window.api.readProject(auto.path);
@@ -1983,9 +1978,9 @@ async function offerRecovery() {
       updateTitle();
       refreshPreviewEmpty();
       closeWelcome();
-      toast('Recovered your unsaved edit', 'good');
+      toast(t('proj.recovery.done'), 'good');
     } catch (e) {
-      toast('Could not recover the autosave', 'bad');
+      toast(t('proj.recovery.fail'), 'bad');
     }
   });
   dismiss.addEventListener('click', async () => {
@@ -2009,20 +2004,20 @@ function buildWelcomePresetCards() {
     emoji.textContent = p.emoji;
     const copy = document.createElement('span');
     const name = document.createElement('b');
-    name.textContent = p.label;
+    name.textContent = dataLabel('preset', p.id, 'label', p.label);
     const aspect = document.createElement('span');
     aspect.className = 'preset-aspect';
     aspect.textContent = `${p.aspect} · ${p.width}×${p.height}`;
     const blurb = document.createElement('span');
     blurb.className = 'preset-blurb';
-    blurb.textContent = p.blurb;
+    blurb.textContent = dataLabel('preset', p.id, 'blurb', p.blurb);
     copy.append(name, aspect, blurb);
     b.append(emoji, copy);
     b.addEventListener('click', async () => {
       setProjectPreset(p);
       buildWelcomePresetCards();
       closeWelcome();
-      toast(`Format set to ${p.label}`, 'good');
+      toast(t('welcome.format.set', { label: dataLabel('preset', p.id, 'label', p.label) }), 'good');
       await doImport();
     });
     host.appendChild(b);
@@ -2038,7 +2033,7 @@ async function renderRecent() {
   if (!recent.length) {
     const empty = document.createElement('div');
     empty.className = 'recent-empty';
-    empty.textContent = 'No recent projects yet — your first edit will appear here.';
+    empty.textContent = t('welcome.recent.empty');
     host.appendChild(empty);
     return;
   }
@@ -2058,7 +2053,7 @@ async function renderRecent() {
     b.append(emoji, copy);
     b.title = item.path;
     b.addEventListener('click', async () => {
-      if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
+      if (state.dirty && !confirm(t('proj.unsaved'))) return;
       const ok = await openProjectPath(item.path);
       if (ok) closeWelcome();
     });
@@ -2697,7 +2692,7 @@ function populateEncoderSelect() {
   // Auto keeps the encoders.js default-ranking semantics: best H.264 hardware
   // available, else the x264 fallback. The extended HEVC/AV1 families are
   // OPT-IN - they never win Auto; the user must pick them explicitly.
-  add('auto', 'Auto (best available - H.264 preferred)');
+  add('auto', t('export.encoder.auto.h264'));
   const list = Array.isArray(encoderList) ? encoderList : [];
   // main.js already orders hardware encoders by the extended HW preference
   // (frozen H.264 block first, then HEVC, then AV1); keep that order and drop
@@ -2710,7 +2705,7 @@ function populateEncoderSelect() {
   // Sprint 15D: software families. x264 first as the compatibility anchor,
   // then the other cataloged software encoders in probe order (libx265,
   // libsvtav1 - present only when the build compiled them in).
-  add('libx264', 'x264 (CPU) - maximum compatibility');
+  add('libx264', t('export.encoder.x264'));
   for (const e of list) {
     const id = e && e.id;
     if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'sw') continue;
@@ -2764,7 +2759,7 @@ function updateEncoderNote() {
     return;
   }
   if (encoderCatalogError) {
-    note.textContent = `Encoder probe failed (${encoderCatalogError}) - exporting with x264.`;
+    note.textContent = t('export.encoder.probefail', { error: encoderCatalogError });
     note.classList.remove('hidden');
     return;
   }
@@ -2777,13 +2772,11 @@ function updateEncoderNote() {
     return;
   }
   if (HW_PREFERENCE_ALL.includes(name)) {
-    note.textContent = `${HW_DISPLAY[name] || name} is ${speed} faster than x264 medium; `
-      + 'the x264 slowest preset still wins some quality cases - A/B before delivery.';
+    note.textContent = t('export.note.hw', { name: HW_DISPLAY[name] || name, speed });
   } else {
     // Sprint 15D software families: honest "slower than x264" wording -
     // never imply a speedup (AV1 software encode is slow on CPU).
-    note.textContent = `${encoderDisplayName(name)} is ${speed} than x264 medium on CPU - `
-      + 'pick it for file size / quality per bit, not speed.';
+    note.textContent = t('export.note.sw', { name: encoderDisplayName(name), speed });
   }
   note.classList.remove('hidden');
 }
@@ -2907,7 +2900,7 @@ function setResolutionSelect() {
 function openExportModal(fromStudio = false) {
   // No isExporting() guard any more: the background queue accepts more jobs
   // while renders are running - that is the whole point of Sprint 8B.
-  if (timelineDuration() <= 0) { toast('The timeline is empty — add clips first', 'warn'); return; }
+  if (timelineDuration() <= 0) { toast(t('export.empty'), 'warn'); return; }
   if (fromStudio) switchTab('project');
   renderExportTargets();
   setResolutionSelect();
@@ -2917,7 +2910,7 @@ function openExportModal(fromStudio = false) {
   $('exp-batch').checked = false;
   syncExportFormatUI();
   $('export-modal').classList.remove('hidden');
-  $('exp-output').textContent = 'choose…';
+  $('exp-output').textContent = t('export.output.choose');
   $('exp-output').dataset.path = '';
   updateExportSummary();
   // Sprint 15B: encoder catalog (media:encoders IPC, cached per app session
@@ -3039,7 +3032,7 @@ function baseName(p) {
 // job; the dialog closes and editing continues while they render.
 function startExport() {
   const outPath = $('exp-output').dataset.path;
-  if (!outPath) { toast('Choose an output file first', 'warn'); return; }
+  if (!outPath) { toast(t('export.needoutput'), 'warn'); return; }
   const jobs = exportJobs(outPath);
   closeExportModal();
   const specs = jobs.map((j) => ({
@@ -3050,11 +3043,11 @@ function startExport() {
   enqueueExports(specs);
   showExportDock();
   setStatus(specs.length > 1
-    ? `Queued ${specs.length} exports — keep editing, they render in the background`
-    : 'Export queued — keep editing while it renders');
+    ? t('queue.status.many', { n: specs.length })
+    : t('queue.status.one'));
   toast(specs.length > 1
-    ? `${specs.length} exports queued 📦 — watch the queue panel`
-    : 'Export queued 📦 — keep editing while it renders', 'info', 3200);
+    ? t('queue.toast.many', { n: specs.length })
+    : t('queue.toast.one'), 'info', 3200);
 }
 
 // ---------- background export queue dock (UI) ----------
@@ -3071,9 +3064,10 @@ function hideExportStatusBar() {
   if (st) st.classList.add('hidden');
 }
 
+// S26-B: key-driven queue-state chips (the house t() contract).
 const EQ_STATE_TEXT = {
-  queued: 'Queued', rendering: 'Rendering…', done: 'Done ✓',
-  canceled: 'Canceled', failed: 'Failed'
+  queued: 'queue.state.queued', rendering: 'queue.state.rendering', done: 'queue.state.done',
+  canceled: 'queue.state.canceled', failed: 'queue.state.failed'
 };
 
 function renderExportQueue(jobs) {
@@ -3103,8 +3097,8 @@ function renderExportQueue(jobs) {
     const state = document.createElement('span');
     state.className = 'eq-state';
     state.textContent = job.status === 'rendering'
-      ? `Rendering… ${Math.round(job.pct)}%`
-      : (EQ_STATE_TEXT[job.status] || job.status);
+      ? t('queue.rendering', { pct: Math.round(job.pct) })
+      : (EQ_STATE_TEXT[job.status] ? t(EQ_STATE_TEXT[job.status]) : job.status);
     if (job.status === 'failed' && job.error) state.title = String(job.error);
 
     row.append(info, state);
@@ -3124,9 +3118,9 @@ function renderExportQueue(jobs) {
     if (job.status === 'done') {
       const reveal = document.createElement('button');
       reveal.className = 'mini pill';
-      reveal.textContent = '📁 Show';
-      reveal.setAttribute('aria-label', `Show ${job.label} in folder`);
-      reveal.title = 'Show in folder';
+      reveal.textContent = t('queue.show');
+      reveal.setAttribute('aria-label', t('queue.show.aria', { label: job.label }));
+      reveal.title = t('queue.show.title');
       reveal.addEventListener('click', async () => {
         if (window.api && window.api.reveal) await window.api.reveal(job.path);
       });
@@ -3135,8 +3129,8 @@ function renderExportQueue(jobs) {
       const cancel = document.createElement('button');
       cancel.className = 'mini';
       cancel.textContent = '✕';
-      cancel.setAttribute('aria-label', `Cancel export ${job.label}`);
-      cancel.title = 'Cancel this export';
+      cancel.setAttribute('aria-label', t('queue.cancel.aria', { label: job.label }));
+      cancel.title = t('queue.cancel.title');
       cancel.addEventListener('click', () => cancelExportJob(job.id));
       actions.appendChild(cancel);
     }
@@ -3146,8 +3140,8 @@ function renderExportQueue(jobs) {
   const count = $('eq-count');
   if (count) {
     count.textContent = active.length
-      ? `${active.length} rendering · ${jobs.length - active.length} waiting`
-      : `${jobs.length} job${jobs.length === 1 ? '' : 's'} finished`;
+      ? t('queue.count.active', { n: active.length, m: jobs.length - active.length })
+      : (jobs.length === 1 ? t('queue.count.finished.one', { n: jobs.length }) : t('queue.count.finished.many', { n: jobs.length }));
   }
   const cancelAll = $('eq-cancel-all');
   if (cancelAll) cancelAll.disabled = !active.length;
@@ -3163,11 +3157,11 @@ function updateQueueProgressUI(job) {
   const fill = row.querySelector('.eq-bar-fill');
   const state = row.querySelector('.eq-state');
   if (fill) fill.style.width = job.pct.toFixed(1) + '%';
-  if (state && job.status === 'rendering') state.textContent = `Rendering… ${Math.round(job.pct)}%`;
+  if (state && job.status === 'rendering') state.textContent = t('queue.rendering', { pct: Math.round(job.pct) });
   const st = $('status-export');
   if (st && job.status === 'rendering') {
     st.classList.remove('hidden');
-    st.textContent = `Exporting ${job.label}: ${Math.round(job.pct)}%`;
+    st.textContent = t('queue.statusbar', { label: job.label, pct: Math.round(job.pct) });
   }
 }
 
@@ -3179,14 +3173,14 @@ function handleExportQueueEvent(type, job) {
   if (type === 'settle' && job) {
     if (job.status === 'done') {
       queueDrainPending.push(job.path);
-      toast(`Export complete — ${job.label}`, 'good', 4200);
+      toast(t('queue.done.toast', { label: job.label }), 'good', 4200);
       // Sprint 15B: the GPU encoder failed at runtime and this job was
       // re-rendered on x264 - tell the user so the slower render is explained.
       if (job.fallbackWarning) toast(job.fallbackWarning, 'warn', 6500);
     } else if (job.status === 'failed') {
-      toast(`Export failed — ${job.label}: ${job.error || 'check the console for ffmpeg details'}`, 'bad', 6500);
+      toast(t('queue.failed.toast', { label: job.label, error: job.error || t('queue.failed.noerror') }), 'bad', 6500);
     } else if (job.status === 'canceled') {
-      toast(`Export canceled — ${job.label}`, 'warn');
+      toast(t('queue.canceled', { label: job.label }), 'warn');
     }
   }
 
@@ -3207,7 +3201,7 @@ function handleExportQueueEvent(type, job) {
       showExportDone(queueDrainPending.slice());
       queueDrainPending = [];
       rememberProject();
-      setStatus('Export complete');
+      setStatus(t('queue.done'));
     }
     hideExportStatusBar();
   }
@@ -3224,11 +3218,11 @@ function showExportDone(paths) {
     }
   }
   const text = $('exp-done-text');
-  if (text) text.textContent = paths.length > 1 ? `${paths.length} videos are ready to post!` : 'Your video is ready to post!';
+  if (text) text.textContent = paths.length > 1 ? t('done.text.many', { n: paths.length }) : t('done.text');
   $('export-done').dataset.path = paths[0] || '';
   $('export-done').classList.remove('hidden');
   confetti($('export-done'));
-  toast('Export complete 🎉', 'good', 4000);
+  toast(t('done.title'), 'good', 4000);
 }
 
 function prefersReducedMotion() {
@@ -3304,7 +3298,7 @@ function wireExport() {
 
 // ---------- save frame / thumbnail ----------
 async function saveFrame() {
-  if (timelineDuration() <= 0) { toast('Nothing to export yet', 'warn'); return; }
+  if (timelineDuration() <= 0) { toast(t('frame.empty'), 'warn'); return; }
   const name = (state.project.name || 'thumbnail').replace(/[\\/:*?"<>|]+/g, '-') + '-thumb.png';
   const p = await window.api.saveFrameDialog(name);
   if (!p) return;
@@ -3319,13 +3313,13 @@ async function saveFrame() {
   } finally {
     state.safeZones = prevSafe;
   }
-  if (!data) { toast('Could not render the frame', 'bad'); return; }
+  if (!data) { toast(t('frame.renderfail'), 'bad'); return; }
   try {
     await window.api.writeFrame(p, data);
-    toast('Frame saved: ' + p, 'good', 4200);
-    setStatus('Frame saved');
+    toast(t('frame.saved.toast', { path: p }), 'good', 4200);
+    setStatus(t('frame.saved.status'));
   } catch (e) {
-    toast('Failed to save the frame: ' + e.message, 'bad');
+    toast(t('frame.savefail', { message: e.message }), 'bad');
   }
 }
 
@@ -3334,7 +3328,7 @@ let montageSelection = new Set();
 
 function openMontage() {
   const media = state.project.media.filter(m => m.kind !== 'audio');
-  if (!media.length) { toast('Import some video or photos first', 'warn'); return; }
+  if (!media.length) { toast(t('montage.needmedia'), 'warn'); return; }
   montageSelection = new Set(media.map(m => m.id));
   renderMontageList();
   const music = state.project.media.filter(m => m.kind === 'audio');
@@ -3342,7 +3336,7 @@ function openMontage() {
   sel.innerHTML = '';
   const none = document.createElement('option');
   none.value = '';
-  none.textContent = '— no music —';
+  none.textContent = t('montage.music.none');
   sel.appendChild(none);
   for (const m of music) {
     const o = document.createElement('option');
@@ -3392,7 +3386,7 @@ function renderMontageList() {
     name.textContent = m.name;
     const kind = document.createElement('span');
     kind.className = 'mg-kind';
-    kind.textContent = m.kind === 'image' ? 'photo' : fmtDur(m.duration);
+    kind.textContent = m.kind === 'image' ? t('montage.kind.photo') : fmtDur(m.duration);
     row.append(cb, name, kind);
     host.appendChild(row);
   }
@@ -3428,7 +3422,7 @@ function updateMontageSummary() {
   // build with DOM nodes: music.name is file content, never markup
   summary.textContent = '';
   if (!items.length) {
-    summary.textContent = 'Pick at least one clip to build a montage.';
+    summary.textContent = t('montage.summary.empty');
     return;
   }
   const appendBit = (node) => {
@@ -3440,10 +3434,10 @@ function updateMontageSummary() {
     b.textContent = text;
     return b;
   };
-  appendBit(boldBit(`${plan.shots} shot${plan.shots === 1 ? '' : 's'}`));
-  appendBit(boldBit(`${fmtDur(plan.total)} long`));
-  if (useBeats) appendBit(document.createTextNode('beat-synced'));
-  if (music) appendBit(document.createTextNode(`music: ${music.name}`));
+  appendBit(boldBit(plan.shots === 1 ? t('montage.summary.shots.one', { n: plan.shots }) : t('montage.summary.shots.many', { n: plan.shots })));
+  appendBit(boldBit(t('montage.summary.length', { dur: fmtDur(plan.total) })));
+  if (useBeats) appendBit(document.createTextNode(t('montage.summary.beatsync')));
+  if (music) appendBit(document.createTextNode(t('montage.summary.music', { name: music.name })));
 }
 
 function wireMontage() {
@@ -3468,7 +3462,7 @@ function wireMontage() {
 
 function buildMontage() {
   const items = montageItems();
-  if (!items.length) { toast('Pick at least one clip', 'warn'); return; }
+  if (!items.length) { toast(t('montage.needclip'), 'warn'); return; }
   const beats = getBeatTimes();
   const useBeats = $('mg-beat').checked && beats.length > 1;
   const musicId = $('mg-music').value;
@@ -3484,13 +3478,13 @@ function buildMontage() {
     transitionDuration: parseFloat($('mg-trans-dur').value) || 0.35,
     duration: musicDur > 0 ? musicDur : null
   });
-  if (!plan.clips.length) { toast('Could not plan a montage from those clips', 'warn'); return; }
+  if (!plan.clips.length) { toast(t('montage.planfail'), 'warn'); return; }
 
   const track = addTrack('video');
   track.name = 'Promo montage';
   emit('change');
   const created = applyMontage(track.id, plan);
-  if (!created) { toast('Could not add the montage clips', 'bad'); return; }
+  if (!created) { toast(t('montage.addfail'), 'bad'); return; }
 
   // drop the music bed underneath if requested
   if (music && $('mg-add-music').checked) {
@@ -3512,8 +3506,8 @@ function buildMontage() {
   $('montage-modal').classList.add('hidden');
   zoomFit();
   refreshPreviewEmpty();
-  toast(`Montage ready — ${plan.shots} shots, ${fmtDur(plan.total)}`, 'good', 4200);
-  setStatus('Promo montage built');
+  toast(t('montage.done', { shots: plan.shots, dur: fmtDur(plan.total) }), 'good', 4200);
+  setStatus(t('montage.status'));
 }
 
 // ---------- auto cut (silence / dead-air removal) ----------
@@ -3568,20 +3562,20 @@ async function runAutoCutAnalysis() {
   const statusEl = $('ac-status');
   const goBtn = $('ac-go');
   if (!window.api || typeof window.api.silences !== 'function') {
-    statusEl.textContent = 'Auto Cut analysis is unavailable in this build.';
+    statusEl.textContent = t('autocut.unavailable');
     goBtn.disabled = true;
     return;
   }
   const targets = autoCutTargets();
   if (!targets.length) {
-    statusEl.textContent = 'No video clips on the timeline yet — add some first.';
+    statusEl.textContent = t('autocut.noclips');
     goBtn.disabled = true;
     return;
   }
   const uniq = [...new Map(targets.map(t => [t.media.id, t.media])).values()];
   const opts = autoCutOpts();
   setAutoCutOpts(opts);
-  statusEl.textContent = `Analyzing ${uniq.length} source${uniq.length === 1 ? '' : 's'}…`;
+  statusEl.textContent = uniq.length === 1 ? t('autocut.analyzing.one', { n: uniq.length }) : t('autocut.analyzing.many', { n: uniq.length });
   goBtn.disabled = true;
   let done = 0;
   for (const m of uniq) {
@@ -3597,10 +3591,10 @@ async function runAutoCutAnalysis() {
     } catch (e) {
       if (runId !== acRunId) return;
       setAutoCutSilences(m.id, []);
-      toast(`Could not analyze "${m.name}": ${e.message}`, 'warn');
+      toast(t('autocut.medfail', { name: m.name, message: e.message }), 'warn');
     }
     done++;
-    if (runId === acRunId) statusEl.textContent = `Analyzing… (${done}/${uniq.length})`;
+    if (runId === acRunId) statusEl.textContent = t('autocut.progress', { done, total: uniq.length });
   }
   if (runId !== acRunId) return;
   updateAutoCutSummary();
@@ -3614,18 +3608,18 @@ function updateAutoCutSummary() {
   summary.textContent = '';
   const plan = currentAutoCutPlan();
   if (!plan || !plan.cutCount) {
-    statusEl.textContent = 'No cuttable silences found at these settings.';
+    statusEl.textContent = t('autocut.nocuts');
     goBtn.disabled = true;
     return;
   }
   const before = timelineDuration();
   const after = Math.max(0, before - plan.removedSec);
-  statusEl.textContent = `Found ${plan.cutCount} silence${plan.cutCount === 1 ? '' : 's'} to cut.`;
+  statusEl.textContent = plan.cutCount === 1 ? t('autocut.found.one', { n: plan.cutCount }) : t('autocut.found.many', { n: plan.cutCount });
   goBtn.disabled = false;
   const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
   summary.append(
-    bold(`${plan.cutCount} cut${plan.cutCount === 1 ? '' : 's'}`),
-    document.createTextNode(` · removes ${fmtDur(plan.removedSec)} · `),
+    bold(plan.cutCount === 1 ? t('autocut.summary.cuts.one', { n: plan.cutCount }) : t('autocut.summary.cuts.many', { n: plan.cutCount })),
+    document.createTextNode(t('autocut.summary.removes', { dur: fmtDur(plan.removedSec) })),
     bold(fmtDur(before)), document.createTextNode(' → '), bold(fmtDur(after))
   );
   for (const w of plan.warnings || []) {
@@ -3648,13 +3642,13 @@ function openAutoCut() {
 
 function applyAutoCut() {
   const plan = currentAutoCutPlan();
-  if (!plan || !plan.cutCount) { toast('Nothing to cut at these settings', 'warn'); return; }
+  if (!plan || !plan.cutCount) { toast(t('autocut.nothingtocut'), 'warn'); return; }
   const applied = applyAutoCutPlan(plan);
   $('autocut-modal').classList.add('hidden');
   zoomFit();
   refreshPreviewEmpty();
-  toast(`Auto Cut done — ${plan.cutCount} cuts, ${fmtDur(plan.removedSec)} removed`, 'good', 4200);
-  setStatus(`Auto Cut: ${applied} clip${applied === 1 ? '' : 's'} trimmed`);
+  toast(t('autocut.done', { cuts: plan.cutCount, dur: fmtDur(plan.removedSec) }), 'good', 4200);
+  setStatus(applied === 1 ? t('autocut.status.one', { n: applied }) : t('autocut.status.many', { n: applied }));
 }
 
 function wireAutoCut() {
@@ -3717,19 +3711,19 @@ async function runSceneAnalysis() {
   const runId = ++scRunId;
   const statusEl = $('sc-status');
   if (!window.api || typeof window.api.scenes !== 'function') {
-    statusEl.textContent = 'Scene detection is unavailable in this build.';
+    statusEl.textContent = t('scenecut.unavailable');
     return;
   }
   const targets = sceneCutVideoClips();
   if (!targets.length) {
-    statusEl.textContent = 'No video clips on the timeline yet — add some first.';
+    statusEl.textContent = t('scenecut.noclips');
     renderSceneCuts();
     return;
   }
   const threshold = clamp(parseFloat($('sc-threshold').value), 0.1, 0.9);
   scLastThreshold = threshold;
   const uniq = [...new Map(targets.map(t => [t.media.id, t.media])).values()];
-  statusEl.textContent = `Analyzing ${uniq.length} source${uniq.length === 1 ? '' : 's'}…`;
+  statusEl.textContent = uniq.length === 1 ? t('scenecut.analyzing.one', { n: uniq.length }) : t('scenecut.analyzing.many', { n: uniq.length });
   let total = 0, done = 0, failed = 0;
   for (const m of uniq) {
     if (runId !== scRunId) return; // superseded by a newer analysis run
@@ -3746,19 +3740,22 @@ async function runSceneAnalysis() {
       if (runId !== scRunId) return;
       setSceneData(m.id, []);
       failed++;
-      toast(`Could not analyze "${m.name}": ${e.message}`, 'warn');
+      toast(t('scenecut.medfail', { name: m.name, message: e.message }), 'warn');
     }
     done++;
-    if (runId === scRunId) statusEl.textContent = `Analyzing… (${done}/${uniq.length})`;
+    if (runId === scRunId) statusEl.textContent = t('scenecut.progress', { done, total: uniq.length });
   }
   if (runId !== scRunId) return;
   renderSceneCuts();
   if (total) {
-    statusEl.textContent = `Found ${total} scene change${total === 1 ? '' : 's'}${failed ? ` — ${failed} source${failed === 1 ? '' : 's'} could not be analyzed` : ''}. Ticks are drawn on the timeline.`;
+    statusEl.textContent = t(total === 1 ? 'scenecut.found.one' : 'scenecut.found.many', {
+      total,
+      failedNote: failed ? t(failed === 1 ? 'scenecut.found.failedsrc.one' : 'scenecut.found.failedsrc.many', { n: failed }) : ''
+    });
   } else {
     statusEl.textContent = failed
-      ? 'Scene detection failed for every source.'
-      : 'No scene changes at this threshold — try a lower value (0.1–0.3) to catch subtler shot changes.';
+      ? t('scenecut.allfailed')
+      : t('scenecut.noscenes');
   }
 }
 
@@ -3789,20 +3786,20 @@ function renderSceneCuts() {
     name.textContent = `🎞 ${media.name}`;
     const count = document.createElement('span');
     count.className = 'sc-count';
-    count.textContent = `${mine.length} scene${mine.length === 1 ? '' : 's'}`;
+    count.textContent = mine.length === 1 ? t('scenecut.count.one', { n: mine.length }) : t('scenecut.count.many', { n: mine.length });
     head.append(name, count);
     const times = document.createElement('div');
     times.className = 'sc-times';
     times.textContent = mine.length
       ? mine.map(m => fmtTC(m.time, fps)).join(' · ')
-      : 'no scene changes inside this clip';
+      : t('scenecut.noinside');
     row.append(head, times);
     listEl.appendChild(row);
   }
   if (!targets.length) {
     const row = document.createElement('div');
     row.className = 'sc-times';
-    row.textContent = 'Add video clips to the timeline, then analyze.';
+    row.textContent = t('scenecut.empty');
     listEl.appendChild(row);
   }
   markersBtn.disabled = !totalScenes;
@@ -3830,14 +3827,14 @@ function renderSceneCuts() {
       const info = document.createElement('div');
       info.className = 'sc-broll-info';
       const line1 = document.createElement('span');
-      line1.textContent = `${media.name} · shot ${fmtDur(c.from)} → ${fmtDur(c.to)} (${fmtDur(c.duration)})`;
+      line1.textContent = t('scenecut.broll.shotline', { name: media.name, from: fmtDur(c.from), to: fmtDur(c.to), dur: fmtDur(c.duration) });
       const line2 = document.createElement('span');
       line2.className = 'sc-broll-sub';
-      line2.textContent = `timeline start ${fmtTC(tl.from, fps)}`;
+      line2.textContent = t('scenecut.broll.tlstart', { tc: fmtTC(tl.from, fps) });
       info.append(line1, line2);
       const btn = document.createElement('button');
       btn.className = 'mini pill';
-      btn.textContent = 'Drop B-roll';
+      btn.textContent = t('scenecut.broll.drop');
       btn.addEventListener('click', () => dropBroll(tl));
       row.append(info, btn);
       brollEl.appendChild(row);
@@ -3868,7 +3865,7 @@ function populateSceneMediaPicker() {
 // the scene-cuts picker behavior (its button passes the picker's value).
 function dropBrollAt(mediaId, tlRange) {
   const media = getMedia(mediaId);
-  if (!media) { toast('Pick a B-roll video or photo first', 'warn'); return; }
+  if (!media) { toast(t('scenecut.broll.needpick'), 'warn'); return; }
   // first unlocked, clip-free video track; otherwise a fresh "B-roll" track
   // (buildMontage pattern) so the drop never transitions with the main edit
   let track = state.project.tracks.find(t => t.kind === 'video' && !t.locked && !t.clips.length);
@@ -3878,7 +3875,7 @@ function dropBrollAt(mediaId, tlRange) {
     emit('change');
   }
   const clip = addClipToTrack(track.id, mediaId, tlRange.from);
-  if (!clip) { toast('Could not add the B-roll clip', 'bad'); return; }
+  if (!clip) { toast(t('scenecut.broll.addfail'), 'bad'); return; }
   // cover the candidate shot when the B-roll runs longer than it
   const cap = Number(media.duration) > 0 ? Number(media.duration) : clip.duration;
   const want = Math.min(tlRange.duration, cap);
@@ -3889,8 +3886,8 @@ function dropBrollAt(mediaId, tlRange) {
   }
   zoomFit();
   refreshPreviewEmpty();
-  toast(`B-roll "${media.name}" dropped at ${fmtTC(tlRange.from, state.project.fps)} ✨`, 'good', 3800);
-  setStatus(`B-roll dropped on "${track.name}"`);
+  toast(t('scenecut.broll.dropped', { name: media.name, tc: fmtTC(tlRange.from, state.project.fps) }), 'good', 3800);
+  setStatus(t('scenecut.broll.droppedstatus', { track: track.name }));
 }
 
 function dropBroll(tlRange) {
@@ -3901,10 +3898,10 @@ function addSceneMarkers() {
   const targets = sceneCutVideoClips();
   const byMedia = sceneCutScenesByMedia(targets);
   const markers = planSceneMarkers({ clips: sceneCutClipsPayload(targets), scenesByMedia: byMedia });
-  if (!markers.length) { toast('No scene markers to add — analyze first', 'warn'); return; }
+  if (!markers.length) { toast(t('scenecut.markers.none'), 'warn'); return; }
   for (const m of markers) addMarker(m.time, 'scene');
-  toast(`${markers.length} scene marker${markers.length === 1 ? '' : 's'} added 📍`, 'good');
-  setStatus(`Added ${markers.length} scene marker${markers.length === 1 ? '' : 's'}`);
+  toast(markers.length === 1 ? t('scenecut.markers.added.one', { n: markers.length }) : t('scenecut.markers.added.many', { n: markers.length }), 'good');
+  setStatus(markers.length === 1 ? t('scenecut.markers.status.one', { n: markers.length }) : t('scenecut.markers.status.many', { n: markers.length }));
 }
 
 function jumpCutScenes() {
@@ -3936,15 +3933,18 @@ function jumpCutScenes() {
   }
   if (!cuts) {
     toast(skipped
-      ? 'Scene changes sit too close to clip edges to cut'
-      : 'No scene changes to cut — analyze first', 'warn');
+      ? t('scenecut.jumpcut.tooclose')
+      : t('scenecut.jumpcut.none'), 'warn');
     return;
   }
   $('scenecut-modal').classList.add('hidden'); // structure changed; reopen to re-analyze
   zoomFit();
   refreshPreviewEmpty();
-  toast(`Jump-cut done — ${cuts} cut${cuts === 1 ? '' : 's'} at scene changes ✂`, 'good', 4200);
-  setStatus(`Jump-cut: ${cuts} scene cut${cuts === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped near edges` : ''}`);
+  toast(cuts === 1 ? t('scenecut.jumpcut.done.one', { n: cuts }) : t('scenecut.jumpcut.done.many', { n: cuts }), 'good', 4200);
+  setStatus(t(cuts === 1 ? 'scenecut.jumpcut.status.one' : 'scenecut.jumpcut.status.many', {
+      cuts,
+      skippedNote: skipped ? t('scenecut.jumpcut.skippednote', { n: skipped }) : ''
+    }));
 }
 
 function openSceneCuts() {
@@ -4110,7 +4110,7 @@ function renderSaResults() {
   if (!host) return;
   const { media } = smartAlbumQuery(state.project.media, saCriteriaFromForm());
   if (count) {
-    count.textContent = `${media.length} of ${state.project.media.length} media match`;
+    count.textContent = t('sa.resultcount', { n: media.length, total: state.project.media.length });
   }
   host.textContent = '';
   for (const m of media.slice(0, SA_PREVIEW_MAX)) {
@@ -4131,7 +4131,7 @@ function renderSaResults() {
     line2.className = 'sa-row-sub';
     const tags = Array.isArray(m.tags) ? m.tags : [];
     line2.textContent = [
-      m.kind === 'image' ? 'Still image' : fmtDur(m.duration),
+      m.kind === 'image' ? t('media.kind.still') : fmtDur(m.duration),
       tags.length ? '#' + tags.join(' #') : ''
     ].filter(Boolean).join(' · ');
     info.append(line1, line2);
@@ -4139,31 +4139,31 @@ function renderSaResults() {
     const atPlay = document.createElement('button');
     atPlay.className = 'mini pill';
     atPlay.type = 'button';
-    atPlay.textContent = '▶ At playhead';
-    atPlay.title = `Add "${m.name}" to a compatible track at the playhead`;
+    atPlay.textContent = t('sa.atplayhead');
+    atPlay.title = t('sa.atplayhead.title', { name: m.name });
     atPlay.addEventListener('click', () => addMediaAtPlayhead(m));
     const atEnd = document.createElement('button');
     atEnd.className = 'mini pill';
     atEnd.type = 'button';
-    atEnd.textContent = '＋ At end';
-    atEnd.title = `Add "${m.name}" to the end of a compatible track`;
+    atEnd.textContent = t('sa.atend');
+    atEnd.title = t('sa.atend.title', { name: m.name });
     atEnd.addEventListener('click', () => addMediaAtEnd(m));
     const hint = document.createElement('span');
     hint.className = 'sa-row-sub';
-    hint.textContent = 'drag to the timeline works too';
+    hint.textContent = t('sa.draghint');
     row.append(atPlay, atEnd, hint);
     host.appendChild(row);
   }
   if (media.length > SA_PREVIEW_MAX) {
     const more = document.createElement('div');
     more.className = 'sa-row-sub';
-    more.textContent = `…and ${media.length - SA_PREVIEW_MAX} more — apply the album to see the whole result in the media panel.`;
+    more.textContent = t('sa.more', { n: media.length - SA_PREVIEW_MAX });
     host.appendChild(more);
   }
   if (!media.length && state.project.media.length) {
     const none = document.createElement('div');
     none.className = 'export-hint';
-    none.textContent = 'No media matches these filters — loosen a criterion (tags/rating/keyword/name) or import more media.';
+    none.textContent = t('sa.nomatch');
     host.appendChild(none);
   }
 }
@@ -4178,7 +4178,7 @@ function renderSmartAlbumList() {
   if (!albums.length) {
     const empty = document.createElement('div');
     empty.className = 'export-hint';
-    empty.textContent = 'No saved albums yet — build a filter set on the left, name it and 💾 Save. Albums re-run the query live, so they follow every import, tag and rating change.';
+    empty.textContent = t('sa.noalbums');
     host.appendChild(empty);
     return;
   }
@@ -4217,9 +4217,9 @@ function renderSmartAlbumList() {
 
 function saveSmartAlbum() {
   const name = $('sa-album-name').value.trim().slice(0, SMART_ALBUM_NAME_MAX);
-  if (!name) { toast('Name the album first', 'warn'); return; }
+  if (!name) { toast(t('albums.namereq'), 'warn'); return; }
   if ((smartAlbums || []).length >= SMART_ALBUM_MAX) {
-    toast(`Album cap reached (${SMART_ALBUM_MAX}) — delete one first`, 'warn');
+    toast(t('albums.cap', { max: SMART_ALBUM_MAX }), 'warn');
     return;
   }
   const album = { id: uid(), name, criteria: saCriteriaFromForm() };
@@ -4227,7 +4227,7 @@ function saveSmartAlbum() {
   persistSmartAlbums();
   $('sa-album-name').value = '';
   renderSmartAlbumList();
-  toast(`Album "${name}" saved 🗂 — apply it to filter the media panel`, 'good', 3800);
+  toast(t('albums.saved.toast', { name }), 'good', 3800);
 }
 
 function applySmartAlbum(id) {
@@ -4237,8 +4237,8 @@ function applySmartAlbum(id) {
   switchTab('media');
   renderMediaBin();
   renderSmartAlbumList();
-  toast(`Album "${a ? a.name : ''}" applied to the media panel 🗂`, 'good');
-  setStatus(`Smart album "${a ? a.name : ''}" filtering the media panel`);
+  toast(t('albums.applied', { name: a ? a.name : '' }), 'good');
+  setStatus(t('albums.filtering.status', { name: a ? a.name : '' }));
 }
 
 function deleteSmartAlbum(id) {
@@ -4248,7 +4248,7 @@ function deleteSmartAlbum(id) {
   persistSmartAlbums();
   renderSmartAlbumList();
   renderMediaBin();
-  toast(a ? `Album "${a.name}" deleted` : 'Album deleted', 'info', 2200);
+  toast(a ? t('albums.deleted', { name: a.name }) : t('albums.deleted.noname'), 'info', 2200);
 }
 
 async function openAlbums() {
@@ -4297,12 +4297,12 @@ async function runDiskScan() {
     if (status) status.textContent = '';
     if (hint) {
       hint.classList.remove('hidden');
-      hint.textContent = 'The disk report stats the files your project references, so save the project first (Ctrl+S). Orphan/missing detection then works on the saved file list.';
+      hint.textContent = t('disk.unsaved.hint');
     }
     return;
   }
   if (hint) hint.classList.add('hidden');
-  if (status) status.textContent = 'Scanning media files…';
+  if (status) status.textContent = t('disk.status');
   try {
     const res = await window.api.diskUsage(state.currentFile);
     const sizes = diskSizesFromFiles(res && res.files);
@@ -4313,7 +4313,7 @@ async function runDiskScan() {
     diskReport = null;
     $('dk-totals').classList.add('hidden');
     $('dk-table').textContent = '';
-    if (status) status.textContent = 'Disk scan failed: ' + String((e && e.message) || e).slice(0, 200);
+    if (status) status.textContent = t('disk.scanfailed', { message: String((e && e.message) || e).slice(0, 200) });
   }
 }
 
@@ -4324,8 +4324,8 @@ function renderDiskReport() {
   const orphanRows = diskReport.rows.filter(r => !r.usedByClips);
   $('dk-total-bytes').textContent = formatBytes(diskReport.totalBytes);
   $('dk-orphan-bytes').textContent = formatBytes(diskReport.orphanBytes);
-  $('dk-orphan-count').textContent = `${orphanRows.length} file${orphanRows.length === 1 ? '' : 's'}`;
-  $('dk-missing-count').textContent = `${diskReport.missingBytes} file${diskReport.missingBytes === 1 ? '' : 's'}`;
+  $('dk-orphan-count').textContent = orphanRows.length === 1 ? t('disk.filecount.one') : t('disk.filecount.many', { n: orphanRows.length });
+  $('dk-missing-count').textContent = diskReport.missingBytes === 1 ? t('disk.filecount.one') : t('disk.filecount.many', { n: diskReport.missingBytes });
   // filter + sort (the report itself stays in library order; views derive)
   let rows = diskReport.rows;
   if (diskFilter === 'used') rows = rows.filter(r => r.usedByClips);
@@ -4346,8 +4346,8 @@ function renderDiskReport() {
   // composed aria-label per data row instead (below).
   head.setAttribute('aria-hidden', 'true');
   for (const [cls, label] of [
-    ['dk-c-name', 'Media'], ['dk-c-size', 'Size'], ['dk-c-used', 'On timeline'],
-    ['dk-c-clips', 'Clips'], ['dk-c-act', '']
+    ['dk-c-name', t('disk.col.name')], ['dk-c-size', t('disk.col.size')], ['dk-c-used', t('disk.col.used')],
+    ['dk-c-clips', t('disk.col.clips')], ['dk-c-act', '']
   ]) {
     const cell = document.createElement('span');
     cell.className = cls;
@@ -4359,8 +4359,8 @@ function renderDiskReport() {
     const empty = document.createElement('div');
     empty.className = 'export-hint';
     empty.textContent = diskReport.rows.length
-      ? 'No rows match this filter — switch back to All.'
-      : 'The library is empty — import media (Ctrl+I) first.';
+      ? t('disk.empty.filter')
+      : t('disk.empty.library');
     table.appendChild(empty);
     return;
   }
@@ -4369,9 +4369,12 @@ function renderDiskReport() {
     row.className = 'dk-row';
     row.setAttribute('role', 'listitem'); // S19-B: #dk-table is role="list"
     // one-line summary of the grid cells for screen readers (existing literals)
-    row.setAttribute('aria-label',
-      `${r.name}, ${r.sizeBytes === null ? 'missing' : formatBytes(r.sizeBytes)}, ` +
-      `${r.usedByClips ? 'on timeline' : 'orphan'}, ${r.clipCount} clip${r.clipCount === 1 ? '' : 's'}`);
+    row.setAttribute('aria-label', t('disk.row.aria', {
+      name: r.name,
+      size: r.sizeBytes === null ? t('disk.state.missing') : formatBytes(r.sizeBytes),
+      used: r.usedByClips ? t('disk.used.timeline') : t('disk.used.orphan'),
+      clips: r.clipCount === 1 ? t('disk.row.clip.one') : t('disk.row.clip.many', { n: r.clipCount })
+    }));
     const name = document.createElement('span');
     name.className = 'dk-c-name';
     name.textContent = r.name;
@@ -4382,8 +4385,8 @@ function renderDiskReport() {
     if (r.sizeBytes === null) {
       const chip = document.createElement('span');
       chip.className = 'dk-chip missing';
-      chip.textContent = 'missing';
-      chip.title = 'The file was not found at its recorded path';
+      chip.textContent = t('disk.state.missing');
+      chip.title = t('disk.chip.missing.title');
       size.appendChild(chip);
     } else {
       size.textContent = formatBytes(r.sizeBytes);
@@ -4391,7 +4394,7 @@ function renderDiskReport() {
     const used = document.createElement('span');
     used.className = 'dk-c-used';
     used.textContent = r.usedByClips ? '✓' : '—';
-    used.title = r.usedByClips ? 'At least one clip references this media' : 'No clip references this media (orphan)';
+    used.title = r.usedByClips ? t('disk.used.title.yes') : t('disk.used.title.no');
     const clips = document.createElement('span');
     clips.className = 'dk-c-clips';
     clips.textContent = String(r.clipCount);
@@ -4401,15 +4404,15 @@ function renderDiskReport() {
       const relink = document.createElement('button');
       relink.className = 'mini pill';
       relink.type = 'button';
-      relink.textContent = '🔗 Relink…';
-      relink.title = `Point "${r.name}" at a replacement file (one undo step)`;
+      relink.textContent = t('relink.button');
+      relink.title = t('relink.title', { name: r.name });
       relink.addEventListener('click', () => relinkMedia(media));
       act.appendChild(relink);
     } else if (!r.usedByClips && r.sizeBytes !== null) {
       const chip = document.createElement('span');
       chip.className = 'dk-chip orphan';
-      chip.textContent = 'orphan';
-      chip.title = 'Nothing on the timeline uses this media';
+      chip.textContent = t('disk.state.orphan');
+      chip.title = t('disk.chip.orphan.title');
       act.appendChild(chip);
     }
     row.append(name, size, used, clips, act);
@@ -4436,7 +4439,7 @@ async function relinkMedia(m) {
   try {
     const info = await window.api.probe(p);
     if (!info || (info.kind && m.kind && info.kind !== m.kind)) {
-      toast(`That file is ${info && info.kind ? info.kind : 'unknown'} media — "${m.name}" is ${m.kind}. Pick a ${m.kind} file.`, 'warn', 5200);
+      toast(t('relink.kindmismatch', { kind: info && info.kind ? info.kind : t('relink.kind.unknown'), name: m.name, want: m.kind }), 'warn', 5200);
       return;
     }
     pushHistory(); // ONE undo step (house bulk pattern - no store rename API)
@@ -4451,16 +4454,16 @@ async function relinkMedia(m) {
     state.dirty = true;
     emit('media');
     generateThumb(m);
-    toast(`Relinked "${m.name}" — one undo step 🔗`, 'good', 4200);
-    setStatus(`Relinked "${m.name}" to ${p}`);
+    toast(t('relink.done', { name: m.name }), 'good', 4200);
+    setStatus(t('relink.status', { name: m.name, path: p }));
     await runDiskScan(); // the report refreshes from the new path
   } catch (e) {
-    toast(`Could not probe that file: ${String((e && e.message) || e).slice(0, 160)}`, 'bad', 5200);
+    toast(t('relink.probefailed', { message: String((e && e.message) || e).slice(0, 160) }), 'bad', 5200);
   }
 }
 
 function selectOrphanedMedia() {
-  if (!diskReport) { toast('Run a disk scan first', 'warn'); return; }
+  if (!diskReport) { toast(t('disk.rescan.first'), 'warn'); return; }
   mediaSelection.clear();
   for (const r of diskReport.rows) {
     if (!r.usedByClips && r.mediaId && getMedia(r.mediaId)) mediaSelection.add(r.mediaId);
@@ -4470,9 +4473,9 @@ function selectOrphanedMedia() {
   switchTab('media');
   renderMediaBin();
   toast(n
-    ? `${n} orphaned media selected — bulk-tag, rate or remove them 🎯`
-    : 'No orphaned media — everything in the library is on the timeline', n ? 'good' : 'info', 4200);
-  setStatus(n ? `${n} orphaned media selected` : 'Disk report: no orphaned media');
+    ? t('disk.orphan.selected', { n })
+    : t('disk.orphan.none'), n ? 'good' : 'info', 4200);
+  setStatus(n ? t('disk.orphan.status', { n }) : t('disk.orphan.status.none'));
 }
 
 function wireDiskReport() {
@@ -4520,20 +4523,20 @@ async function renderVersions() {
     $('vs-snapshot').disabled = true;
     if (hint) {
       hint.classList.remove('hidden');
-      hint.textContent = 'Snapshots live next to the project file — save the project first (Ctrl+S).';
+      hint.textContent = t('versions.unsaved.hint');
     }
     return;
   }
   $('vs-snapshot').disabled = false;
   if (hint) hint.classList.add('hidden');
-  if (status) status.textContent = 'Loading snapshots…';
+  if (status) status.textContent = t('versions.loading');
   try {
     const res = await window.api.snapshots(state.currentFile);
     const snaps = restorePlan((res && res.snapshots) || []); // newest first
     if (status) {
       status.textContent = snaps.length
         ? ''
-        : 'No snapshots yet — "📸 Snapshot now" creates the first one (a plain copy of the project file, timestamp embedded in its name).';
+        : t('versions.empty');
     }
     for (const s of snaps) {
       const row = document.createElement('div');
@@ -4554,28 +4557,30 @@ async function renderVersions() {
       const restore = document.createElement('button');
       restore.className = 'mini pill';
       restore.type = 'button';
-      restore.textContent = '↩ Restore';
-      restore.title = `Replace the project file with this snapshot (a safety copy is taken first)`;
+      restore.textContent = t('versions.restore');
+      restore.title = t('versions.restore.title');
       restore.addEventListener('click', () => restoreSnapshotNamed(s.name));
       row.appendChild(restore);
       list.appendChild(row);
     }
   } catch (e) {
-    if (status) status.textContent = 'Could not list snapshots: ' + String((e && e.message) || e).slice(0, 200);
+    if (status) status.textContent = t('versions.listfailed', { message: String((e && e.message) || e).slice(0, 200) });
   }
 }
 
 async function snapshotNow() {
-  if (!state.currentFile) { toast('Save the project first (Ctrl+S)', 'warn'); return; }
+  if (!state.currentFile) { toast(t('versions.savefirst'), 'warn'); return; }
   try {
     const res = await window.api.snapshot(state.currentFile);
-    toast(`Snapshot "${res.name}" saved 📸${res.deleted && res.deleted.length
-      ? ` — ${res.deleted.length} older snapshot${res.deleted.length === 1 ? '' : 's'} trimmed (newest ${RETENTION_CAP} kept)`
-      : ''}`, 'good', 5200);
-    setStatus(`Snapshot saved: ${res.name}`);
+    toast(t('versions.saved', { name: res.name }) + (res.deleted && res.deleted.length
+      ? ' — ' + (res.deleted.length === 1
+        ? t('versions.trimmed.one', { cap: RETENTION_CAP })
+        : t('versions.trimmed.many', { n: res.deleted.length, cap: RETENTION_CAP }))
+      : ''), 'good', 5200);
+    setStatus(t('versions.savedstatus', { name: res.name }));
     await renderVersions();
   } catch (e) {
-    toast('Snapshot failed: ' + String((e && e.message) || e).slice(0, 200), 'bad', 5200);
+    toast(t('versions.failed', { message: String((e && e.message) || e).slice(0, 200) }), 'bad', 5200);
   }
 }
 
@@ -4591,14 +4596,14 @@ async function restoreSnapshotNamed(name) {
   try {
     const res = await window.api.restoreSnapshot(state.currentFile, name);
     if (res && res.safetySnapshot) {
-      toast(`Safety copy "${res.safetySnapshot}" saved first 🛟`, 'info', 5200);
+      toast(t('versions.safety', { name: res.safetySnapshot }), 'info', 5200);
     }
     await openProjectPath(state.currentFile); // reload everything from the restored file
     await renderVersions(); // the safety copy (and the restored file's new state) show up here
-    toast(`Project restored from "${name}" 🕘`, 'good', 4200);
-    setStatus(`Project restored from snapshot "${name}"`);
+    toast(t('versions.restored', { name }), 'good', 4200);
+    setStatus(t('versions.restored.status', { name }));
   } catch (e) {
-    toast('Restore failed: ' + String((e && e.message) || e).slice(0, 200), 'bad', 6000);
+    toast(t('versions.restorefailed', { message: String((e && e.message) || e).slice(0, 200) }), 'bad', 6000);
   }
 }
 
@@ -4665,7 +4670,7 @@ function renderBrollSuggestions() {
   if (!rows.length) {
     if (hint) {
       hint.classList.remove('hidden');
-      hint.textContent = 'No short shots right now — every clip on the timeline is longer than the limit above (analyze with Scene cuts for shot-level gaps).';
+      hint.textContent = t('broll.empty.hint');
     }
     return;
   }
@@ -4676,19 +4681,19 @@ function renderBrollSuggestions() {
     const info = document.createElement('div');
     info.className = 'sc-broll-info';
     const line1 = document.createElement('span');
-    line1.textContent = `${gap.source === 'scene' ? '🎞 shot' : '🎬 clip'} in "${gap.media.name}" · ${fmtDur(gap.tl.duration)} @ ${fmtTC(gap.tl.from, fps)}`;
+    line1.textContent = t('broll.row.title', { kind: gap.source === 'scene' ? t('broll.kind.shot') : t('broll.kind.clip'), name: gap.media.name, dur: fmtDur(gap.tl.duration), tc: fmtTC(gap.tl.from, fps) });
     const line2 = document.createElement('span');
     line2.className = 'sc-broll-sub';
     line2.textContent = gap.source === 'scene'
-      ? `short shot (≤ ${sgMaxSec}s, scene cache)`
-      : `short clip (≤ ${sgMaxSec}s, no scene cache for this media)`;
+      ? t('broll.sub.scene', { max: sgMaxSec })
+      : t('broll.sub.clip', { max: sgMaxSec });
     info.append(line1, line2);
     row.appendChild(info);
     const picks = suggestBroll(state.project.media, { excludeMediaIds: [gap.media.id], limit: 3 });
     if (!picks.length) {
       const none = document.createElement('span');
       none.className = 'sc-broll-sub';
-      none.textContent = 'no rated video/photo candidates — tag & rate media (★) first';
+      none.textContent = t('broll.nopicks');
       row.appendChild(none);
     }
     for (const p of picks) {
@@ -4696,7 +4701,7 @@ function renderBrollSuggestions() {
       btn.className = 'mini pill sg-pick';
       btn.type = 'button';
       btn.textContent = `${p.kind === 'image' ? '🖼' : '🎬'} ${p.name}${clampMediaRating(p.rating) !== null ? ' ★' + clampMediaRating(p.rating) : ''}`;
-      btn.title = `Drop "${p.name}" over this short shot (B-roll lane)`;
+      btn.title = t('broll.pick.title', { name: p.name });
       btn.addEventListener('click', () => dropBrollAt(p.id, gap.tl));
       row.appendChild(btn);
     }
@@ -4739,7 +4744,7 @@ function findMcGroup(id) {
 
 function mcAngleClipName(clipId) {
   const c = getClip(clipId);
-  if (!c) return '(missing clip)';
+  if (!c) return t('multicam.clip.missing');
   const m = getMedia(c.mediaId);
   return m ? m.name : c.id;
 }
@@ -4769,15 +4774,15 @@ function renderMcSelection() {
   const free = picks.filter(p => !p.claimed);
   sel.textContent = '';
   if (!picks.length) {
-    sel.textContent = 'No video clips selected — marquee-drag or Ctrl+click clips on the timeline.';
+    sel.textContent = t('multicam.noselection');
   } else {
     const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
-    sel.append(bold(`${free.length} unclaimed video clip${free.length === 1 ? '' : 's'} selected`));
+    sel.append(bold(free.length === 1 ? t('multicam.unclaimed.one') : t('multicam.unclaimed.many', { n: free.length })));
     if (picks.length - free.length) {
-      sel.append(document.createTextNode(` · ${picks.length - free.length} already in a group (skipped)`));
+      sel.append(document.createTextNode(t('multicam.claimed', { n: picks.length - free.length })));
     }
     if (free.length) {
-      sel.append(document.createTextNode(' · angles in timeline order: '));
+      sel.append(document.createTextNode(t('multicam.order')));
       sel.append(document.createTextNode(
         free.map((p, i) => `${angleBadgeLabel(i)} ${p.media.name}`).join(', ').slice(0, 200)
       ));
@@ -4816,19 +4821,19 @@ function buildMulticamCard(group, gIndex) {
   nameInput.className = 'mc-rename';
   nameInput.value = group.name;
   nameInput.maxLength = MULTICAM_NAME_MAX;
-  nameInput.setAttribute('aria-label', `Rename group ${group.name}`);
+  nameInput.setAttribute('aria-label', t('multicam.rename.aria', { name: group.name }));
   nameInput.addEventListener('change', () => renameMulticamGroup(group, nameInput.value));
   nameInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); nameInput.blur(); }
   });
   const count = document.createElement('span');
   count.className = 'mc-anglecount';
-  count.textContent = `${group.angles.length} angle${group.angles.length === 1 ? '' : 's'}`;
+  count.textContent = group.angles.length === 1 ? t('multicam.anglecount.one') : t('multicam.anglecount.many', { n: group.angles.length });
   const del = document.createElement('button');
   del.className = 'mini close mc-del';
   del.textContent = '🗑';
-  del.title = 'Delete group — the angle clips stay on the timeline';
-  del.setAttribute('aria-label', `Delete group ${group.name}`);
+  del.title = t('multicam.delete.title');
+  del.setAttribute('aria-label', t('multicam.delete.aria', { name: group.name }));
   del.addEventListener('click', () => deleteMulticamGroup(group));
   head.append(dot, nameInput, count, del);
   card.appendChild(head);
@@ -4846,57 +4851,57 @@ function buildMulticamCard(group, gIndex) {
     const name = document.createElement('span');
     name.className = 'mc-clipname';
     name.textContent = mcAngleClipName(a.clipId);
-    name.title = `clip id: ${a.clipId}`;
+    name.title = t('multicam.clipid.title', { id: a.clipId });
     const off = document.createElement('span');
     const hit = results ? results[a.clipId] : null;
     const offSec = Number(a.offsetSec);
     if (ai === 0 && !hit) {
       off.className = 'mc-offset ref';
-      off.textContent = 'reference';
-      off.title = 'Angle A is the sync reference (offset 0)';
+      off.textContent = t('multicam.reference');
+      off.title = t('multicam.reference.title');
     } else if (hit) {
       off.className = 'mc-offset' + (hit.ok ? '' : ' low');
       off.textContent = hit.offsetSec === null
         ? '—'
         : `${offSec >= 0 ? '+' : ''}${offSec}s`;
       off.title = hit.note || (hit.ok
-        ? 'waveform-synced offset vs angle A (positive = this recording started later)'
-        : 'low-confidence offset — written, but double-check by ear');
+        ? t('multicam.offset.ok.title')
+        : t('multicam.offset.low.title'));
     } else {
       off.className = 'mc-offset none';
       off.textContent = Number.isFinite(offSec) && offSec !== 0
         ? `${offSec >= 0 ? '+' : ''}${offSec}s`
-        : 'not synced';
-      off.title = 'Run Sync angles to measure this angle’s delay vs angle A';
+        : t('multicam.notsynced');
+      off.title = t('multicam.notsynced.title');
     }
     row.append(badge, name, off);
     if (hit) {
       const conf = document.createElement('span');
       conf.className = 'mc-conf ' + (hit.ok ? 'ok' : 'warn');
       if (hit.offsetSec === null) {
-        conf.textContent = '⚠ failed';
-        conf.title = hit.note || 'sync failed';
+        conf.textContent = t('multicam.syncfailed');
+        conf.title = hit.note || t('multicam.syncfailed.title');
       } else {
         const pct = Math.round((Number(hit.confidence) || 0) * 100);
-        conf.textContent = hit.ok ? `✓ ${pct}%` : `⚠ ${pct}% low`;
+        conf.textContent = hit.ok ? `✓ ${pct}%` : t('multicam.conf.low', { pct });
         conf.title = hit.ok
-          ? 'correlation peak is unambiguous'
-          : 'weak/ambiguous peak — the offset was still written; you can still apply the plan manually';
+          ? t('multicam.conf.ok.title')
+          : t('multicam.conf.low.title');
       }
       row.appendChild(conf);
     }
     const rm = document.createElement('button');
     rm.className = 'mini mc-rm-angle';
     rm.textContent = '✕';
-    rm.title = `Remove angle ${angleBadgeLabel(ai)} from the group (the clip stays on the timeline)`;
+    rm.title = t('multicam.rmangle.title', { badge: angleBadgeLabel(ai) });
     rm.setAttribute('aria-label', rm.title);
     rm.addEventListener('click', () => {
       if (removeAngleFromGroup(group.id, a.clipId)) {
         clearSwitchPreview(group.id); // angle removal shifts switch indices
         renderMulticamGroups();
-        toast(`Removed angle ${angleBadgeLabel(ai)} from "${group.name}"`, 'info', 2200);
+        toast(t('multicam.rmangle.toast', { badge: angleBadgeLabel(ai), name: group.name }), 'info', 2200);
       } else {
-        toast('Could not remove that angle', 'warn');
+        toast(t('multicam.rmangle.fail'), 'warn');
       }
     });
     row.appendChild(rm);
@@ -4905,7 +4910,7 @@ function buildMulticamCard(group, gIndex) {
   if (!group.angles.length) {
     const hint = document.createElement('div');
     hint.className = 'export-hint';
-    hint.textContent = 'This group has no angles — delete it, or build a new group from 2+ selected clips.';
+    hint.textContent = t('multicam.noangles.hint');
     rows.appendChild(hint);
   }
   card.appendChild(rows);
@@ -4915,8 +4920,8 @@ function buildMulticamCard(group, gIndex) {
   actions.className = 'mc-card-actions';
   const syncBtn = document.createElement('button');
   syncBtn.className = 'tbtn mc-sync';
-  syncBtn.textContent = '🔄 Sync angles';
-  syncBtn.title = 'Decode every angle’s audio locally and correlate it against angle A (waveform sync)';
+  syncBtn.textContent = t('multicam.sync');
+  syncBtn.title = t('multicam.sync.title');
   syncBtn.addEventListener('click', () => syncGroupAngles(group));
   actions.appendChild(syncBtn);
   card.appendChild(actions);
@@ -4927,11 +4932,11 @@ function buildMulticamCard(group, gIndex) {
   plan.className = 'mc-plan';
   const planHead = document.createElement('div');
   planHead.className = 'export-targets-head';
-  planHead.textContent = 'Switch plan';
+  planHead.textContent = t('multicam.switchplan');
   const intervalRow = document.createElement('div');
   intervalRow.className = 'prop-row';
   const ilabel = document.createElement('label');
-  ilabel.textContent = ' Interval';
+  ilabel.textContent = t('multicam.interval');
   const intervalInput = document.createElement('input');
   intervalInput.type = 'number';
   intervalInput.className = 'mc-interval';
@@ -4939,7 +4944,7 @@ function buildMulticamCard(group, gIndex) {
   intervalInput.max = '600';
   intervalInput.step = '0.5';
   intervalInput.value = String(pref.intervalSec);
-  intervalInput.setAttribute('aria-label', 'Switch interval in seconds');
+  intervalInput.setAttribute('aria-label', t('multicam.interval.aria'));
   const iunit = document.createElement('span');
   iunit.className = 'unit';
   iunit.textContent = 's';
@@ -4949,7 +4954,7 @@ function buildMulticamCard(group, gIndex) {
   const snapChk = document.createElement('input');
   snapChk.type = 'checkbox';
   snapChk.checked = !!pref.snap;
-  snapRow.append(snapChk, document.createTextNode(' Snap to scene boundaries'));
+  snapRow.append(snapChk, document.createTextNode(t('multicam.snap')));
   const boundsHint = document.createElement('div');
   boundsHint.className = 'mc-bounds-hint';
   let nScenes = 0;
@@ -4960,8 +4965,8 @@ function buildMulticamCard(group, gIndex) {
     if (d) nScenes += d.length;
   }
   boundsHint.textContent = nScenes
-    ? `${nScenes} scene boundar${nScenes === 1 ? 'y' : 'ies'} cached from Scene cuts analysis`
-    : 'No scene data cached — run 🎞 Scene cuts to enable snapping';
+    ? (nScenes === 1 ? t('multicam.bounds.one') : t('multicam.bounds.many', { n: nScenes }))
+    : t('multicam.bounds.none');
   const savePref = () => {
     mcPlanPrefs.set(group.id, {
       intervalSec: parseFloat(intervalInput.value) || 8,
@@ -4974,12 +4979,12 @@ function buildMulticamCard(group, gIndex) {
   planActions.className = 'mc-plan-actions';
   const previewBtn = document.createElement('button');
   previewBtn.className = 'tbtn mc-preview';
-  previewBtn.textContent = '👁 Preview plan';
-  previewBtn.title = 'Paint the switch plan as group-colored ticks on the ruler';
+  previewBtn.textContent = t('multicam.preview');
+  previewBtn.title = t('multicam.preview.title');
   const applyBtn = document.createElement('button');
   applyBtn.className = 'tbtn accent mc-apply';
-  applyBtn.textContent = '✂ Apply cut plan';
-  applyBtn.title = 'Rebuild the angles into the multicam program (one undo step)';
+  applyBtn.textContent = t('multicam.apply');
+  applyBtn.title = t('multicam.apply.title');
   planActions.append(previewBtn, applyBtn);
   const planStatus = document.createElement('div');
   planStatus.className = 'export-summary hidden mc-plan-status';
@@ -5004,29 +5009,29 @@ function renameMulticamGroup(group, rawName) {
   g.name = name;
   emit('change');
   renderMulticamGroups();
-  toast(`Group renamed to "${name}"`, 'good', 2000);
+  toast(t('multicam.renamed', { name }), 'good', 2000);
 }
 
 function deleteMulticamGroup(group) {
-  if (!removeMulticamGroup(group.id)) { toast('Could not delete that group', 'warn'); return; }
+  if (!removeMulticamGroup(group.id)) { toast(t('multicam.delete.fail'), 'warn'); return; }
   clearSwitchPreview(group.id);
   mcSyncResults.delete(group.id);
   mcPlanPrefs.delete(group.id);
   renderMulticamGroups();
   renderMcSelection();
-  toast(`Deleted group "${group.name}" — its angle clips stay on the timeline`, 'info', 2800);
-  setStatus('Multicam group deleted');
+  toast(t('multicam.deleted.toast', { name: group.name }), 'info', 2800);
+  setStatus(t('multicam.deleted.status'));
 }
 
 function createMulticamFromSelection() {
   const picks = mcSelectionClips().filter(p => !p.claimed);
   if (picks.length < 2) {
-    toast('Select 2 or more unclaimed video clips on the timeline first', 'warn', 3600);
+    toast(t('multicam.create.need'), 'warn', 3600);
     return;
   }
   const g = createMulticamGroup($('mc-name').value, picks.map(p => p.clip.id));
   if (!g) {
-    toast('Could not create the group — a clip may have been claimed in between, or the 16-group cap is reached', 'warn', 4200);
+    toast(t('multicam.create.fail'), 'warn', 4200);
     return;
   }
   $('mc-name').value = '';
@@ -5034,12 +5039,12 @@ function createMulticamFromSelection() {
   status.classList.remove('hidden');
   status.textContent = '';
   const bold = document.createElement('b');
-  bold.textContent = `Created "${g.name}" with ${g.angles.length} angles`;
-  status.append(bold, document.createTextNode(' — next: 🔄 Sync angles, then a switch plan.'));
+  bold.textContent = t('multicam.created', { name: g.name, n: g.angles.length });
+  status.append(bold, document.createTextNode(t('multicam.created.next')));
   renderMulticamGroups();
   renderMcSelection();
-  toast(`Group "${g.name}" created with ${g.angles.length} angles 🎥`, 'good', 3000);
-  setStatus(`Multicam: "${g.name}" — sync the angles, then plan switches`);
+  toast(t('multicam.created.toast', { name: g.name, n: g.angles.length }), 'good', 3000);
+  setStatus(t('multicam.created.status', { name: g.name }));
 }
 
 // "Sync angles": decode every angle's media through getWordAudio (the
@@ -5053,9 +5058,9 @@ async function syncGroupAngles(group) {
   const runId = ++mcRunId;
   const g = findMcGroup(group.id);
   if (!g) { renderMulticamGroups(); return; }
-  if (g.angles.length < 2) { toast('A group needs at least 2 angles to sync', 'warn'); return; }
-  setStatus(`Multicam sync: decoding ${g.angles.length} angles…`);
-  toast(`Syncing ${g.angles.length} angles of "${g.name}" — decoding audio locally…`, 'info', 2400);
+  if (g.angles.length < 2) { toast(t('multicam.sync.need'), 'warn'); return; }
+  setStatus(t('multicam.sync.decoding', { n: g.angles.length }));
+  toast(t('multicam.sync.syncing', { n: g.angles.length, name: g.name }), 'info', 2400);
   const results = {};
   const ref = { samples: null, sampleRate: 0 };
   let okCount = 0, lowCount = 0, failCount = 0;
@@ -5098,7 +5103,7 @@ async function syncGroupAngles(group) {
     });
     results[angle.clipId] = { offsetSec: r.offsetSec, confidence: r.confidence, ok: r.ok };
     if (r.ok) okCount++; else lowCount++;
-    if (runId === mcRunId) setStatus(`Multicam sync: angle ${k + 1}/${g.angles.length} done…`);
+    if (runId === mcRunId) setStatus(t('multicam.sync.progress', { i: k + 1, total: g.angles.length }));
   }
   if (runId !== mcRunId) return;
   mcSyncResults.set(group.id, results);
@@ -5107,7 +5112,7 @@ async function syncGroupAngles(group) {
   const gNow = findMcGroup(group.id);
   if (!gNow) {
     renderMulticamGroups();
-    toast('The group changed during sync — offsets were not written', 'warn', 3800);
+    toast(t('multicam.sync.changed'), 'warn', 3800);
     return;
   }
   // Write the offsets in ONE history step (the timeAllCues bulk pattern -
@@ -5128,12 +5133,12 @@ async function syncGroupAngles(group) {
   }
   renderMulticamGroups();
   const parts = [];
-  if (okCount) parts.push(`${okCount} confident`);
-  if (lowCount) parts.push(`${lowCount} low-confidence`);
-  if (failCount) parts.push(`${failCount} failed`);
+  if (okCount) parts.push(t('multicam.sync.confident', { n: okCount }));
+  if (lowCount) parts.push(t('multicam.sync.low', { n: lowCount }));
+  if (failCount) parts.push(t('multicam.sync.failed', { n: failCount }));
   const kind = failCount && !okCount && !lowCount ? 'bad' : ((lowCount || failCount) ? 'warn' : 'good');
-  toast(`Sync done — ${parts.join(', ') || 'nothing'}${changed ? '; offsets written (one undo step)' : ''}`, kind, 4600);
-  setStatus(`Multicam sync: "${group.name}" — ${parts.join(', ')}`);
+  toast(t('multicam.sync.done', { parts: parts.join(', ') || t('multicam.sync.nothing') }) + (changed ? t('multicam.sync.offsetswritten') : ''), kind, 4600);
+  setStatus(t('multicam.sync.status', { name: group.name, parts: parts.join(', ') }));
 }
 
 // Shared by Preview + Apply: the plan from the card's current controls.
@@ -5143,13 +5148,13 @@ async function syncGroupAngles(group) {
 // keep it safe (an empty angle list is rejected up front).
 function multicamPlanForGroup(group, ctl) {
   if (!group.angles.length) {
-    toast('This group has no angles — nothing to plan', 'warn');
+    toast(t('multicam.plan.noangles'), 'warn');
     return null;
   }
   const clips = allClips();
   const duration = planDurationForGroup(group, clips);
   if (!(duration > 0)) {
-    toast('The group’s angles have no timeline span — place them on the timeline first', 'warn', 3800);
+    toast(t('multicam.plan.nospan'), 'warn', 3800);
     return null;
   }
   const intervalSec = clamp(parseFloat(ctl.interval.value) || 8, 0.5, 600);
@@ -5158,7 +5163,7 @@ function multicamPlanForGroup(group, ctl) {
     const plan = planAngleSwitches({ angles: group.angles.length, duration }, { intervalSec, boundaries });
     return { plan, duration };
   } catch (e) {
-    toast(`Switch plan failed: ${e.message}`, 'bad', 4200);
+    toast(t('multicam.plan.failed', { message: e.message }), 'bad', 4200);
     return null;
   }
 }
@@ -5170,12 +5175,12 @@ function previewSwitchPlan(group, ctl, statusEl) {
   const end = res.plan.length ? res.plan[res.plan.length - 1].end : 0;
   statusEl.textContent = '';
   const bold = document.createElement('b');
-  bold.textContent = `${res.plan.length} window${res.plan.length === 1 ? '' : 's'}`;
+  bold.textContent = res.plan.length === 1 ? t('multicam.windows.one') : t('multicam.windows.many', { n: res.plan.length });
   statusEl.append(bold, document.createTextNode(
-    ` over ${fmtDur(end)} — ruler ticks are painted in the group’s color until you apply or delete the plan`
+    t('multicam.windows.over', { dur: fmtDur(end) })
   ));
-  toast(`Switch plan previewed — ${res.plan.length} window${res.plan.length === 1 ? '' : 's'}, ticks on the ruler 🎥`, 'good', 2600);
-  setStatus(`Multicam: "${group.name}" plan previewed (${res.plan.length} windows)`);
+  toast(t('multicam.previewed', { wins: res.plan.length === 1 ? t('multicam.windows.one') : t('multicam.windows.many', { n: res.plan.length }) }), 'good', 2600);
+  setStatus(t('multicam.previewed.status', { name: group.name, n: res.plan.length }));
 }
 
 // A generated fragment twin of an angle clip (applyAutoCutPlan's fragment
@@ -5225,7 +5230,7 @@ function applyMulticamPlan(group, ctl) {
   const plan = res.plan;
   const { ops, warnings } = flattenMulticamPlan({ group: g, clips: allClips() });
   if (!ops.length) {
-    toast(`The plan produced no fragments — ${warnings[0] || 'nothing to apply'}`, 'warn', 4600);
+    toast(t('multicam.plan.nofragments', { w: warnings[0] || t('multicam.plan.nothing') }), 'warn', 4600);
     return;
   }
   // ---- pre-flight: per-clip ops, locked tracks, zero-window angles ----
@@ -5242,7 +5247,7 @@ function applyMulticamPlan(group, ctl) {
     if (!track || track.locked) locked.push(mcAngleClipName(a.clipId));
   }
   if (locked.length) {
-    toast(`Cannot apply: ${locked.join(', ')} sit${locked.length === 1 ? 's' : ''} on a locked track — unlock it first`, 'bad', 4600);
+    toast(locked.length === 1 ? t('multicam.locked.one', { names: locked.join(', ') }) : t('multicam.locked.many', { names: locked.join(', ') }), 'bad', 4600);
     return;
   }
   // ---- ONE history step for the whole rebuild (applyAutoCutPlan precedent) ----
@@ -5284,13 +5289,13 @@ function applyMulticamPlan(group, ctl) {
   renderMulticamGroups();
   zoomFit();
   refreshPreviewEmpty();
-  toast(`Cut plan applied — ${fragments} fragment${fragments === 1 ? '' : 's'} in one undo step ✂`, 'good', 4200);
+  toast(t('multicam.applied', { frags: fragments === 1 ? t('multicam.fragments.one') : t('multicam.fragments.many', { n: fragments }) }), 'good', 4200);
   for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
-  if (warnings.length > 3) toast(`…and ${warnings.length - 3} more flatten warning${warnings.length - 3 === 1 ? '' : 's'}`, 'warn', 5200);
+  if (warnings.length > 3) toast(warnings.length - 3 === 1 ? t('multicam.morewarnings.one') : t('multicam.morewarnings.many', { n: warnings.length - 3 }), 'warn', 5200);
   if (untouched.length) {
-    toast(`Angles without windows were left untouched: ${untouched.join(', ')}`, 'warn', 5200);
+    toast(t('multicam.untouched', { names: untouched.join(', ') }), 'warn', 5200);
   }
-  setStatus(`Multicam: "${g.name}" cut plan applied — ${fragments} fragments`);
+  setStatus(t('multicam.applied.status', { name: g.name, n: fragments }));
 }
 
 function openMulticam() {
@@ -5523,7 +5528,7 @@ function renderCvTemplates() {
     const card = document.createElement('button');
     card.type = 'button';
     card.className = 'cv-tpl' + (cvTemplateId === t.id ? ' active' : '');
-    card.title = t.description;
+    card.title = dataLabel('cvtpl', t.id, 'description', t.description);
     const cv = document.createElement('canvas');
     cv.width = 128;
     cv.height = 80;
@@ -5531,7 +5536,7 @@ function renderCvTemplates() {
     cv.setAttribute('aria-hidden', 'true');
     const label = document.createElement('span');
     label.className = 'cv-tpl-name';
-    label.textContent = t.name;
+    label.textContent = dataLabel('cvtpl', t.id, 'name', t.name);
     card.append(cv, label);
     card.addEventListener('click', () => {
       if (cvTemplateId === t.id) return;
@@ -5590,7 +5595,7 @@ function renderCvPalettes() {
       sw.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = p.name;
+    label.textContent = dataLabel('palette', p.id, null, p.name);
     b.append(sw, label);
     b.addEventListener('click', () => {
       cvPaletteId = p.id;
@@ -5661,14 +5666,14 @@ function updateCvFrameUi() {
   const note = $('cv-frame-note');
   if (!btn || !note) return;
   if (cvFrameData) {
-    btn.textContent = '🗑 Remove captured frame';
+    btn.textContent = t('covers.frame.remove');
     const hasFace = cvCurrentPlan().blocks.some(b => b && b.role === 'face');
     note.textContent = hasFace
-      ? 'The captured frame fills the face circle of this template (circular crop).'
-      : 'This template has no face circle, so the captured frame becomes the full-frame background under the text.';
+      ? t('covers.frame.note.face')
+      : t('covers.frame.note.noface');
     note.classList.remove('hidden');
   } else {
-    btn.textContent = '📸 Use current frame';
+    btn.textContent = t('covers.useframe');
     note.classList.add('hidden');
   }
 }
@@ -5679,11 +5684,11 @@ function useCurrentFrame() {
     cvFrameData = null;
     updateCvFrameUi();
     scheduleCvPreview();
-    toast('Captured frame removed', 'info', 1800);
+    toast(t('covers.frame.removed'), 'info', 1800);
     return;
   }
   if (timelineDuration() <= 0) {
-    toast('Nothing on the timeline to grab a frame from yet', 'warn');
+    toast(t('covers.frame.notimeline'), 'warn');
     return;
   }
   // frameDataUrl renders the live canvas synchronously at the playhead; hide
@@ -5696,24 +5701,24 @@ function useCurrentFrame() {
   } finally {
     state.safeZones = prevSafe;
   }
-  if (!data) { toast('Could not render the frame', 'bad'); return; }
+  if (!data) { toast(t('toast.framerenderfail'), 'bad'); return; }
   cvFrameData = data;
   cvFrameImage(data); // warm the decode cache so the next repaint has it ready
   updateCvFrameUi();
   scheduleCvPreview();
-  toast('Current frame captured ✨', 'good');
-  setStatus('Cover frame captured at the playhead');
+  toast(t('covers.frame.captured'), 'good');
+  setStatus(t('covers.frame.captured.status'));
 }
 
 function generateCvVariants() {
   cvVariants = buildVariantSet(3, cvOpts());
   renderCvVariants();
-  toast('A/B set generated — palettes rotate, odd variants mirror/flip ✨', 'info', 3800);
-  setStatus('Cover A/B set generated (3 variants)');
+  toast(t('covers.abset.generated'), 'info', 3800);
+  setStatus(t('covers.abset.generated.status'));
 }
 
 async function exportAllCovers() {
-  if (!cvVariants.length) { toast('Generate an A/B set first', 'warn'); return; }
+  if (!cvVariants.length) { toast(t('covers.abset.need'), 'warn'); return; }
   const btn = $('cv-export-all');
   btn.disabled = true;
   let saved = 0;
@@ -5728,10 +5733,10 @@ async function exportAllCovers() {
       } catch (e) { /* one bad variant never sinks the batch */ }
     }
     if (saved) {
-      toast(`${saved} cover${saved === 1 ? '' : 's'} saved to the cards folder 🖼`, 'good', 4600);
-      setStatus(`Covers exported: ${saved} PNG file${saved === 1 ? '' : 's'} in the cards folder`);
+      toast(saved === 1 ? t('covers.saved.one') : t('covers.saved.many', { n: saved }), 'good', 4600);
+      setStatus(saved === 1 ? t('covers.exported.status.one') : t('covers.exported.status.many', { n: saved }));
     } else {
-      toast('No covers were saved', 'warn');
+      toast(t('covers.saved.none'), 'warn');
     }
   } finally {
     btn.disabled = false;
@@ -5742,15 +5747,15 @@ async function saveCurrentCover() {
   const plan = cvPaintedPlan(cvCurrentPlan());
   if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
   const dataUrl = cvRenderFullSize(plan);
-  if (!dataUrl) { toast('Could not render the cover', 'bad'); return; }
+  if (!dataUrl) { toast(t('covers.renderfail'), 'bad'); return; }
   try {
     const p = await window.api.saveCard(dataUrl, coverFileName(plan, cvSizeId));
     if (p) {
-      toast('Cover saved to the cards folder 🖼', 'good', 4200);
-      setStatus('Cover exported');
+      toast(t('covers.saved.toast'), 'good', 4200);
+      setStatus(t('covers.exported'));
     }
   } catch (e) {
-    toast('Could not save the cover: ' + e.message, 'bad', 5000);
+    toast(t('covers.savefail', { message: e.message }), 'bad', 5000);
   }
 }
 
@@ -6133,9 +6138,9 @@ function renderReviewList() {
   const ph = $('rv-playhead');
   if (!host) return;
   const comments = rvSorted();
-  if (ph) ph.textContent = `Playhead: ${fmtTC(state.playhead, state.project.fps)}`;
+  if (ph) ph.textContent = t('review.playhead', { tc: fmtTC(state.playhead, state.project.fps) });
   host.textContent = '';
-  if (pill) pill.textContent = comments.length ? `${comments.length} pin${comments.length === 1 ? '' : 's'}` : '';
+  if (pill) pill.textContent = comments.length ? (comments.length === 1 ? t('review.pins.one') : t('review.pins.many', { n: comments.length })) : '';
   if (!comments.length) {
     if (empty) empty.classList.remove('hidden');
     return;
@@ -6155,14 +6160,14 @@ function renderReviewList() {
     time.textContent = fmtTC(c.time, fps);
     const who = document.createElement('span');
     who.className = 'rv-who';
-    who.textContent = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ') || '💬 comment';
+    who.textContent = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ') || t('review.comment.fallback');
     head.append(time, who);
     const annCount = Array.isArray(c.annotations) ? c.annotations.length : 0;
     if (annCount) {
       const chip = document.createElement('span');
       chip.className = 'rv-ann-chip';
       chip.textContent = `🖍 ${annCount}`;
-      chip.title = `${annCount} annotation${annCount === 1 ? '' : 's'} on this pin`;
+      chip.title = annCount === 1 ? t('review.ann.title.one') : t('review.ann.title.many', { n: annCount });
       head.appendChild(chip);
     }
     const body = document.createElement('div');
@@ -6173,27 +6178,27 @@ function renderReviewList() {
     const jump = document.createElement('button');
     jump.className = 'mini pill';
     jump.type = 'button';
-    jump.textContent = '⤓ Jump';
-    jump.title = 'Seek the playhead to this comment';
+    jump.textContent = t('review.jump');
+    jump.title = t('review.jump.title');
     jump.addEventListener('click', () => setPlayhead(c.time));
     const shot = document.createElement('button');
     shot.className = 'mini pill';
     shot.type = 'button';
-    shot.textContent = annCount ? '🖼 Annotated frame' : '📸 Frame';
+    shot.textContent = annCount ? t('review.frame.annotated') : t('review.frame.plain');
     shot.title = annCount
-      ? 'Grab the frame at this time with its annotations drawn on'
-      : 'Grab the plain preview frame at this time';
+      ? t('review.frame.annotated.title')
+      : t('review.frame.plain.title');
     shot.addEventListener('click', () => { rvExportAnnotatedFrame(c); });
     const del = document.createElement('button');
     del.className = 'mini close rv-del';
     del.type = 'button';
     del.textContent = '✕';
-    del.title = 'Delete this comment';
-    del.setAttribute('aria-label', `Delete comment at ${fmtTC(c.time, fps)}`);
+    del.title = t('review.delete.title');
+    del.setAttribute('aria-label', t('review.delete.aria', { tc: fmtTC(c.time, fps) }));
     del.addEventListener('click', () => {
       if (removeComment(c.id)) {
         renderReviewList();
-        toast('Comment removed', 'info', 1800);
+        toast(t('review.removed'), 'info', 1800);
       }
     });
     actions.append(jump, shot, del);
@@ -6205,9 +6210,9 @@ function renderReviewList() {
 function addReviewComment() {
   const rawText = $('rv-text').value;
   const text = rawText.trim();
-  if (!text) { toast('Write the comment first', 'warn'); return; }
+  if (!text) { toast(t('review.needtext'), 'warn'); return; }
   if ([...text].length > FEEDBACK_LIMITS.text) {
-    toast(`Comment truncated to ${FEEDBACK_LIMITS.text} characters`, 'warn');
+    toast(t('review.truncated', { max: FEEDBACK_LIMITS.text }), 'warn');
   }
   const comment = addComment({
     time: state.playhead,
@@ -6215,24 +6220,24 @@ function addReviewComment() {
     label: $('rv-label').value,
     text
   });
-  if (!comment) { toast(`The ${FEEDBACK_LIMITS.pins}-comment cap is reached`, 'warn', 4200); return; }
+  if (!comment) { toast(t('review.cap', { max: FEEDBACK_LIMITS.pins }), 'warn', 4200); return; }
   $('rv-text').value = '';
   updateRvCounters();
   renderReviewList();
-  toast(`💬 Comment pinned at ${fmtTC(comment.time, state.project.fps)}`, 'good', 2400);
-  setStatus(`Review comment at ${fmtTC(comment.time, state.project.fps)}`);
+  toast(t('review.pinned', { tc: fmtTC(comment.time, state.project.fps) }), 'good', 2400);
+  setStatus(t('review.pinned.status', { tc: fmtTC(comment.time, state.project.fps) }));
 }
 
 // ---------- review JSON export / import ----------
 function exportReviewJSON() {
   const comments = rvSorted();
-  if (!comments.length) { toast('No review comments to export yet', 'warn'); return; }
+  if (!comments.length) { toast(t('review.export.none'), 'warn'); return; }
   const { doc, warnings } = buildReviewDocument(comments, { project: state.project.name });
   const name = rvReviewName('-review.json');
   download(name, JSON.stringify(doc, null, 2));
-  toast(`Exported ${doc.comments.length} review comment${doc.comments.length === 1 ? '' : 's'} → ${name}`, 'good', 4200);
+  toast(doc.comments.length === 1 ? t('review.exported.one', { name }) : t('review.exported.many', { n: doc.comments.length, name }), 'good', 4200);
   for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
-  setStatus(`Review exported: ${name}`);
+  setStatus(t('review.exported.status', { name }));
 }
 
 async function importReviewJSON(file) {
@@ -6240,12 +6245,12 @@ async function importReviewJSON(file) {
   try {
     text = await file.text();
   } catch (e) {
-    toast('Could not read that file', 'bad');
+    toast(t('review.readfail'), 'bad');
     return;
   }
   const { doc, errors, warnings } = parseReviewDocument(text);
   if (!doc) {
-    toast('Not a NovaCut review file — ' + (errors[0] || 'unknown problem'), 'bad', 6200);
+    toast(t('review.parsefail', { err: errors[0] || t('review.parsefail.unknown') }), 'bad', 6200);
     for (const err of errors.slice(1, 3)) toast(err, 'bad', 6200);
     return;
   }
@@ -6253,16 +6258,16 @@ async function importReviewJSON(file) {
   const res = importReviewComments(doc, dur > 0 ? { projectDuration: dur } : {});
   const kind = res.imported ? 'good' : 'warn';
   toast(
-    `Imported ${res.imported} comment${res.imported === 1 ? '' : 's'}` +
-    (res.skipped ? ` · ${res.skipped} duplicate${res.skipped === 1 ? '' : 's'} skipped` : ''),
+    (res.imported === 1 ? t('review.imported.one') : t('review.imported.many', { n: res.imported })) +
+    (res.skipped ? (res.skipped === 1 ? t('review.imported.dups.one') : t('review.imported.dups.many', { n: res.skipped })) : ''),
     kind, 5200
   );
   for (const w of res.warnings.slice(0, 4)) toast(w, 'warn', 5600);
   if (res.warnings.length > 4) {
-    toast(`…and ${res.warnings.length - 4} more warning${res.warnings.length - 4 === 1 ? '' : 's'}`, 'warn', 5600);
+    toast(res.warnings.length - 4 === 1 ? t('review.morewarnings.one') : t('review.morewarnings.many', { n: res.warnings.length - 4 }), 'warn', 5600);
   }
   renderReviewList();
-  setStatus(`Review imported: ${res.imported} comment${res.imported === 1 ? '' : 's'}`);
+  setStatus(res.imported === 1 ? t('review.imported.status.one') : t('review.imported.status.many', { n: res.imported }));
 }
 
 // ---------- annotated frame export ----------
@@ -6395,11 +6400,11 @@ async function rvExportAnnotatedFrame(comment) {
   rvFrameBusy = true;
   const prevPlayhead = state.playhead;
   try {
-    setStatus(`Grabbing the frame at ${fmtTC(comment.time, state.project.fps)}…`);
+    setStatus(t('review.grabbing', { tc: fmtTC(comment.time, state.project.fps) }));
     const dataUrl = await rvGrabFrameAt(comment.time);
-    if (!dataUrl) { toast('Could not render the frame', 'bad'); return; }
+    if (!dataUrl) { toast(t('toast.framerenderfail'), 'bad'); return; }
     const img = await rvLoadImage(dataUrl);
-    if (!img) { toast('Could not decode the frame', 'bad'); return; }
+    if (!img) { toast(t('review.framedecodefail'), 'bad'); return; }
     const W = state.project.width, H = state.project.height;
     const cv = document.createElement('canvas');
     cv.width = W;
@@ -6412,11 +6417,11 @@ async function rvExportAnnotatedFrame(comment) {
     const name = rvReviewName(`-review-${fmtTC(comment.time, state.project.fps).replace(/:/g, '-')}.png`);
     const p = await window.api.saveCard(out, name);
     if (p) {
-      toast(`Annotated frame saved → ${name}`, 'good', 4200);
-      setStatus(`Annotated frame exported: ${name}`);
+      toast(t('review.ann.saved', { name }), 'good', 4200);
+      setStatus(t('review.ann.exported', { name }));
     }
   } catch (e) {
-    toast('Could not export the annotated frame: ' + e.message, 'bad', 5200);
+    toast(t('review.ann.exportfail', { message: e.message }), 'bad', 5200);
   } finally {
     setPlayhead(prevPlayhead); // the user never loses their place
     rvFrameBusy = false;
@@ -6430,7 +6435,7 @@ async function rvExportAnnotatedFrame(comment) {
 // review takes ~35s of decode settling; the button stays disabled meanwhile.
 async function rvExportContactSheet() {
   const comments = rvSorted();
-  if (!comments.length) { toast('No review comments for a contact sheet yet', 'warn'); return; }
+  if (!comments.length) { toast(t('review.sheet.none'), 'warn'); return; }
   if (rvSheetBusy) return;
   rvSheetBusy = true;
   const btn = $('rv-sheet');
@@ -6456,7 +6461,7 @@ async function rvExportContactSheet() {
       const c = comments[i];
       const cell = layout.cells[i];
       if (!cell) continue;
-      setStatus(`Contact sheet: frame ${i + 1} of ${comments.length}…`);
+      setStatus(t('review.sheet.progress', { i: i + 1, total: comments.length }));
       const dataUrl = await rvGrabFrameAt(c.time);
       const img = dataUrl ? await rvLoadImage(dataUrl) : null;
       ctx.fillStyle = img ? '#17141C' : '#FFF0F7'; // undecodable cell: blush placeholder
@@ -6479,11 +6484,11 @@ async function rvExportContactSheet() {
     const name = rvReviewName('-contact-sheet.png');
     const p = await window.api.saveCard(out, name);
     if (p) {
-      toast(`Contact sheet saved — ${comments.length} frame${comments.length === 1 ? '' : 's'} → ${name}`, 'good', 5200);
-      setStatus(`Contact sheet exported: ${name}`);
+      toast(comments.length === 1 ? t('review.sheet.saved.one', { name }) : t('review.sheet.saved.many', { n: comments.length, name }), 'good', 5200);
+      setStatus(t('review.sheet.exported', { name }));
     }
   } catch (e) {
-    toast('Contact sheet failed: ' + e.message, 'bad', 5600);
+    toast(t('review.sheet.failed', { message: e.message }), 'bad', 5600);
   } finally {
     setPlayhead(prevPlayhead);
     rvSheetBusy = false;
@@ -6784,7 +6789,7 @@ function renderShortsPipelineControls() {
       sw.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = st.label;
+    label.textContent = dataLabel('capstyle', st.id, null, st.label);
     b.append(sw, label);
     b.addEventListener('click', () => { shCaptionStyle = st.id; refreshList(); });
     styleHost.appendChild(b);
@@ -6799,7 +6804,7 @@ function renderShortsList(plan) {
   if (!plan.shorts.length) {
     const row = document.createElement('div');
     row.className = 'sc-times';
-    row.textContent = 'No highlight candidates yet — add clips, drop a few markers (M) or run Scene cuts for denser scoring.';
+    row.textContent = t('shorts.nocands');
     listEl.appendChild(row);
     return;
   }
@@ -6812,7 +6817,7 @@ function renderShortsList(plan) {
     title.textContent = `⚡ ${s.suggestedTitle}`;
     const meta = document.createElement('span');
     meta.className = 'sh-meta';
-    meta.textContent = `${fmtDur(s.duration)} · score ${Math.round(s.score)}`;
+    meta.textContent = t('shorts.meta', { dur: fmtDur(s.duration), score: Math.round(s.score) });
     head.append(title, meta);
     const chips = document.createElement('div');
     chips.className = 'sh-chips';
@@ -6823,7 +6828,7 @@ function renderShortsList(plan) {
     const clipChip = document.createElement('span');
     clipChip.className = 'sh-chip';
     const n = Array.isArray(s.clips) ? s.clips.length : 0;
-    clipChip.textContent = `${n} clip${n === 1 ? '' : 's'}`;
+    clipChip.textContent = n === 1 ? t('shorts.clips.one') : t('shorts.clips.many', { n });
     chips.appendChild(clipChip);
     for (const r of (Array.isArray(s.reasons) ? s.reasons : []).slice(0, 4)) {
       const c = document.createElement('span');
@@ -6847,7 +6852,7 @@ function renderShortsList(plan) {
       else if (fitRaw === 'cover') bits.push(t('shorts.fit.cover'));
       else if (fitRaw) bits.push(fitRaw);
       const st = captionStyle(ep.captionStyle);
-      bits.push(st ? st.label : ep.captionStyle);
+      bits.push(st ? dataLabel('capstyle', st.id, null, st.label) : ep.captionStyle);
       planChip.textContent = bits.join(' · ');
       chips.appendChild(planChip);
     }
@@ -6879,27 +6884,27 @@ function runShortsAnalysis() {
   shLastPlan = null;
   goBtn.disabled = true;
   if (exportBtn) exportBtn.disabled = true;
-  if (!state.project) { statusEl.textContent = 'Open a project first.'; renderShortsList({ shorts: [] }); return; }
+  if (!state.project) { statusEl.textContent = t('shorts.openfirst'); renderShortsList({ shorts: [] }); return; }
   // planShorts is pure and synchronous: inputs are never mutated, no ffmpeg
   const plan = planShorts(state.project, shortsOpts());
   shLastPlan = plan;
   const summary = shortsSummary(plan);
   renderShortsList(plan);
   if (!summary.count) {
-    statusEl.textContent = 'No highlight candidates — the clips may be too short. Try a smaller target length, or add markers (M) on your favourite moments.';
+    statusEl.textContent = t('shorts.nocands2');
     return;
   }
-  statusEl.textContent = `Found ${summary.count} short${summary.count === 1 ? '' : 's'} — ${fmtDur(summary.totalSec)} of highlight ready to post.`;
+  statusEl.textContent = summary.count === 1 ? t('shorts.found.one', { dur: fmtDur(summary.totalSec) }) : t('shorts.found.many', { n: summary.count, dur: fmtDur(summary.totalSec) });
   goBtn.disabled = false;
   if (exportBtn) exportBtn.disabled = false;
   const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
   summaryEl.append(
-    bold(`${summary.count} short${summary.count === 1 ? '' : 's'}`),
-    document.createTextNode(` · ${fmtDur(summary.totalSec)} total · avg score ${summary.avgScore.toFixed(1)}`)
+    bold(summary.count === 1 ? t('shorts.summary.one') : t('shorts.summary.many', { n: summary.count })),
+    document.createTextNode(t('shorts.sumtail', { dur: fmtDur(summary.totalSec), score: summary.avgScore.toFixed(1) }))
   );
   for (const w of plan.warnings || []) {
     const line = document.createElement('div');
-    line.textContent = '⚠ ' + w;
+    line.textContent = t('shorts.warnline', { w });
     warnEl.appendChild(line);
   }
 }
@@ -6913,7 +6918,7 @@ function runShortsAnalysis() {
 // would each push their own entry.
 function createShortTracks() {
   const plan = shLastPlan;
-  if (!plan || !plan.shorts.length) { toast('Nothing to create — analyze first', 'warn'); return; }
+  if (!plan || !plan.shorts.length) { toast(t('shorts.nothing'), 'warn'); return; }
   // Pre-flight: every sub-range needs its media. Missing media skips the
   // sub-range with a warning; a short with no usable clip is dropped so we
   // never create an empty track.
@@ -6924,7 +6929,7 @@ function createShortTracks() {
     for (const sub of Array.isArray(short.clips) ? short.clips : []) {
       const media = getMedia(sub.mediaId);
       if (!media) {
-        warnings.push(`"${short.suggestedTitle}": skipped a clip — its media is no longer in the library.`);
+        warnings.push(t('shorts.skipclip', { title: short.suggestedTitle }));
         continue;
       }
       const dur = Number(sub.end) - Number(sub.start);
@@ -6940,7 +6945,7 @@ function createShortTracks() {
     if (items.length) prepared.push({ short, items });
   }
   if (!prepared.length) {
-    toast('Could not create any shorts — the source media is missing', 'bad', 4200);
+    toast(t('shorts.create.nofit'), 'bad', 4200);
     return;
   }
   pushHistory();
@@ -6978,8 +6983,8 @@ function createShortTracks() {
   $('shorts-modal').classList.add('hidden'); // structure changed; reopen to re-analyze
   zoomFit();
   refreshPreviewEmpty();
-  toast(`⚡ ${prepared.length} short${prepared.length === 1 ? '' : 's'} created`, 'good', 4200);
-  setStatus(`Shorts Factory: ${prepared.length} short track${prepared.length === 1 ? '' : 's'} created (${createdClips.length} clips)`);
+  toast(prepared.length === 1 ? t('shorts.created.one') : t('shorts.created.many', { n: prepared.length }), 'good', 4200);
+  setStatus(prepared.length === 1 ? t('shorts.created.status.one', { clips: createdClips.length }) : t('shorts.created.status.many', { n: prepared.length, clips: createdClips.length }));
   for (const w of warnings) toast(w, 'warn', 5200);
 }
 
@@ -7028,8 +7033,8 @@ function makeItAShort(short) {
   if (!state.project || !short || typeof short !== 'object') return;
   const ep = buildShortExportPlan(short, state.project, shortsPipelineOpts());
   const { items, warnings } = prepareShortItems(ep, { getClip, getMedia });
-  for (const w of ep.warnings) toast('⚠ ' + w, 'warn', 5200);
-  for (const w of warnings) toast('⚠ ' + w, 'warn', 5200);
+  for (const w of ep.warnings) toast(t('shorts.warnline', { w }), 'warn', 5200);
+  for (const w of warnings) toast(t('shorts.warnline', { w }), 'warn', 5200);
   if (!items.length) { toast(t('shorts.make.noclips'), 'bad', 4200); return; }
   pushHistory();
   const track = buildShortTrackFromItems(short.suggestedTitle, items);
@@ -7051,7 +7056,7 @@ function makeItAShort(short) {
   refreshPreviewEmpty();
   const styleLabel = style ? style.label : shCaptionStyle;
   toast(t('shorts.make.done', { title: String(short.suggestedTitle || 'Short'), style: styleLabel }), 'good', 4600);
-  setStatus(`Shorts Factory: "${track.name}" created — ${items.length} clip${items.length === 1 ? '' : 's'}, ${styleLabel} captions (one undo reverses it)`);
+  setStatus(items.length === 1 ? t('shorts.made.status.one', { name: track.name, style: styleLabel }) : t('shorts.made.status.many', { name: track.name, n: items.length, style: styleLabel }));
 }
 
 // Shift the project's captions into a short's 0-based window so a batch
@@ -7137,7 +7142,7 @@ async function exportAllShorts() {
   if (!state.project) return;
   if (!plan || !plan.shorts.length) { toast(t('shorts.exportall.noplan'), 'warn'); return; }
   const batch = planShortsBatch(plan, { project: state.project, order: 'score', ...shortsPipelineOpts() });
-  for (const w of batch.warnings) toast('⚠ ' + w, 'warn', 5200);
+  for (const w of batch.warnings) toast(t('shorts.warnline', { w }), 'warn', 5200);
   if (!batch.jobs.length) { toast(t('shorts.exportall.nojobs'), 'warn'); return; }
   const picked = await window.api.exportDialog('shorts.mp4');
   if (!picked) return; // the user cancelled the output picker - nothing queued
@@ -7169,7 +7174,7 @@ async function exportAllShorts() {
   enqueueExports(specs);
   showExportDock();
   toast(t('shorts.exportall.queued', { n: specs.length }), 'info', 3600);
-  setStatus(`Repurposing: ${specs.length} short export${specs.length === 1 ? '' : 's'} queued — the timeline stays untouched, watch the queue panel`);
+  setStatus(specs.length === 1 ? t('shorts.queued.status.one') : t('shorts.queued.status.many', { n: specs.length }));
 }
 
 function openShorts() {
@@ -7226,7 +7231,7 @@ function renderCardStyles() {
       sw.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = st.label;
+    label.textContent = dataLabel('cardstyle', st.id, null, st.label);
     b.append(sw, label);
     b.addEventListener('click', () => { cardStyleId = st.id; renderCardStyles(); scheduleCardPreview(); });
     host.appendChild(b);
@@ -7239,12 +7244,12 @@ function renderCardTemplates() {
   sel.innerHTML = '';
   const custom = document.createElement('option');
   custom.value = '';
-  custom.textContent = 'Custom text';
+  custom.textContent = t('card.custom');
   sel.appendChild(custom);
   for (const t of CARD_TEMPLATES) {
     const o = document.createElement('option');
     o.value = t.id;
-    o.textContent = `${t.label} — “${t.title}”`;
+    o.textContent = `${dataLabel('cardtpl', t.id, 'label', t.label)} — “${dataLabel('cardtpl', t.id, 'title', t.title)}”`;
     sel.appendChild(o);
   }
 }
@@ -7304,7 +7309,7 @@ function openCardModal() {
 
 async function createCard() {
   const title = $('cd-title').value.trim();
-  if (!title) { toast('Give the card a title first', 'warn'); return; }
+  if (!title) { toast(t('card.nottitle'), 'warn'); return; }
   const dims = cardDims();
   const dataUrl = drawCard({
     title,
@@ -7320,19 +7325,19 @@ async function createCard() {
     if (!media) throw new Error('could not import the card');
     if ($('cd-insert').checked) {
       const clip = insertCard(media.id, state.playhead, parseFloat($('cd-length').value) || 3, { fadeIn: 0.25, fadeOut: 0.25 });
-      if (!clip) toast('Card added to the media bin (no free video track)', 'warn', 4200);
+      if (!clip) toast(t('card.binofallback'), 'warn', 4200);
       else {
-        toast('Title card added to the timeline', 'good');
-        setStatus('Title card inserted');
+        toast(t('card.added'), 'good');
+        setStatus(t('card.inserted'));
         refreshPreviewEmpty();
       }
     } else {
-      toast('Card saved to the media bin', 'good');
+      toast(t('card.saved'), 'good');
     }
     $('card-modal').classList.add('hidden');
     switchTab('media');
   } catch (e) {
-    toast('Could not create the card: ' + e.message, 'bad', 5000);
+    toast(t('card.createfail', { message: e.message }), 'bad', 5000);
   }
 }
 
@@ -7345,8 +7350,8 @@ function wireCard() {
   $('cd-template').addEventListener('change', (e) => {
     const t = CARD_TEMPLATES.find(x => x.id === e.target.value);
     if (t) {
-      $('cd-title').value = t.title;
-      $('cd-subtitle').value = t.subtitle;
+      $('cd-title').value = dataLabel('cardtpl', t.id, 'title', t.title);
+      $('cd-subtitle').value = dataLabel('cardtpl', t.id, 'subtitle', t.subtitle);
     }
     scheduleCardPreview();
   });
@@ -7389,25 +7394,25 @@ function renderTplList() {
   const host = $('tpl-list');
   if (!host) return;
   host.innerHTML = '';
-  for (const t of TEMPLATE_CATALOG) {
+  for (const tpl of TEMPLATE_CATALOG) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'tpl-item' + (tplId === t.id ? ' active' : '');
+    b.className = 'tpl-item' + (tplId === tpl.id ? ' active' : '');
     const head = document.createElement('span');
     head.className = 'tpl-item-head';
     const name = document.createElement('b');
-    name.textContent = t.name;
+    name.textContent = dataLabel('template', tpl.id, 'name', tpl.name);
     const kind = document.createElement('span');
     kind.className = 'tpl-kind';
-    kind.textContent = t.kind === 'card' ? 'card' : 'on clip';
+    kind.textContent = tpl.kind === 'card' ? t('templates.kind.card') : t('templates.kind.onclip');
     head.append(name, kind);
     const desc = document.createElement('span');
     desc.className = 'tpl-item-desc';
-    desc.textContent = t.description;
+    desc.textContent = dataLabel('template', tpl.id, 'description', tpl.description);
     b.append(head, desc);
     b.addEventListener('click', () => {
-      if (tplId === t.id) return;
-      tplId = t.id;
+      if (tplId === tpl.id) return;
+      tplId = tpl.id;
       applyTplDefaults();
       renderTplList();
     });
@@ -7431,7 +7436,7 @@ function renderTplPalettes() {
       sw.appendChild(i);
     }
     const label = document.createElement('span');
-    label.textContent = p.name;
+    label.textContent = dataLabel('palette', p.id, null, p.name);
     b.append(sw, label);
     b.addEventListener('click', () => {
       tplPaletteId = p.id;
@@ -7444,16 +7449,16 @@ function renderTplPalettes() {
 
 // Refill the form from the selected template's defaults and refresh preview.
 function applyTplDefaults() {
-  const t = tplCurrent();
-  const o = defaultTemplateOpts(t.id) || { text: '', subtitle: '', handle: '', duration: 3 };
+  const tpl = tplCurrent();
+  const o = defaultTemplateOpts(tpl.id) || { text: '', subtitle: '', handle: '', duration: 3 };
   $('tpl-title').value = o.text;
   $('tpl-subtitle').value = o.subtitle;
   $('tpl-handle').value = o.handle;
   $('tpl-duration').value = String(o.duration);
   $('tpl-duration-val').textContent = `${Number(o.duration).toFixed(1)}s`;
-  $('tpl-subtitle-label').textContent = t.id === 'lowerthird' ? 'Role' : 'Subtitle';
-  $('tpl-subtitle-row').classList.toggle('hidden', t.id === 'hook');
-  $('tpl-handle-row').classList.toggle('hidden', t.id !== 'outro');
+  $('tpl-subtitle-label').textContent = tpl.id === 'lowerthird' ? t('templates.role') : t('templates.subtitle');
+  $('tpl-subtitle-row').classList.toggle('hidden', tpl.id === 'hook');
+  $('tpl-handle-row').classList.toggle('hidden', tpl.id !== 'outro');
   renderTplPreview();
 }
 
@@ -7471,11 +7476,13 @@ function renderTplWarnings(plan) {
   const b = document.createElement('b');
   b.textContent = tplCurrent().name;
   head.append(b, document.createTextNode(
-    ` — ${plan.clips.length} clip${plan.clips.length === 1 ? '' : 's'}, ${fmtDur(plan.total)} total`));
+    plan.clips.length === 1
+      ? t('templates.warnclip.one', { dur: fmtDur(plan.total) })
+      : t('templates.warnclip.many', { n: plan.clips.length, dur: fmtDur(plan.total) })));
   el.appendChild(head);
   for (const w of plan.warnings) {
     const line = document.createElement('div');
-    line.textContent = '💡 ' + w;
+    line.textContent = t('templates.warnline', { w });
     el.appendChild(line);
   }
 }
@@ -7555,7 +7562,7 @@ function applyOverlayPlan(plan, clip) {
         if (first) Object.assign(first.title, plan.clips[0].titlePatch);
       }
     }
-    if (!second) note = 'the clip is too short for the full two-phase lower third — only the name phase was applied';
+    if (!second) note = t('templates.ltshort');
   }
   if (!second) {
     // no split happened: one history step covers the title patch
@@ -7566,17 +7573,17 @@ function applyOverlayPlan(plan, clip) {
     Object.assign(second.title, plan.clips[1].titlePatch);
   }
   if (note) toast(note, 'warn', 5200);
-  toast('Lower third added ✨', 'good');
-  setStatus(`Lower third applied at ${fmtTC(state.playhead, state.project.fps)}`);
+  toast(t('templates.ltadded'), 'good');
+  setStatus(t('templates.ltstatus', { tc: fmtTC(state.playhead, state.project.fps) }));
   refreshPreviewEmpty();
 }
 
 async function insertTemplate() {
-  const t = tplCurrent();
-  const plan = buildTemplate(t.id, tplOpts());
+  const tpl = tplCurrent();
+  const plan = buildTemplate(tpl.id, tplOpts());
   renderTplWarnings(plan);
-  if (!plan || !plan.clips.length) { toast('This template could not be planned', 'bad'); return; }
-  if (t.kind === 'card') {
+  if (!plan || !plan.clips.length) { toast(t('templates.noplan'), 'bad'); return; }
+  if (tpl.kind === 'card') {
     const clipPlan = plan.clips[0];
     try {
       const dataUrl = drawCard(clipPlan.cardOpts);
@@ -7587,22 +7594,22 @@ async function insertTemplate() {
       const at = $('tpl-at-end').checked ? timelineDuration() : state.playhead;
       const clip = insertCard(media.id, at, clipPlan.duration, { fadeIn: 0.25, fadeOut: 0.25 });
       if (!clip) {
-        toast('Card added to the media bin (no free video track)', 'warn', 4200);
+        toast(t('card.binofallback'), 'warn', 4200);
       } else {
-        toast(`${t.name} added to the timeline ✨`, 'good');
-        setStatus(`${t.name} inserted at ${fmtTC(at, state.project.fps)}`);
+        toast(t('templates.added', { name: tpl.name }), 'good');
+        setStatus(t('templates.inserted', { name: tpl.name, tc: fmtTC(at, state.project.fps) }));
         refreshPreviewEmpty();
       }
       $('templates-modal').classList.add('hidden');
     } catch (e) {
-      toast('Could not create the card: ' + e.message, 'bad', 5000);
+      toast(t('card.createfail', { message: e.message }), 'bad', 5000);
     }
     return;
   }
   // overlay template: needs footage under the playhead to style
   const clip = clipAtPlayhead();
   if (!clip) {
-    toast('Put the playhead on a video clip first — the lower third styles the footage underneath it', 'warn', 4600);
+    toast(t('templates.ltneedclip'), 'warn', 4600);
     return;
   }
   applyOverlayPlan(plan, clip);
@@ -7643,13 +7650,13 @@ function openFormatModal() {
     emoji.textContent = p.emoji;
     const copy = document.createElement('span');
     const name = document.createElement('b');
-    name.textContent = p.label;
+    name.textContent = dataLabel('preset', p.id, 'label', p.label);
     const aspect = document.createElement('span');
     aspect.className = 'preset-aspect';
     aspect.textContent = `${p.aspect} · ${p.width}×${p.height}`;
     const blurb = document.createElement('span');
     blurb.className = 'preset-blurb';
-    blurb.textContent = p.blurb;
+    blurb.textContent = dataLabel('preset', p.id, 'blurb', p.blurb);
     copy.append(name, aspect, blurb);
     b.append(emoji, copy);
     b.addEventListener('click', () => {
@@ -7657,7 +7664,7 @@ function openFormatModal() {
       $('format-modal').classList.add('hidden');
       renderStudio();
       updateFormatChip();
-      toast(`Format: ${p.label} (${p.aspect})`, 'good');
+      toast(t('format.picked', { label: p.label, aspect: p.aspect }), 'good');
     });
     host.appendChild(b);
   }
@@ -8251,8 +8258,8 @@ function wireKeys() {
 
     if (mod) {
       const key = e.key.toLowerCase();
-      if (key === 'z') { e.preventDefault(); if (!undo()) setStatus('Nothing to undo'); return; }
-      if (key === 'y') { e.preventDefault(); if (!redo()) setStatus('Nothing to redo'); return; }
+      if (key === 'z') { e.preventDefault(); if (!undo()) setStatus(t('status.undo.none')); return; }
+      if (key === 'y') { e.preventDefault(); if (!redo()) setStatus(t('status.redo.none')); return; }
       if (key === 's') { e.preventDefault(); if (e.shiftKey) doSaveAs(); else doSave(); return; }
       if (key === 'o') { e.preventDefault(); doOpen(); return; }
       if (key === 'i') { e.preventDefault(); doImport(); return; }
@@ -8260,7 +8267,7 @@ function wireKeys() {
       // Ctrl+Shift+K must be tested BEFORE the plain Ctrl+K split branch:
       // e.key lowercases, so the shift state is the only discriminator.
       if (key === 'k' && e.shiftKey) { e.preventDefault(); addKeyframesAtPlayhead(); return; }
-      if (key === 'k') { e.preventDefault(); if (splitAtPlayhead().length) setStatus('Split at playhead'); return; }
+      if (key === 'k') { e.preventDefault(); if (splitAtPlayhead().length) setStatus(t('status.split')); return; }
       if (key === 'n') { e.preventDefault(); doNew(); return; }
       if (key === 'm') { e.preventDefault(); openMontage(); return; }
       if (key === 'x' && e.shiftKey) { e.preventDefault(); openAutoCut(); return; }
@@ -8286,7 +8293,7 @@ function wireKeys() {
 
     switch (e.key) {
       case ' ': e.preventDefault(); preview.togglePlay(); return;
-      case 'Delete': case 'Backspace': e.preventDefault(); if (deleteSelection()) { setStatus('Deleted'); refreshPreviewEmpty(); } return;
+      case 'Delete': case 'Backspace': e.preventDefault(); if (deleteSelection()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return;
       case 'ArrowLeft': e.preventDefault(); preview.stepFrame(e.shiftKey ? -10 : -1); return;
       case 'ArrowRight': e.preventDefault(); preview.stepFrame(e.shiftKey ? 10 : 1); return;
       case 'Home': e.preventDefault(); preview.stop(); return;
@@ -8304,7 +8311,7 @@ function wireKeys() {
 
 function cycleFit() {
   const clips = state.selection.size ? [...state.selection].map(getClip).filter(Boolean) : [];
-  if (!clips.length) { toast('Select a clip to change its fit mode', 'warn', 2000); return; }
+  if (!clips.length) { toast(t('fit.needclip'), 'warn', 2000); return; }
   const order = FIT_MODES.map(f => f.id);
   // setClipFit() pushes history itself — no outer pushHistory, or the first
   // Ctrl+Z would undo an identical snapshot (a no-op step).
@@ -8314,7 +8321,7 @@ function cycleFit() {
     setClipFit(c.id, next);
   }
   const first = clips[0];
-  toast(`Fit: ${FIT_MODES.find(f => f.id === first.fit)?.label || first.fit}`, 'info', 1800);
+  toast(t('fit.set', { mode: FIT_MODES.find(f => f.id === first.fit)?.label || first.fit }), 'info', 1800);
 }
 
 // ---------- menu events from the main process ----------
@@ -8338,7 +8345,7 @@ function wireMenus() {
     'menu:titleCard': openCardModal,
     'menu:montage': openMontage,
     'menu:marker': addMarkerAtPlayhead,
-    'menu:brand': () => { switchTab('project'); toast('Brand watermark settings are in the Studio tab', 'info', 2600); },
+    'menu:brand': () => { switchTab('project'); toast(t('toast.brand.studio'), 'info', 2600); },
     'menu:safeZones': () => $('btn-safe').click(),
     'menu:welcome': openWelcome,
     'menu:help': openHelp,

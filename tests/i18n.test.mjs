@@ -231,3 +231,117 @@ test('zh-CN translations are natural product Chinese, not transliterations', () 
     }
   }
 });
+
+// =====================================================================
+// Sprint 26B (task-56) - extraction completion. The S19-A backlog is now
+// extracted (dynamic toasts/status, sink literals, select options,
+// data-driven labels). Same hermetic static-assert pattern as the blocks
+// above: every new key family must resolve in BOTH catalogs, and the
+// data-label key map must cover every translatable record field of the
+// pure data modules (presets/templates/covers/sfx stay i18n-free - the
+// labels resolve at render time through dataLabel()).
+// =====================================================================
+
+test('S26-B: the extracted sink/toast key families resolve in both catalogs', () => {
+  const families = [
+    // media bin organization + bulk organize (BULK_ORG_COPY is key-driven)
+    'status.media.removed', 'media.stars.title', 'media.tag.remove', 'media.kw.remove',
+    'media.org.addtag', 'media.org.addkw', 'media.org.addtag.title', 'media.org.addkw.title',
+    'media.org.tag.ph', 'media.org.kw.ph', 'media.org.dup.tag', 'media.org.dup.kw',
+    'bulk.org.tag.title', 'bulk.org.tag.hint', 'bulk.org.tag.ph',
+    'bulk.org.rate.title', 'bulk.org.rate.hint',
+    'bulk.org.kw.title', 'bulk.org.kw.hint', 'bulk.org.kw.ph',
+    'bulk.selfirst', 'bulk.ph.default', 'bulk.typetag',
+    'bulk.tag.done', 'bulk.tag.none', 'bulk.tag.status',
+    'bulk.rate.cleared', 'bulk.rate.rated', 'bulk.rate.none', 'bulk.rate.status',
+    'bulk.typekw', 'bulk.kw.done', 'bulk.kw.none', 'bulk.kw.status',
+    // import / placement / captions
+    'toast.notrack', 'status.media.added', 'status.media.added.transition',
+    'status.media.addedend', 'status.imported',
+    'subs.imported.cues', 'subs.readfail', 'subs.nofile', 'subs.readfailpath',
+    'subs.style.toast', 'subs.wordtimings.attached', 'subs.startsec', 'subs.endsec',
+    'subs.autotime.cue.title', 'subs.autotime.cue.aria', 'subs.delcue',
+    // inspector static markup + select options (index.html data-i18n)
+    'inspector.sec.clip', 'inspector.name', 'inspector.start', 'inspector.duration',
+    'inspector.sec.frame', 'inspector.fit', 'inspector.fit.contain', 'inspector.fit.cover',
+    'inspector.fit.blur', 'inspector.fit.stretch', 'inspector.speed', 'inspector.opacity',
+    'inspector.scale', 'inspector.rotation', 'inspector.posx', 'inspector.posy',
+    'inspector.sec.audio', 'inspector.volume', 'inspector.mute', 'inspector.fadein',
+    'inspector.fadeout', 'inspector.sec.title', 'inspector.show', 'inspector.title.ph',
+    'inspector.size', 'inspector.colour', 'inspector.anim', 'inspector.titleanim.fade',
+    'inspector.titleanim.pop', 'inspector.titleanim.slideup', 'inspector.titleanim.none',
+    'inspector.sticker', 'inspector.stickercolour', 'inspector.caps',
+    'inspector.sec.transition', 'inspector.trans.type', 'inspector.trans.duration',
+    'inspector.trans.hint',
+    'studio.brand.corner.tl', 'studio.brand.corner.tc', 'studio.brand.corner.tr',
+    'studio.brand.corner.ml', 'studio.brand.corner.mr', 'studio.brand.corner.bl',
+    'studio.brand.corner.bc', 'studio.brand.corner.br',
+    'trans.name.fade', 'trans.name.fadeblack', 'trans.name.wipeleft', 'trans.name.wiperight',
+    'trans.name.wipeup', 'trans.name.wipedown', 'trans.name.slideleft', 'trans.name.slideright',
+    'trans.name.smoothleft', 'trans.name.smoothright', 'trans.name.circleopen',
+    'trans.name.radial', 'trans.name.pixelize', 'trans.name.dissolve', 'trans.name.distance',
+    'trans.name.zoomin',
+    'export.fmt.mp4', 'export.fmt.mov', 'export.fmt.webm', 'export.fmt.mp3', 'export.fmt.wav',
+    'export.res.4k', 'export.res.fullhd', 'export.res.hd', 'export.res.sd',
+    'export.res.vertical', 'export.res.square', 'export.res.portrait',
+    'export.quality.high', 'export.quality.medium', 'export.quality.low',
+    'albums.rating.up1', 'albums.rating.up2', 'albums.rating.up3', 'albums.rating.up4',
+    'albums.rating.only5'
+  ];
+  const missing = [];
+  for (const k of families) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S26-B sink/toast keys missing from the catalogs');
+  // the zh side must actually differ where the English is translatable copy
+  assert.notEqual(I.CATALOGS['zh-CN']['inspector.sec.clip'], 'Clip');
+  assert.notEqual(I.CATALOGS['zh-CN']['trans.name.fade'], 'Cross dissolve');
+  assert.notEqual(I.CATALOGS['zh-CN']['export.quality.high'], 'High (CRF 18)');
+});
+
+test('S26-B: every data module record carries a resolvable data-label key', async () => {
+  // the data modules stay PURE (no i18n import); the key map in the catalogs
+  // must cover every translatable field of every record, or the render-time
+  // dataLabel() calls silently degrade to English.
+  const P = await import('../renderer/js/presets.js');
+  const T = await import('../renderer/js/templates.js');
+  const C = await import('../renderer/js/covers.js');
+  const S = await import('../renderer/js/sfx.js');
+  const need = [];
+  for (const p of P.PROJECT_PRESETS) need.push(`data.preset.${p.id}.label`, `data.preset.${p.id}.blurb`);
+  for (const s of P.CAPTION_STYLES) need.push(`data.capstyle.${s.id}`);
+  for (const s of P.CARD_STYLES) need.push(`data.cardstyle.${s.id}`);
+  for (const p of P.BRAND_PALETTES) need.push(`data.palette.${p.id}`);
+  for (const f of P.BRAND_FONT_PRESETS) need.push(`data.font.${f.id}.name`, `data.font.${f.id}.hint`);
+  for (const t of P.CARD_TEMPLATES) need.push(`data.cardtpl.${t.id}.label`, `data.cardtpl.${t.id}.title`, `data.cardtpl.${t.id}.subtitle`);
+  for (const t of T.TEMPLATE_CATALOG) need.push(`data.template.${t.id}.name`, `data.template.${t.id}.description`);
+  for (const t of C.COVER_TEMPLATES) need.push(`data.cvtpl.${t.id}.name`, `data.cvtpl.${t.id}.description`);
+  for (const e of S.listSfx()) need.push(`data.sfx.${e.id}`);
+  const missing = [];
+  for (const k of need) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'data-label keys missing from the catalogs');
+  assert.ok(need.length >= 60, `expected a substantial data-label map, got ${need.length} keys`);
+});
+
+test('S26-B: dataLabel() resolves per locale and falls back to the data field', () => {
+  I.setLocale('zh-CN');
+  assert.equal(I.dataLabel('preset', 'shorts', 'label'), 'Shorts 与 Reels');
+  assert.equal(I.dataLabel('sfx', 'ding'), '叮');
+  // unknown id -> the caller's fallback (the record's own English field),
+  // never the key string and never a console warn
+  assert.equal(I.dataLabel('preset', 'klingon', 'label', 'Klingon'), 'Klingon');
+  assert.equal(I.dataLabel('sfx', 'klingon', null, 'Klingon SFX'), 'Klingon SFX');
+  I.setLocale('en');
+  assert.equal(I.dataLabel('preset', 'shorts', 'label'), 'Shorts & Reels');
+  assert.equal(I.dataLabel('template', 'intro', 'name'), 'Branded intro');
+  // the S24-B lesson: a dataLabel miss must NOT leave t()'s warn machinery
+  // noisy - data labels are optional garnish, the fallback is silent
+});

@@ -172,14 +172,14 @@
           <div class="row-split">
             <label class="fld"><span data-i18n="studio.brand.corner">Corner</span>
               <select id="brand-corner">
-                <option value="tl">Top left</option>
-                <option value="tc">Top centre</option>
-                <option value="tr">Top right</option>
-                <option value="ml">Middle left</option>
-                <option value="mr">Middle right</option>
-                <option value="bl">Bottom left</option>
-                <option value="bc">Bottom centre</option>
-                <option value="br" selected>Bottom right</option>
+                <option value="tl" data-i18n="studio.brand.corner.tl">Top left</option>
+                <option value="tc" data-i18n="studio.brand.corner.tc">Top centre</option>
+                <option value="tr" data-i18n="studio.brand.corner.tr">Top right</option>
+                <option value="ml" data-i18n="studio.brand.corner.ml">Middle left</option>
+                <option value="mr" data-i18n="studio.brand.corner.mr">Middle right</option>
+                <option value="bl" data-i18n="studio.brand.corner.bl">Bottom left</option>
+                <option value="bc" data-i18n="studio.brand.corner.bc">Bottom centre</option>
+                <option value="br" selected data-i18n="studio.brand.corner.br">Bottom right</option>
               </select>
             </label>
             <label class="fld"><span data-i18n="studio.brand.size">Size</span> <input type="range" id="brand-scale" min="0.04" max="0.5" step="0.01" value="0.16"></label>
@@ -285,83 +285,83 @@
         </div>
         <div id="props-form" class="hidden">
           <div class="prop-section" id="sec-basic">
-            <div class="prop-head">Clip</div>
-            <div class="prop-row"><label>Name</label><span id="prop-name" class="prop-static"></span></div>
-            <div class="prop-row"><label id="lbl-prop-start" for="prop-start">Start</label><input type="number" id="prop-start" step="0.1" min="0"><span class="unit">s</span></div>
-            <div class="prop-row"><label id="lbl-prop-duration" for="prop-duration">Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"><span class="unit">s</span></div>
+            <div class="prop-head" data-i18n="inspector.sec.clip">Clip</div>
+            <div class="prop-row"><label data-i18n="inspector.name">Name</label><span id="prop-name" class="prop-static"></span></div>
+            <div class="prop-row"><label id="lbl-prop-start" for="prop-start" data-i18n="inspector.start">Start</label><input type="number" id="prop-start" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-duration" for="prop-duration" data-i18n="inspector.duration">Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"><span class="unit">s</span></div>
           </div>
 
           <div class="prop-section" id="sec-video">
-            <div class="prop-head">Frame</div>
-            <div class="prop-row"><label id="lbl-prop-fit" for="prop-fit">Fit</label>
+            <div class="prop-head" data-i18n="inspector.sec.frame">Frame</div>
+            <div class="prop-row"><label id="lbl-prop-fit" for="prop-fit" data-i18n="inspector.fit">Fit</label>
               <select id="prop-fit">
-                <option value="contain">Fit — whole frame</option>
-                <option value="cover">Fill — crop edges</option>
-                <option value="blur">Blur fill — soft background</option>
-                <option value="stretch">Stretch</option>
+                <option value="contain" data-i18n="inspector.fit.contain">Fit — whole frame</option>
+                <option value="cover" data-i18n="inspector.fit.cover">Fill — crop edges</option>
+                <option value="blur" data-i18n="inspector.fit.blur">Blur fill — soft background</option>
+                <option value="stretch" data-i18n="inspector.fit.stretch">Stretch</option>
               </select>
             </div>
-            <div class="prop-row"><label id="lbl-prop-speed" for="prop-speed">Speed</label><input type="number" id="prop-speed" step="0.05" min="0.1" max="10"><span class="unit">×</span></div>
-            <div class="prop-row"><label id="lbl-prop-opacity" for="prop-opacity">Opacity</label><input type="range" id="prop-opacity" min="0" max="1" step="0.01"><span id="prop-opacity-val" class="unit"></span></div>
-            <div class="prop-row"><label id="lbl-prop-scale" for="prop-scale">Scale</label><input type="number" id="prop-scale" step="0.05" min="0.1" max="5"><span class="unit">×</span></div>
-            <div class="prop-row"><label id="lbl-prop-rotation" for="prop-rotation">Rotation</label><input type="number" id="prop-rotation" step="1" min="-180" max="180"><span class="unit">°</span></div>
-            <div class="prop-row"><label id="lbl-prop-x" for="prop-x">Position X</label><input type="number" id="prop-x" step="1"><span class="unit">px</span></div>
-            <div class="prop-row"><label id="lbl-prop-y" for="prop-y">Position Y</label><input type="number" id="prop-y" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-speed" for="prop-speed" data-i18n="inspector.speed">Speed</label><input type="number" id="prop-speed" step="0.05" min="0.1" max="10"><span class="unit">×</span></div>
+            <div class="prop-row"><label id="lbl-prop-opacity" for="prop-opacity" data-i18n="inspector.opacity">Opacity</label><input type="range" id="prop-opacity" min="0" max="1" step="0.01"><span id="prop-opacity-val" class="unit"></span></div>
+            <div class="prop-row"><label id="lbl-prop-scale" for="prop-scale" data-i18n="inspector.scale">Scale</label><input type="number" id="prop-scale" step="0.05" min="0.1" max="5"><span class="unit">×</span></div>
+            <div class="prop-row"><label id="lbl-prop-rotation" for="prop-rotation" data-i18n="inspector.rotation">Rotation</label><input type="number" id="prop-rotation" step="1" min="-180" max="180"><span class="unit">°</span></div>
+            <div class="prop-row"><label id="lbl-prop-x" for="prop-x" data-i18n="inspector.posx">Position X</label><input type="number" id="prop-x" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-y" for="prop-y" data-i18n="inspector.posy">Position Y</label><input type="number" id="prop-y" step="1"><span class="unit">px</span></div>
           </div>
 
           <div class="prop-section" id="sec-audio">
-            <div class="prop-head">Audio</div>
-            <div class="prop-row"><label id="lbl-prop-volume" for="prop-volume">Volume</label><input type="range" id="prop-volume" min="0" max="2" step="0.01"><span id="prop-volume-val" class="unit"></span></div>
-            <div class="prop-row"><label id="lbl-prop-muted" for="prop-muted">Mute</label><input type="checkbox" id="prop-muted"></div>
-            <div class="prop-row"><label id="lbl-prop-fadein" for="prop-fadein">Fade In</label><input type="number" id="prop-fadein" step="0.1" min="0"><span class="unit">s</span></div>
-            <div class="prop-row"><label id="lbl-prop-fadeout" for="prop-fadeout">Fade Out</label><input type="number" id="prop-fadeout" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-head" data-i18n="inspector.sec.audio">Audio</div>
+            <div class="prop-row"><label id="lbl-prop-volume" for="prop-volume" data-i18n="inspector.volume">Volume</label><input type="range" id="prop-volume" min="0" max="2" step="0.01"><span id="prop-volume-val" class="unit"></span></div>
+            <div class="prop-row"><label id="lbl-prop-muted" for="prop-muted" data-i18n="inspector.mute">Mute</label><input type="checkbox" id="prop-muted"></div>
+            <div class="prop-row"><label id="lbl-prop-fadein" for="prop-fadein" data-i18n="inspector.fadein">Fade In</label><input type="number" id="prop-fadein" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-fadeout" for="prop-fadeout" data-i18n="inspector.fadeout">Fade Out</label><input type="number" id="prop-fadeout" step="0.1" min="0"><span class="unit">s</span></div>
           </div>
 
           <div class="prop-section" id="sec-title">
-            <div class="prop-head" id="lbl-sec-title">Title overlay</div>
-            <div class="prop-row"><label id="lbl-prop-title-on" for="prop-title-on">Show</label><input type="checkbox" id="prop-title-on"></div>
-            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" placeholder="Your hook goes here…" aria-labelledby="lbl-sec-title"></textarea></div>
-            <div class="prop-row"><label id="lbl-prop-title-size" for="prop-title-size">Size</label><input type="number" id="prop-title-size" step="1" min="8" max="300"></div>
-            <div class="prop-row"><label id="lbl-prop-title-color" for="prop-title-color">Colour</label><input type="color" id="prop-title-color" value="#ffffff"></div>
+            <div class="prop-head" id="lbl-sec-title" data-i18n="inspector.sec.title">Title overlay</div>
+            <div class="prop-row"><label id="lbl-prop-title-on" for="prop-title-on" data-i18n="inspector.show">Show</label><input type="checkbox" id="prop-title-on"></div>
+            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" data-i18n-ph="inspector.title.ph" placeholder="Your hook goes here…" aria-labelledby="lbl-sec-title"></textarea></div>
+            <div class="prop-row"><label id="lbl-prop-title-size" for="prop-title-size" data-i18n="inspector.size">Size</label><input type="number" id="prop-title-size" step="1" min="8" max="300"></div>
+            <div class="prop-row"><label id="lbl-prop-title-color" for="prop-title-color" data-i18n="inspector.colour">Colour</label><input type="color" id="prop-title-color" value="#ffffff"></div>
             <div class="prop-row"><label id="lbl-prop-title-x" for="prop-title-x">X</label><input type="number" id="prop-title-x" step="1"><span class="unit">px</span></div>
             <div class="prop-row"><label id="lbl-prop-title-y" for="prop-title-y">Y</label><input type="number" id="prop-title-y" step="1"><span class="unit">px</span></div>
-            <div class="prop-row"><label id="lbl-prop-title-anim" for="prop-title-anim">Anim</label>
+            <div class="prop-row"><label id="lbl-prop-title-anim" for="prop-title-anim" data-i18n="inspector.anim">Anim</label>
               <select id="prop-title-anim">
-                <option value="fade">Fade in</option>
-                <option value="pop">Pop</option>
-                <option value="slideup">Slide up</option>
-                <option value="none">None</option>
+                <option value="fade" data-i18n="inspector.titleanim.fade">Fade in</option>
+                <option value="pop" data-i18n="inspector.titleanim.pop">Pop</option>
+                <option value="slideup" data-i18n="inspector.titleanim.slideup">Slide up</option>
+                <option value="none" data-i18n="inspector.titleanim.none">None</option>
               </select>
             </div>
-            <div class="prop-row"><label id="lbl-prop-title-bg" for="prop-title-bg">Sticker</label><input type="checkbox" id="prop-title-bg"></div>
-            <div class="prop-row"><label id="lbl-prop-title-bgcolor" for="prop-title-bgcolor">Sticker colour</label><input type="color" id="prop-title-bgcolor" value="#ff8fc7"></div>
-            <div class="prop-row"><label id="lbl-prop-title-upper" for="prop-title-upper">CAPS</label><input type="checkbox" id="prop-title-upper"></div>
+            <div class="prop-row"><label id="lbl-prop-title-bg" for="prop-title-bg" data-i18n="inspector.sticker">Sticker</label><input type="checkbox" id="prop-title-bg"></div>
+            <div class="prop-row"><label id="lbl-prop-title-bgcolor" for="prop-title-bgcolor" data-i18n="inspector.stickercolour">Sticker colour</label><input type="color" id="prop-title-bgcolor" value="#ff8fc7"></div>
+            <div class="prop-row"><label id="lbl-prop-title-upper" for="prop-title-upper" data-i18n="inspector.caps">CAPS</label><input type="checkbox" id="prop-title-upper"></div>
           </div>
 
           <div class="prop-section" id="sec-transition">
-            <div class="prop-head">Transition</div>
-            <div class="prop-row"><label id="lbl-prop-trans-type" for="prop-trans-type">Type</label>
+            <div class="prop-head" data-i18n="inspector.sec.transition">Transition</div>
+            <div class="prop-row"><label id="lbl-prop-trans-type" for="prop-trans-type" data-i18n="inspector.trans.type">Type</label>
               <select id="prop-trans-type">
-                <option value="fade">Cross Dissolve</option>
-                <option value="fadeblack">Fade to Black</option>
-                <option value="wipeleft">Wipe Left</option>
-                <option value="wiperight">Wipe Right</option>
-                <option value="wipeup">Wipe Up</option>
-                <option value="wipedown">Wipe Down</option>
-                <option value="slideleft">Slide Left</option>
-                <option value="slideright">Slide Right</option>
-                <option value="smoothleft">Smooth Left</option>
-                <option value="smoothright">Smooth Right</option>
-                <option value="circleopen">Circle Open</option>
-                <option value="radial">Radial</option>
-                <option value="pixelize">Pixelize</option>
-                <option value="dissolve">Dissolve</option>
-                <option value="distance">Distance</option>
-                <option value="zoomin">Zoom In</option>
+                <option value="fade" data-i18n="trans.name.fade">Cross dissolve</option>
+                <option value="fadeblack" data-i18n="trans.name.fadeblack">Fade to black</option>
+                <option value="wipeleft" data-i18n="trans.name.wipeleft">Wipe left</option>
+                <option value="wiperight" data-i18n="trans.name.wiperight">Wipe right</option>
+                <option value="wipeup" data-i18n="trans.name.wipeup">Wipe up</option>
+                <option value="wipedown" data-i18n="trans.name.wipedown">Wipe down</option>
+                <option value="slideleft" data-i18n="trans.name.slideleft">Slide left</option>
+                <option value="slideright" data-i18n="trans.name.slideright">Slide right</option>
+                <option value="smoothleft" data-i18n="trans.name.smoothleft">Smooth left</option>
+                <option value="smoothright" data-i18n="trans.name.smoothright">Smooth right</option>
+                <option value="circleopen" data-i18n="trans.name.circleopen">Circle open</option>
+                <option value="radial" data-i18n="trans.name.radial">Radial</option>
+                <option value="pixelize" data-i18n="trans.name.pixelize">Pixelize</option>
+                <option value="dissolve" data-i18n="trans.name.dissolve">Dissolve</option>
+                <option value="distance" data-i18n="trans.name.distance">Distance</option>
+                <option value="zoomin" data-i18n="trans.name.zoomin">Zoom in</option>
               </select>
             </div>
-            <div class="prop-row"><label id="lbl-prop-trans-duration" for="prop-trans-duration">Duration</label><input type="number" id="prop-trans-duration" step="0.1" min="0.1" max="10"><span class="unit">s</span></div>
-            <div class="prop-hint" id="prop-trans-hint">Overlap two clips on the same track to create a transition.</div>
+            <div class="prop-row"><label id="lbl-prop-trans-duration" for="prop-trans-duration" data-i18n="inspector.trans.duration">Duration</label><input type="number" id="prop-trans-duration" step="0.1" min="0.1" max="10"><span class="unit">s</span></div>
+            <div class="prop-hint" id="prop-trans-hint" data-i18n="inspector.trans.hint">Overlap two clips on the same track to create a transition.</div>
           </div>
         </div>
       </div>
@@ -393,7 +393,7 @@
 
   <!-- ======= STATUS BAR ======= -->
   <div id="statusbar">
-    <span id="status-msg">Ready ✨</span>
+    <span id="status-msg" data-i18n="status.ready">Ready ✨</span>
     <span class="tb-spacer"></span>
     <span id="status-export" class="hidden"></span>
     <span id="status-version"></span>
@@ -467,22 +467,22 @@
         <label class="chk"><input type="checkbox" id="exp-batch"> <span data-i18n="export.batch">Also export the other checked sizes</span></label>
         <div class="prop-row"><label id="lbl-exp-format" for="exp-format" data-i18n="export.format">Format</label>
           <select id="exp-format">
-            <option value="mp4" selected>MP4 (H.264 / AAC)</option>
-            <option value="mov">MOV (H.264 / AAC)</option>
-            <option value="webm">WebM (VP9 / Opus)</option>
-            <option value="mp3">MP3 (audio only)</option>
-            <option value="wav">WAV (audio only)</option>
+            <option value="mp4" selected data-i18n="export.fmt.mp4">MP4 (H.264 / AAC)</option>
+            <option value="mov" data-i18n="export.fmt.mov">MOV (H.264 / AAC)</option>
+            <option value="webm" data-i18n="export.fmt.webm">WebM (VP9 / Opus)</option>
+            <option value="mp3" data-i18n="export.fmt.mp3">MP3 (audio only)</option>
+            <option value="wav" data-i18n="export.fmt.wav">WAV (audio only)</option>
           </select>
         </div>
         <div class="prop-row"><label id="lbl-exp-resolution" for="exp-resolution" data-i18n="export.resolution">Resolution</label>
           <select id="exp-resolution">
-            <option value="3840x2160">4K UHD (3840×2160)</option>
-            <option value="1920x1080" selected>Full HD (1920×1080)</option>
-            <option value="1280x720">HD (1280×720)</option>
-            <option value="854x480">SD (854×480)</option>
-            <option value="1080x1920">Vertical (1080×1920)</option>
-            <option value="1080x1080">Square (1080×1080)</option>
-            <option value="1080x1350">Portrait (1080×1350)</option>
+            <option value="3840x2160" data-i18n="export.res.4k">4K UHD (3840×2160)</option>
+            <option value="1920x1080" selected data-i18n="export.res.fullhd">Full HD (1920×1080)</option>
+            <option value="1280x720" data-i18n="export.res.hd">HD (1280×720)</option>
+            <option value="854x480" data-i18n="export.res.sd">SD (854×480)</option>
+            <option value="1080x1920" data-i18n="export.res.vertical">Vertical (1080×1920)</option>
+            <option value="1080x1080" data-i18n="export.res.square">Square (1080×1080)</option>
+            <option value="1080x1350" data-i18n="export.res.portrait">Portrait (1080×1350)</option>
             <option value="custom" data-i18n="export.resolution.custom">Custom…</option>
           </select>
         </div>
@@ -502,9 +502,9 @@
         </div>
         <div class="prop-row"><label id="lbl-exp-quality" for="exp-quality" data-i18n="export.quality">Quality</label>
           <select id="exp-quality">
-            <option value="high">High (CRF 18)</option>
-            <option value="medium" selected>Medium (CRF 21)</option>
-            <option value="low">Small file (CRF 26)</option>
+            <option value="high" data-i18n="export.quality.high">High (CRF 18)</option>
+            <option value="medium" selected data-i18n="export.quality.medium">Medium (CRF 21)</option>
+            <option value="low" data-i18n="export.quality.low">Small file (CRF 26)</option>
           </select>
         </div>
         <!-- Sprint 15B (GPU &amp; Performance): encoder selection. Options are
@@ -595,12 +595,12 @@
         </div>
         <div class="prop-row"><label id="lbl-mg-transition" for="mg-transition" data-i18n="montage.transition">Transition</label>
           <select id="mg-transition">
-            <option value="fade">Cross dissolve</option>
-            <option value="zoomin">Zoom in</option>
-            <option value="wipeleft">Wipe left</option>
-            <option value="slideleft">Slide left</option>
-            <option value="circleopen">Circle open</option>
-            <option value="fadeblack">Fade to black</option>
+            <option value="fade" data-i18n="trans.name.fade">Cross dissolve</option>
+            <option value="zoomin" data-i18n="trans.name.zoomin">Zoom in</option>
+            <option value="wipeleft" data-i18n="trans.name.wipeleft">Wipe left</option>
+            <option value="slideleft" data-i18n="trans.name.slideleft">Slide left</option>
+            <option value="circleopen" data-i18n="trans.name.circleopen">Circle open</option>
+            <option value="fadeblack" data-i18n="trans.name.fadeblack">Fade to black</option>
           </select>
         </div>
         <div class="prop-row"><label id="lbl-mg-trans-dur" for="mg-trans-dur" data-i18n="montage.transdur">Transition length</label>
@@ -780,11 +780,11 @@
         <div class="prop-row"><label data-i18n="albums.rating"> Rating</label>
           <select id="sa-rating" data-i18n-aria="albums.rating.aria" data-i18n-title="albums.rating.title" aria-label="Minimum rating" title="Only media rated at least this many stars">
             <option value="" selected data-i18n="albums.rating.any">any rating</option>
-            <option value="1">1★ &amp; up</option>
-            <option value="2">2★ &amp; up</option>
-            <option value="3">3★ &amp; up</option>
-            <option value="4">4★ &amp; up</option>
-            <option value="5">5★ only</option>
+            <option value="1" data-i18n="albums.rating.up1">1★ &amp; up</option>
+            <option value="2" data-i18n="albums.rating.up2">2★ &amp; up</option>
+            <option value="3" data-i18n="albums.rating.up3">3★ &amp; up</option>
+            <option value="4" data-i18n="albums.rating.up4">4★ &amp; up</option>
+            <option value="5" data-i18n="albums.rating.only5">5★ only</option>
           </select>
         </div>
         <label class="fld wide"><span data-i18n="albums.keyword">Keyword (whole token)</span>
