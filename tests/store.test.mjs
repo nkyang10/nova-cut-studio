@@ -1472,3 +1472,110 @@ test('S51-follow: the raised 288 MB cap restores undo depth on word-timed projec
   // again and the assert above fails - a visible, deliberate signal to revisit
   // the cap (or move to delta snapshots) rather than a silent depth erosion.
 });
+
+// =====================================================================
+// Sprint 87B (task-150) - the memory-hygiene surface's ADDITIVE store API:
+// getHistoryStats (the real stack state the S87-B GUI reports as MEASURED)
+// + trimHistoryTo (the confirmed user-action trim; depth 0 = clear).
+// ADDITIVE DISCIPLINE: every pre-existing export and behavior is untouched;
+// the S51 cap pins above and the behavioral mirror pin in
+// tests/memoryguard.test.mjs (200 pushes -> exactly 60 undo steps) ride the
+// same trimHistory path and stay green. Every test is two-arg (the four-arg
+// VACUOUS trap).
+// =====================================================================
+
+test('S87B store API: getHistoryStats reports the real stack state', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  assert.deepEqual(S.getHistoryStats(), { count: 0, bytes: 0 });
+  // each push snapshots the project BEFORE the edit - capture the unit each time
+  const b1 = JSON.stringify(state.project).length * 2; // the store's own snapshot unit
+  S.setClipProp('A', 'volume', 0.4);
+  assert.deepEqual(S.getHistoryStats(), { count: 1, bytes: b1 });
+  const b2 = JSON.stringify(state.project).length * 2;
+  S.setClipProp('A', 'opacity', 0.5);
+  assert.deepEqual(S.getHistoryStats(), { count: 2, bytes: b1 + b2 });
+  // undo decrements the reported bytes by the popped entry (the stack stays coherent)
+  assert.equal(S.undo(), true);
+  assert.deepEqual(S.getHistoryStats(), { count: 1, bytes: b1 });
+});
+
+test('S87B store API: trimHistoryTo keeps the NEWEST depth entries and the undo stack stays sane', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const entryBytes = [];
+  for (let i = 1; i <= 20; i++) {
+    entryBytes.push(JSON.stringify(state.project).length * 2);
+    S.setClipProp('A', 'volume', i / 100); // 20 distinct edits -> 20 snapshots
+  }
+  assert.equal(S.getHistoryStats().count, 20);
+  assert.equal(S.trimHistoryTo(5), true);
+  assert.equal(S.getHistoryStats().count, 5);
+  // the kept bytes are the NEWEST five entries (the oldest fifteen left first -
+  // trimHistory's own shift discipline)
+  assert.equal(S.getHistoryStats().bytes, entryBytes.slice(15).reduce((s, b) => s + b, 0));
+  // exactly five undo steps remain, and they restore the newest edits: after
+  // the last undo the volume is the 15th edit's value (edits 16..20 were
+  // popped back one by one)
+  let n = 0;
+  while (S.undo()) n++;
+  assert.equal(n, 5);
+  assert.ok(Math.abs(S.getClip('A').volume - 0.15) < 1e-9, 'the kept steps are the newest five');
+});
+
+test('S87B store API: trimHistoryTo(0) clears the stack; junk depths and no-ops are inert', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  S.setClipProp('A', 'volume', 0.4);
+  S.setClipProp('A', 'opacity', 0.5);
+  S.setClipProp('A', 'speed', 1.1);
+  assert.equal(S.trimHistoryTo(1), true);
+  assert.equal(S.getHistoryStats().count, 1);
+  assert.equal(S.trimHistoryTo(0), true); // depth 0 = the clear shape
+  assert.deepEqual(S.getHistoryStats(), { count: 0, bytes: 0 });
+  assert.equal(S.undo(), false); // an empty stack undoes nothing
+  assert.equal(S.trimHistoryTo(0), false); // already empty: no-op
+  // junk depths are inert no matter what (the house "nothing to do" policy)
+  for (const bad of [-1, 1.5, NaN, Infinity, 'x', null, undefined, {}, []]) {
+    assert.equal(S.trimHistoryTo(bad), false, `trimHistoryTo(${String(bad)}) must refuse`);
+  }
+  assert.equal(S.getHistoryStats().count, 0);
+  // a depth >= the current count trims nothing (the GUI toasts instead)
+  S.setClipProp('A', 'volume', 0.6);
+  S.setClipProp('A', 'volume', 0.7);
+  assert.equal(S.trimHistoryTo(5), false);
+  assert.equal(S.getHistoryStats().count, 2);
+});
+
+test('S87B store API: the trim never touches the project, the redo stack, or the emit chain', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  S.setClipProp('A', 'volume', 0.4);
+  S.setClipProp('A', 'opacity', 0.5);
+  S.setClipProp('A', 'speed', 1.1);
+  S.undo(); // future now holds one entry; history holds two
+  const before = JSON.stringify(state.project);
+  let changes = 0;
+  S.on('change', () => { changes++; }); // a fresh subscriber for this test only
+  assert.equal(S.trimHistoryTo(1), true);
+  assert.equal(changes, 0, 'the trim emits nothing (freeing snapshot memory is not an edit)');
+  assert.equal(JSON.stringify(state.project), before, 'the project is untouched');
+  assert.equal(S.getHistoryStats().count, 1);
+  // the redo stack is untouched: the redo still lands the undone edit
+  assert.equal(S.redo(), true);
+  assert.equal(S.getClip('A').speed, 1.1);
+});
+
+test('S87B store API: the count-cap discipline is untouched by the additive API (200 pushes -> 60 undos)', () => {
+  // the behavioral mirror pin tests/memoryguard.test.mjs carries, re-pinned
+  // here on a tiny project so a future edit to the trim discipline cannot
+  // slip through silently: the stack still caps at exactly 60 entries and
+  // the reported bytes stay the sum of the kept snapshots.
+  seed([clip('A', 'm1', 0, 5)]);
+  const kept = [];
+  for (let i = 0; i < 200; i++) {
+    kept.push(JSON.stringify(state.project).length * 2);
+    S.setClipProp('A', 'volume', 0.4 + i / 10000);
+  }
+  assert.equal(S.getHistoryStats().count, 60, 'the count cap must bind at 60');
+  assert.equal(S.getHistoryStats().bytes, kept.slice(-60).reduce((s, b) => s + b, 0));
+  let n = 0;
+  while (S.undo()) n++;
+  assert.equal(n, 60);
+});

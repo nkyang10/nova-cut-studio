@@ -10289,3 +10289,287 @@ test('S86-B: the README feature stack leads with the preview-cache bullet', () =
   const scaleIdx = readme.indexOf('- **📈 Scale model in Project health (S85-B)**');
   assert.ok(scaleIdx > 0 && idx < scaleIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 87B (task-150) - Memory Hygiene GUI (the project-health dialog's
+// 🧠 section): the THIRD GUI of phase 11 (Performance & Scale) on the S87-A
+// memory-hygiene engine (renderer/js/memoryguard.js, commit e699154,
+// READ-ONLY - the GUI COMPOSES memoryGuardReport, it never re-implements
+// its math; the confirmed trim rides the store's additive getHistoryStats /
+// trimHistoryTo API). Same hermetic static-assert pattern as the blocks
+// above; every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s87Marker = '// ---------- Sprint 87B (task-150): Memory Hygiene GUI (Project-health dialog section) ----------';
+
+test('S87-B: the section marker exists once, rides above every census marker, and carries ZERO setClipProp / pushHistory call sites', () => {
+  assert.equal(appJs.split(s87Marker).length - 1, 1, 'the S87B marker must occur exactly once');
+  const s87Start = appJs.indexOf(s87Marker);
+  assert.ok(s87Start > 0, 'the S87B section must exist');
+  // the section writes NO clips and NO history: zero setClipProp AND zero
+  // pushHistory call sites in its code (the trim rides store.trimHistoryTo)
+  const s87End = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------', s87Start);
+  assert.ok(s87End > s87Start, 'the section must close before the S86B marker');
+  const sectionCode = appJs
+    .slice(s87Start, s87End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 0, 'the memory section carries ZERO setClipProp call sites (it writes no clips - the census bands do not move)');
+  assert.equal((sectionCode.match(/pushHistory\(/g) || []).length, 0, 'the memory section carries ZERO pushHistory call sites (the trim is not an edit)');
+  // the census bands stand: the section rides ABOVE every census marker
+  // (the S85-B/S86-B precedent - the newest section rides on top)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s87Start < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S87B section rides above the S82B/S71B census markers');
+  // the S85-B/S86-B above-census pins stand untouched
+  const s85Start = appJs.indexOf('// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------');
+  const s86Start = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------');
+  assert.ok(s85Start > 0 && s85Start < appJs.indexOf(M82), 'the S85B above-census pin stands');
+  assert.ok(s86Start > s85Start && s86Start < appJs.indexOf(M82), 'the S86B above-census pin stands');
+  // the S87B section rides above the S86B section (newest on top)
+  assert.ok(s87Start < s86Start, 'the S87B section rides above the S86B section');
+});
+
+test('S87-B: the memoryguard engine is COMPOSED (import pinned), not re-implemented', () => {
+  // the engine rides a separate named import (the S82-A/S85-A/S86-A precedent)
+  assert.match(appJs, /import \{ memoryGuardReport, HISTORY_COUNT_CAP \} from '\.\/memoryguard\.js';/);
+  // the section composes the report on the live project + the REAL stack stats
+  assert.match(appJs, /function memReportData\(\) \{/);
+  assert.match(appJs, /const stats = getHistoryStats\(\); \/\/ the REAL stack state \(the S87B additive API\)/);
+  assert.match(appJs, /const report = memoryGuardReport\(\{/);
+  assert.match(appJs, /project: state\.project,/);
+  assert.match(appJs, /history: \{ count: stats\.count, bytes: stats\.bytes \},/);
+  assert.match(appJs, /targetDepth: HISTORY_COUNT_CAP \/\/ the promise depth \(the engine's export - not a hardcoded 60\)/);
+  // the section must not re-implement the engine's math: no cap literal, no
+  // threshold fractions, no snapshot formula in the section's code lines
+  const s87End = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------', appJs.indexOf(s87Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s87Marker), s87End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!/288\s*\*\s*1024|HISTORY_MAX|JSON\.stringify\([^)]*\)\.length\s*\*\s*2/.test(sectionCode),
+    'the section must not re-implement the cap/snapshot math (the engine owns them)');
+  assert.ok(!/0\.8|0\.5|DEPTH_WATCH|DEPTH_WARN/.test(sectionCode.replace(/Math\.max\(0, Math\.min\(1, ratio\)\) \* 100/g, '')),
+    'the section must not re-derive the severity threshold fractions (the engine owns them)');
+});
+
+test('S87-B: the health-dialog section renders from the composed report + the store-change refresh + the boot wiring', () => {
+  // renderProjectHealth calls the mem renderer (the S27 scan path AND the
+  // onLocaleChange re-render cover the section - the S85-B placement precedent)
+  assert.match(appJs, /renderScaleSection\(d\.list\);\r?\n\s*\/\/ Sprint 87B \(task-150\): the 🧠 memory-hygiene section rides the same scan/);
+  assert.match(appJs, /renderMemSection\(d\.list\);/);
+  assert.match(appJs, /function renderMemSection\(host\) \{/);
+  assert.match(appJs, /function buildMemBlock\(\) \{/);
+  // the rows ride the dialog's existing conventions (.dks-* geometry + the
+  // .dk-chip color language + the four-band severity labels)
+  assert.match(appJs, /row\.className = 'dks-row';/);
+  assert.match(appJs, /const MEM_SEV_KEY = Object\.freeze\(\{\r?\n\s*ok: 'mem\.sev\.ok', watch: 'mem\.sev\.watch', warn: 'mem\.sev\.warn', critical: 'mem\.sev\.critical'\r?\n\}\);/);
+  assert.match(appJs, /Object\.assign\(chip\.style, memChipInk\(severity\)\);/);
+  // the honesty line rides the section head (the S85-B modelnote convention)
+  assert.match(appJs, /hint\.textContent = t\('mem\.hint'\);/);
+  // the budget bar: fill width from the engine's ratio, ink from the severity
+  assert.match(appJs, /bar\.className = 'mem-bar';/);
+  assert.match(appJs, /fill\.className = 'mem-bar-fill';/);
+  assert.match(appJs, /fill\.style\.width = \(Math\.max\(0, Math\.min\(100, ratio \* 100\)\)\) \+ '%';/);
+  assert.match(appJs, /fill\.style\.background = memChipInk\(h\.severity\)\.color;/);
+  // the refresh: the store-change subscription (wrapped - the subscriber
+  // stance) + the in-place block replacement + the post-trim refresh
+  assert.match(appJs, /function memOnStoreChange\(\) \{\r?\n\s*try \{/);
+  assert.match(appJs, /on\('change', memOnStoreChange\); \/\/ the section refresh rides the store's change path/);
+  assert.match(appJs, /host\.replaceChild\(block, memSectionEl\)/);
+  // the boot wiring: the confirm dialog is built BEFORE wireModalFocus() (the
+  // S19-B adoption) and the refresh feed is wired in boot
+  assert.match(appJs, /wireMemTrimConfirm\(\);\r?\n\s*wireMemHygiene\(\);\r?\n\s*wireModalFocus\(\);/);
+  assert.match(appJs, /function wireMemTrimConfirm\(\) \{\r?\n\s*buildMemTrimConfirmDialog\(\); \/\/ BEFORE wireModalFocus\(\) in boot\(\) - S19-B adoption/);
+  assert.match(appJs, /function wireMemHygiene\(\) \{/);
+});
+
+test('S87-B: the trim action requires the in-app confirm - no direct trim, no native dialog, empty/noop guarded', () => {
+  // trimHistoryTo is CALLED from exactly two places in app.js: the confirm's
+  // ok-button path (memTrimConfirmApply) - plus the dev hook's explicit
+  // action (memTrimNow, the same call the ok button rides). The import line
+  // carries the export (no call); there is NO third path.
+  const calls = appJs.split('trimHistoryTo(').length - 1;
+  assert.equal(calls, 2, 'trimHistoryTo is called exactly twice: the confirm apply + the dev hook');
+  assert.match(appJs, /getHistoryStats, trimHistoryTo \/\/ Sprint 87B \(task-150\)/, 'the store import must carry the additive API');
+  assert.match(appJs, /function memTrimConfirmApply\(\) \{[\s\S]{0,700}const ok = trimHistoryTo\(p\.target\); \/\/ the S87B additive store API/);
+  // the confirm dialog is a runtime-built house modal (the S47 skeleton
+  // convention): id'd root, cancel takes autofocus, Esc cancels THIS dialog
+  assert.match(appJs, /root\.id = 'mem-trim-confirm-modal';/);
+  assert.match(appJs, /cancelBtn\.setAttribute\('data-autofocus', ''\); \/\/ safe default: cancel takes focus/);
+  assert.match(appJs, /root\.addEventListener\('keydown', \(e\) => \{\r?\n\s*if \(e\.key === 'Escape'\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); closeMemTrimConfirm\(\); \}/);
+  // the ok button is the ONLY GUI path to the trim
+  assert.match(appJs, /okBtn\.addEventListener\('click', \(\) => \{ memTrimConfirmApply\(\); \}\);/);
+  // NO native dialogs on the path (the S47/S48 trap pins - comments stripped)
+  const s87End = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------', appJs.indexOf(s87Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s87Marker), s87End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!/\bconfirm\s*\(|\bprompt\s*\(|\balert\s*\(/.test(sectionCode),
+    'the memory-hygiene section must never ride a native dialog');
+  // the button never trims directly: it opens the confirm; the empty/noop
+  // shapes toast instead (the pvc-clear no-op precedent)
+  assert.match(appJs, /trimBtn\.addEventListener\('click', openMemTrim\);/);
+  assert.match(appJs, /if \(!stats\.count\) \{ toast\(t\('mem\.trim\.empty'\), 'info'\); return; \}/);
+  assert.match(appJs, /if \(target >= stats\.count\) \{ toast\(t\('mem\.trim\.noop'\), 'info'\); return; \}/);
+  assert.match(appJs, /if \(!h\.measured \|\| !Number\.isInteger\(h\.safeDepth\) \|\| h\.safeDepth < 1\) \{/);
+  // the confirm states exactly what is lost (kept vs dropped lines)
+  assert.match(appJs, /d\.kept\.textContent = t\('mem\.trim\.confirm\.kept', \{ n: target \}\);/);
+  assert.match(appJs, /d\.dropped\.textContent = t\('mem\.trim\.confirm\.dropped', \{ n: memTrimPending\.dropped \}\);/);
+});
+
+test('S87-B: the store additive API is additive (store.js source shape + the untouched cap literals)', () => {
+  const storeJs = read('renderer/js/store.js');
+  assert.match(storeJs, /export function getHistoryStats\(\) \{\r?\n\s*return \{ count: history\.length, bytes: historyBytes \};\r?\n\}/);
+  assert.match(storeJs, /export function trimHistoryTo\(depth\) \{/);
+  // the trim rides trimHistory's OWN shift discipline (the oldest leaves first)
+  assert.match(storeJs, /while \(history\.length > n\) historyBytes -= history\.shift\(\)\.bytes;/);
+  // the additive section never emits + never pushes history (freeing memory
+  // is not an edit)
+  const addStart = storeJs.indexOf('// ---------- Sprint 87B (task-150): memory hygiene surface (ADDITIVE) ----------');
+  assert.ok(addStart > 0, 'the additive store section must exist');
+  const addCode = storeJs.slice(addStart)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!/emit\(|pushHistory\(/.test(addCode), 'the additive API never emits and never pushes history');
+  // the S51 cap literals stand untouched (the memoryguard mirror pins them)
+  assert.match(storeJs, /const HISTORY_MAX = 60;/);
+  assert.match(storeJs, /const HISTORY_MAX_BYTES = 288 \* 1024 \* 1024;/);
+});
+
+test('S87-B: the budget bar + severity + signal rows compose the engine data (the honest labels)', () => {
+  // the depth guidance: the engine's safeDepth at the current size + the
+  // erosion severity on the depthLoss > 0 path (the transcript-heavy shape)
+  assert.match(appJs, /t\('mem\.value\.depth', \{ safe: h\.safeDepth, cap: h\.countCap \}\)/);
+  assert.match(appJs, /const depthSev = h\.depthLoss > 0 \? h\.severity : 'ok';/);
+  assert.match(appJs, /t\('mem\.value\.depthloss', \{ n: h\.depthLoss \}\)/);
+  // the projectSizeCeiling guidance rides the report's retention ceiling
+  assert.match(appJs, /const ceil = report\.retention && report\.retention\.ceiling;/);
+  assert.match(appJs, /t\('mem\.value\.ceiling', \{ depth: ceil\.effectiveDepth, size: formatBytes\(ceil\.maxEntryBytes\) \}\)/);
+  // the measured/projection honesty split on the budget row
+  assert.match(appJs, /const measured = !!\(h\.actual && h\.actual\.bytes !== null\);/);
+  assert.match(appJs, /used: formatBytes\(measured \? h\.actual\.bytes : h\.fullStackBytes\),/);
+  // the pressure signals: the engine's FIXED order + the id->label map + the
+  // estimated-vs-measured label from the engine's OWN flags
+  assert.match(appJs, /const MEM_SIGNAL_KEY = Object\.freeze\(\{\r?\n\s*autosave: 'mem\.signal\.autosave', libraries: 'mem\.signal\.libraries',\r?\n\s*'word-timings': 'mem\.signal\.wordtimings', artifacts: 'mem\.signal\.artifacts'\r?\n\}\);/);
+  assert.match(appJs, /for \(const s of \(Array\.isArray\(report\.signals\) \? report\.signals : \[\]\)\) \{/);
+  assert.match(appJs, /function memMeasureLabel\(s\) \{\r?\n\s*if \(s\.measured \|\| s\.measurement === 'caller-provided'\) return t\('mem\.label\.measured'\);\r?\n\s*return t\('mem\.label\.estimated'\);/);
+  // the engine's warnings render VERBATIM (the mediaorg-style reservation)
+  assert.match(appJs, /line\.className = 'mem-warn-line';\r?\n\s*line\.textContent = w;/);
+  // the word-timings heaviest-cue seam + the library hot-kinds note ride
+  // the engine's structured data
+  assert.match(appJs, /t\('mem\.signal\.words\.heavy', \{ n: s\.heaviestCues\.length, top: formatBytes\(s\.heaviestCues\[0\]\.bytes\) \}\)/);
+  assert.match(appJs, /t\('mem\.signal\.libraries\.hot', \{ kinds: hot\.join\(', '\) \}\)/);
+});
+
+test('S87-B: the mem i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every mem.* / help.row.memory* literal key in app.js exists in BOTH
+  // catalogs - the t() call literals AND the MEM_SEV_KEY/MEM_SIGNAL_KEY
+  // constant literals (the dynamic lookup tables)
+  const keys = new Set([...appJs.matchAll(/\bt\(\s*'((?:mem\.|help\.row\.)[^']+)'/g)].map((m) => m[1])
+    .filter((k) => k.startsWith('mem.') || k.startsWith('help.row.memory')));
+  for (const m of appJs.matchAll(/'(mem\.sev\.[a-z]+|mem\.signal\.[a-z.]+)'/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 35, `expected the mem family in app.js, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'mem-family keys missing from the catalogs');
+  // the help row pair (the house pattern HAS a health-dialog help row)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.memory', 'help.row.memory.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers in the media group, directly under the scale row
+  assert.match(appJs, /\[t\('help\.row\.scale'\), t\('help\.row\.scale\.keys'\)\],\r?\n\s*\/\/ Sprint 87B \(task-150\): the 🧠 memory-hygiene section inside the health scan\r?\n\s*\[t\('help\.row\.memory'\), t\('help\.row\.memory\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens (BOTH
+  // catalogs - the S86-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of Object.keys(en)) {
+    if (!k.startsWith('mem.') && !k.startsWith('help.row.memory')) continue;
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S87-B zh/en strings must carry no straight quotes / sprint tokens');
+  // the honesty strings: the hint names the reference incident in BOTH
+  // catalogs (without internal tokens) + the estimated label says "never
+  // process-heap"
+  assert.match(en['mem.hint'], /20 of 60 steps/);
+  assert.ok(zh['mem.hint'].includes('20 步'), 'the zh hint must name the reference erosion');
+  assert.ok(en['mem.label.estimated'].includes('never process-heap'));
+  assert.ok(zh['mem.label.estimated'].includes('绝非进程堆内存'));
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S87-B: the dev hooks exist and ride above ingestLoudnessMeasure (the adjacencies stand)', () => {
+  assert.match(appJs, /getMemorySession: \(\) => memSessionData\(\),/);
+  assert.match(appJs, /memTrimNow: \(depth\) => memTrimNow\(depth\),/);
+  // my hook block rides between tlySetLayoutNow and getCacheSession (the
+  // newest section on top) and the S86B/S85B/S82B adjacencies stand
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getMemorySession/);
+  assert.match(appJs, /getMemorySession[\s\S]{0,3000}?getCacheSession/);
+  assert.match(appJs, /getScaleReport: \(\) => scaleReportData\(\),\r?\n\s*\/\/ Sprint 82B \(task-140\)/);
+  // the last-key pin + the S82B/S81B adjacencies stand
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  // the hook lines carry no setClipProp (comments stripped - the census
+  // discipline); the hooks are the explicit action, not a silent trim
+  const hookStart = appJs.indexOf('getMemorySession: () => memSessionData(),');
+  const hookEnd = appJs.indexOf('getCacheSession: () => {');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the memory hooks carry no setClipProp');
+  // the session data + the explicit trim seam compose the section's functions
+  assert.match(appJs, /function memSessionData\(\) \{\r?\n\s*const data = memReportData\(\);/);
+  assert.match(appJs, /function memTrimNow\(depth\) \{/);
+  assert.match(appJs, /const ok = trimHistoryTo\(n\);\r?\n\s*const after = getHistoryStats\(\);\r?\n\s*return \{ ok, before, after, dropped: before\.count - after\.count, freedBytes: before\.bytes - after\.bytes \};/);
+});
+
+test('S87-B: the .mem-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 87B');
+  assert.ok(start > 0, 'the S87B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.mem-bar \{/);
+  assert.match(stripped, /\.mem-bar-fill \{/);
+  assert.match(stripped, /\.mem-warn-line \{/);
+  assert.match(stripped, /\.mem-actions \{/);
+  assert.match(stripped, /\.mem-confirm-line \{/);
+  // the collision census (the S47+ convention): the block rides .mem-* only
+  // (.mem-*/.mh-* censused ZERO across the renderer before this block)
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mh-']) {
+    assert.ok(!stripped.includes(ns), `the S87-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S87-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S87-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S87-B CSS must not introduce keyframes');
+});
+
+test('S87-B: the README feature stack leads with the memory-hygiene bullet', () => {
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **🧠 Memory hygiene (S87-B)**');
+  assert.ok(idx > 0, 'the README must carry the S87-B feature bullet');
+  const cacheIdx = readme.indexOf('- **⚡ Preview cache (S86-B)**');
+  assert.ok(cacheIdx > 0 && idx < cacheIdx, 'the newest bullet rides on top of the feature stack');
+});

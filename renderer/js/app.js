@@ -23,7 +23,8 @@ import {
   saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan, // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
   replaceSegmentWithAudio, // Sprint 47 (task-85): the destructive overdub segment-swap API (ONE history step)
   MIN_TRANSITION, // Sprint 58B (task-101): the chain applier's transition mirror reads the store's own minimum
-  setTrackProp // Sprint 63B (task-111): the generic track-prop writer - the repair model persists on track.audioRepair (ONE history step)
+  setTrackProp, // Sprint 63B (task-111): the generic track-prop writer - the repair model persists on track.audioRepair (ONE history step)
+  getHistoryStats, trimHistoryTo // Sprint 87B (task-150): the memory-hygiene surface's additive reads + the confirmed trim (the ONLY trim path)
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
 // cuesToSrtProfiled. S41 (task-80 item 4): cuesToVtt dropped too - the ⬇
@@ -606,6 +607,15 @@ import {
   COMPOSITE_INPUTS, classifyClipPropKey, computeCompositeHash, planInvalidation,
   DEFAULT_BUDGET_BYTES_EXPORT, DEFAULT_WARMUP_WINDOW_FRAMES_EXPORT
 } from './previewcache.js';
+// Sprint 87B (task-150): the S87-A memory-hygiene engine (renderer/js/
+// memoryguard.js, commit e699154, READ-ONLY - pure ESM). The 🧠 memory-hygiene
+// section COMPOSES memoryGuardReport (the budget projection + the retention
+// curves + the pressure signals + the recommendation DATA) and quotes the
+// engine's HISTORY_COUNT_CAP for the ceiling guidance - it never re-implements
+// the math. The engine never trims; the confirmed trim rides store.
+// trimHistoryTo (the S82-A/S85-A/S86-A engine-import precedent - compose,
+// never re-implement).
+import { memoryGuardReport, HISTORY_COUNT_CAP } from './memoryguard.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -11408,6 +11418,10 @@ function renderProjectHealth(report, ctx) {
   // render (the S85-A engine's predictions - composed, never re-implemented);
   // the onLocaleChange re-render path below covers the section for free.
   renderScaleSection(d.list);
+  // Sprint 87B (task-150): the 🧠 memory-hygiene section rides the same scan
+  // render (the S87-A engine's report - composed, never re-implemented); the
+  // store-change refresh + the onLocaleChange re-render path cover it too.
+  renderMemSection(d.list);
   // engine diagnostics (verbatim - the house engine-diagnostics pattern),
   // rendered OUTSIDE the role="list" sections box
   const warns = Array.isArray(report.warnings) ? report.warnings : [];
@@ -17340,6 +17354,8 @@ function openHelp() {
       [t('help.row.health'), t('help.row.health.keys')],
       // Sprint 85B (task-148): the 📈 scale-model section inside the health scan
       [t('help.row.scale'), t('help.row.scale.keys')],
+      // Sprint 87B (task-150): the 🧠 memory-hygiene section inside the health scan
+      [t('help.row.memory'), t('help.row.memory.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
     [t('help.group.projects'), [
@@ -20245,6 +20261,10 @@ function wireKeys() {
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
       // task-59: same for the runtime-built project health dialog.
       if (healthDlg && !healthDlg.root.classList.contains('hidden')) closeProjectHealth();
+      // Sprint 87B (task-150): same for the runtime-built trim confirm
+      // dialog (its own root keydown normally intercepts Esc first - this
+      // is the belt-and-braces sweep close; the S47/S48/S49 precedent).
+      if (memTrimDlg && !memTrimDlg.root.classList.contains('hidden')) closeMemTrimConfirm();
       // Sprint 59 (task-102): same for the runtime-built template-save dialog
       // (its own input keydown intercepts Esc first; this is the belt-and-
       // braces sweep close for when focus sits on the dialog's buttons -
@@ -22615,6 +22635,494 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 87B (task-150): Memory Hygiene GUI (Project-health dialog section) ----------
+// The THIRD GUI of phase 11 (Performance & Scale): the 🩺 project-health
+// dialog grows a 🧠 MEMORY HYGIENE section on the S87-A memory-hygiene engine
+// (renderer/js/memoryguard.js, commit e699154, READ-ONLY - this section
+// COMPOSES memoryGuardReport, it never re-implements its math):
+//
+//   * UI HOME DECISION (documented - the roadmap left it open): the section
+//     rides the HEALTH DIALOG, not a Studio card. Rationale: memory hygiene
+//     is DIAGNOSTIC FIRST (every number is a projection, an estimate or a
+//     stack byte the store reports - and the S85-B scale section already
+//     established the health dialog as the phase's diagnostics surface), and
+//     the trim action is a RESPONSE to a diagnostic: it lives next to the
+//     numbers that justify it, behind a deliberate scan + the in-app confirm.
+//     A Studio card would put a destructive one-click action in the
+//     always-visible editing panel (stray-click risk) and duplicate the
+//     report's render path; the dialog already hosts action buttons + the
+//     verbatim warnings channel. index.html stays untouched: the section and
+//     the confirm are runtime-built (the S47 house-modal skeleton convention).
+//   * the budget bar: the engine's history budget vs the byte cap as a fill
+//     bar + readout. HONESTY (documented stance): the store now reports its
+//     REAL stack bytes (store.getHistoryStats - the S87B additive API), so
+//     the fill ratio + the used-bytes readout are MEASURED stack numbers;
+//     the per-entry size and the full-stack projection stay ESTIMATES -
+//     "estimated from project JSON × depth" (the engine's exact snapshot
+//     formula, error bound zero against the store mechanism, but a projection
+//     of the NEXT snapshot, not a heap measurement).
+//   * undo-depth guidance: the engine's safeDepth at the current project
+//     size ("at this project size, N of the 60-step promise fits the cap") +
+//     the erosion severity (the transcript-heavy 20/60 -> critical path) +
+//     the projectSizeCeiling row when the project is large (depth eroded:
+//     "keep each snapshot <= X MB to hold the full promise").
+//   * pressure signals: the engine's set (autosave payload, library files,
+//     word-timings share, artifacts) as rows with their severities + the
+//     engine's honest estimated-vs-measured labels. Detail strings are
+//     t()-composed from the engine's STRUCTURED data (the S85-B
+//     crossing-rows precedent); the engine's own warnings render VERBATIM
+//     (the mediaorg-style diagnostics reservation).
+//   * the trim action: explicit user action ONLY - the engine's
+//     recommendations are DATA (suggestedDepth / safeDepth). The 🧹 button
+//     opens the in-app confirm (the S47 house-modal skeleton convention:
+//     id'd runtime-built root + wireMemTrimConfirm() + Esc sweep + S19-B
+//     focus manager); the confirm states exactly what is lost (the oldest
+//     undo steps); the trim rides store.trimHistoryTo (the S87B additive
+//     API - trimHistory's own shift discipline, no project mutation, no
+//     history step, no emit). NEVER a silent trim: no path reaches the store
+//     without the confirm; a stack that already fits the cap-safe depth (or
+//     an empty one) toasts instead (the pvc-clear no-op precedent).
+//   * refresh cadence: the report is cheap pure JSON-size math - recomputed
+//     on the store's change events WHILE the dialog is open (the block is
+//     replaced in place) + on every scan render + the locale re-render path
+//     (the S86-B stats-tick precedent: no 60Hz work, no idle timer).
+//
+// The section carries ZERO setClipProp call sites and ZERO pushHistory call
+// sites (it writes NO clips and NO history - the trim rides the store's own
+// additive API). The ?dev=1 hooks getMemorySession / memTrimNow (riding
+// ABOVE the S86B hook block - ingestLoudnessMeasure stays the last key)
+// expose the session + the explicit trim for automation parity.
+let memSectionEl = null;    // the rendered block (replaced in place on refresh)
+let memReportLast = null;   // the last composed report (hooks + refresh key)
+let memTrimDlg = null;      // { root, title, kept, dropped, safe, okBtn, cancelBtn, closeBtn }
+let memTrimPending = null;  // { target, dropped } - validated, awaiting confirm
+
+const MEM_SEV_KEY = Object.freeze({
+  ok: 'mem.sev.ok', watch: 'mem.sev.watch', warn: 'mem.sev.warn', critical: 'mem.sev.critical'
+});
+const MEM_SIGNAL_KEY = Object.freeze({
+  autosave: 'mem.signal.autosave', libraries: 'mem.signal.libraries',
+  'word-timings': 'mem.signal.wordtimings', artifacts: 'mem.signal.artifacts'
+});
+
+// The severity inks: the engine's four-band enum rides the dialog's three
+// chip inks (HEALTH_CHIP_STYLE - the S51-AA-audited tokens): ok = mint,
+// watch/warn = butter (both are "attention" bands; the LABELS distinguish
+// them), critical = fail red.
+function memChipInk(severity) {
+  if (severity === 'critical') return HEALTH_CHIP_STYLE.fail;
+  if (severity === 'warn' || severity === 'watch') return HEALTH_CHIP_STYLE.warn;
+  return HEALTH_CHIP_STYLE.ok;
+}
+
+// The library entry counts for the report's libraries signal (the engine's
+// COUNT path - calibrated estimates; the docs themselves would take the
+// EXACT path but the health scan must stay cheap). Empty libraries stay
+// ABSENT: the engine reads "no library data" as not-measured instead of
+// inventing a 60-byte envelope row.
+function memLibraryCounts() {
+  const counts = {
+    textTemplates: Array.isArray(ttLibrary) ? ttLibrary.length : 0,
+    looks: Array.isArray(lkLibrary) ? lkLibrary.length : 0,
+    luts: Array.isArray(lutLibrary) ? lutLibrary.length : 0,
+    chains: chainLibrary ? Object.keys(chainLibrary).length : 0,
+    templates: templateLibrary && Array.isArray(templateLibrary.templates) ? templateLibrary.templates.length : 0,
+    gradeRecipes: Array.isArray(ggRecipes) ? ggRecipes.length : 0,
+    textPresets: Array.isArray(tpLibrary) ? tpLibrary.length : 0
+  };
+  const out = {};
+  for (const [k, v] of Object.entries(counts)) if (v > 0) out[k] = v;
+  return out;
+}
+
+// memReportData() -> the section's data (also the getMemorySession hook's
+// payload): the composed engine report + the REAL stack stats. null without
+// a project (the dialog only opens with one - the S27 openProjectHealth
+// guard stands). The report is deep-frozen JSON-serializable - the hook's
+// payload stays automation-friendly.
+function memReportData() {
+  if (!state.project) return null;
+  const stats = getHistoryStats(); // the REAL stack state (the S87B additive API)
+  const report = memoryGuardReport({
+    project: state.project,
+    history: { count: stats.count, bytes: stats.bytes },
+    libraries: memLibraryCounts(),
+    artifacts: (Array.isArray(macroLibrary) && macroLibrary.length) ? { macros: macroLibrary.length } : undefined,
+    targetDepth: HISTORY_COUNT_CAP // the promise depth (the engine's export - not a hardcoded 60)
+  });
+  return { report, stats };
+}
+
+// One row in the dialog's row convention (the S85-B healthScaleRow geometry:
+// a severity chip + a bold label + the soft value line + an optional note).
+function memRow(severity, labelText, valueText, noteText) {
+  const row = document.createElement('div');
+  row.className = 'dks-row';
+  row.setAttribute('role', 'listitem'); // the mem block is role="list"
+  const chip = document.createElement('span');
+  chip.className = 'dk-chip';
+  chip.setAttribute('style', 'font-size:9.5px;font-weight:800;border-radius:var(--r-pill);padding:2px 8px;white-space:nowrap;');
+  Object.assign(chip.style, memChipInk(severity));
+  chip.textContent = t(MEM_SEV_KEY[severity] || MEM_SEV_KEY.ok);
+  const label = document.createElement('span');
+  label.style.fontWeight = '800';
+  label.textContent = labelText;
+  row.append(chip, label);
+  if (valueText !== null && valueText !== undefined) {
+    const value = document.createElement('span');
+    value.className = 'dks-value';
+    value.textContent = valueText;
+    row.appendChild(value);
+  }
+  if (noteText) {
+    const note = document.createElement('span');
+    note.className = 'dks-note';
+    note.textContent = noteText;
+    row.appendChild(note);
+  }
+  return row;
+}
+
+// The honesty label a signal row carries: the engine's OWN measurement
+// flags (measured / measurement) decide the wording - never a guess.
+function memMeasureLabel(s) {
+  if (s.measured || s.measurement === 'caller-provided') return t('mem.label.measured');
+  return t('mem.label.estimated');
+}
+
+// One pressure-signal row, composed from the engine's structured data (the
+// S85-B crossing-rows precedent: t()-composed, engine verbatim reserved for
+// the warnings block below). Unknown ids are skipped (the engine emits
+// exactly the four keys above - junk insurance).
+function memSignalRow(s) {
+  if (!s || typeof s !== 'object') return null;
+  const labelKey = MEM_SIGNAL_KEY[s.id];
+  if (!labelKey) return null;
+  let valueText = null;
+  let noteText = memMeasureLabel(s);
+  if (s.bytes === null || s.bytes === undefined) {
+    valueText = t('mem.notmeasured');
+  } else if (s.id === 'libraries') {
+    valueText = t('mem.signal.libraries.value', { total: formatBytes(s.totalBytes || 0), n: (s.perLibrary || []).length });
+  } else if (s.id === 'word-timings') {
+    valueText = (s.shareOfSnapshot !== null && s.shareOfSnapshot !== undefined)
+      ? t('mem.signal.words.value', { size: formatBytes(s.bytes), share: Math.round(s.shareOfSnapshot * 100) })
+      : t('mem.signal.words.value.noshare', { size: formatBytes(s.bytes) });
+  } else {
+    valueText = t('mem.signal.value.bytes', { size: formatBytes(s.bytes) });
+  }
+  // the word-timings heaviest-cue seam (the engine's data for "reduce word
+  // timings on X cues"): the top cue's size rides the note when the band bites
+  if (s.id === 'word-timings' && s.severity !== 'ok' && Array.isArray(s.heaviestCues) && s.heaviestCues.length) {
+    noteText += ' · ' + t('mem.signal.words.heavy', { n: s.heaviestCues.length, top: formatBytes(s.heaviestCues[0].bytes) });
+  }
+  if (s.id === 'libraries' && s.severity !== 'ok' && Array.isArray(s.perLibrary)) {
+    const hot = s.perLibrary.filter((l) => l.severity && l.severity !== 'ok').map((l) => l.kind);
+    if (hot.length) noteText += ' · ' + t('mem.signal.libraries.hot', { kinds: hot.join(', ') });
+  }
+  return memRow(s.severity || 'ok', t(labelKey), valueText, noteText);
+}
+
+// buildMemBlock() -> the 🧠 block (null without a project): the head verdict
+// chip + the honesty/reference note, the budget row + fill bar, the depth
+// guidance (+ the ceiling note when the project is large), the signal rows,
+// the engine warnings VERBATIM and the trim action row.
+function buildMemBlock() {
+  if (!state.project) return null;
+  const data = memReportData();
+  if (!data) return null;
+  const { report } = data;
+  memReportLast = report;
+  const h = report.history;
+  const block = document.createElement('div');
+  block.className = 'dks-block';
+  block.setAttribute('role', 'list');
+
+  // the head: the overall verdict chip + the honesty/reference note (the
+  // S85-B modelnote convention - the S51 incident as the documented
+  // reference point, told without internal sprint tokens)
+  block.appendChild(memRow(report.severity, t('mem.section'), null, null));
+  const hint = document.createElement('div');
+  hint.className = 'dks-note';
+  hint.textContent = t('mem.hint');
+  block.appendChild(hint);
+
+  if (!h.measured) {
+    block.appendChild(memRow('ok', t('mem.row.budget'), t('mem.notmeasured'), null));
+    return block;
+  }
+
+  // the budget row: MEASURED stack bytes vs the cap (the store reports them)
+  // + the engine's full-stack projection; the bar rides the severity ink
+  const measured = !!(h.actual && h.actual.bytes !== null);
+  const ratio = Number.isFinite(h.fillRatio) ? h.fillRatio : 0;
+  const budgetRow = memRow(h.severity, t('mem.row.budget'), t('mem.value.budget', {
+    used: formatBytes(measured ? h.actual.bytes : h.fullStackBytes),
+    cap: formatBytes(h.capBytes),
+    pct: Math.round(Math.max(0, Math.min(1, ratio)) * 100),
+    depth: h.countCap,
+    proj: formatBytes(h.fullStackBytes)
+  }), null);
+  const bar = document.createElement('div');
+  bar.className = 'mem-bar';
+  const fill = document.createElement('div');
+  fill.className = 'mem-bar-fill';
+  fill.style.width = (Math.max(0, Math.min(100, ratio * 100))) + '%';
+  fill.style.background = memChipInk(h.severity).color;
+  bar.appendChild(fill);
+  budgetRow.appendChild(bar);
+  block.appendChild(budgetRow);
+  const budgetNote = document.createElement('div');
+  budgetNote.className = 'dks-note';
+  budgetNote.textContent = t('mem.budget.note');
+  block.appendChild(budgetNote);
+
+  // the undo-depth guidance: the cap-safe depth at the current size + the
+  // erosion severity (the depthLoss > 0 path is the transcript-heavy
+  // incident shape) + the projectSizeCeiling row when the depth eroded
+  const depthSev = h.depthLoss > 0 ? h.severity : 'ok';
+  block.appendChild(memRow(depthSev, t('mem.row.depth'),
+    t('mem.value.depth', { safe: h.safeDepth, cap: h.countCap }), null));
+  if (h.depthLoss > 0) {
+    const lossNote = document.createElement('div');
+    lossNote.className = 'dks-note';
+    lossNote.textContent = t('mem.value.depthloss', { n: h.depthLoss });
+    block.appendChild(lossNote);
+    const ceil = report.retention && report.retention.ceiling;
+    if (ceil && Number.isFinite(ceil.maxEntryBytes)) {
+      const ceilNote = document.createElement('div');
+      ceilNote.className = 'dks-note';
+      ceilNote.textContent = t('mem.value.ceiling', { depth: ceil.effectiveDepth, size: formatBytes(ceil.maxEntryBytes) });
+      block.appendChild(ceilNote);
+    }
+  }
+
+  // the pressure signals (the engine's FIXED order: autosave, libraries,
+  // word-timings, artifacts)
+  for (const s of (Array.isArray(report.signals) ? report.signals : [])) {
+    const r = memSignalRow(s);
+    if (r) block.appendChild(r);
+  }
+
+  // engine diagnostics VERBATIM (the mediaorg-style reservation - the
+  // warnings channel, capped + suppressed-summary by the engine itself)
+  const warns = Array.isArray(report.warnings) ? report.warnings : [];
+  if (warns.length) {
+    const title = document.createElement('div');
+    title.style.fontWeight = '800';
+    title.style.fontSize = '11px';
+    title.style.color = 'var(--nc-text-muted)';
+    title.style.textTransform = 'uppercase';
+    title.textContent = t('mem.warnings.title');
+    block.appendChild(title);
+    for (const w of warns) {
+      const line = document.createElement('div');
+      line.className = 'mem-warn-line';
+      line.textContent = w;
+      block.appendChild(line);
+    }
+  }
+
+  // the trim action row: the EXPLICIT user action (never silent - openMemTrim
+  // guards the empty/noop shapes with toasts; the trim itself rides the
+  // confirm's ok button only)
+  const actions = document.createElement('div');
+  actions.className = 'mem-actions';
+  const trimBtn = document.createElement('button');
+  trimBtn.id = 'mem-trim-btn';
+  trimBtn.className = 'mini pill';
+  trimBtn.type = 'button';
+  trimBtn.textContent = t('mem.trim.button');
+  trimBtn.title = t('mem.trim.button.title');
+  trimBtn.addEventListener('click', openMemTrim);
+  actions.appendChild(trimBtn);
+  block.appendChild(actions);
+  return block;
+}
+
+// renderMemSection(host) - the 🧠 block appended to the health dialog's list
+// host (called from renderProjectHealth; the locale-change re-render covers
+// it). A refresh REPLACES the previous block in place (the store-change
+// feed + the post-trim refresh ride the same path).
+function renderMemSection(host) {
+  if (!host) return;
+  const block = buildMemBlock();
+  if (!block) return;
+  if (memSectionEl && memSectionEl.parentNode === host) host.replaceChild(block, memSectionEl);
+  else host.appendChild(block);
+  memSectionEl = block;
+}
+
+// memRefreshSection() - replace the block in place (no-op when the block is
+// detached: the dialog was cleared / never scanned).
+function memRefreshSection() {
+  const host = memSectionEl && memSectionEl.parentNode;
+  if (!host) return;
+  renderMemSection(host);
+}
+
+// The 'change' subscription: the section refresh, wrapped so the report can
+// NEVER break the store's emit chain (the i18n/pvc subscriber stance). Only
+// fires while the health dialog is open with a rendered block (no idle work).
+function memOnStoreChange() {
+  try {
+    if (!healthDlg || healthDlg.root.classList.contains('hidden')) return;
+    if (!memSectionEl || !memSectionEl.parentNode) return;
+    memRefreshSection();
+  } catch (e) { /* the report must never break the store's emit chain */ }
+}
+
+function wireMemHygiene() {
+  on('change', memOnStoreChange); // the section refresh rides the store's change path
+}
+
+// ---------- the trim confirm (the S47 house-modal skeleton convention) ----------
+// The trim is an explicit user action: the button opens THIS dialog, the
+// body states exactly what is lost (the oldest undo steps), cancel/Esc/✕
+// close silently, and ONLY the ok button reaches store.trimHistoryTo. The
+// runtime-built root rides the S19-B focus manager (built BEFORE
+// wireModalFocus() in boot()); the cancel button takes autofocus (the safe
+// default); the root's Esc handler stopPropagations the key so the wireKeys
+// close-everything sweep never sees it (the health dialog behind stays open).
+function buildMemTrimConfirmDialog() {
+  const root = document.createElement('div');
+  root.id = 'mem-trim-confirm-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'mem-trim-confirm-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'mem-trim-confirm-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  const kept = document.createElement('div');
+  kept.className = 'mem-confirm-line';
+  const dropped = document.createElement('div');
+  dropped.className = 'mem-confirm-line mem-confirm-loss';
+  const safe = document.createElement('div');
+  safe.className = 'mem-confirm-line';
+  body.append(kept, dropped, safe);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'mem-trim-confirm-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-autofocus', ''); // safe default: cancel takes focus
+  const okBtn = document.createElement('button');
+  okBtn.id = 'mem-trim-confirm-ok';
+  okBtn.className = 'tbtn accent big';
+  okBtn.type = 'button';
+  actions.append(cancelBtn, okBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  memTrimDlg = { root, title, kept, dropped, safe, okBtn, cancelBtn, closeBtn };
+
+  closeBtn.addEventListener('click', closeMemTrimConfirm);
+  cancelBtn.addEventListener('click', closeMemTrimConfirm);
+  okBtn.addEventListener('click', () => { memTrimConfirmApply(); });
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeMemTrimConfirm(); }
+  });
+}
+
+function wireMemTrimConfirm() {
+  buildMemTrimConfirmDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+}
+
+// openMemTrim() - the button's click path. Computes the trim target from the
+// engine's DATA (the cap-safe depth at the current project size), guards the
+// empty/noop shapes with toasts, then fills the confirm from the catalog (the
+// BULK_ORG_COPY re-read pattern) and shows it. NOTHING touches the store here.
+function openMemTrim() {
+  const data = memReportData();
+  if (!data || !memTrimDlg) return;
+  const { report, stats } = data;
+  if (!stats.count) { toast(t('mem.trim.empty'), 'info'); return; }
+  const h = report.history;
+  if (!h.measured || !Number.isInteger(h.safeDepth) || h.safeDepth < 1) {
+    toast(t('mem.trim.noop'), 'info'); return; // not measured: never trim blind
+  }
+  const target = h.safeDepth; // the engine's DATA seam (the cap-safe depth)
+  if (target >= stats.count) { toast(t('mem.trim.noop'), 'info'); return; }
+  memTrimPending = { target, dropped: stats.count - target };
+  const d = memTrimDlg;
+  d.root.setAttribute('aria-label', t('mem.trim.confirm.title'));
+  d.title.textContent = t('mem.trim.confirm.title');
+  d.kept.textContent = t('mem.trim.confirm.kept', { n: target });
+  d.dropped.textContent = t('mem.trim.confirm.dropped', { n: memTrimPending.dropped });
+  d.safe.textContent = t('mem.trim.confirm.safe');
+  d.okBtn.textContent = t('mem.trim.confirm.ok');
+  d.cancelBtn.textContent = t('mem.trim.confirm.cancel');
+  d.closeBtn.setAttribute('aria-label', t('mem.trim.close.aria'));
+  d.closeBtn.title = t('mem.trim.close.aria');
+  d.root.classList.remove('hidden');
+}
+
+function closeMemTrimConfirm() {
+  const d = memTrimDlg;
+  memTrimPending = null;
+  if (d) d.root.classList.add('hidden');
+}
+
+// memTrimConfirmApply() - THE ONLY trim path in the GUI: the confirm's ok
+// button. The store API reports before/after so the toast carries the MEASURED
+// freed bytes; the section refreshes with the trimmed stack.
+function memTrimConfirmApply() {
+  const p = memTrimPending;
+  if (!p) { closeMemTrimConfirm(); return; }
+  const before = getHistoryStats();
+  const ok = trimHistoryTo(p.target); // the S87B additive store API
+  const after = getHistoryStats();
+  closeMemTrimConfirm();
+  if (ok) {
+    toast(t('mem.trim.done', { n: before.count - after.count, size: formatBytes(before.bytes - after.bytes) }), 'good', 5200);
+  } else {
+    toast(t('mem.trim.noop'), 'info');
+  }
+  memRefreshSection();
+}
+
+// ---------- the ?dev=1 automation seams ----------
+// getMemorySession: the composed report + the real stack stats (JSON-
+// serializable - the engine deep-freezes its outputs). memTrimNow: the
+// EXPLICIT trim for automation (depth = a positive integer or 'all'); it
+// rides the SAME store.trimHistoryTo call the confirm's ok button rides -
+// automation never rides the confirm path, it IS the confirm.
+function memSessionData() {
+  const data = memReportData();
+  if (!data) return null;
+  return { report: data.report, historyStats: data.stats };
+}
+
+function memTrimNow(depth) {
+  const all = depth === 'all';
+  const n = all ? 0 : Number(depth);
+  if (!all && (!Number.isInteger(n) || n < 1)) {
+    return { ok: false, reason: 'depth must be a positive integer or "all"' };
+  }
+  const before = getHistoryStats();
+  const ok = trimHistoryTo(n);
+  const after = getHistoryStats();
+  return { ok, before, after, dropped: before.count - after.count, freedBytes: before.bytes - after.bytes };
 }
 
 // ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------
@@ -29331,6 +29839,10 @@ async function boot() {
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
   wireProjectHealth();
+  // Sprint 87B (task-150): same adoption for the runtime-built trim confirm
+  // dialog + the memory-hygiene section's store-change refresh feed.
+  wireMemTrimConfirm();
+  wireMemHygiene();
   wireModalFocus(); // S19-B: dialog focus on open / trap / restore
   wireCtxMenu();    // S19-B: keyboard-operable context-menu items
   wireMenus();
@@ -30113,6 +30625,16 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 87B (task-150): Memory Hygiene GUI - the health-dialog 🧠
+      // section's composed report + the EXPLICIT trim action for automation
+      // parity (the S87-A engine stays a pure import; the section + confirm
+      // are the GUI's). The hooks ride ABOVE ingestLoudnessMeasure (the
+      // S62-B/S71-B way - its pin stands) and ABOVE the S86B hook block (the
+      // newest section rides on top); memTrimNow is the explicit action - it
+      // rides the same store.trimHistoryTo call the confirm's ok button
+      // rides (automation never rides the confirm path, it IS the confirm).
+      getMemorySession: () => memSessionData(),
+      memTrimNow: (depth) => memTrimNow(depth),
       // Sprint 86B (task-149): Preview cache GUI - session inspection + the
       // enable/budget/clear/edit-feed entry points for automation parity (the
       // S86-A engine stays a pure import; the card + feed are the GUI's). The

@@ -4222,3 +4222,34 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ---------- Sprint 87B (task-150): memory hygiene section ----------
+   Namespace: the .mem-* family. Collision census first (the S47+
+   convention): .mem-* and .mh-* are zero across this file and the whole
+   renderer; the .sc-, .csc-, .lut-, .cm-, .ag-, .lk-, .gg-, .kt-, .tt-,
+   .cs-, .tl-, .tly-, .tp-, .dks-, .dk- and .pvc-* namespaces stay with
+   their owners (the section's rows reuse the .dks-* geometry + the .dk-chip
+   color language the health dialog already ships - untouched). No
+   transitions, no animations, no keyframes (the S43/S67 motion stance -
+   the budget bar repaints with the report, never in CSS). The bar ink is
+   set inline from the severity chip token; every color here rides the house
+   tokens (no hardcoded hex, the S69-B token stance). */
+.mem-bar {
+  flex-basis: 100%; height: 8px; border-radius: var(--r-pill);
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  overflow: hidden;
+}
+.mem-bar-fill {
+  height: 100%; border-radius: var(--r-pill);
+}
+.mem-warn-line {
+  font-size: 11.5px; color: var(--nc-status-warn);
+}
+.mem-actions {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  margin-top: 2px;
+}
+.mem-confirm-line {
+  font-size: 11.5px; color: var(--nc-text-soft); margin-top: 6px;
+}
+.mem-confirm-loss { color: var(--nc-status-warn); font-weight: 700; }

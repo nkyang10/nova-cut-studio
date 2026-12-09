@@ -2946,3 +2946,49 @@ export function replaceSegmentWithAudio(clipId, segStart, segEnd, mediaId, opts 
     warnings
   };
 }
+
+// ---------- Sprint 87B (task-150): memory hygiene surface (ADDITIVE) ----------
+// The S87-A memory-hygiene engine (renderer/js/memoryguard.js) mirrors the
+// module-private HISTORY_MAX / HISTORY_MAX_BYTES above behaviorally, and the
+// S87-B GUI (app.js's 🧠 memory-hygiene section inside the project-health
+// dialog) COMPOSES that engine - but the engine can only project: it NEVER
+// trims anything (its recommendations are DATA). The GUI therefore needs two
+// reads the store never exposed before - the live stack state - and one
+// explicit user-action write path, the confirmed undo-history trim:
+//
+//   getHistoryStats()      { count, bytes } - the REAL current stack state
+//                          (history.length / historyBytes). The engine's
+//                          history.actual fill-ratio path consumes bytes, so
+//                          the GUI's budget readout carries MEASURED stack
+//                          bytes next to the per-entry projection (the
+//                          estimateSnapshotBytes x depth figure stays an
+//                          estimate - documented in the GUI section).
+//   trimHistoryTo(depth)   keep the NEWEST `depth` entries (depth = 0 clears
+//                          the stack - the engine's clear-undo-history
+//                          recommendation shape). The trim rides trimHistory's
+//                          OWN shift discipline: the OLDEST entries leave
+//                          first, so the undo stack stays coherent (undo()
+//                          keeps popping the newest entry). NO project
+//                          mutation, NO history step, NO emit - freeing
+//                          snapshot memory is not an edit; the future stack,
+//                          state.project, state.dirty and the redo chain are
+//                          untouched. House "nothing to do" policy: a junk
+//                          depth or a depth >= the current count returns
+//                          false WITHOUT touching anything.
+//
+// ADDITIVE DISCIPLINE (the task-150 store constraint): the two exports append
+// to this file in the section style above; every pre-existing export and
+// behavior is byte-stable. The S51 cap pins in tests/store.test.mjs and the
+// behavioral mirror pin in tests/memoryguard.test.mjs (200 pushes -> exactly
+// 60 undo steps) ride the same trimHistory path and stay green.
+export function getHistoryStats() {
+  return { count: history.length, bytes: historyBytes };
+}
+
+export function trimHistoryTo(depth) {
+  const n = Number(depth);
+  if (!Number.isInteger(n) || n < 0) return false; // junk: no-op, no side effects
+  if (n >= history.length) return false;          // nothing to trim: no-op
+  while (history.length > n) historyBytes -= history.shift().bytes;
+  return true;
+}
