@@ -61,7 +61,7 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 45 | Timeline canvas ink AA | ⚪ planned (wave 1) |
+| 45 | Timeline canvas ink AA | ✅ done (task-83: COLORS.beat #CDB4FF→#3107a3 (alpha-modeled 1.1–1.3 → 3.14–6.81), suggestion diamonds → S43 badge inks by identity (zoom-in 5.71 / cut-in 5.97 / broll 6.49 / graphic 6.81 on ruler); beat ticks classified sole-graphical ≥3:1 (4.5 unreachable at alpha 0.5 over near-white — documented); pins in timeline-lod.test.mjs w/ alpha src-over blend + badge-ink family lock; 128/128; commit 2cf7b8f) |
 | 46 | Muted-token contrast sprint | ✅ done (task-84: --muted #8A7B93→#74667C lightness-only hue-locked; --nc-text-muted 3.57–3.94 → 4.84–5.34 AA on all 4 real surfaces; --nc-text-soft/--nc-text already AA untouched; recomputing contrast pins + hue/tier stance locks; 1 decorative reclass noted; 4-item follow-up ticket list (app.js status-chip inks fail AA — next sprint candidate); 112/112; commit 7c366c1) |
 | 47 | Destructive Overdub replacement | ⚪ planned (wave 2) |
 | 48 | Cover-plans cap UX + sample-reload ergonomics | ⚪ planned (wave 2) |
