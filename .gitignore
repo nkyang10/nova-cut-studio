@@ -9,5 +9,6 @@ tools/*.mp3
 tools/*.ncproj
 tools/*.txt
 tools/*.log
+tools/export-test/
 *.part
 tests/.tmp/
