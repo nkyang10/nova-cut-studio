@@ -60,7 +60,7 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 77 | Kinetic typography (title/text animation) | 🟡 engine ✅ (task-129: kinetictext.js NEW — 20-id extended registry (legacy byte-identical) + per-frame-verified drawtext expressions (fontsize/scale/enable/chained-drawtext) + canvas mirror 1e-9 cross-consistent + pow-negative-base invariant pinned; 28 tests; commit 6ec7d84); GUI queued (S77-B, additive exporter case) |
+| 77 | Kinetic typography (title/text animation) | ✅ done — engine ✅ (task-129: 6ec7d84, 20-id registry + per-frame-verified drawtext + canvas mirror 1e-9, 28 tests) + GUI ✅ (task-132: Studio text-animation card (20 ids grouped 7 ways) + live canvas preview + title.kinetic carrier key (validate whitelists title.animation so kinetic rides a passthrough key) + additive exporter/preview rendering wiring (legacy byte-identical, golden pins green); 46 i18n keys; 381/381; commit ab6bb85) |
 | 78 | Text templates / lower thirds | 🟡 engine ✅ (task-130: texttemplates.js NEW — 11 lower-third/title-card/quote/social templates as clip.title patches (on:true forced) + frame scaling + all-or-nothing library + group apply, composes S6 overlay contract (zero exporter surgery); 26 tests; commit 8ddfd24); GUI queued (S78-B) |
 | 79 | Subtitle styling & burn-in | 🟡 engine ✅ (task-131: subtitlestyle.js NEW — style model mirroring exporter DEFAULT_CAPTION + karaoke word-highlight (\kf rides word-timings) + burn-in config (ass/subtitles force_style + soft muxes, ass→mp4 refused), empirically verified zero-libass-warning renders + ffprobe muxes; 31 tests; commit 551a173); GUI queued (S79-B) |
 | 80 | Text layout & positioning | ⚪ planned (wave 2 engine) |
