@@ -46,7 +46,21 @@
   --nc-on-accent: #FFFFFF;
   --nc-border: var(--line);
   --nc-border-strong: var(--line-strong);
-  --nc-danger: #D93B3B;
+  /* S59 (task-102): phase-7 contrast audit. The danger ink #D93B3B measured
+     4.17 on the cycle-error #FFF3F3 banner / 4.11 on the blush-50 status
+     chips (AA needs 4.5) - darkened LIGHTNESS-only, hue 0.0 locked, to the
+     value the high-contrast theme already carried (#C62828): 5.62 white /
+     5.18 #FFF3F3 / 5.08 #FFF0F0 / 5.10 blush-50 / 4.62 blush-100. The new
+     --nc-accent-ink is the text-ink counterpart of --nc-accent: the brand
+     pink #FF5C93 measured 2.40-2.91 as TEXT on every light ground it rides
+     (dep chips on blush-100, seq badges + row refs on white/blush-50, the
+     recording state, the rendering status) - #C2255C (the HC --nc-accent
+     value, hue 339.0 locked) clears all of them: 5.66 white / 5.37 cream /
+     5.13 blush-50 / 4.65 blush-100. Decorative accent stays --nc-accent;
+     only TEXT inks ride --nc-accent-ink. The ui-wiring S59 pin recomputes
+     the ratios from the shipped CSS (the S43/S46/S51 pattern). */
+  --nc-danger: #C62828;
+  --nc-accent-ink: #C2255C;
   --nc-focus: rgba(255, 92, 147, .40);
   --nc-focus-ring: rgba(255, 92, 147, .28);
   --nc-scrim: rgba(74, 59, 82, .34);
@@ -655,7 +669,10 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .tbtn.rec { background: var(--nc-surface); }
 .tbtn.rec.recording {
-  background: linear-gradient(135deg, #FF6B6B, #FF3D71);
+  /* S59: hue-locked lightness-only darkening for the white recording ink -
+     #FF6B6B/#FF3D71 measured 2.78/3.41 (AA needs 4.5); #C53030 (H 0.0)/
+     #C81E4B (H 344.1) measure 5.47/5.61. The S54-B macro button mirrors. */
+  background: linear-gradient(135deg, #C53030, #C81E4B);
   border-color: transparent; color: var(--nc-on-accent);
   animation: recpulse 1.2s infinite;
 }
@@ -1029,14 +1046,16 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .eq-dep-chips { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
 .eq-dep-chip {
   display: inline-flex; align-items: center; gap: 3px;
-  font-size: 9.5px; font-weight: 800; color: var(--nc-accent);
+  font-size: 9.5px; font-weight: 800; color: var(--nc-accent-ink);
   background: var(--blush-100); border: 1px solid var(--blush-300);
   border-radius: var(--r-pill); padding: 1px 4px 1px 7px;
   max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .eq-dep-rm {
   border: none; background: none; cursor: pointer; padding: 0 2px;
-  font-size: 9px; line-height: 1; color: var(--nc-text-muted);
+  /* S59: the ✕ rides the chip's blush-100 - muted measured 4.39 there,
+     ink-soft 5.16 (hover stays the danger token, 4.62 on blush-100) */
+  font-size: 9px; line-height: 1; color: var(--nc-text-soft);
 }
 .eq-dep-rm:hover { color: var(--nc-danger); }
 .eq-row.held { border-color: var(--blush-300); background: var(--nc-surface); }
@@ -1058,8 +1077,8 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .eq-info { grid-area: info; min-width: 0; }
 .eq-name { display: block; font-size: 12px; font-weight: 800; color: var(--nc-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .eq-meta { display: block; font-size: 10px; color: var(--nc-text-muted); font-weight: 700; }
-.eq-state { grid-area: state; font-size: 10.5px; font-weight: 800; color: var(--nc-accent); white-space: nowrap; }
-.eq-row.done .eq-state { color: var(--mint); }
+.eq-state { grid-area: state; font-size: 10.5px; font-weight: 800; color: var(--nc-accent-ink); white-space: nowrap; }
+.eq-row.done .eq-state { color: var(--nc-status-ok); }
 .eq-row.failed .eq-state { color: var(--nc-danger); }
 .eq-row.canceled .eq-state { color: var(--nc-text-muted); }
 .eq-actions { grid-area: actions; display: flex; gap: 5px; }
@@ -1747,10 +1766,14 @@ input[type=checkbox]:checked::after { transform: scale(1); }
     --nc-text-muted: #4A3B52;
     --nc-accent: #C2255C;
     --nc-accent-deep: #A01B47;
+    /* S59: the default theme adopted the former HC danger (#C62828) and the
+       HC accent (#C2255C, via --nc-accent-ink) as its AA-clearing values -
+       high contrast steps one notch further (hue-locked: 0.0 / 340.2) */
+    --nc-accent-ink: #A01B47;
     --nc-on-accent: #FFFFFF;
     --nc-border: #6B5A75;
     --nc-border-strong: #4A3B52;
-    --nc-danger: #C62828;
+    --nc-danger: #B71C1C;
     --nc-focus: #1F1423;
     --nc-focus-ring: rgba(31, 20, 35, .5);
     --nc-scrim: rgba(20, 12, 24, .55);
@@ -2881,7 +2904,9 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   margin-bottom: 8px;
 }
 #macro-record.recording {
-  background: linear-gradient(135deg, #FF6B6B, #FF3D71);
+  /* S59: the S54-B copy of the .tbtn.rec.recording gradient - same hue-locked
+     darkening (white ink 5.47/5.61, was 2.78/3.41); see the transport rule */
+  background: linear-gradient(135deg, #C53030, #C81E4B);
   border-color: transparent; color: var(--nc-on-accent);
   animation: recpulse 1.2s infinite;
 }
@@ -2890,7 +2915,9 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted);
   line-height: 1.4; min-width: 0;
 }
-.macro-state.rec { color: var(--pink); }
+/* S59: the recording state text rides the white card - brand pink measured
+   2.91 there; the accent-ink token measures 5.66 (same hue family, 339.0) */
+.macro-state.rec { color: var(--nc-accent-ink); }
 .macro-list { display: flex; flex-direction: column; gap: 6px; }
 .macro-row {
   display: flex; align-items: center; gap: 8px;
@@ -2971,13 +2998,16 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border-radius: var(--r-sm); padding: 5px 8px;
 }
 .bt-preview-order {
-  font-size: 10px; font-weight: 800; color: var(--nc-accent);
+  /* S59: seq-badge ink rides blush-50 (the badge's own ground) - brand pink
+     measured 2.65 there; the accent-ink token measures 5.13 */
+  font-size: 10px; font-weight: 800; color: var(--nc-accent-ink);
   background: var(--blush-50); border-radius: 999px; text-align: center;
   padding: 1px 0; font-variant-numeric: tabular-nums;
 }
 .bt-preview-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .bt-preview-line {
-  font-size: 10.5px; font-weight: 800; color: var(--nc-accent);
+  /* S59: the row/line ref rides the white preview row - pink 2.91, accent-ink 5.66 */
+  font-size: 10.5px; font-weight: 800; color: var(--nc-accent-ink);
   font-variant-numeric: tabular-nums;
 }
 .bt-preview-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
@@ -3065,12 +3095,17 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   color: var(--nc-text-muted);
 }
 .brs-plan-row.rendering { border-color: var(--blush-300); }
-.brs-plan-row.rendering .brs-status { color: var(--nc-accent); background: var(--blush-50); border-color: var(--blush-300); }
+/* S59: the status-chip inks re-measured on the chip's OWN blush-50 ground -
+   rendering pink 2.65 -> accent-ink 5.13; succeeded mint 1.66 -> the S51
+   status-ok token 4.91 (hue 166.4, the mint family); failed danger rides the
+   retokenized #C62828 (5.10). The skipped row drops its opacity dim - the
+   .8 row opacity dragged the muted chip ink to an effective 3.34; the plain
+   muted chip (4.84) + the "Skipped" word carry the state instead. */
+.brs-plan-row.rendering .brs-status { color: var(--nc-accent-ink); background: var(--blush-50); border-color: var(--blush-300); }
 .brs-plan-row.succeeded { border-color: var(--mint-300); }
-.brs-plan-row.succeeded .brs-status { color: var(--mint); }
+.brs-plan-row.succeeded .brs-status { color: var(--nc-status-ok); }
 .brs-plan-row.failed { border-color: #FFC7C7; background: #FFF3F3; }
 .brs-plan-row.failed .brs-status { color: var(--nc-danger); }
-.brs-plan-row.skipped { opacity: .8; }
 .brs-plan-row.skipped .brs-status { color: var(--nc-text-muted); }
 .brs-progress { margin-top: 10px; font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); font-variant-numeric: tabular-nums; }
 .brs-summary { margin-top: 10px; font-size: 12.5px; font-weight: 800; }
@@ -3170,7 +3205,8 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1px solid var(--nc-border); border-radius: var(--r-sm); padding: 4px 8px;
 }
 .cb-op-step {
-  font-size: 10px; font-weight: 800; color: var(--nc-accent);
+  /* S59: the op's step badge rides the white op row - pink 2.91, accent-ink 5.66 */
+  font-size: 10px; font-weight: 800; color: var(--nc-accent-ink);
   font-variant-numeric: tabular-nums;
 }
 .cb-op-row code {

@@ -17468,6 +17468,11 @@ function wireKeys() {
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
       // task-59: same for the runtime-built project health dialog.
       if (healthDlg && !healthDlg.root.classList.contains('hidden')) closeProjectHealth();
+      // Sprint 59 (task-102): same for the runtime-built template-save dialog
+      // (its own input keydown intercepts Esc first; this is the belt-and-
+      // braces sweep close for when focus sits on the dialog's buttons -
+      // the S47/S48/S49 precedent).
+      if (templateSaveDlg && !templateSaveDlg.root.classList.contains('hidden')) closeTemplateSaveDialog();
       // Sprint 39B: same for the runtime-built pacing suggestion popover.
       if (pacingPopover) closePacingPopover();
       return;
@@ -18800,7 +18805,9 @@ function cbRenderStepParams(host, step) {
       keyInput.className = 'cb-param-key';
       keyInput.spellcheck = false;
       keyInput.placeholder = t('chain.params.key.ph');
-      keyInput.setAttribute('aria-label', t('chain.params.op.aria', { n: ri + 1 }));
+      // S59 (task-102): the key input had been borrowing op.aria's name -
+      // two controls in one row sharing an accessible name (a11y round 4)
+      keyInput.setAttribute('aria-label', t('chain.params.key.aria', { n: ri + 1 }));
       keyInput.value = r.key || '';
       keyInput.addEventListener('input', () => { r.key = keyInput.value; cbRecompute(); });
       const valInput = document.createElement('input');

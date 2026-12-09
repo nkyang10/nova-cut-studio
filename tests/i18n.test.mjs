@@ -345,3 +345,34 @@ test('S26-B: dataLabel() resolves per locale and falls back to the data field', 
   // the S24-B lesson: a dataLabel miss must NOT leave t()'s warn machinery
   // noisy - data labels are optional garnish, the fallback is silent
 });
+
+// =====================================================================
+// Sprint 59 (task-102) - Phase-7 Polish + Audit: the pre-gate pass added
+// one key family (the chain param editor's key-input accessible name -
+// the a11y round-4 fix) and normalized the phase-7 zh quote style. Same
+// hermetic static-assert pattern as the S26-B block above.
+// =====================================================================
+
+test('S59: the chain.params.key.aria family resolves in both catalogs', () => {
+  for (const loc of ['en', 'zh-CN']) {
+    const v = I.CATALOGS[loc]['chain.params.key.aria'];
+    assert.equal(typeof v, 'string', `${loc} must carry chain.params.key.aria`);
+    assert.ok(v.length > 0);
+  }
+  // the en side names the control; the zh side rides the house （） parens
+  assert.equal(I.CATALOGS.en['chain.params.key.aria'], 'Argument name (row {n})');
+  assert.equal(I.CATALOGS['zh-CN']['chain.params.key.aria'], '参数名（第 {n} 行）');
+  // the coverage bar stands with the new key (the S19-A baseline pin)
+  assert.equal(I.coverageReport().pct, 100);
+});
+
+test('S59: the phase-7 zh strings ride the house 「」 quote style', () => {
+  // S58-B shipped its chain toasts/titles with “” while S53-S57 rode 「」;
+  // the S59 pass normalized the drift (the S43 house stance). No phase-7
+  // family may carry the curly English quotes again - the ASCII-quote ban
+  // is the S43 pin in ui-wiring.test.mjs; this extends it to the families.
+  const zh = I.CATALOGS['zh-CN'];
+  const phase7 = /^(chain|queue|macro|batchrender|batch|template)\./;
+  const offenders = Object.keys(zh).filter(k => phase7.test(k) && /[“”]/.test(zh[k]));
+  assert.deepEqual(offenders, [], 'phase-7 zh strings must ride the house 「」 style');
+});

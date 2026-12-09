@@ -3873,3 +3873,240 @@ test('S58-B: ?dev=1 hooks expose the builder + library session for automation pa
   assert.match(dev[1], /getChainSession: \(\) => \(\{/, 'the session-state hook rides');
   assert.match(dev[1], /getChainPatch: \(\) => cbLastPatch/, 'the composition-verdict hook rides');
 });
+
+/* =====================================================================
+   Sprint 59 (task-102) - Phase-7 Polish + Audit: the pre-gate pass over
+   ALL phase-7 surfaces (S53-B queue v2, S54-B macro recorder, S55-B
+   batch-from-data, S56-B template library, S57-B unattended batch
+   render, S58-B automation chains). Same hermetic static-assert pattern
+   as the blocks above: read the shipped files, pin the contracts;
+   nothing launches Electron. The S59 fixes these pins lock:
+     - the Esc sweep now carries the runtime-built template-save dialog
+       (its build comment promised the sweep close; the line was missing);
+     - the chain param editor's key input carries its OWN accessible name
+       (it borrowed the op select's - two controls, one row, one name);
+     - the phase-7 chip/badge/overlay inks re-measured against their real
+       grounds: the brand-pink + mint TEXT inks and both recording
+       gradients fell under AA; hue-locked lightness-only tokens now
+       carry them (--nc-accent-ink / --nc-status-ok / the retokenized
+       --nc-danger / the darkened gradients) and the skipped plan row
+       drops its opacity dim (it dragged the chip ink to 3.34);
+     - the zh side: S58-B's curly-quote drift normalized to the house
+       「」 style, three machine-feel strings re-worded, and the two
+       English "Studio" help-row leaks re-pointed at the 工作室 house
+       term (the S43/S51 recomputing + naturalness pattern).
+   ===================================================================== */
+
+test('S59: the Esc sweep + focus manager cover every phase-7 dialog (incl. the runtime-built template-save)', () => {
+  // the sweep line that was MISSING - the template-save dialog's build
+  // comment already documented the stance ("Esc from the dialog's buttons
+  // reaches the wireKeys sweep instead (which closes this dialog too)");
+  // the sweep now carries it (the S47/S48/S49 runtime-dialog precedent)
+  assert.match(appJs, /if \(templateSaveDlg && !templateSaveDlg\.root\.classList\.contains\('hidden'\)\) closeTemplateSaveDialog\(\);/,
+    'the sweep must close the runtime-built template-save dialog when focus sits on its buttons');
+  // the dialog root is a focus-manager .modal root (class + semantics),
+  // built BEFORE wireModalFocus() so the S19-B MutationObserver adopts it
+  assert.match(appJs, /root\.id = 'template-save-modal';\s*\n\s*root\.className = 'modal hidden';\s*\n\s*root\.setAttribute\('role', 'dialog'\);\s*\n\s*root\.setAttribute\('aria-modal', 'true'\);/,
+    'the template-save dialog must ride the .modal hidden + dialog semantics the focus manager adopts');
+  const buildAt = appJs.indexOf('wireTemplateLibrary();');
+  const focusAt = appJs.indexOf('wireModalFocus();');
+  assert.ok(buildAt > 0 && focusAt > 0 && buildAt < focusAt,
+    'the template dialog must be built before wireModalFocus() (the S19-B adoption order)');
+  // the three static phase-7 modals ride the same roots (S19-B adoption)
+  for (const id of ['batch-modal', 'batchrender-modal', 'chain-modal']) {
+    assert.match(html, new RegExp('<div id="' + id + '" class="modal hidden" role="dialog" aria-modal="true"'),
+      `#${id} must be a .modal hidden root with dialog semantics for the focus manager`);
+  }
+  // the macro card is a PANEL by design (a recording session must stay
+  // visible while the user edits) - it owns no modal; its name/rename
+  // dialogs ride the shared rename dialog, which the sweep already covers
+  assert.match(appJs, /openRenameDialog\('macroNew', \{/, 'macro recording names ride the rename dialog');
+  assert.match(appJs, /openRenameDialog\('macro', \{ id: entry\.id, name: entry\.name \}\)/, 'macro rename rides the rename dialog');
+  assert.match(appJs, /if \(renameDlg && !renameDlg\.root\.classList\.contains\('hidden'\)\) closeRenameDialog\(\);/,
+    'the sweep closes the rename dialog the macro card rides');
+});
+
+test('S59: contrast - the phase-7 chip/badge/overlay inks hold WCAG AA on their real grounds', () => {
+  // The S59 audit measured every phase-7 text-adjacent color against its
+  // ACTUAL background (the chip's own pastel ground / the row it rides) and
+  // darkened hue-locked (the S43/S46/S51 stance - lightness moves, hues
+  // don't): --nc-danger #D93B3B -> #C62828 (H 0.0; the cycle banner + the
+  // failed chips measured 4.17/4.11), the brand-pink TEXT inks re-pointed
+  // at --nc-accent-ink #C2255C (H 339.0; the seq badges / dep chips / row
+  // refs / recording state / rendering status measured 2.40-2.91), the
+  // succeeded status mint -> --nc-status-ok (H 166.4 family; mint measured
+  // 1.66 on blush-50), and both recording gradients darkened for their
+  // white ink (2.78/3.41 -> 5.47/5.61). This pin recomputes the ratios
+  // from the shipped CSS so a future color edit cannot silently regress it.
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex6 = (h) => {
+    const s = h.trim();
+    const x = s.length === 4 ? '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3] : s;
+    return [parseInt(x.slice(1, 3), 16), parseInt(x.slice(3, 5), 16), parseInt(x.slice(5, 7), 16)];
+  };
+  // var() resolution through the :root token chain (first definition in
+  // file order wins = the default theme; prefers-contrast: more re-points later)
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined`);
+    return resolve(m[1]);
+  };
+  const ruleOf = (sel) => {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    return rule[1];
+  };
+  const colorOf = (sel) => {
+    const m = ruleOf(sel).match(/color:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a color`);
+    return hex6(resolve(m[1]));
+  };
+  const hueOf = ([r, g, b]) => {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d) { if (mx === r) h = 60 * (((g - b) / d) % 6); else if (mx === g) h = 60 * ((b - r) / d + 2); else h = 60 * ((r - g) / d + 4); }
+    if (h < 0) h += 360;
+    return h;
+  };
+  const WHITE = hex6('#FFFFFF'), CREAM = hex6('#FFF7FB');
+  const BLUSH50 = hex6('#FFF0F7'), BLUSH100 = hex6('#FFE1EF');
+  const PINKWASH = hex6('#FFF3F3'), PINKBTN = hex6('#FFF0F0');
+
+  // ---- 1. token level: every ground the retokenized inks actually ride ----
+  const danger = hex6(resolve('var(--nc-danger)'));
+  for (const [gname, bg] of [['white', WHITE], ['#FFF3F3 (cycle banner + failed rows)', PINKWASH], ['#FFF0F0 (danger buttons)', PINKBTN], ['blush-50 (failed status chips)', BLUSH50], ['blush-100 (dep-chip hover)', BLUSH100]]) {
+    const r = ratio(danger, bg);
+    assert.ok(r >= 4.5, `--nc-danger vs ${gname} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  const accentInk = hex6(resolve('var(--nc-accent-ink)'));
+  for (const [gname, bg] of [['white (preview rows / op rows / card)', WHITE], ['cream', CREAM], ['blush-50 (seq badges / rendering chips)', BLUSH50], ['blush-100 (dep chips)', BLUSH100]]) {
+    const r = ratio(accentInk, bg);
+    assert.ok(r >= 4.5, `--nc-accent-ink vs ${gname} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  const statusOk = hex6(resolve('var(--nc-status-ok)'));
+  assert.ok(ratio(statusOk, BLUSH50) >= 4.5, `--nc-status-ok vs blush-50 (succeeded chips) = ${ratio(statusOk, BLUSH50).toFixed(2)} < 4.5`);
+  assert.ok(ratio(statusOk, WHITE) >= 4.5, `--nc-status-ok vs white (done queue rows) = ${ratio(statusOk, WHITE).toFixed(2)} < 4.5`);
+  // the recording gradients: white ink >= 4.5 on BOTH hue-locked stops
+  for (const stop of ['#C53030', '#C81E4B']) {
+    const r = ratio(WHITE, hex6(stop));
+    assert.ok(r >= 4.5, `white ink on recording gradient stop ${stop} = ${r.toFixed(2)} < 4.5`);
+  }
+
+  // ---- 2. selector pins: the phase-7 selectors ride the AA tokens ----
+  const selectorPairs = [
+    ['.eq-state', BLUSH50],                    // the .eq-row base ground
+    ['.eq-dep-chip', BLUSH100],                // the chip's own ground
+    ['.bt-preview-order', BLUSH50],            // the badge's own ground
+    ['.bt-preview-line', WHITE],               // the white preview row
+    ['.cb-op-step', WHITE],                    // the white op row
+    ['.macro-state.rec', WHITE],               // the white Studio card
+    ['.brs-plan-row.rendering .brs-status', BLUSH50],
+    ['.brs-plan-row.succeeded .brs-status', BLUSH50],
+    ['.brs-plan-row.failed .brs-status', BLUSH50], // the chip keeps its base ground
+    ['.eq-cycle-error', PINKWASH],
+    ['.cb-chip-bad', PINKWASH]
+  ];
+  for (const [sel, bg] of selectorPairs) {
+    const r = ratio(colorOf(sel), bg);
+    assert.ok(r >= 4.5, `${sel} ink vs ${bg.join(',')} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // the dep-chip ✕ rides ink-soft on the chip's blush-100 (muted measured 4.39)
+  const rmInk = colorOf('.eq-dep-rm');
+  assert.ok(ratio(rmInk, BLUSH100) >= 4.5, `.eq-dep-rm ink vs blush-100 = ${ratio(rmInk, BLUSH100).toFixed(2)} < 4.5`);
+  // the done queue-state chip rides status-ok on the base row ground
+  assert.ok(ratio(colorOf('.eq-row.done .eq-state'), BLUSH50) >= 4.5, '.eq-row.done .eq-state vs blush-50 must hold AA');
+
+  // ---- 3. the skipped plan row drops its opacity dim ----
+  // the .8 row opacity dragged the muted status-chip ink to an effective
+  // 3.34 on the blended ground; the plain chip (4.84) + the "Skipped" word
+  // carry the state instead
+  assert.ok(!/\.brs-plan-row\.skipped \{[^}]*opacity/.test(css), 'the skipped row must not dim via opacity (contrast)');
+  assert.match(css, /\.brs-plan-row\.skipped \.brs-status \{ color: var\(--nc-text-muted\); \}/);
+
+  // ---- 4. hue locks (the S45/S46/S51 stance: lightness moves, hues don't) ----
+  assert.ok(Math.abs(hueOf(danger)) <= 3, `--nc-danger hue drifted to ${hueOf(danger).toFixed(1)}deg (was 0.0)`);
+  assert.ok(Math.abs(hueOf(accentInk) - 339.0) <= 3, `--nc-accent-ink hue drifted to ${hueOf(accentInk).toFixed(1)}deg (was 339.0)`);
+  for (const stop of ['#C53030', '#C81E4B']) {
+    const h = hueOf(hex6(stop)), want = stop === '#C53030' ? 0.0 : 344.1;
+    assert.ok(Math.abs(h - want) <= 3, `recording stop ${stop} hue drifted to ${h.toFixed(1)}deg (was ${want})`);
+  }
+
+  // ---- 5. high contrast keeps re-pointing (S19-B stance) ----
+  const hc = css.match(/@media \(prefers-contrast: more\) \{([\s\S]*?)\n\}/);
+  assert.ok(hc, 'no prefers-contrast: more block');
+  assert.match(hc[1], /--nc-danger:\s*#B71C1C;/, 'HC danger steps one notch further (H 0.0 locked)');
+  assert.match(hc[1], /--nc-accent-ink:\s*#A01B47;/, 'HC accent-ink re-points at the former HC accent-deep (H 340.2)');
+  assert.ok(Math.abs(hueOf(hex6('#B71C1C'))) <= 3, 'the HC danger must keep the 0.0 hue family');
+  assert.ok(Math.abs(hueOf(hex6('#A01B47')) - 340.2) <= 3, 'the HC accent-ink must keep the ~340 hue family');
+
+  // ---- 6. stale-value guards: the pre-S59 inks must not survive ----
+  assert.ok(!/linear-gradient\(135deg, #FF6B6B, #FF3D71\)/.test(css), 'the pre-S59 recording gradient must not survive');
+  assert.ok(!/\.macro-state\.rec \{ color: var\(--pink\); \}/.test(css), '.macro-state.rec must ride the accent-ink token');
+  assert.ok(!/\.brs-plan-row\.succeeded \.brs-status \{ color: var\(--mint\); \}/.test(css), 'the succeeded status must ride status-ok');
+});
+
+test('S59: a11y - the phase-7 interactive surfaces carry distinct, labelled, keyboard-operable controls', () => {
+  // the chain param editor's key input carries its OWN accessible name now
+  // (it borrowed the op select's - two controls in one row, one name)
+  assert.match(appJs, /keyInput\.setAttribute\('aria-label', t\('chain\.params\.key\.aria', \{ n: ri \+ 1 \}\)\);/,
+    'the key input must name itself');
+  assert.ok(!/keyInput\.setAttribute\('aria-label', t\('chain\.params\.op\.aria'/.test(appJs),
+    'the key input must not borrow the op select name');
+  // the rest of the param editor keeps its labels (the S58-B contract stands)
+  assert.match(appJs, /opSel\.setAttribute\('aria-label', t\('chain\.params\.op\.aria', \{ n: ri \+ 1 \}\)\);/);
+  assert.match(appJs, /valInput\.setAttribute\('aria-label', t\('chain\.params\.value\.aria', \{ n: ri \+ 1 \}\)\);/);
+  // the queue row controls keep their labels (the S53-B contract stands)
+  assert.match(appJs, /prio\.setAttribute\('aria-label', t\('queue\.prio\.aria', \{ label: job\.label \}\)\);/);
+  assert.match(appJs, /pick\.setAttribute\('aria-label', t\('queue.dep\.aria', \{ label: job\.label \}\)\);/);
+  assert.match(appJs, /rm\.setAttribute\('aria-label', t\('queue\.dep\.remove\.aria', \{ dep: queueJobLabel\(depId\) \}\)\);/);
+  // every phase-7 JS-built list carries list semantics (the rows are
+  // role="listitem" in their builders - the S43 precedent)
+  for (const id of ['macro-list', 'template-list', 'chain-list', 'bt-preview', 'br-list', 'br-plan', 'cb-steps', 'cb-plan']) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]*role="list"'), `#${id} must carry role="list"`);
+  }
+  // Enter/Space activation: every phase-7 row control is a native
+  // <button>/<select>/<input>/<label>+checkbox, and the S19-B activation
+  // guard keeps the global Space/Enter shortcuts from double-firing on them
+  assert.match(appJs, /if \(\(actTag === 'button' \|\| actTag === 'a' \|\| actTag === 'summary' \|\| actRole === 'menuitem'\)/,
+    'the S19-B native-activation guard stands');
+  // the phase-7 state regions announce (aria-live) + the one phase-7
+  // keyframe keeps its reduced-motion gate (the S54-B pin stands)
+  assert.match(html, /id="macro-state" class="macro-state" aria-live="polite"/);
+  assert.match(html, /id="br-progress" class="brs-progress hidden" aria-live="polite"/);
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ #macro-record\.recording \{ animation: none; \} \}/);
+});
+
+test('S59: i18n - the phase-7 zh strings hold the house quote style + the naturalness re-wording', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  // S58-B shipped its chain toasts/titles with “” while S53-S57 rode 「」;
+  // the S59 pass normalized the drift (the S43 house stance: interpolated
+  // names ride 「」). No phase-7 family may carry the curly English quotes.
+  const phase7 = /^(chain|queue|macro|batchrender|batch|template)\./;
+  const offenders = Object.keys(zh).filter(k => phase7.test(k) && /[“”]/.test(zh[k]));
+  assert.deepEqual(offenders, [], 'phase-7 zh strings must ride the house 「」 style');
+  // the re-worded strings (read en+zh pair by pair; the machine-feel fixes)
+  assert.equal(zh['queue.dep.title'], '此任务会等待所选任务完成');
+  assert.equal(zh['macro.batch.done.status'], '批量应用完成：「{name}」应用于 {targets} 个片段');
+  // the help-row house term: 工作室面板, not the English "Studio" leak
+  // (the S54-B macro row already rode it; S56-B/S58-B now match)
+  assert.equal(zh['help.row.projtpl.keys'], '工作室面板 → 📋 模板库');
+  assert.equal(zh['help.row.chain.keys'], '工作室面板 → 🔗 自动化链');
+  // the S59 key family resolves in BOTH catalogs (the a11y round-4 fix)
+  for (const loc of ['en', 'zh-CN']) {
+    const v = I18N.CATALOGS[loc]['chain.params.key.aria'];
+    assert.equal(typeof v, 'string', `${loc} must carry chain.params.key.aria`);
+    assert.ok(v.length > 0);
+  }
+  // the coverage bar stands with the new key (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
