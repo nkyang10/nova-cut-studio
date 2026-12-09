@@ -63,11 +63,11 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 85 | Large-project hardening & scale benchmarks | ⚪ planned (wave 1) |
-| 86 | Incremental preview rendering | ⚪ planned (wave 1) |
-| 87 | Memory hygiene | ⚪ planned (wave 1) |
+| 85 | Large-project hardening & scale benchmarks | 🟡 engine ✅ (task-142: scalemodel.js — PERF.md-calibrated cost model + 495-combination LOD parity matrix + xorshift32 generator (validate-proven); 40 tests; commit aae0837); GUI queued (S85-B) |
+| 86 | Incremental preview rendering | 🟡 engine ✅ (task-143: previewcache.js — zero-import LRU policy: source-time frame quantum, per-edit-kind invalidation planner, deterministic reducer eviction, strict disabled pass-through; 45 tests; commit 18a9f5f); GUI queued (S86-B) |
+| 87 | Memory hygiene | 🟡 engine ✅ (task-144: memoryguard.js — S51-calibrated snapshot budget (4.753MB fixture exact), linear depth curve, HEALTH_THRESHOLDS-anchored severities, estimated-vs-measured labels; 31 tests; commit e699154); GUI queued (S87-B) |
 | 88 | Startup time | ⚪ planned (wave 2) |
-| 89 | Proxy automation | ⚪ planned (wave 1) |
+| 89 | Proxy automation | 🟡 engine ✅ (task-145: proxypolicy.js — N51 resolution-match tiers riding the encoders registry, auto-proxy predicates mirroring PROXY_4K_MIN_DIM, queue-compatible batch plan, calibrated estimates; 43 tests; commit 59dc264); GUI queued (S89-B) |
 | 90 | Extreme-scale timeline virtualization | ⚪ planned (wave 2) |
 | 91 | Phase-11 polish + audit (round 8) | ⚪ planned |
 | 92 | v2.9.0 release gate | ⚪ planned |
