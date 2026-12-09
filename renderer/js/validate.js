@@ -4,6 +4,7 @@
 // validateProject(project) -> { valid, errors, warnings } (never throws).
 import { uid, TRANSITION_LIST, FIT_IDS, TITLE_ANIM_IDS, normalizeColor } from './util.js';
 import { presetIdFor, PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
+import { normalizeKeyframes } from './keyframes.js';
 
 export const MIN_TRANSITION = 0.1;
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500 };
@@ -410,6 +411,22 @@ export function normalizeProject(input) {
         clip.transform.y = finiteOr(clip.transform.y, 0, null, '');
         clip.transform.scale = finiteOr(clip.transform.scale, 1, null, '');
         clip.transform.rotation = finiteOr(clip.transform.rotation, 0, null, '');
+      }
+      // ---- keyframe motion (Sprint 9): x/y/scale/rotation animation ----
+      // Untrusted input goes through keyframes.js normalization (cap, numeric
+      // and range checks, unknown props dropped with a warning, ease
+      // whitelist; opacity keyframes are out of scope). MISSING stays
+      // missing: the key is never seeded, so old projects round-trip
+      // byte-stable. An explicit empty list is kept as [].
+      if ('keyframes' in clip && clip.keyframes !== undefined) {
+        if (clip.keyframes === null) {
+          delete clip.keyframes; // explicit null == missing
+        } else if (!Array.isArray(clip.keyframes)) {
+          warn(`Clip ${clip.id}: keyframes is not an array; ignored.`);
+          delete clip.keyframes;
+        } else {
+          clip.keyframes = normalizeKeyframes(clip.keyframes, (msg) => warn(`Clip ${clip.id}: ${msg}`));
+        }
       }
       if (!isObj(clip.title)) clip.title = { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' };
       else {

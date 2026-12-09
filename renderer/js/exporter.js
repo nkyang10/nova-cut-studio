@@ -9,6 +9,7 @@ import {
   wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
+import { keyframeExpr } from './keyframes.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -659,6 +660,25 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       const videoChain = !audioOnly && track.kind === 'video' && media.hasVideo !== false;
       const chroma = videoChain && media.kind !== 'image' ? chromaSettings(clip, warnings) : null;
 
+      // ---- keyframe motion (Sprint 9) ----
+      // clip.keyframes animates x/y/scale/rotation over CLIP-RELATIVE seconds;
+      // the per-clip chain's setpts=PTS-STARTPTS makes ffmpeg's `t` variable
+      // exactly that time base, so the expressions below use `t` directly.
+      // keyframeExpr() returns null for a prop without valid keys: that prop
+      // stays static and the whole animated stage is skipped (byte-identical
+      // args for projects without keyframes). Opacity keyframes are out of
+      // scope (keyframes.js drops them at normalization).
+      // A prop WITH keys is owned by the animated stage: the static geometry
+      // neutralises scale/tx/ty for it so nothing is applied twice.
+      const kfScaleExpr = keyframeExpr(clip.keyframes, 'scale');
+      const kfXExpr = keyframeExpr(clip.keyframes, 'x');
+      const kfYExpr = keyframeExpr(clip.keyframes, 'y');
+      const kfRotExpr = keyframeExpr(clip.keyframes, 'rotation');
+      const animScale = kfScaleExpr !== null;
+      const animX = kfXExpr !== null;
+      const animY = kfYExpr !== null;
+      const animRot = kfRotExpr !== null;
+
       const idx = inputIndex++;
 
       if (media.kind === 'image') {
@@ -667,10 +687,23 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         args.push('-ss', num(clip.inPoint, 0).toFixed(3), '-t', srcDur.toFixed(3), '-i', media.path);
       }
 
+      // Sprint 9: the keyframe pan/scale stage composites the animated clip
+      // over a TRANSPARENT frame-sized base via overlay. The color source
+      // drops alpha in the bundled FFmpeg build, so the base chain zeroes it
+      // with colorchannelmixer=aa=0 (see the video section). Claimed RIGHT
+      // AFTER the clip's own input - same sequencing rule as the chroma bg -
+      // and only when the video chain actually needs the stage.
+      let kfBaseIdx = -1;
+      if (videoChain && (animScale || animX || animY)) {
+        kfBaseIdx = inputIndex++;
+        args.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', `color=c=black:s=${W}x${H}:r=${FPS}`);
+      }
+
       // Background source for a keyed clip, claimed RIGHT AFTER the clip's own
-      // input so every input index stays sequential - multiple keyed clips can
-      // never corrupt each other's indices. An unusable image bg is resolved
-      // BEFORE any index is claimed, so it cannot shift later inputs either.
+      // (and any keyframe base) inputs so every input index stays sequential -
+      // multiple keyed clips can never corrupt each other's indices. An
+      // unusable image bg is resolved BEFORE any index is claimed, so it
+      // cannot shift later inputs either.
       let bgIdx = -1;
       let bgMedia = null;
       if (chroma && chroma.bg) {
@@ -703,7 +736,13 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         pre.push(`fps=${FPS}`);
         pre.push('format=yuva444p');
 
-        const geo = fitGeometry({ W, H, mw: media.width, mh: media.height, scale, tx, ty, fit });
+        // Sprint 9: properties that carry keyframes are neutralised here so
+        // the animated stage below owns them (scale -> 1, pan -> 0). Without
+        // keyframes every value passes through untouched (byte-identical).
+        const geo = fitGeometry({
+          W, H, mw: media.width, mh: media.height,
+          scale: animScale ? 1 : scale, tx: animX ? 0 : tx, ty: animY ? 0 : ty, fit
+        });
         const geoLabel = `geo${idx}`;
         if (fit === 'blur') {
           chains.push(`[${idx}:v]${pre.join(',')},split=2[bgx${idx}][fgx${idx}]`);
@@ -722,18 +761,66 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         // the clip exactly like the canvas preview does (WYSIWYG); it is still
         // drawn after rotate, so it never rotates with the footage - and after
         // the key, so title pixels are never keyed away.
-        const post = ['format=yuva444p'];
-        if (chroma) post.push(`chromakey=${chroma.color0x}:similarity=${chroma.similarity}:blend=${chroma.blend}`);
-        if (rot) post.push(`rotate=${(rot * Math.PI / 180).toFixed(4)}:c=black@0`);
+        //
+        // Sprint 9 keyframes split this into head (format + key + animated
+        // scale) and tail (rotation + title + opacity + fades + formats) with
+        // an overlay stage between them. WITHOUT keyframes head+tail concat
+        // into exactly the old single `post` chain (byte-identical args).
+        // With keyframes the order is: chromakey -> animated scale -> pan
+        // overlay -> rotate -> title -> opacity/fades. Known approximations
+        // (documented, preview stays the WYSIWYG reference for static work):
+        //  - animated pan is unclamped screen-space offset (the static cover/
+        //    contain clamp rules applied to static pans only);
+        //  - rotation pivots on the frame centre, while the preview pivots on
+        //    centre+pan - identical when pan is 0 or rotation is static;
+        //  - 'blur' fit animates the whole composited frame (bg + foreground),
+        //    while the preview keeps the blurred background static.
+        const postHead = ['format=yuva444p'];
+        if (chroma) postHead.push(`chromakey=${chroma.color0x}:similarity=${chroma.similarity}:blend=${chroma.blend}`);
+        if (animScale) {
+          // Animated scale: an extra eval=frame stage on the fitted W x H
+          // frame. in_w/in_h are the frame size (bare w/h are circular in
+          // scale expressions); max(2,...)/trunc keep the output valid for
+          // any interpolated value. The same evaluate() math as the preview
+          // runs inside the expression (keyframes.js keyframeExpr).
+          postHead.push(`scale=w='max(2,trunc(in_w*(${kfScaleExpr})))':h='max(2,trunc(in_h*(${kfScaleExpr})))':eval=frame`);
+        }
+        const postTail = [];
+        if (animRot) {
+          // Animated rotation replaces the static angle: degrees -> radians
+          // inside the expression, mirroring the static path's pre-computed
+          // rot*PI/180. c=black@0 fills the rotated corners transparently
+          // (the same fill the static rotate branch uses).
+          postTail.push(`rotate='(${kfRotExpr})*PI/180':c=black@0`);
+        } else if (rot) {
+          postTail.push(`rotate=${(rot * Math.PI / 180).toFixed(4)}:c=black@0`);
+        }
         const tFilter = titleFilter(clip, W, H, textFiles, warnings, { fontDir });
-        if (tFilter) post.push(tFilter);
-        if (opacity < 1) post.push(`colorchannelmixer=aa=${opacity}`);
-        if (fadeIn > 0) post.push(`fade=t=in:st=0:d=${fadeIn}:alpha=1`);
-        if (fadeOut > 0) post.push(`fade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(3)}:d=${fadeOut}:alpha=1`);
-        post.push('format=yuva420p');
-        post.push('settb=AVTB');
+        if (tFilter) postTail.push(tFilter);
+        if (opacity < 1) postTail.push(`colorchannelmixer=aa=${opacity}`);
+        if (fadeIn > 0) postTail.push(`fade=t=in:st=0:d=${fadeIn}:alpha=1`);
+        if (fadeOut > 0) postTail.push(`fade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(3)}:d=${fadeOut}:alpha=1`);
+        postTail.push('format=yuva420p');
+        postTail.push('settb=AVTB');
         let vLabel = `vc${idx}`;
-        chains.push(`[${geoLabel}]${post.join(',')}[${vLabel}]`);
+        if (animScale || animX || animY) {
+          // Keyframe stage: composite the animated clip over the transparent
+          // base. overlay evaluates x/y per frame (its default), so the pan
+          // expressions ride ffmpeg's `t` - clip-relative seconds thanks to
+          // the setpts above. (main_w-overlay_w)/2 keeps the scaled frame
+          // centred; it is a no-op when the scale is static.
+          const preLabel = `kfp${idx}`;
+          const baseLabel = `kfb${idx}`;
+          const posLabel = `kfq${idx}`;
+          chains.push(`[${geoLabel}]${postHead.join(',')}[${preLabel}]`);
+          chains.push(`[${kfBaseIdx}:v]format=yuva444p,colorchannelmixer=aa=0,settb=AVTB[${baseLabel}]`);
+          const xE = animX ? kfXExpr : '0';
+          const yE = animY ? kfYExpr : '0';
+          chains.push(`[${baseLabel}][${preLabel}]overlay=x='(main_w-overlay_w)/2+(${xE})':y='(main_h-overlay_h)/2+(${yE})':format=auto:shortest=1[${posLabel}]`);
+          chains.push(`[${posLabel}]${postTail.join(',')}[${vLabel}]`);
+        } else {
+          chains.push(`[${geoLabel}]${postHead.concat(postTail).join(',')}[${vLabel}]`);
+        }
         if (bgIdx >= 0) {
           // Composite the keyed clip over its background for the clip's timeline
           // duration. Both streams start at 0; shortest=1 caps the composite at

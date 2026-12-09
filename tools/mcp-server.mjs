@@ -1,0 +1,859 @@
+// tools/mcp-server.mjs - NovaCut Studio stdio MCP server. ZERO npm dependencies.
+//
+// Lets Claude/ChatGPT/Codex-style agents drive NovaCut directly over MCP
+// (Model Context Protocol). The server is a thin, typed wrapper around the
+// headless CLI (cli/cli.mjs): every tool call is validated against the
+// tool's JSON inputSchema, then executed as
+//   [process.execPath, cli/cli.mjs, <command>, ...flags]
+// via spawn() in ARRAY form - no shell is ever involved - with cwd = repo root.
+//
+// TRANSPORT / FRAMING
+//   JSON-RPC 2.0 over stdio using NEWLINE-DELIMITED JSON: exactly one JSON
+//   object per line, no Content-Length header framing. This is the stdio
+//   convention every MCP client (Claude Desktop, Codex-style runners, ...)
+//   uses; Content-Length framing is an LSP-ism not required by MCP stdio.
+//   stdout carries ONLY JSON-RPC frames - all server logging goes to stderr.
+//
+// PROTOCOL VERSIONS
+//   '2025-06-18' and '2024-11-05' are supported. The client's requested
+//   version is echoed back when supported; anything else negotiates to
+//   '2025-06-18'.
+//
+// METHODS
+//   initialize / notifications/initialized / ping / tools/list / tools/call.
+//   Unknown method -> JSON-RPC error -32601. Malformed JSON line -> -32700
+//   (the server keeps serving). Unknown tool -> -32602. Schema-violating
+//   arguments -> an isError tool result (no CLI spawn).
+//
+// PROGRESS REPORTING (documented choice)
+//   The CLI streams {type:'progress',...} JSON lines on stderr. When the
+//   tools/call request carries params._meta.progressToken, each progress line
+//   is forwarded as an MCP notifications/progress frame (progress = pct,
+//   total = 100) AS IT ARRIVES. When no progressToken is supplied the lines
+//   are dropped (the final JSON result carries everything durable).
+//
+// TIMEOUTS
+//   Default per-call timeout 120 s (env NOVACUT_MCP_TIMEOUT_MS). Long-running
+//   tools (export) get 30 min (env NOVACUT_MCP_EXPORT_TIMEOUT_MS). On timeout
+//   the CLI child is killed and an isError result is returned.
+//
+// Exit-code mapping from the CLI contract (docs/CLI.md):
+//   0 -> result content (the CLI's single JSON object as text)
+//   2 -> isError result, errorKind 'usage-error'
+//   3 -> isError result, errorKind 'ffmpeg-failure'
+//   spawn failure / timeout / other -> isError result with errorKind.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import nodePath from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// ---------- locations ----------
+const ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
+const CLI_PATH = nodePath.join(ROOT, 'cli', 'cli.mjs');
+
+function readPackageVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(nodePath.join(ROOT, 'package.json'), 'utf8'));
+    return typeof pkg.version === 'string' ? pkg.version : '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+const PKG_VERSION = readPackageVersion();
+
+// ---------- protocol constants ----------
+const SUPPORTED_VERSIONS = ['2025-06-18', '2024-11-05'];
+const DEFAULT_VERSION = '2025-06-18';
+const SERVER_NAME = 'novacut-studio';
+
+function envInt(name, fallback) {
+  const raw = process.env[name];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+const TIMEOUT_MS = envInt('NOVACUT_MCP_TIMEOUT_MS', 120000);          // default per call
+const EXPORT_TIMEOUT_MS = envInt('NOVACUT_MCP_EXPORT_TIMEOUT_MS', 30 * 60 * 1000); // export = real render
+
+function log(...parts) {
+  try { process.stderr.write('[mcp] ' + parts.map(String).join(' ') + '\n'); } catch { /* stderr gone */ }
+}
+
+// ---------- JSON-RPC plumbing ----------
+class RpcError extends Error {
+  constructor(code, message, data) {
+    super(message);
+    this.rpcCode = code;
+    this.data = data;
+  }
+}
+
+let shuttingDown = false;
+const runningChildren = new Set();
+
+function send(msg) {
+  if (shuttingDown) return;
+  try {
+    process.stdout.write(JSON.stringify(msg) + '\n');
+  } catch {
+    shutdown(0);
+  }
+}
+
+function sendResult(id, result) { send({ jsonrpc: '2.0', id, result }); }
+function sendError(id, code, message, data) {
+  send({ jsonrpc: '2.0', id, error: data === undefined ? { code, message } : { code, message, data } });
+}
+
+function shutdown(code = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  for (const child of runningChildren) {
+    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+  }
+  runningChildren.clear();
+  process.exitCode = code;
+  // Let pending stdout frames flush, then exit.
+  setTimeout(() => process.exit(code), 50).unref();
+}
+
+// ---------- tool result helpers ----------
+function textResult(obj) {
+  return { content: [{ type: 'text', text: JSON.stringify(obj) }] };
+}
+function errorResult(obj) {
+  return { content: [{ type: 'text', text: JSON.stringify(obj) }], isError: true };
+}
+
+// ---------- schema validation (hand-rolled, JSON-Schema subset) ----------
+// Supported property spec keys: type (string|number|integer|boolean|array),
+// items {type}, enum, minimum, maximum, exclusiveMinimum, exclusiveMaximum,
+// minItems. Object level: properties, required, additionalProperties:false.
+// Number properties also accept finite numeric STRINGS (coerced to Number),
+// because LLM clients frequently stringify numerics; everything else is strict.
+
+function rangeCheck(name, n, spec) {
+  if (spec.minimum !== undefined && !(n >= spec.minimum)) {
+    return { error: `"${name}" must be >= ${spec.minimum} (got ${n})` };
+  }
+  if (spec.maximum !== undefined && !(n <= spec.maximum)) {
+    return { error: `"${name}" must be <= ${spec.maximum} (got ${n})` };
+  }
+  if (spec.exclusiveMinimum !== undefined && !(n > spec.exclusiveMinimum)) {
+    return { error: `"${name}" must be > ${spec.exclusiveMinimum} (got ${n})` };
+  }
+  if (spec.exclusiveMaximum !== undefined && !(n < spec.exclusiveMaximum)) {
+    return { error: `"${name}" must be < ${spec.exclusiveMaximum} (got ${n})` };
+  }
+  return { value: n };
+}
+
+function checkValue(name, v, spec) {
+  switch (spec.type) {
+    case 'string': {
+      if (typeof v !== 'string') return { error: `"${name}" must be a string` };
+      if (spec.enum && !spec.enum.includes(v)) {
+        return { error: `"${name}" must be one of: ${spec.enum.join(', ')} (got "${v}")` };
+      }
+      return { value: v };
+    }
+    case 'boolean':
+      return typeof v === 'boolean' ? { value: v } : { error: `"${name}" must be a boolean` };
+    case 'number': {
+      let n = v;
+      if (typeof n === 'string' && n.trim() !== '' && Number.isFinite(Number(n))) n = Number(n);
+      if (typeof n !== 'number' || !Number.isFinite(n)) return { error: `"${name}" must be a number` };
+      return rangeCheck(name, n, spec);
+    }
+    case 'integer': {
+      let n = v;
+      if (typeof n === 'string' && n.trim() !== '' && Number.isFinite(Number(n))) n = Number(n);
+      if (typeof n !== 'number' || !Number.isInteger(n)) return { error: `"${name}" must be an integer` };
+      return rangeCheck(name, n, spec);
+    }
+    case 'array': {
+      if (!Array.isArray(v)) return { error: `"${name}" must be an array of ${spec.items ? spec.items.type : 'string'}s` };
+      if (spec.minItems !== undefined && v.length < spec.minItems) {
+        return { error: `"${name}" needs at least ${spec.minItems} item(s) (got ${v.length})` };
+      }
+      const itemSpec = spec.items || { type: 'string' };
+      const items = [];
+      for (let i = 0; i < v.length; i++) {
+        const r = checkValue(`${name}[${i}]`, v[i], itemSpec);
+        if (r.error) return r;
+        items.push(r.value);
+      }
+      return { value: items };
+    }
+    default:
+      return { value: v };
+  }
+}
+
+function validateToolArgs(tool, args) {
+  const schema = tool.inputSchema;
+  const errors = [];
+  for (const key of Object.keys(args)) {
+    if (!schema.properties || !(key in schema.properties)) {
+      errors.push(`unknown argument "${key}"`);
+    }
+  }
+  for (const req of schema.required || []) {
+    if (args[req] === undefined) errors.push(`missing required argument "${req}"`);
+  }
+  const value = {};
+  for (const [key, spec] of Object.entries(schema.properties || {})) {
+    if (!(key in args)) continue;
+    const r = checkValue(key, args[key], spec);
+    if (r.error) errors.push(r.error);
+    else value[key] = r.value;
+  }
+  if (errors.length) return { error: errors.join('; ') };
+  if (typeof tool.check === 'function') {
+    const extra = tool.check(value);
+    if (extra) return { error: extra };
+  }
+  return { value };
+}
+
+// ---------- tool catalogue ----------
+// Each tool: name, description, CLI command, inputSchema (the single source
+// of truth for validation), flags map (property -> [cliFlag, kind]) where kind
+// is 'str' (--flag value), 'num' (--flag <number>), 'bool' (--flag true|false),
+// 'bare' (flag present only when true, e.g. --dry-run), 'join' (array joined
+// with commas, e.g. --files a,b,c). 'longRunning' raises the timeout to
+// EXPORT_TIMEOUT_MS. 'check' adds tool-specific cross-field validation.
+
+const projectProp = { type: 'string', description: 'Path to the .ncproj project file.' };
+const mediaProp = { type: 'string', description: 'Media reference: exact media id, file name, or unique base name.' };
+
+const TOOLS = [
+  {
+    name: 'help',
+    description: 'NovaCut CLI help: usage line, every command, example invocations and notes. No arguments.',
+    command: 'help',
+    inputSchema: { type: 'object', properties: {}, required: [], additionalProperties: false },
+    flags: {}
+  },
+  {
+    name: 'new',
+    description: 'Create a new empty NovaCut project (.ncproj) at the given path. Modifying commands auto-save unless noSave is true.',
+    command: 'new',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        out: { type: 'string', description: 'Path of the new .ncproj file to create.' },
+        noSave: { type: 'boolean', description: 'Skip writing the file (dry preview); default false.' }
+      },
+      required: ['out'],
+      additionalProperties: false
+    },
+    flags: { out: ['--out', 'str'], noSave: ['--no-save', 'bare'] }
+  },
+  {
+    name: 'status',
+    description: 'Read-only project summary: name, width, height, fps, duration, tracks with clips, media list, subtitles, preset, markers, brand, mix, beats, warnings.',
+    command: 'status',
+    inputSchema: { type: 'object', properties: { project: projectProp }, required: ['project'], additionalProperties: false },
+    flags: { project: ['--project', 'str'] }
+  },
+  {
+    name: 'validate',
+    description: 'Validate a project file: { valid, errors[], warnings[] }. Exits 0 whenever the file is readable - inspect data.valid; repairs are reported as warnings.',
+    command: 'validate',
+    inputSchema: { type: 'object', properties: { project: projectProp }, required: ['project'], additionalProperties: false },
+    flags: { project: ['--project', 'str'] }
+  },
+  {
+    name: 'import',
+    description: 'Import local media files into the project. Paths are resolved to absolute local paths; unreachable/unsupported files are reported under data.skipped.',
+    command: 'import',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        files: { type: 'array', items: { type: 'string' }, minItems: 1, description: 'Absolute local file paths to import (video, audio or image).' }
+      },
+      required: ['project', 'files'],
+      additionalProperties: false
+    },
+    flags: { project: ['--project', 'str'], files: ['--files', 'join'] }
+  },
+  {
+    name: 'add',
+    description: 'Add a media item as a clip on the timeline. Overlapping clips are reconciled into transitions automatically.',
+    command: 'add',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        media: mediaProp,
+        at: { type: 'number', minimum: 0, maximum: 1e7, description: 'Timeline start position in seconds.' },
+        track: { type: 'string', description: 'Target track: "video", "audio", "first", or a track id. Default: auto-pick by media kind.' }
+      },
+      required: ['project', 'media', 'at'],
+      additionalProperties: false
+    },
+    flags: { project: ['--project', 'str'], media: ['--media', 'str'], at: ['--at', 'num'], track: ['--track', 'str'] }
+  },
+  {
+    name: 'preset',
+    description: 'Set the project format preset (rescales titles/captions/watermark margins) or an explicit width/height/fps. list:true returns the preset + export-target catalogue (project is then ignored).',
+    command: 'preset',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        name: { type: 'string', description: 'Preset id, e.g. youtube | shorts | square | portrait | landscape720 (see preset list).' },
+        width: { type: 'number', exclusiveMinimum: 0, description: 'Explicit frame width in pixels (alternative to name).' },
+        height: { type: 'number', exclusiveMinimum: 0, description: 'Explicit frame height in pixels.' },
+        fps: { type: 'number', exclusiveMinimum: 0, description: 'Frames per second.' },
+        list: { type: 'boolean', description: 'Return { presets[], targets[] } instead of changing the project.' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], name: ['--name', 'str'],
+      width: ['--width', 'num'], height: ['--height', 'num'], fps: ['--fps', 'num'],
+      list: ['--list', 'bare']
+    }
+  },
+  {
+    name: 'marker',
+    description: 'Timeline markers. Exactly one mode: add (seconds + optional label), rename (id + new label), remove (id), or clear. With no mode, lists the current markers.',
+    command: 'marker',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        add: { type: 'number', minimum: 0, maximum: 1e7, description: 'Add a marker at this timeline second.' },
+        label: { type: 'string', description: 'Marker label (for add/rename).' },
+        rename: { type: 'string', description: 'Marker id to relabel.' },
+        remove: { type: 'string', description: 'Marker id to remove.' },
+        clear: { type: 'boolean', description: 'Remove all markers.' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], add: ['--add', 'num'], label: ['--label', 'str'],
+      rename: ['--rename', 'str'], remove: ['--remove', 'str'], clear: ['--clear', 'bare']
+    }
+  },
+  {
+    name: 'brand',
+    description: 'Brand watermark settings. At least one of on/media/corner/scale/margin/opacity is required. Setting media (an image) turns the watermark on; "none" clears it.',
+    command: 'brand',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        on: { type: 'boolean', description: 'Show/hide the watermark.' },
+        media: { type: 'string', description: 'Image media reference (name/id) or "none".' },
+        corner: { type: 'string', description: 'Position: tl | tc | tr | ml | mr | bl | bc | br.' },
+        scale: { type: 'number', minimum: 0, maximum: 1, description: 'Watermark scale 0..1 (clamped 0.01..1 by the CLI).' },
+        opacity: { type: 'number', minimum: 0, maximum: 1, description: 'Watermark opacity 0..1.' },
+        margin: { type: 'number', minimum: 0, description: 'Margin from the frame edge in pixels.' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], on: ['--on', 'bool'], media: ['--media', 'str'],
+      corner: ['--corner', 'str'], scale: ['--scale', 'num'], opacity: ['--opacity', 'num'],
+      margin: ['--margin', 'num']
+    }
+  },
+  {
+    name: 'mix',
+    description: 'Audio mix / finishing settings. At least one flag is required. music/voice gains may reach 2 (the CLI clamps 0..2).',
+    command: 'mix',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        ducking: { type: 'boolean', description: 'Duck music under voice.' },
+        loudnorm: { type: 'boolean', description: 'Apply EBU loudness normalization.' },
+        music: { type: 'number', minimum: 0, maximum: 2, description: 'Music gain 0..2.' },
+        voice: { type: 'number', minimum: 0, maximum: 2, description: 'Voice gain 0..2.' },
+        noiseRemove: { type: 'boolean', description: 'FFmpeg afftdn denoise on every audio track.' },
+        voicePreset: { type: 'string', description: 'Voice finishing chain: podcast | punchy | asmr | none (none clears).' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], ducking: ['--ducking', 'bool'], loudnorm: ['--loudnorm', 'bool'],
+      music: ['--music', 'num'], voice: ['--voice', 'num'],
+      noiseRemove: ['--noise-remove', 'bool'], voicePreset: ['--voice-preset', 'str']
+    }
+  },
+  {
+    name: 'silence',
+    description: 'Read-only FFmpeg silencedetect analysis of one media file. Times are source seconds. Never writes the project.',
+    command: 'silence',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        media: mediaProp,
+        thresholdDb: { type: 'number', description: 'Silence threshold in dB (default -35).' },
+        minSilence: { type: 'number', exclusiveMinimum: 0, description: 'Minimum silence duration in seconds to report (default 0.5).' }
+      },
+      required: ['project', 'media'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], media: ['--media', 'str'],
+      thresholdDb: ['--threshold-db', 'num'], minSilence: ['--min-silence', 'num']
+    }
+  },
+  {
+    name: 'autocut',
+    description: 'Talking-head cleanup: detect silences in every clip media, plan ripple trims (cut clips become contiguous fragments) and apply them. dryRun:true previews the plan without writing. Uses FFmpeg.',
+    command: 'autocut',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        track: { type: 'string', description: 'Restrict to one track: id, name or kind (default: every unlocked track).' },
+        thresholdDb: { type: 'number', description: 'Silence threshold in dB.' },
+        minSilence: { type: 'number', exclusiveMinimum: 0, description: 'Minimum silence seconds to cut.' },
+        pad: { type: 'number', minimum: 0, description: 'Seconds of audio to keep around each cut.' },
+        maxCut: { type: 'number', exclusiveMinimum: 0, description: 'Maximum seconds removed per clip.' },
+        dryRun: { type: 'boolean', description: 'Preview the plan; never write the project.' },
+        noSave: { type: 'boolean', description: 'Skip saving even when not a dry run.' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], track: ['--track', 'str'],
+      thresholdDb: ['--threshold-db', 'num'], minSilence: ['--min-silence', 'num'],
+      pad: ['--pad', 'num'], maxCut: ['--max-cut', 'num'],
+      dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
+    }
+  },
+  {
+    name: 'scenes',
+    description: 'Read-only scene-change detection over one media file (FFmpeg select scene scoring). time is source seconds; score may be null on FFmpeg builds without scene scores.',
+    command: 'scenes',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        media: mediaProp,
+        threshold: { type: 'number', minimum: 0, maximum: 1, description: 'Scene-change threshold 0..1 (default 0.4).' }
+      },
+      required: ['project', 'media'],
+      additionalProperties: false
+    },
+    flags: { project: ['--project', 'str'], media: ['--media', 'str'], threshold: ['--threshold', 'num'] }
+  },
+  {
+    name: 'montage',
+    description: 'Build a new video track of shots from media (optionally cut exactly on the cached beat grid) and drop a music bed underneath.',
+    command: 'montage',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        media: { type: 'array', items: { type: 'string' }, description: 'Video/photo media references to cut shots from. Default: every non-audio media item.' },
+        shot: { type: 'number', exclusiveMinimum: 0, description: 'Seconds per shot (default 2).' },
+        transition: { type: 'string', description: 'Transition type between shots (default fade; one of the 16 supported types).' },
+        transitionDuration: { type: 'number', minimum: 0, description: 'Transition duration in seconds (default 0.35).' },
+        beat: { type: 'boolean', description: 'Cut exactly on the cached beat grid (requires beats detection first).' },
+        music: { type: 'string', description: 'Audio media reference for the music bed.' },
+        duration: { type: 'number', description: 'Target total seconds. Default: music length, otherwise one pass over the clips.' },
+        trackName: { type: 'string', description: 'Name for the new video track (max 120 chars).' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], media: ['--media', 'join'], shot: ['--shot', 'num'],
+      transition: ['--transition', 'str'], transitionDuration: ['--transition-duration', 'num'],
+      beat: ['--beat', 'bare'], music: ['--music', 'str'], duration: ['--duration', 'num'],
+      trackName: ['--track-name', 'str']
+    }
+  },
+  {
+    name: 'shorts',
+    description: 'Read-only highlight scoring (markers, scene density, beat alignment, silence penalties) planning non-overlapping Shorts. Fast + FFmpeg-free by default; scenes/silences true re-run detection. Never writes the project unless out is given.',
+    command: 'shorts',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        count: { type: 'integer', minimum: 1, maximum: 64, description: 'Number of shorts to plan (default 3).' },
+        targetSec: { type: 'number', exclusiveMinimum: 0, description: 'Target short length in seconds (default 50).' },
+        minSec: { type: 'number', minimum: 0, description: 'Minimum short length in seconds (default 15).' },
+        maxSec: { type: 'number', exclusiveMinimum: 0, description: 'Maximum short length in seconds (default 90).' },
+        scenes: { type: 'boolean', description: 'Re-run FFmpeg scene detection per clip media (default false = use project cache).' },
+        silences: { type: 'boolean', description: 'Re-run FFmpeg silence detection per clip media (default false).' },
+        dryRun: { type: 'boolean', description: 'Accepted for symmetry with autocut; suppresses the --out plan file.' },
+        out: { type: 'string', description: 'Write the plan JSON here (path must end in .json).' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], count: ['--count', 'num'], targetSec: ['--target-sec', 'num'],
+      minSec: ['--min-sec', 'num'], maxSec: ['--max-sec', 'num'],
+      scenes: ['--scenes', 'bare'], silences: ['--silences', 'bare'],
+      dryRun: ['--dry-run', 'bare'], out: ['--out', 'str']
+    }
+  },
+  {
+    name: 'export',
+    description: 'RENDER the project to a final video/audio file. This is a REAL, potentially minutes-long render - there is no dry run. Streams progress (forwarded as MCP progress notifications when the client supplies _meta.progressToken). Batch targets write one extra file per size (out.<targetId>.mp4).',
+    command: 'export',
+    longRunning: true,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        out: { type: 'string', description: 'Output file path (e.g. C:\\edit\\promo.mp4).' },
+        format: { type: 'string', description: 'Container/codec: mp4 | mov | webm | mp3 | wav (default mp4).' },
+        quality: { type: 'string', description: 'high | medium | low (default medium).' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'Extra export target ids, e.g. ["youtube","shorts","square"]; each writes out.<targetId>.mp4.' },
+        width: { type: 'number', exclusiveMinimum: 0, description: 'Override render width.' },
+        height: { type: 'number', exclusiveMinimum: 0, description: 'Override render height.' },
+        fps: { type: 'number', exclusiveMinimum: 0, description: 'Override render fps.' },
+        loudnorm: { type: 'boolean', description: 'Override the project loudnorm setting for this render.' },
+        ducking: { type: 'boolean', description: 'Override the project ducking setting for this render.' },
+        fit: { type: 'string', description: 'Fit mode when aspect changes: contain | cover | blur | stretch.' }
+      },
+      required: ['project', 'out'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], out: ['--out', 'str'], format: ['--format', 'str'],
+      quality: ['--quality', 'str'], targets: ['--targets', 'join'],
+      width: ['--width', 'num'], height: ['--height', 'num'], fps: ['--fps', 'num'],
+      loudnorm: ['--loudnorm', 'bool'], ducking: ['--ducking', 'bool'], fit: ['--fit', 'str']
+    }
+  },
+  {
+    name: 'recipe',
+    description: 'Automation recipes (.ncrecipe JSON, Sprint 16-A). Modes (exactly one): list (built-in packs + schema), check (validate one recipe file), run (replay a recipe on a project; dryRun previews against a throwaway copy).',
+    command: 'recipe',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        list: { type: 'boolean', description: 'List built-in recipes + the .ncrecipe schema.' },
+        check: { type: 'string', description: 'Validate this .ncrecipe file (STRICT: any validation error fails, exit 2).' },
+        run: { type: 'string', description: 'Replay this .ncrecipe file on the project (fail-fast; earlier steps stay applied).' },
+        project: projectProp,
+        dryRun: { type: 'boolean', description: 'Preview the run against a throwaway copy; never write the project.' },
+        noSave: { type: 'boolean', description: 'Alias for preview mode (same effect as dryRun).' }
+      },
+      required: [],
+      additionalProperties: false
+    },
+    flags: {
+      list: ['--list', 'bare'], check: ['--check', 'str'], run: ['--run', 'str'],
+      project: ['--project', 'str'], dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
+    },
+    check(args) {
+      const modes = ['list', 'check', 'run'].filter(k => args[k] !== undefined);
+      if (modes.length === 0) return 'recipe needs one of "list", "check" (recipe file) or "run" (recipe file)';
+      if (modes.length > 1) return `recipe accepts only one mode at a time (got ${modes.join(', ')})`;
+      if (args.run !== undefined && args.project === undefined) return 'recipe run requires "project"';
+      return null;
+    }
+  }
+];
+
+const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
+
+function publicTool(tool) {
+  return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+}
+
+// ---------- argv building ----------
+function buildFlags(tool, args) {
+  const flags = [];
+  const map = tool.flags || {};
+  // Iterate the schema's property order so flag order is deterministic.
+  for (const key of Object.keys(tool.inputSchema.properties || {})) {
+    if (!(key in args)) continue;
+    const entry = map[key];
+    if (!entry) continue;
+    const [flag, kind] = entry;
+    const v = args[key];
+    if (kind === 'bare') {
+      if (v === true) flags.push(flag);
+      continue;
+    }
+    if (v === undefined || v === null) continue;
+    if (kind === 'join') { flags.push(flag, v.join(',')); continue; }
+    if (kind === 'bool') { flags.push(flag, v ? 'true' : 'false'); continue; }
+    flags.push(flag, String(v)); // 'str' and 'num'
+  }
+  return flags;
+}
+
+// ---------- CLI stdout parsing (defensive) ----------
+// The CLI contract is exactly one JSON object on stdout. Parse it strictly
+// first; if that fails, scan lines and keep the first object that looks like
+// a CLI envelope (trailing noise is ignored).
+function parseCliStdout(stdout) {
+  const text = String(stdout || '').trim();
+  if (!text) return null;
+  try {
+    const o = JSON.parse(text);
+    if (o && typeof o === 'object' && !Array.isArray(o)) return o;
+  } catch { /* fall through to line scan */ }
+  for (const line of text.split('\n')) {
+    const t = line.trim();
+    if (!t) continue;
+    try {
+      const o = JSON.parse(t);
+      if (o && typeof o === 'object' && !Array.isArray(o) && o.ok !== undefined) return o;
+    } catch { /* keep scanning */ }
+  }
+  return null;
+}
+
+// ---------- CLI execution ----------
+function runCliTool(tool, args, params) {
+  const flags = buildFlags(tool, args);
+  const timeoutMs = tool.longRunning ? EXPORT_TIMEOUT_MS : TIMEOUT_MS;
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(process.execPath, [CLI_PATH, tool.command, ...flags], {
+        cwd: ROOT,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: process.env
+      });
+    } catch (e) {
+      resolve(errorResult({
+        ok: false, command: tool.command,
+        error: `failed to start CLI: ${(e && e.message) || e}`,
+        errorKind: 'spawn'
+      }));
+      return;
+    }
+    runningChildren.add(child);
+
+    let stdout = '';
+    let stderr = '';
+    let stderrBuf = '';
+    let settled = false;
+    let timedOut = false;
+    const progressToken = params && params._meta && params._meta.progressToken;
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      runningChildren.delete(child);
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      log(`tool "${tool.name}" timed out after ${timeoutMs}ms; killing the CLI child`);
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    }, timeoutMs);
+
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => { stdout += d; });
+
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (d) => {
+      stderr += d;
+      stderrBuf += d;
+      let idx;
+      while ((idx = stderrBuf.indexOf('\n')) >= 0) {
+        const line = stderrBuf.slice(0, idx);
+        stderrBuf = stderrBuf.slice(idx + 1);
+        // Forward CLI progress lines as MCP notifications when the client opted in.
+        if (progressToken === undefined || progressToken === null) continue;
+        const t = line.trim();
+        if (!t) continue;
+        let o;
+        try { o = JSON.parse(t); } catch { continue; }
+        if (o && o.type === 'progress' && typeof o.pct === 'number') {
+          send({
+            jsonrpc: '2.0',
+            method: 'notifications/progress',
+            params: { progressToken, progress: o.pct, total: 100 }
+          });
+        }
+      }
+    });
+
+    child.on('error', (err) => {
+      finish(errorResult({
+        ok: false, command: tool.command,
+        error: `failed to spawn CLI: ${(err && err.message) || err}`,
+        errorKind: 'spawn'
+      }));
+    });
+
+    child.on('close', (code, signal) => {
+      if (timedOut) {
+        finish(errorResult({
+          ok: false, command: tool.command,
+          error: `CLI timed out after ${timeoutMs}ms and was killed`,
+          errorKind: 'timeout', timeoutMs
+        }));
+        return;
+      }
+      const parsed = parseCliStdout(stdout);
+      if (code === 0) {
+        if (parsed && parsed.ok === false) {
+          // Defensive: the contract says exit 0 always carries ok:true.
+          finish(errorResult({ ...parsed, exitCode: 0, errorKind: 'cli-reported-failure' }));
+        } else if (parsed) {
+          finish(textResult(parsed));
+        } else {
+          finish(errorResult({
+            ok: false, command: tool.command,
+            error: 'CLI exited 0 but produced no parsable JSON on stdout',
+            stdoutTail: String(stdout).slice(-500),
+            errorKind: 'no-json'
+          }));
+        }
+        return;
+      }
+      if (code === 2) {
+        finish(errorResult({
+          ...(parsed || { ok: false, command: tool.command, error: String(stderr).slice(-500) || 'usage error' }),
+          exitCode: 2, errorKind: 'usage-error'
+        }));
+        return;
+      }
+      if (code === 3) {
+        finish(errorResult({
+          ...(parsed || { ok: false, command: tool.command, error: String(stderr).slice(-500) || 'ffmpeg failure' }),
+          exitCode: 3, errorKind: 'ffmpeg-failure'
+        }));
+        return;
+      }
+      finish(errorResult({
+        ok: false, command: tool.command,
+        error: `CLI exited with code ${code}${signal ? ` (signal ${signal})` : ''}`,
+        exitCode: code, errorKind: 'cli-failure',
+        stdoutTail: String(stdout).slice(-500),
+        stderrTail: String(stderr).slice(-500)
+      }));
+    });
+  });
+}
+
+// ---------- request dispatch ----------
+function handleInitialize(params) {
+  const requested = params && typeof params.protocolVersion === 'string' ? params.protocolVersion : null;
+  const protocolVersion = SUPPORTED_VERSIONS.includes(requested) ? requested : DEFAULT_VERSION;
+  return {
+    protocolVersion,
+    capabilities: { tools: {} },
+    serverInfo: { name: SERVER_NAME, title: 'NovaCut Studio', version: PKG_VERSION },
+    instructions:
+      'NovaCut Studio video editing over MCP. Every tool maps to the headless CLI (docs/CLI.md): ' +
+      'build a project with new, add media with import/add, refine with preset/marker/brand/mix, ' +
+      'analyze with silence/scenes/shorts/validate/status, clean up talking heads with autocut, ' +
+      'replay canned edits with recipe, and render with export (a real, minutes-long render - no dry run). ' +
+      'Tool results are the CLI\'s JSON contract: {ok,command,data} or {ok:false,command,error,warnings}.'
+  };
+}
+
+async function dispatch(msg) {
+  switch (msg.method) {
+    case 'initialize':
+      return handleInitialize(msg.params);
+    case 'ping':
+      return {};
+    case 'tools/list':
+      return { tools: TOOLS.map(publicTool) };
+    case 'tools/call': {
+      const p = msg.params || {};
+      if (typeof p.name !== 'string' || !p.name) {
+        throw new RpcError(-32602, 'invalid params: "name" (string) is required');
+      }
+      const tool = TOOL_BY_NAME.get(p.name);
+      if (!tool) throw new RpcError(-32602, `unknown tool "${p.name}"`);
+      let args = p.arguments;
+      if (args === undefined || args === null) args = {};
+      if (typeof args !== 'object' || Array.isArray(args)) {
+        throw new RpcError(-32602, 'invalid params: "arguments" must be a JSON object');
+      }
+      const v = validateToolArgs(tool, args);
+      if (v.error) {
+        // Schema violations are tool-execution errors (isError), not protocol errors.
+        return errorResult({
+          ok: false, command: tool.command,
+          error: `argument validation failed: ${v.error}`,
+          errorKind: 'invalid-arguments'
+        });
+      }
+      return await runCliTool(tool, v.value, p);
+    }
+    default:
+      throw new RpcError(-32601, `Method not found: ${msg.method}`);
+  }
+}
+
+async function handleMessage(msg) {
+  if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
+    sendError(null, -32600, 'Invalid Request');
+    return;
+  }
+  const isRequest = msg.id !== undefined && msg.id !== null;
+  const method = typeof msg.method === 'string' ? msg.method : null;
+  if (!method) {
+    if (isRequest) sendError(msg.id, -32600, 'Invalid Request: missing "method"');
+    return;
+  }
+  if (!isRequest) {
+    // Notifications (notifications/initialized and anything else) get no reply.
+    return;
+  }
+  try {
+    const result = await dispatch(msg);
+    sendResult(msg.id, result);
+  } catch (e) {
+    if (e && e.rpcCode !== undefined) {
+      sendError(msg.id, e.rpcCode, e.message, e.data);
+    } else {
+      sendError(msg.id, -32603, (e && e.message) || String(e));
+    }
+  }
+}
+
+// ---------- stdio line loop (newline-delimited JSON) ----------
+let lineBuf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  lineBuf += chunk;
+  let idx;
+  while ((idx = lineBuf.indexOf('\n')) >= 0) {
+    const line = lineBuf.slice(0, idx);
+    lineBuf = lineBuf.slice(idx + 1);
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      // Malformed JSON: report a parse error and KEEP SERVING.
+      sendError(null, -32700, 'Parse error: line is not valid JSON');
+      continue;
+    }
+    // Fire-and-forget: concurrent requests are fine, each answers by its id.
+    handleMessage(msg);
+  }
+});
+process.stdin.on('end', () => shutdown(0));
+process.stdin.on('error', () => shutdown(0));
+process.stdout.on('error', () => shutdown(0));
+process.on('SIGINT', () => shutdown(0));
+process.on('SIGTERM', () => shutdown(0));
+
+log(`novacut-studio MCP server ready (protocol ${SUPPORTED_VERSIONS.join('/')}, cli ${CLI_PATH})`);

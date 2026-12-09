@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import nodePath from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, CLI, MEDIA, FFMPEG } from './helpers.mjs';
+import { ROOT, CLI, MEDIA, FFMPEG, core } from './helpers.mjs';
 
 const TMP = nodePath.join(ROOT, 'tests', '.tmp');
 fs.mkdirSync(TMP, { recursive: true });
@@ -830,4 +830,369 @@ test('shorts uses the on-disk project scene cache (project.shortsScenes)', () =>
   const s = r.json.data.shorts[0];
   assert.ok(s.reasons.some(x => x.includes('scene density')),
     `scene density reason expected, got ${JSON.stringify(s.reasons)}`);
+});
+
+// ---------------------------------------------------------------------------
+// Automation recipes (recipe) - Sprint 16, task-20.
+// A recipe is a declarative .ncrecipe JSON workflow replayed through the SAME
+// command handlers the individual CLI commands use. Fixtures are synthetic
+// projects written directly (no ffprobe): preset/props/mix/subtitle-style/
+// brand/trim/split steps never touch media files, so everything below stays
+// ffmpeg-free except the explicit autocut exit-3 case. Determinism: recipes
+// that create no entities (uid-free) must end byte-identical on two copies.
+// ---------------------------------------------------------------------------
+
+const recipeClip = (id, mediaId, start, duration) => ({
+  id, mediaId, start, inPoint: 0, duration, speed: 1, volume: 1, opacity: 1, muted: false,
+  transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+  title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+});
+
+// Synthetic project: 2 video clips + 1 audio clip with known ids (13s timeline).
+const recipeFixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 'recipe-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+          clips: [recipeClip('clip_a', 'media_a', 0, 6), recipeClip('clip_b', 'media_a', 8, 5)] },
+        { id: 'track_a1', kind: 'audio', name: 'Music', role: 'music', height: 48, muted: false, locked: false, visible: true,
+          clips: [recipeClip('clip_snd', 'media_snd', 0, 12)] }
+      ],
+      media: [
+        { id: 'media_a', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 30, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null },
+        { id: 'media_snd', path: `${MEDIA}/music.mp3`, name: 'music.mp3', kind: 'audio', duration: 30, hasVideo: false, hasAudio: true, thumbUrl: null }
+      ],
+      subtitles: [],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+const writeRecipe = (name, recipe) => {
+  const p = nodePath.join(TMP, name);
+  fs.writeFileSync(p, typeof recipe === 'string' ? recipe : JSON.stringify(recipe));
+  return p;
+};
+
+// uid-free pack: every step is deterministic, so two identical copies of a
+// project must end byte-identical after a run.
+const recipeDetPack = () => writeRecipe('t-recipe-det-pack.ncrecipe', {
+  format: 'novacut-recipe', version: 1, name: 'determinism pack',
+  steps: [
+    { op: 'preset', args: { name: 'shorts' } },
+    { op: 'props', args: { scope: 'all', fit: 'blur' } },
+    { op: 'props', args: { clip: 'clip_a', volume: 0.8 } },
+    { op: 'mix', args: { ducking: true, loudnorm: true, 'noise-remove': true } },
+    { op: 'subtitle-style', args: { style: 'punchy', uppercase: true } },
+    { op: 'brand', args: { corner: 'br', scale: 0.2, opacity: 0.8, margin: 40 } }
+  ]
+});
+
+test('help lists recipe and documents its modes', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('recipe'), 'help must list recipe');
+  const blob = JSON.stringify(r.json.data);
+  for (const flag of ['--check', '--run', '--dry-run', 'ncrecipe']) {
+    assert.ok(blob.includes(flag), `help must mention ${flag}`);
+  }
+});
+
+test('recipe --list returns the three built-in packs and the schema doc', () => {
+  const r = run(['recipe', '--list']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.recipes.length, 3, 'exactly three built-ins');
+  const ids = r.json.data.recipes.map(x => x.id).sort();
+  assert.deepEqual(ids, ['caption-punchy-pack', 'clean-audio-pack', 'vertical-reframe-pack']);
+  for (const rec of r.json.data.recipes) {
+    assert.equal(typeof rec.name, 'string');
+    assert.equal(typeof rec.description, 'string');
+    assert.ok(rec.steps >= 1);
+    assert.ok(Array.isArray(rec.ops) && rec.ops.length === rec.steps);
+  }
+  assert.equal(r.json.data.schema.format, 'novacut-recipe');
+  assert.equal(r.json.data.schema.version, 1);
+  const ops = r.json.data.schema.ops.map(o => o.op);
+  for (const op of ['preset', 'import', 'add', 'split', 'trim', 'move', 'props', 'transition', 'delete',
+    'subtitle-add', 'subtitle-import', 'subtitle-style', 'marker', 'brand', 'mix', 'autocut',
+    'template-insert', 'scenes-info']) {
+    assert.ok(ops.includes(op), `schema must document ${op}`);
+  }
+});
+
+test('built-in recipes self-validate and use only id-free ops', async () => {
+  const lib = await core('recipes');
+  for (const [id, rec] of Object.entries(lib.BUILTIN_RECIPES)) {
+    const v = lib.validateRecipe(rec);
+    assert.equal(v.valid, true, `${id}: ${v.errors.join('; ')}`);
+  }
+  const s = lib.recipeSummary(lib.BUILTIN_RECIPES['vertical-reframe-pack']);
+  assert.equal(s.steps, 2);
+  assert.deepEqual(s.ops, ['preset', 'props']);
+});
+
+test('recipe --check accepts a valid recipe (exit 0) and rejects invalid ones (exit 2)', () => {
+  const good = writeRecipe('t-recipe-good.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'check pack',
+    steps: [{ op: 'mix', args: { ducking: true } }]
+  });
+  const ok = run(['recipe', '--check', good]);
+  assert.equal(ok.code, 0, ok.json && ok.json.error);
+  assert.equal(ok.json.data.valid, true);
+  assert.deepEqual(ok.json.data.errors, []);
+  assert.ok(Array.isArray(ok.json.data.warnings));
+
+  // warnings channel: unknown top-level/step keys warn but stay valid
+  const junky = writeRecipe('t-recipe-junky.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'junky', extraTop: 1,
+    steps: [{ op: 'mix', args: { ducking: true }, extraStep: 2 }]
+  });
+  const rj = run(['recipe', '--check', junky]);
+  assert.equal(rj.code, 0, rj.json && rj.json.error);
+  assert.ok(rj.json.data.warnings.length >= 2, 'unknown keys must warn');
+
+  // unknown op -> exit 2, errors listed on the error response
+  const badOp = writeRecipe('t-recipe-badop.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'x', steps: [{ op: 'nope', args: {} }]
+  });
+  const r1 = run(['recipe', '--check', badOp]);
+  assert.equal(r1.code, 2);
+  assert.equal(r1.json.ok, false);
+  assert.ok(r1.json.warnings.some(w => /unknown op/i.test(w)), 'validation errors must be listed');
+
+  // wrong format / version / missing name
+  const r2 = run(['recipe', '--check', writeRecipe('t-recipe-wrong.ncrecipe',
+    '{"format":"other","version":2,"steps":[]}')]);
+  assert.equal(r2.code, 2);
+  assert.ok(r2.json.warnings.some(w => /format/.test(w)));
+  assert.ok(r2.json.warnings.some(w => /version/.test(w)));
+  assert.ok(r2.json.warnings.some(w => /name/.test(w)));
+
+  // __proto__ injection anywhere is refused (strict), no prototype pollution
+  const evil = writeRecipe('t-recipe-evil.ncrecipe',
+    '{"format":"novacut-recipe","version":1,"name":"evil","steps":[{"op":"mix","args":{"__proto__":{"polluted":true}}}]}');
+  const r3 = run(['recipe', '--check', evil]);
+  assert.equal(r3.code, 2);
+  assert.ok(r3.json.warnings.some(w => /__proto__|forbidden/i.test(w)));
+  assert.equal(Object.prototype.polluted, undefined, 'no prototype pollution');
+
+  // missing file / broken JSON / bare --check flag
+  assert.equal(run(['recipe', '--check', nodePath.join(TMP, 'no-such-recipe.ncrecipe')]).code, 2);
+  assert.equal(run(['recipe', '--check', writeRecipe('t-recipe-badjson.ncrecipe', '{not json')]).code, 2);
+  assert.equal(run(['recipe', '--check']).code, 2);
+});
+
+test('recipe --run executes steps through the command handlers and auto-saves', () => {
+  const p = recipeFixture('t-recipe-run.ncproj');
+  const rec = writeRecipe('t-recipe-run.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'run pack',
+    steps: [
+      { op: 'preset', args: { name: 'shorts' } },
+      { op: 'props', args: { scope: 'all', fit: 'blur' } },
+      { op: 'props', args: { clip: 'clip_a', volume: 0.8 } },
+      { op: 'trim', args: { clip: 'clip_b', start: 8, end: 12 } },
+      { op: 'mix', args: { ducking: true, loudnorm: true, 'noise-remove': true } },
+      { op: 'subtitle-style', args: { style: 'punchy', uppercase: true } },
+      { op: 'brand', args: { corner: 'br', scale: 0.2, opacity: 0.8, margin: 40 } },
+      { op: 'split', args: { clip: 'clip_a', at: 3 } },
+      { op: 'marker', args: { add: 2.5, label: 'hook' } },
+      { op: 'subtitle-add', args: { start: 1, end: 3, text: 'hello recipes' } },
+      { op: 'template-insert', args: { anything: 1 } }
+    ]
+  });
+  const r = run(['recipe', '--run', rec, '--project', p]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  assert.equal(d.recipe, 'run pack');
+  assert.equal(d.steps, 11);
+  assert.equal(d.results.length, 11);
+  assert.ok(d.results.every(x => x.ok === true), JSON.stringify(d.results));
+  assert.equal(d.saved, true);
+  assert.equal(d.dryRun, false);
+  assert.equal(d.durationBefore, 13, 'clip_b ended at 13s');
+  assert.equal(d.durationAfter, 12, 'the trim step shortened the timeline');
+  assert.ok(d.warnings.some(w => /template-insert/.test(w)), 'noop op must warn');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(saved.project.width, 1080);
+  assert.equal(saved.project.height, 1920);
+  assert.equal(saved.project.preset, 'shorts');
+  const video = saved.project.tracks.find(t => t.id === 'track_v1');
+  assert.equal(video.clips.length, 3, 'split clip_a -> 2 fragments + clip_b');
+  assert.ok(video.clips.every(c => c.fit === 'blur'), 'scope:all fit applies to every clip');
+  assert.equal(video.clips.find(c => c.id === 'clip_b').duration, 4, 'trim step');
+  assert.equal(video.clips.find(c => c.start === 0).volume, 0.8, 'explicit-clip props step');
+  assert.equal(saved.project.tracks.find(t => t.id === 'track_a1').clips[0].fit, 'blur', 'audio-track clips too');
+  assert.equal(saved.project.mix.ducking, true);
+  assert.equal(saved.project.mix.loudnorm, true);
+  assert.equal(saved.project.mix.noiseRemove, true);
+  assert.equal(saved.project.subtitleStyle.style, 'punchy');
+  assert.equal(saved.project.subtitleStyle.uppercase, true);
+  assert.equal(saved.project.brand.corner, 'br');
+  assert.equal(saved.project.brand.scale, 0.2);
+  assert.equal(saved.project.markers.length, 1);
+  assert.equal(saved.project.markers[0].label, 'hook');
+  assert.equal(saved.project.subtitles.length, 1);
+  assert.equal(saved.project.subtitles[0].text, 'hello recipes');
+});
+
+test('recipe --run is deterministic: two identical copies end byte-identical', () => {
+  const det = recipeDetPack();
+  const a = recipeFixture('t-recipe-det-a.ncproj');
+  const b = recipeFixture('t-recipe-det-b.ncproj');
+  const ra = run(['recipe', '--run', det, '--project', a]);
+  const rb = run(['recipe', '--run', det, '--project', b]);
+  assert.equal(ra.code, 0, ra.json && ra.json.error);
+  assert.equal(rb.code, 0, rb.json && rb.json.error);
+  assert.equal(fs.readFileSync(a, 'utf8'), fs.readFileSync(b, 'utf8'), 'double-run equality');
+});
+
+test('recipe --run --dry-run / --no-save never write the project but still report results', () => {
+  const det = recipeDetPack();
+  const p = recipeFixture('t-recipe-dry.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const dry = run(['recipe', '--run', det, '--project', p, '--dry-run']);
+  assert.equal(dry.code, 0, dry.json && dry.json.error);
+  assert.equal(dry.json.data.dryRun, true);
+  assert.equal(dry.json.data.saved, false);
+  assert.equal(dry.json.data.results.length, 6);
+  assert.ok(dry.json.data.results.every(x => x.ok === true));
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+  const ns = run(['recipe', '--run', det, '--project', p, '--no-save']);
+  assert.equal(ns.code, 0, ns.json && ns.json.error);
+  assert.equal(ns.json.data.saved, false);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write');
+});
+
+test('recipe --run failure modes are usage errors (exit 2)', () => {
+  const p = recipeFixture('t-recipe-bad.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const rec = writeRecipe('t-recipe-bad-ops.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'x',
+    steps: [{ op: 'mix', args: { ducking: true } }]
+  });
+  // missing --project
+  assert.equal(run(['recipe', '--run', rec]).code, 2, 'missing --project must exit 2');
+  // unknown op validates before anything runs
+  const badOp = writeRecipe('t-recipe-bad-op.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'x', steps: [{ op: 'teleport', args: {} }]
+  });
+  const r1 = run(['recipe', '--run', badOp, '--project', p]);
+  assert.equal(r1.code, 2);
+  assert.match(r1.json.error, /unknown op/);
+  // step failure: the FIRST step fails -> nothing is written
+  const ghost = writeRecipe('t-recipe-ghost.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'ghost',
+    steps: [{ op: 'split', args: { clip: 'no-such-clip', at: 1 } }]
+  });
+  const r2 = run(['recipe', '--run', ghost, '--project', p]);
+  assert.equal(r2.code, 2);
+  assert.match(r2.json.error, /failed at step 1\/1 "split"/);
+  assert.match(r2.json.error, /clip not found/);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'a failed first step must not write');
+  // missing recipe file / bare recipe / unknown flag
+  assert.equal(run(['recipe', '--run', nodePath.join(TMP, 'ghost.ncrecipe'), '--project', p]).code, 2);
+  assert.equal(run(['recipe', '--project', p]).code, 2);
+  assert.equal(run(['recipe', '--list', '--nope', '1']).code, 2);
+});
+
+test('recipe autocut step surfaces ffmpeg failures as exit 3', () => {
+  const p = recipeFixture('t-recipe-autocut.ncproj');
+  const rec = writeRecipe('t-recipe-autocut.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'ac', steps: [{ op: 'autocut', args: {} }]
+  });
+  const r = spawnSync(process.execPath, [CLI, 'recipe', '--run', rec, '--project', p], {
+    encoding: 'utf8',
+    env: { ...process.env, NOVACUT_FFMPEG: nodePath.join(TMP, 'no-such-ffmpeg.exe') }
+  });
+  let json = null; try { json = JSON.parse((r.stdout || '').trim()); } catch {}
+  assert.equal(r.status, 3, `autocut ffmpeg failure must exit 3, got ${r.status}: ${r.stdout}`);
+  assert.equal(json.ok, false);
+  assert.match(json.error, /failed at step 1\/1 "autocut"/);
+});
+
+test('props scope:"all" honors a track filter and skips locked tracks with a warning', () => {
+  const p = recipeFixture('t-recipe-scope.ncproj');
+  // lock the audio track: its clip must stay untouched, with a warning
+  const proj = JSON.parse(fs.readFileSync(p, 'utf8'));
+  proj.project.tracks.find(t => t.id === 'track_a1').locked = true;
+  fs.writeFileSync(p, JSON.stringify(proj));
+  const rec = writeRecipe('t-recipe-scope.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'scope',
+    steps: [{ op: 'props', args: { scope: 'all', fit: 'cover' } }]
+  });
+  const r = run(['recipe', '--run', rec, '--project', p]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const data = r.json.data.results[0].data;
+  assert.equal(data.applied, 2, 'only the two video clips');
+  assert.ok(r.json.data.warnings.some(w => /locked/i.test(w)), 'locked track must warn');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const video = saved.project.tracks.find(t => t.id === 'track_v1');
+  assert.ok(video.clips.every(c => c.fit === 'cover'));
+  assert.equal(saved.project.tracks.find(t => t.id === 'track_a1').clips[0].fit, 'contain', 'locked track clip untouched');
+});
+
+test('recipe subtitle-import step imports cues from an srt file', () => {
+  const p = recipeFixture('t-recipe-srt.ncproj');
+  const rec = writeRecipe('t-recipe-srt.ncrecipe', {
+    format: 'novacut-recipe', version: 1, name: 'srt',
+    steps: [{ op: 'subtitle-import', args: { file: `${MEDIA}/sample.srt` } }]
+  });
+  const r = run(['recipe', '--run', rec, '--project', p]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.results[0].op, 'subtitle-import');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.ok(saved.project.subtitles.length >= 1, 'the srt import must add cues');
+});
+
+test('built-in packs run on any project without ffmpeg or clip ids', async () => {
+  const lib = await core('recipes');
+  const env = {
+    ...process.env,
+    NOVACUT_FFMPEG: nodePath.join(TMP, 'no-such-ffmpeg.exe'),
+    NOVACUT_FFPROBE: nodePath.join(TMP, 'no-such-ffprobe.exe')
+  };
+  for (const [id, rec] of Object.entries(lib.BUILTIN_RECIPES)) {
+    const p = recipeFixture(`t-recipe-builtin-${id}.ncproj`);
+    const file = writeRecipe(`t-recipe-builtin-${id}.ncrecipe`, rec);
+    const r = spawnSync(process.execPath, [CLI, 'recipe', '--run', file, '--project', p], { encoding: 'utf8', env });
+    let json = null; try { json = JSON.parse((r.stdout || '').trim()); } catch {}
+    assert.equal(r.status, 0, `${id} must not need ffmpeg, got ${r.status}: ${r.stdout} ${r.stderr}`);
+    assert.equal(json.ok, true);
+    assert.equal(json.data.results.length, rec.steps.length);
+    assert.ok(json.data.results.every(x => x.ok === true));
+    const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+    if (id === 'vertical-reframe-pack') {
+      assert.equal(saved.project.width, 1080);
+      assert.equal(saved.project.height, 1920);
+      assert.ok(saved.project.tracks.flatMap(t => t.clips).every(c => c.fit === 'blur'));
+    }
+    if (id === 'caption-punchy-pack') {
+      assert.equal(saved.project.subtitleStyle.style, 'punchy');
+      assert.equal(saved.project.subtitleStyle.uppercase, true);
+    }
+    if (id === 'clean-audio-pack') {
+      assert.equal(saved.project.mix.ducking, true);
+      assert.equal(saved.project.mix.loudnorm, true);
+      assert.equal(saved.project.mix.noiseRemove, true);
+    }
+  }
+  // an EMPTY (brand-new) project must also run every pack (zero clips -> warning)
+  const empty = fresh('t-recipe-empty.ncproj');
+  for (const [id, rec] of Object.entries(lib.BUILTIN_RECIPES)) {
+    const file = writeRecipe(`t-recipe-empty-${id}.ncrecipe`, rec);
+    const r = spawnSync(process.execPath, [CLI, 'recipe', '--run', file, '--project', empty], { encoding: 'utf8', env });
+    let json = null; try { json = JSON.parse((r.stdout || '').trim()); } catch {}
+    assert.equal(r.status, 0, `${id} on an empty project must exit 0, got ${r.status}: ${r.stdout}`);
+    assert.equal(json.ok, true);
+  }
 });

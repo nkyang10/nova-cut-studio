@@ -87,6 +87,15 @@ try {
   highlightsLib = await import(pathToFileURL(CORE + 'highlights.js').href);
 } catch { /* optional module */ }
 
+// Recipe engine (renderer/js/recipes.js, Sprint 16). Loaded optionally like
+// autocut/scenes/sfx: an older install may not ship it, and `recipe` then
+// reports "recipe module unavailable" (exit 2) instead of taking down every
+// other command at startup.
+let recipesLib = null;
+try {
+  recipesLib = await import(pathToFileURL(CORE + 'recipes.js').href);
+} catch { /* optional module */ }
+
 // OFL display fonts live beside the core modules (renderer/assets/fonts). ffmpeg
 // cannot read inside app.asar, so the packaged app copies them out; here we only
 // need to point drawtext at the real directory.
@@ -117,7 +126,7 @@ const COMMANDS = [
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
-  'sfx', 'shorts'
+  'sfx', 'shorts', 'recipe'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -531,17 +540,22 @@ function cmdHelp() {
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
       'node cli/cli.mjs mix --project project.ncproj --noise-remove true --voice-preset podcast',
       'node cli/cli.mjs sfx --generate --id whoosh --out whoosh.wav',
-      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"'
+      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"',
+      'node cli/cli.mjs recipe --list',
+      'node cli/cli.mjs recipe --check my-pack.ncrecipe',
+      'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
       'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
       'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
-      'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip.',
+      'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
-      'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).'
+      'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
+      'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
+      'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip.'
     ]
   };
 }
@@ -751,8 +765,19 @@ async function cmdMove(args, command) {
   });
 }
 
-async function cmdProps(args, command) {
-  const clipId = need(args, 'clip', command);
+// Per-clip fit mode ids (util.js FIT_IDS; local fallback keeps an older core usable).
+function fitIds() {
+  return (util && Array.isArray(util.FIT_IDS) && util.FIT_IDS.length)
+    ? util.FIT_IDS
+    : ['contain', 'cover', 'blur', 'stretch'];
+}
+
+// Parse the props flags into a reusable patch description:
+//   { patch: [[field, value], ...], bgMediaRef: string|null, fit: string|null }
+// Shared by the `props` command and recipe props steps (Sprint 16), so both
+// validate and apply exactly the same values. The chroma-bg media reference
+// stays unresolved here: the project only exists under the mutateProject lock.
+function buildPropsPatch(args, command) {
   const patch = [];
   const addNum = (key, field) => {
     if (args[key] === undefined) return;
@@ -810,26 +835,51 @@ async function cmdProps(args, command) {
   // --chroma-bg-media <file> resolves to type/mediaId inside the lock).
   if (bgMediaRef !== null || Object.keys(bgPatch).length) chromaPatch.bg = bgPatch;
   if (Object.keys(chromaPatch).length) patch.push(['chroma', chromaPatch]);
-  if (!patch.length) throw new CliError('no clip properties given (see help for --speed, --volume, ...)');
+  // ---- per-clip fit mode (Sprint 16: recipe props steps mirror the flags) ----
+  let fit = null;
+  if (args.fit !== undefined && args.fit !== true) {
+    fit = String(args.fit);
+    const ids = fitIds();
+    if (!ids.includes(fit)) throw new CliError(`invalid --fit "${fit}" (expected ${ids.join('|')})`);
+  }
+  if (!patch.length && fit === null) throw new CliError('no clip properties given (see help for --speed, --volume, ...)');
+  return { patch, bgMediaRef, fit };
+}
+
+// Apply a buildPropsPatch() result to ONE clip (project loaded).
+function applyPropsPatch(clipId, built, command) {
+  const { patch, bgMediaRef, fit } = built;
+  if (bgMediaRef !== null && bgMediaRef !== 'none' && bgMediaRef !== '') {
+    const media = resolveMedia(bgMediaRef, command);
+    if (media.kind !== 'image') {
+      throw new CliError(`chroma background must be an image (got ${media.kind}: ${media.name})`);
+    }
+    const chromaEntry = patch.find(([field]) => field === 'chroma');
+    if (chromaEntry) {
+      chromaEntry[1].bg.type = 'image';
+      chromaEntry[1].bg.mediaId = media.id;
+    }
+  }
+  if (fit !== null) {
+    if (!store.setClipFit(clipId, fit)) throw new CliError(`store rejected fit=${JSON.stringify(fit)} for clip ${clipId}`);
+  }
+  for (const [field, value] of patch) {
+    if (!store.setClipProp(clipId, field, value)) throw new CliError(`store rejected ${field}=${JSON.stringify(value)} for clip ${clipId}`);
+  }
+}
+
+async function cmdProps(args, command) {
+  const clipId = need(args, 'clip', command);
+  const built = buildPropsPatch(args, command);
   return mutateProject(args, command, () => {
     getClipOrThrow(clipId, command);
-    if (bgMediaRef !== null && bgMediaRef !== 'none' && bgMediaRef !== '') {
-      const media = resolveMedia(bgMediaRef, command);
-      if (media.kind !== 'image') {
-        throw new CliError(`chroma background must be an image (got ${media.kind}: ${media.name})`);
-      }
-      chromaPatch.bg.type = 'image';
-      chromaPatch.bg.mediaId = media.id;
-    }
-    for (const [field, value] of patch) {
-      if (!store.setClipProp(clipId, field, value)) throw new CliError(`store rejected ${field}=${JSON.stringify(value)} for clip ${clipId}`);
-    }
+    applyPropsPatch(clipId, built, command);
     const clip = store.getClip(clipId);
     return {
       clipId,
       speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
       fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, transform: clip.transform, title: clip.title,
-      chroma: clip.chroma || null
+      chroma: clip.chroma || null, fit: clip.fit
     };
   });
 }
@@ -1903,6 +1953,320 @@ async function cmdSfx(args, command) {
   throw new CliError('sfx needs --list or --generate --id <id> [--out <file.wav>] [--volume 0..1]');
 }
 
+// ---------- automation recipes (recipe) - Sprint 16 ----------
+// Core engine: renderer/js/recipes.js (RECIPE_FORMAT, validateRecipe,
+// executeRecipe, BUILTIN_RECIPES, recipeSummary, recipeSchemaDoc), loaded
+// optionally at startup as recipesLib. A recipe is a declarative, replayable
+// edit workflow (.ncrecipe JSON). Steps are executed through the SAME command
+// handlers the individual CLI commands use (runRecipeStep dispatches with
+// constructed argv), so a recipe step behaves exactly like running the matching
+// command by hand - including its exit-code contract (autocut's ffmpeg
+// failures stay exit 3).
+//
+// Save policy: --run auto-saves unless --dry-run/--no-save is passed. Those two
+// preview modes run the steps against a throwaway copy in the system temp dir
+// (so steps still chain and the preview is faithful) and NEVER write the
+// project file. Fail-fast: the first failing step aborts the run; earlier
+// steps stay applied (each step saves atomically like its CLI equivalent).
+
+const RECIPE_FLAGS = new Set(['list', 'check', 'run', 'project', 'dry-run', 'no-save']);
+
+// props flags a recipe props step forwards to the props command (recipe-only
+// keys scope/track are handled by recipePropsStep itself).
+const PROPS_FLAG_KEYS = [
+  'speed', 'volume', 'opacity', 'fade-in', 'fade-out', 'scale', 'rotation', 'x', 'y',
+  'muted', 'title', 'title-on', 'title-size', 'fit',
+  'chroma-on', 'chroma-color', 'chroma-similarity', 'chroma-blend', 'chroma-bg-media', 'chroma-bg-color'
+];
+
+function requireRecipes() {
+  if (!recipesLib || typeof recipesLib.validateRecipe !== 'function'
+    || typeof recipesLib.executeRecipe !== 'function' || typeof recipesLib.recipeSummary !== 'function') {
+    throw new CliError('recipe module unavailable (renderer/js/recipes.js)');
+  }
+  return recipesLib;
+}
+
+// Keep only the keys that were actually supplied: handlers distinguish
+// "flag absent" (undefined) from "flag present".
+function pick(obj, keys) {
+  const out = {};
+  for (const k of keys) if (obj[k] !== undefined) out[k] = obj[k];
+  return out;
+}
+
+function loadRecipeFile(filePath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read recipe file ${filePath}: ${e.message}`);
+  }
+  try {
+    return JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+  } catch (e) {
+    throw new CliError(`invalid recipe JSON (${filePath}): ${e.message}`);
+  }
+}
+
+// STRICT policy (documented in help): ANY validation error fails the command
+// (exit 2). The full error + warning lists ride on the error response's
+// warnings array - the same detail-on-failure pattern cmdImport uses.
+function recipeValidationFailure(recipe, v) {
+  const name = recipe && typeof recipe.name === 'string' && recipe.name.trim() ? recipe.name.trim() : 'recipe';
+  const e = new CliError(`recipe "${name}" is invalid: ${v.errors[0]}${v.errors.length > 1 ? ` (+${v.errors.length - 1} more)` : ''}`);
+  e.warnings = [...v.errors, ...v.warnings];
+  return e;
+}
+
+function recipeNameOf(recipe, file) {
+  if (recipe && typeof recipe.name === 'string' && recipe.name.trim()) return recipe.name.trim();
+  return baseName(file);
+}
+
+// Read-only timeline duration of a project file (same load path as status).
+function recipeTimelineDuration(projectPath) {
+  loadProject({ project: projectPath }, 'recipe');
+  return Math.round(store.timelineDuration() * 1e6) / 1e6;
+}
+
+// Resolve the tracks a props scope:"all" step targets (read-only): id, name or
+// kind filter like cmdMove/cmdAutocut; default = every track.
+function recipeScopeTracks(trackSpec) {
+  const tracks = store.state.project.tracks;
+  if (trackSpec === undefined) return tracks;
+  const target = store.getTrack(trackSpec)
+    || tracks.find(t => t.name === trackSpec)
+    || (trackSpec === 'video' || trackSpec === 'audio'
+      ? tracks.find(t => t.kind === trackSpec)
+      : null);
+  if (!target) throw new CliError(`track not found: ${trackSpec}`);
+  return [target];
+}
+
+// props step. Explicit clip: dispatch through the props command itself
+// (identical semantics). scope:"all": fan the same patch out to every clip of
+// the target tracks in ONE mutateProject - the GUI's "Fit all" bulk action is
+// the same idea (props.js), locked tracks are skipped like every mutator.
+async function recipePropsStep(args, projectPath) {
+  const command = 'props';
+  if (args.scope !== 'all') {
+    return run('props', { project: projectPath, clip: args.clip, ...pick(args, PROPS_FLAG_KEYS) });
+  }
+  const built = buildPropsPatch(args, command);
+  // Read-only enumeration pass (no lock needed to list clips).
+  loadProject({ project: projectPath }, command);
+  const warnings = [];
+  const ids = [];
+  for (const t of recipeScopeTracks(args.track)) {
+    if (t.locked) {
+      if (t.clips.length) warnings.push(`Track "${t.name}" is locked; its clips were left untouched.`);
+      continue;
+    }
+    for (const c of store.clipsSorted(t)) ids.push(c.id);
+  }
+  if (!ids.length) {
+    warnings.push(`props scope "all" matched no unlocked clips${args.track !== undefined ? ` on track "${args.track}"` : ''}; nothing was applied.`);
+  }
+  return mutateProject({ project: projectPath }, command, () => {
+    for (const id of ids) {
+      getClipOrThrow(id, command);
+      applyPropsPatch(id, built, command);
+    }
+    return { applied: ids.length, clips: ids, warnings };
+  });
+}
+
+// subtitle-style step: recipe-only op (the GUI caption-style panel). Applying a
+// known style id also applies that style's patch fields, exactly like app.js
+// does (applyCaptionStyle(st.patch, st.id)); explicit recipe keys win.
+function captionStyleIds() {
+  return (presets && Array.isArray(presets.CAPTION_STYLE_IDS) && presets.CAPTION_STYLE_IDS.length)
+    ? presets.CAPTION_STYLE_IDS
+    : ['classic', 'bubble', 'bold', 'punchy', 'highlight', 'candy', 'clean'];
+}
+
+async function recipeSubtitleStyleStep(args, projectPath) {
+  const command = 'subtitle-style';
+  let patch = {};
+  if (args.style !== undefined) {
+    const st = presets && Array.isArray(presets.CAPTION_STYLES)
+      ? presets.CAPTION_STYLES.find(s => s && s.id === args.style)
+      : null;
+    if (!st) throw new CliError(`invalid subtitle style "${args.style}" (expected ${captionStyleIds().join('|')})`);
+    patch = { ...(st.patch || {}) };
+  }
+  const KEYS = [
+    ['size', 'size'], ['color', 'color'], ['bottom', 'bottom'], ['outline', 'outline'],
+    ['bg', 'bg'], ['bg-color', 'bgColor'], ['bg-opacity', 'bgOpacity'],
+    ['animation', 'animation'], ['uppercase', 'uppercase']
+  ];
+  for (const [flag, field] of KEYS) {
+    if (args[flag] !== undefined) patch[field] = args[flag];
+  }
+  if (args.style !== undefined) patch.style = args.style;
+  if (!Object.keys(patch).length) {
+    throw new CliError('subtitle-style needs at least one of style/size/color/bottom/outline/bg/bg-color/bg-opacity/animation/uppercase');
+  }
+  return mutateProject({ project: projectPath }, command, () => {
+    store.applyCaptionStyle(patch, args.style !== undefined ? args.style : null);
+    return { ...store.state.project.subtitleStyle };
+  });
+}
+
+// Map a recipe step onto the existing command handlers. Args are constructed
+// exactly like parseArgs() would (only supplied keys), so every handler sees
+// the same shapes it sees on the command line; numbers stay numbers and
+// need()/num() accept both.
+async function runRecipeStep(op, args, projectPath) {
+  const base = { project: projectPath };
+  const withTrack = (o) => (args.track !== undefined ? { ...o, track: args.track } : o);
+  switch (op) {
+    case 'preset':
+      return run('preset', { ...base, ...pick(args, ['name', 'width', 'height', 'fps']) });
+    case 'import':
+      // Same comma-joined contract as the CLI --files flag.
+      return run('import', { ...base, files: args.files.join(',') });
+    case 'add':
+      return run('add', withTrack({ ...base, media: args.media, at: args.at }));
+    case 'split':
+      return run('split', { ...base, clip: args.clip, at: args.at });
+    case 'trim':
+      return run('trim', { ...base, clip: args.clip, start: args.start, end: args.end });
+    case 'move':
+      return run('move', withTrack({ ...base, clip: args.clip, to: args.to }));
+    case 'props':
+      return recipePropsStep(args, projectPath);
+    case 'transition':
+      return run('transition', args.duration !== undefined
+        ? { ...base, clip: args.clip, type: args.type, duration: args.duration }
+        : { ...base, clip: args.clip, type: args.type });
+    case 'delete':
+      return run('delete', { ...base, clip: args.clip });
+    case 'subtitle-add':
+      return run('subtitle-add', { ...base, start: args.start, end: args.end, text: args.text });
+    case 'subtitle-import':
+      return run('subtitle-import', { ...base, file: args.file });
+    case 'subtitle-style':
+      return recipeSubtitleStyleStep(args, projectPath);
+    case 'marker': {
+      if (args.clear === true) return run('marker', { ...base, clear: true });
+      if (args.add !== undefined) {
+        return run('marker', { ...base, add: args.add, ...(args.label !== undefined ? { label: args.label } : {}) });
+      }
+      if (args.rename !== undefined) {
+        return run('marker', { ...base, rename: args.rename, ...(args.label !== undefined ? { label: args.label } : {}) });
+      }
+      if (args.remove !== undefined) return run('marker', { ...base, remove: args.remove });
+      throw new CliError(`invalid marker step: expected exactly one of add/rename/remove/clear (got ${JSON.stringify(args)})`);
+    }
+    case 'brand':
+      return run('brand', { ...base, ...pick(args, ['on', 'media', 'corner', 'scale', 'opacity', 'margin']) });
+    case 'mix':
+      return run('mix', { ...base, ...pick(args, ['ducking', 'loudnorm', 'music', 'voice', 'noise-remove', 'voice-preset']) });
+    case 'autocut':
+      return run('autocut', { ...base, ...pick(args, ['track', 'threshold-db', 'min-silence', 'pad', 'max-cut']) });
+    default:
+      // executeRecipe already filtered noops; anything else never validated.
+      throw new CliError(`unknown recipe op "${op}"`);
+  }
+}
+
+function cmdRecipeList(lib) {
+  const builtins = lib.BUILTIN_RECIPES && typeof lib.BUILTIN_RECIPES === 'object' ? lib.BUILTIN_RECIPES : {};
+  const recipes = Object.keys(builtins).sort().map(id => {
+    const s = lib.recipeSummary(builtins[id]);
+    return { id, name: s.name, description: s.description, steps: s.steps, ops: s.ops };
+  });
+  const schema = {
+    format: lib.RECIPE_FORMAT || 'novacut-recipe',
+    version: lib.RECIPE_VERSION != null ? lib.RECIPE_VERSION : 1,
+    ops: typeof lib.recipeSchemaDoc === 'function' ? lib.recipeSchemaDoc() : []
+  };
+  return { recipes, schema };
+}
+
+async function cmdRecipeRun(lib, args, command) {
+  const file = need(args, 'run', command);
+  const recipe = loadRecipeFile(file);
+  const v = lib.validateRecipe(recipe);
+  if (!v.valid) throw recipeValidationFailure(recipe, v);
+  const projectPath = requireProject(args, command);
+  const dryRun = bool(args['dry-run']);
+  const preview = dryRun || noSave(args);
+  // --dry-run/--no-save never touch the project file. Steps still chain (each
+  // step must see the previous step's result), so the preview runs against a
+  // throwaway copy in the system temp dir; the original is only read.
+  let target = projectPath;
+  let tempCopy = null;
+  if (preview) {
+    tempCopy = nodePath.join(os.tmpdir(), `novacut-recipe-${process.pid}-${crypto.randomBytes(4).toString('hex')}.ncproj`);
+    try {
+      fs.copyFileSync(projectPath, tempCopy);
+    } catch (e) {
+      throw new CliError(`cannot copy project for preview: ${e.message}`);
+    }
+    target = tempCopy;
+  }
+  try {
+    const durationBefore = recipeTimelineDuration(target);
+    const outcome = await lib.executeRecipe({
+      run: (op, stepArgs) => runRecipeStep(op, stepArgs, target)
+    }, recipe);
+    const durationAfter = recipeTimelineDuration(target);
+    // Step-level warnings (e.g. autocut plan notes) were merged into
+    // outcome.warnings by executeRecipe; add the load-time repairs of the
+    // final state, de-duplicated.
+    const warnings = [];
+    for (const w of [...outcome.warnings, ...(store.state.lastWarnings || [])]) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    if (outcome.failedStep !== null) {
+      const fail = outcome.results[outcome.failedStep];
+      const e = new CliError(
+        `recipe "${recipeNameOf(recipe, file)}" failed at step ${outcome.failedStep + 1}/${outcome.steps} "${fail.op}": ${fail.error}`,
+        fail.code || 2
+      );
+      const done = outcome.results.filter(r => r.ok).map((r, i) => `step ${i + 1} "${r.op}" ok`);
+      e.warnings = [...warnings, ...done];
+      throw e;
+    }
+    return {
+      recipe: recipeNameOf(recipe, file),
+      steps: outcome.steps,
+      results: outcome.results,
+      warnings,
+      saved: !preview,
+      dryRun,
+      durationBefore,
+      durationAfter
+    };
+  } finally {
+    if (tempCopy) {
+      try { fs.unlinkSync(tempCopy); } catch { /* already gone */ }
+    }
+  }
+}
+
+async function cmdRecipe(args, command) {
+  const lib = requireRecipes();
+  const unknown = Object.keys(args).filter(k => !RECIPE_FLAGS.has(k));
+  if (unknown.length) {
+    throw new CliError(`unknown flag${unknown.length === 1 ? '' : 's'} for recipe: ${unknown.map(k => '--' + k).join(', ')} (expected --list, --check <file.ncrecipe>, or --run <file.ncrecipe> --project <project.ncproj> [--dry-run] [--no-save])`);
+  }
+  // Mode precedence: --list > --check > --run (strict flag set above catches typos).
+  if (bool(args.list)) return cmdRecipeList(lib);
+  if (args.check !== undefined) {
+    const file = need(args, 'check', command);
+    const recipe = loadRecipeFile(file);
+    const v = lib.validateRecipe(recipe);
+    if (!v.valid) throw recipeValidationFailure(recipe, v);
+    return { file, valid: true, errors: [], warnings: v.warnings };
+  }
+  if (args.run !== undefined) return cmdRecipeRun(lib, args, command);
+  throw new CliError('recipe needs --list, --check <file.ncrecipe>, or --run <file.ncrecipe> --project <project.ncproj> [--dry-run] [--no-save]');
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -1934,6 +2298,7 @@ async function run(command, args) {
     case 'scenes': return cmdScenes(args, command);
     case 'sfx': return cmdSfx(args, command);
     case 'shorts': return cmdShorts(args, command);
+    case 'recipe': return cmdRecipe(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

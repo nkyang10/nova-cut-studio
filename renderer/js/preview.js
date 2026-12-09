@@ -6,6 +6,10 @@ import { clamp, rgba, normalizeColor, hexToRgb, FIT_IDS, TITLE_ANIM_IDS, fontFor
 import { fitRect, captionFontFamily, titleFontFamily } from './exporter.js';
 import { safeZonesFor } from './presets.js';
 import { wrapSubText, parseEmphasis, hasEmphasis, wrapSubRuns } from './subtitles.js';
+// Sprint 9: keyframe motion. resolveTransform() applies the keyframes of a
+// clip at the current clip-relative time on top of the static transform;
+// without keyframes it returns the static values unchanged.
+import { resolveTransform } from './keyframes.js';
 
 const canvas = document.getElementById('preview-canvas');
 const ctx = canvas.getContext('2d');
@@ -540,7 +544,12 @@ function paintClip(clip, media, t, alpha, wipe) {
   const vw = el.videoWidth || media.width || 16;
   const vh = el.videoHeight || media.height || 9;
   const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
-  const tf = clip.transform || { x: 0, y: 0, scale: 1, rotation: 0 };
+  // Sprint 9: keyframed clips animate x/y/scale/rotation - resolve them at
+  // the clip-relative time and let the resolved values drive the SAME static
+  // placement code below. No keyframes -> the static transform values, i.e.
+  // behaviour identical to before Sprint 9. (The blurred fill above stays
+  // static by design, mirroring the exporter's blur background.)
+  const tf = resolveTransform(clip, t - clip.start);
 
   ctx.save();
   if (wipe) applyWipeClip(wipe, W, H);

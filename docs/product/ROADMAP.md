@@ -1,5 +1,7 @@
 # NovaCut Studio — Product Roadmap (Owner: PO track, 8 agile sprints)
 
+> **Phase 2:** sprints 9–20 are planned in [ROADMAP-S9-20.md](<ROADMAP-S9-20.md>) (research round 2 + gap analysis). This file covers phase 1 (v1.2.0, shipped).
+
 **Product thesis.** Sell NovaCut Studio to IG producers and YouTubers as their *daily* editing tool.
 CapCut wins on speed/trends, Descript/Opus win on AI cleanup and repurposing, Premiere/DaVinci win on depth.
 NovaCut's wedge: **the full creator workflow (long-form + vertical short-form) in one local-first, no-subscription desktop app with a scriptable CLI** — and we close the gap on the AI-era conveniences creators now expect.

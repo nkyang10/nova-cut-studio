@@ -2,6 +2,7 @@
 import { uid, clamp, TRANSITION_LIST, FIT_IDS } from './util.js';
 import { getPreset, presetIdFor } from './presets.js';
 import { normalizeProject, reconcileClips, MIN_TRANSITION, CHROMA_DEFAULTS, CHROMA_BG_TYPES, VOICE_PRESETS } from './validate.js';
+import { normalizeKeyframes } from './keyframes.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -465,6 +466,13 @@ export function setClipProp(clipId, key, value, commit = true) {
     const v = Number(value);
     if (!Number.isFinite(v)) return false;
     value = v;
+  } else if (key === 'keyframes') {
+    // Sprint 9: whole-list replacement for clip.keyframes (clip-relative
+    // motion animation). Normalise before it reaches the model: repair/drop
+    // invalid entries, clamp times, cap the list, stable-sort by t. A
+    // non-array patch is rejected outright; an explicit [] clears the list.
+    if (!Array.isArray(value)) return false;
+    value = normalizeKeyframes(value);
   } else if (key === 'volume' || key === 'opacity' || key === 'fadeIn' || key === 'fadeOut') {
     const v = Number(value);
     if (!Number.isFinite(v)) return false;
@@ -594,6 +602,14 @@ export function splitClipAt(clip, t) {
   const chromaB = chromaCopy(clip.chroma);
   if (chromaA) a.chroma = chromaA;
   if (chromaB) b.chroma = chromaB;
+  // keyframes (Sprint 9): detached so the halves never share one array. Both
+  // halves keep the list as-is - times stay clip-relative, so the second half
+  // replays the animation from the split point. Remapping times across a
+  // split boundary is deliberately out of scope for now.
+  if (Array.isArray(clip.keyframes)) {
+    a.keyframes = clip.keyframes.map(k => ({ ...k }));
+    b.keyframes = clip.keyframes.map(k => ({ ...k }));
+  }
   a.duration = t - clip.start;
   a.transition = null;
   const idx = track.clips.indexOf(clip);
@@ -673,6 +689,9 @@ export function duplicateClip(clipId) {
   };
   const copyChroma = chromaCopy(clip.chroma);
   if (copyChroma) copy.chroma = copyChroma;
+  // keyframes (Sprint 9): detach like transform/title - the copy animates its
+  // own list from its own start.
+  if (Array.isArray(clip.keyframes)) copy.keyframes = clip.keyframes.map(k => ({ ...k }));
   track.clips.push(copy);
   reconcileTrack(track);
   selectClip(copy.id);
@@ -1278,6 +1297,10 @@ export function applyAutoCutPlan(plan) {
         const f = frags[i];
         let c = clip;
         if (i > 0) {
+          // NOTE: generated fragments deliberately do NOT carry clip.keyframes
+          // (Sprint 9): the times are clip-relative and would need remapping
+          // per fragment; the first fragment reuses the original clip object
+          // and keeps its list. Remapping is a later sprint's concern.
           const fragChroma = chromaCopy(clip.chroma);
           c = {
             id: uid(), mediaId: clip.mediaId, start: 0, inPoint: 0, duration: 1,
