@@ -60,7 +60,7 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 61 | Per-platform loudness targets | 🟡 engine ✅ (task-103: loudness.js NEW — 7-target LUFS registry w/ policy stances + empirically-verified loudnorm args (audiochain byte-parity) + two-pass/single-pass + ebur128/astats/loudnorm-json measure parsing, live-FFmpeg-probed; 24 tests; commit 7fa8d26); GUI queued (S61-B) |
+| 61 | Per-platform loudness targets | ✅ done — engine ✅ (task-103: 7fa8d26, 7-target LUFS registry + empirically-verified loudnorm args, 24 tests) + GUI ✅ (task-107: export-dialog target picker (7 platforms + custom LUFS/TP), master-to-target one-click (setMix one undo step, persists target on project.mix), measured-readout w/ metering cross-check + honest no-IPC measure seam (measure shows contract + verdict from session text; exporter's pinned −14 stage not retargetable by picker alone — audible path is master-to-target); 47 i18n keys; 213/213; commit 7e32ceb) |
 | 62 | Ducking editor & sidechain routing | 🟡 engine ✅ (task-104: ducking.js NEW — sidechaincompress 2-input model (acompressor alternative DISPROVED empirically) + dB-threshold probe-verified + routing resolution + default byte-stability w/ shipped exporter parity; 25 tests; commit 05867da); GUI queued (S62-B) |
 | 63 | Audio-repair presets | 🟡 engine ✅ (task-105: audiorepair.js NEW — deEss/deClick/deHum/denoise chains empirically verified on real FFmpeg 6.1.1 (deesser m-inverse product param, no-notch EQ de-hum w/ harmonics, adeclick threshold map), canonical deClick→deHum→denoise→deEss order + audiochain compose; 18 tests; commit 8e89e4d); GUI queued (S63-B) |
 | 64 | Mastering chain presets | ⚪ planned (after S61) |
