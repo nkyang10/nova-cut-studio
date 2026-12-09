@@ -692,3 +692,127 @@ export function coverFileName(plan, sizeId) {
   const size = slugify(sizeRaw) || 'cover';
   return `${base}-cover-${size}`;
 }
+
+// ---------- GUI helpers (appended in Sprint 14B - still pure, no canvas/DOM) ----------
+// The Cover Studio renderer glue in app.js asks these questions instead of
+// duplicating engine knowledge. All of them are total + deterministic and
+// never throw, mirroring the repair philosophy above.
+
+// Which text fields the Cover Studio form should show for a template.
+// Derived from what each layout actually reads: bold-banner / face-circle /
+// arrow-callout take headline + subtext, split-compare takes an optional
+// headline strip + the two panel labels, big-number takes the numeral +
+// caption. Unknown ids get all-false (buildCoverPlan repairs the template
+// anyway). Returns a fresh object every call.
+export function coverFieldsForTemplate(templateId) {
+  const id = typeof templateId === 'string' ? templateId : '';
+  switch (id) {
+    case 'bold-banner':
+    case 'face-circle':
+    case 'arrow-callout':
+      return { headline: true, subtext: true, number: false, beforeAfter: false, caption: false };
+    case 'split-compare':
+      return { headline: true, subtext: false, number: false, beforeAfter: true, caption: false };
+    case 'big-number':
+      return { headline: false, subtext: false, number: true, beforeAfter: false, caption: true };
+    default:
+      return { headline: false, subtext: false, number: false, beforeAfter: false, caption: false };
+  }
+}
+
+// Letterbox-fit geometry for previewing a cover inside a fixed-size canvas
+// (template mini thumbnails, the variant strip, the modal preview): uniform
+// scale + centring offsets in canvas px. Any non-finite or non-positive
+// dimension yields { scale: 0, dx: 0, dy: 0 } so the caller skips painting
+// instead of drawing NaN.
+export function coverPreviewFit(planW, planH, canvasW, canvasH) {
+  const pw = Number(planW), ph = Number(planH);
+  const cw = Number(canvasW), ch = Number(canvasH);
+  if (![pw, ph, cw, ch].every(v => Number.isFinite(v) && v > 0)) {
+    return { scale: 0, dx: 0, dy: 0 };
+  }
+  const scale = Math.min(cw / pw, ch / ph);
+  return { scale, dx: (cw - pw * scale) / 2, dy: (ch - ph * scale) / 2 };
+}
+
+// Cover-crop source rectangle for drawing an image of iw x ih into a dest box
+// of dw x dh without distortion: the source is centred and cropped on the
+// overflowing axis (the classic object-fit: cover math). Any non-finite or
+// non-positive dimension yields the zero rect { sx: 0, sy: 0, sw: 0, sh: 0 }
+// so the caller skips the draw.
+export function coverImageCrop(iw, ih, dw, dh) {
+  const a = Number(iw), b = Number(ih), c = Number(dw), d = Number(dh);
+  if (![a, b, c, d].every(v => Number.isFinite(v) && v > 0)) {
+    return { sx: 0, sy: 0, sw: 0, sh: 0 };
+  }
+  const scale = Math.max(c / a, d / b);
+  const sw = c / scale, sh = d / scale;
+  return { sx: (a - sw) / 2, sy: (b - sh) / 2, sw, sh };
+}
+
+// ---------- frame image layer (Sprint 14B decision (a)) ----------
+// The engine stays vector-first: the layouts above never emit images. The
+// Cover Studio "Use current frame" button captures the preview canvas as a
+// dataURL and hands it to coverWithFrame, which returns a NEW plan carrying
+// one minimal 'image' block - the only extension to the block contract,
+// documented here so the shipped layouts stay untouched:
+//   { kind: 'image', role: 'face' | 'background', x, y, w, h, src, clip }
+//   - role 'face', clip 'circle': the captured frame fills the template's
+//     face circle (face-circle / arrow-callout). It is inserted in painter
+//     order right after the face circle AND any inner decoration circles
+//     sharing its centre (the placeholder rings), so it covers the rings but
+//     never the headline text.
+//   - role 'background', clip 'rect': templates without a face circle use the
+//     frame as the full-bleed backdrop - the palette background rect is
+//     dropped so the image is what shows through.
+// The renderer glue draws the image (circular clip + cover-crop via
+// coverImageCrop); this module only computes geometry. Junk dataUrl or junk
+// plan -> the input plan is returned as-is (deep-equal), nothing is thrown.
+export function coverWithFrame(plan, dataUrl) {
+  if (!plan || typeof plan !== 'object' || !Array.isArray(plan.blocks)) return plan;
+  const src = typeof dataUrl === 'string' ? dataUrl.trim() : '';
+  if (!src.startsWith('data:image/')) return plan;
+  const blocks = plan.blocks.map(b => (b && typeof b === 'object') ? { ...b } : b);
+  const faceIdx = blocks.findIndex(b => b && b.kind === 'circle' && b.role === 'face');
+  if (faceIdx >= 0) {
+    const face = blocks[faceIdx];
+    let insertAt = faceIdx + 1;
+    while (insertAt < blocks.length && blocks[insertAt] && blocks[insertAt].kind === 'circle'
+      && blocks[insertAt].x === face.x && blocks[insertAt].y === face.y) insertAt++;
+    blocks.splice(insertAt, 0, {
+      kind: 'image', role: 'face', clip: 'circle',
+      x: face.x, y: face.y, w: face.w, h: face.h, src
+    });
+  } else {
+    const w = plan.size && Number(plan.size.width);
+    const h = plan.size && Number(plan.size.height);
+    if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return plan;
+    // no face circle: the frame replaces the palette backdrop
+    const kept = blocks.filter(b => !(b && b.role === 'background'));
+    kept.unshift({
+      kind: 'image', role: 'background', clip: 'rect',
+      x: Math.round(w / 2), y: Math.round(h / 2), w: Math.round(w), h: Math.round(h), src
+    });
+    return {
+      ...plan,
+      blocks: kept,
+      warnings: Array.isArray(plan.warnings) ? [...plan.warnings] : []
+    };
+  }
+  return {
+    ...plan,
+    blocks,
+    warnings: Array.isArray(plan.warnings) ? [...plan.warnings] : []
+  };
+}
+
+// Collision-free export filename for one entry of an A/B variant set: the
+// plan slug plus the variant letter ("...-cover-youtube-a"). Junk entries
+// degrade to the plain coverFileName fallback.
+export function coverVariantFileName(entry, sizeId) {
+  const plan = entry && typeof entry === 'object' && entry.plan ? entry.plan : null;
+  const name = entry && entry.name != null ? String(entry.name) : '';
+  const m = name.match(/([A-Z])\s*$/);
+  const base = coverFileName(plan, sizeId);
+  return m ? `${base}-${m[1].toLowerCase()}` : base;
+}

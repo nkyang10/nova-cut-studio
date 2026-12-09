@@ -51,6 +51,7 @@
       <button id="btn-montage" class="tbtn cute" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
       <button id="btn-templates" class="tbtn cute" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
       <button id="btn-multicam" class="tbtn cute" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
+      <button id="btn-covers" class="tbtn cute" title="Cover Studio — platform-sized thumbnails, safe-zone guide &amp; A/B test set">🖼 Covers</button>
       <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
       <button id="btn-safe" class="tbtn icon" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
       <button id="btn-help" class="tbtn icon" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
@@ -777,6 +778,63 @@
     </div>
     <div class="modal-actions">
       <button id="mc-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- covers: thumbnail & cover studio (Sprint 14B) -->
+<div id="covers-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Cover studio">
+  <div class="modal-box wide">
+    <div class="modal-title">🖼 Covers <button id="cv-close" class="mini close" aria-label="Close cover studio dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body cv-body">
+      <div class="cv-left">
+        <div class="export-targets-head">Template</div>
+        <div id="cv-templates" class="cv-tpl-grid"></div>
+        <div class="export-targets-head">Platform size</div>
+        <div id="cv-sizes" class="cv-sizes"></div>
+        <div class="export-targets-head">Brand palette</div>
+        <div id="cv-palettes" class="style-row"></div>
+      </div>
+      <div class="cv-right">
+        <div class="export-targets-head">Text</div>
+        <label class="fld wide" id="cv-headline-row">Headline
+          <input type="text" id="cv-headline" maxlength="60" placeholder="BOLD IDEA HERE">
+        </label>
+        <label class="fld wide" id="cv-subtext-row">Subtext
+          <input type="text" id="cv-subtext" maxlength="48" placeholder="with details inside">
+        </label>
+        <label class="fld wide hidden" id="cv-number-row">Number
+          <input type="text" id="cv-number" maxlength="6" placeholder="10">
+        </label>
+        <div class="hidden" id="cv-beforeafter-row">
+          <label class="fld wide">Before
+            <input type="text" id="cv-before" maxlength="24" placeholder="BEFORE">
+          </label>
+          <label class="fld wide">After
+            <input type="text" id="cv-after" maxlength="24" placeholder="AFTER">
+          </label>
+        </div>
+        <label class="fld wide hidden" id="cv-caption-row">Caption
+          <input type="text" id="cv-caption" maxlength="48" placeholder="reasons you need this">
+        </label>
+        <div class="cv-preview-wrap">
+          <canvas id="cv-preview" width="380" height="214" aria-label="Live cover preview"></canvas>
+          <label class="chk"><input type="checkbox" id="cv-safezone"> Safe-zone guide</label>
+        </div>
+        <div class="cv-frame-actions">
+          <button id="cv-frame" class="mini pill">📸 Use current frame</button>
+        </div>
+        <div id="cv-frame-note" class="export-hint hidden"></div>
+        <div class="export-targets-head">A/B set</div>
+        <div id="cv-variants" class="cv-variants"></div>
+        <div id="cv-variants-hint" class="export-hint">Generate a deterministic <b>Cover A / B / C</b> set (rotating palettes, mirrored odd variants) — YouTube “Test &amp; Compare” style — then export all three as full-size PNGs.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="cv-generate" class="tbtn">🧪 Generate A/B set</button>
+      <button id="cv-export-all" class="tbtn" disabled>⬇ Export all</button>
+      <button id="cv-done" class="tbtn">Done</button>
+      <button id="cv-save" class="tbtn accent big">💾 Save this cover</button>
     </div>
   </div>
 </div>

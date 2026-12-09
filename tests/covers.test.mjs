@@ -356,3 +356,176 @@ test('covers.js is pure: imports presets.js only, no DOM globals', () => {
   assert.deepEqual(imports, ['./presets.js'], 'only presets.js imported');
   assert.ok(!/\bdocument\b|\bwindow\b|\brequire\(/.test(src), 'no DOM/require usage');
 });
+
+// ---------- Sprint 14B GUI helpers (appended to covers.js, still pure) ----------
+
+test('coverFieldsForTemplate maps every template to the fields its layout reads', () => {
+  const want = {
+    'bold-banner': { headline: true, subtext: true, number: false, beforeAfter: false, caption: false },
+    'face-circle': { headline: true, subtext: true, number: false, beforeAfter: false, caption: false },
+    'arrow-callout': { headline: true, subtext: true, number: false, beforeAfter: false, caption: false },
+    'split-compare': { headline: true, subtext: false, number: false, beforeAfter: true, caption: false },
+    'big-number': { headline: false, subtext: false, number: true, beforeAfter: false, caption: true }
+  };
+  for (const id of TEMPLATE_IDS) {
+    assert.deepStrictEqual(covers.coverFieldsForTemplate(id), want[id], id);
+  }
+  // fresh object every call (callers may mutate the result)
+  const f = covers.coverFieldsForTemplate('bold-banner');
+  f.headline = false;
+  assert.equal(covers.coverFieldsForTemplate('bold-banner').headline, true);
+  // junk ids degrade to all-false, same shape
+  const junk = covers.coverFieldsForTemplate('nope');
+  assert.deepEqual(Object.keys(junk).sort(), ['beforeAfter', 'caption', 'headline', 'number', 'subtext']);
+  for (const v of Object.values(junk)) assert.equal(v, false);
+  assert.deepStrictEqual(covers.coverFieldsForTemplate(null), junk);
+  assert.deepStrictEqual(covers.coverFieldsForTemplate(42), junk);
+  assert.deepStrictEqual(covers.coverFieldsForTemplate(undefined), junk);
+});
+
+test('field visibility agrees with what buildCoverPlan actually renders', () => {
+  // big-number: the number field renders the giant numeral, the caption field
+  // renders its caption line - and the fields the map hides stay out
+  const bn = covers.buildCoverPlan({ template: 'big-number', number: '7', caption: 'reasons' });
+  const bnTexts = bn.blocks.filter(b => b.kind === 'text').map(b => b.text);
+  assert.ok(bnTexts.includes('7'), 'numeral block present');
+  assert.ok(bnTexts.includes('reasons'), 'caption block present');
+  // split-compare: before/after labels render as label blocks
+  const sc = covers.buildCoverPlan({ template: 'split-compare', before: 'RAW', after: 'graded' });
+  const scTexts = sc.blocks.filter(b => b.kind === 'text').map(b => b.text);
+  assert.ok(scTexts.includes('RAW') && scTexts.includes('graded'), 'panel labels present');
+  // headline-bearing templates render a headline block from the field
+  for (const id of ['bold-banner', 'face-circle', 'arrow-callout']) {
+    const plan = covers.buildCoverPlan({ template: id, headline: 'XYZ', subtext: 'sub' });
+    const roles = new Set(plan.blocks.filter(b => b.kind === 'text').map(b => b.role));
+    assert.ok(roles.has('headline') && roles.has('subtext'), `${id}: headline + subtext blocks`);
+  }
+});
+
+test('coverPreviewFit letterboxes a plan into a canvas box', () => {
+  // 1280x720 into 800x380 (box wider than the plan): height-bound, x-centred
+  const f1 = covers.coverPreviewFit(1280, 720, 800, 380);
+  assert.ok(Math.abs(f1.scale - 380 / 720) < 1e-9, 'height-bound scale');
+  assert.ok(Math.abs(f1.dx - (800 - 1280 * f1.scale) / 2) < 1e-9, 'x centred');
+  assert.ok(f1.dx > 0, 'side margins exist');
+  assert.ok(Math.abs(f1.dy) < 1e-9, 'no y offset');
+  // 1080x1920 into 60x380 (box narrower than the plan): width-bound, y-centred
+  const f2 = covers.coverPreviewFit(1080, 1920, 60, 380);
+  assert.ok(Math.abs(f2.scale - 60 / 1080) < 1e-9, 'width-bound scale');
+  assert.ok(Math.abs(f2.dy - (380 - 1920 * f2.scale) / 2) < 1e-9, 'y centred');
+  assert.ok(f2.dy > 0, 'top/bottom margins exist');
+  assert.ok(Math.abs(f2.dx) < 1e-9, 'no x offset');
+  // uniform fit -> scale = both ratios, no offsets
+  const f3 = covers.coverPreviewFit(100, 50, 300, 150);
+  assert.equal(f3.scale, 3);
+  assert.equal(f3.dx, 0);
+  assert.equal(f3.dy, 0);
+  // junk -> scale 0 (callers skip painting), never throws
+  for (const args of [[0, 10, 100, 100], [10, NaN, 100, 100], ['x', 10, 100, 100],
+                      [10, 10, -5, 100], [10, 10, 100, Infinity], [null, 10, 100, 100]]) {
+    const f = covers.coverPreviewFit(...args);
+    assert.deepStrictEqual(f, { scale: 0, dx: 0, dy: 0 }, `junk args ${JSON.stringify(args)}`);
+  }
+  // deterministic
+  assert.deepStrictEqual(covers.coverPreviewFit(1280, 720, 800, 380), f1);
+});
+
+test('coverImageCrop cover-crops a source into a dest box', () => {
+  // 16:9 source into a square dest: crop the sides, keep full height
+  const c1 = covers.coverImageCrop(1600, 900, 100, 100);
+  assert.ok(Math.abs(c1.sw - 900) < 1e-9 && Math.abs(c1.sh - 900) < 1e-9, 'square crop');
+  assert.ok(Math.abs(c1.sx - 350) < 1e-9, 'x centred');
+  assert.equal(c1.sy, 0, 'no y crop');
+  // 9:16 source into a square dest: crop top/bottom, keep full width
+  const c2 = covers.coverImageCrop(1080, 1920, 100, 100);
+  assert.equal(c2.sw, 1080, 'full width kept');
+  assert.ok(Math.abs(c2.sh - 1080) < 1e-9, 'uniform scale');
+  assert.ok(Math.abs(c2.sy - (1920 - 1080) / 2) < 1e-9, 'y centred');
+  assert.equal(c2.sx, 0);
+  // exact aspect -> the full source, no crop
+  const c3 = covers.coverImageCrop(800, 450, 160, 90);
+  assert.equal(c3.sx, 0); assert.equal(c3.sy, 0);
+  assert.equal(c3.sw, 800); assert.equal(c3.sh, 450);
+  // junk -> zero rect (callers skip the draw), never throws
+  for (const args of [[0, 100, 50, 50], [100, NaN, 50, 50], ['a', 100, 50, 50],
+                      [100, 100, -1, 50], [100, 100, 50, 0]]) {
+    assert.deepStrictEqual(covers.coverImageCrop(...args), { sx: 0, sy: 0, sw: 0, sh: 0 },
+      `junk args ${JSON.stringify(args)}`);
+  }
+});
+
+test('coverWithFrame: face templates get a circular face image, others a background', () => {
+  const src = 'data:image/png;base64,AAAA';
+  // face-circle: image fills the face circle, inserted after the placeholder
+  // rings and before the text; every other block survives unchanged
+  const face = covers.buildCoverPlan({ template: 'face-circle', size: 'youtube', headline: 'ME' });
+  const out = covers.coverWithFrame(face, src);
+  assert.notStrictEqual(out, face, 'returns a new plan');
+  assert.notStrictEqual(out.blocks, face.blocks, 'with fresh blocks');
+  assert.deepStrictEqual(face.blocks, covers.buildCoverPlan({ template: 'face-circle', size: 'youtube', headline: 'ME' }).blocks,
+    'input plan untouched');
+  const imgs = out.blocks.filter(b => b.kind === 'image');
+  assert.equal(imgs.length, 1, 'exactly one image block');
+  const img = imgs[0];
+  assert.equal(img.role, 'face');
+  assert.equal(img.clip, 'circle');
+  assert.equal(img.src, src);
+  const faceCircle = face.blocks.find(b => b.kind === 'circle' && b.role === 'face');
+  assert.equal(img.x, faceCircle.x);
+  assert.equal(img.y, faceCircle.y);
+  assert.equal(img.w, faceCircle.w);
+  assert.equal(img.h, faceCircle.h);
+  const imgIdx = out.blocks.indexOf(img);
+  assert.ok(imgIdx > out.blocks.findIndex(b => b.kind === 'circle' && b.role === 'face'),
+    'image paints over the face ring');
+  assert.ok(imgIdx < out.blocks.findIndex(b => b.kind === 'text'), 'image stays under the text');
+  assert.deepStrictEqual(out.blocks.filter(b => b.kind !== 'image'), face.blocks,
+    'non-image blocks unchanged');
+  // arrow-callout behaves the same (it shares the face geometry)
+  const arrow = covers.buildCoverPlan({ template: 'arrow-callout', size: 'igPortrait', headline: 'HEY' });
+  const arrowOut = covers.coverWithFrame(arrow, src);
+  assert.equal(arrowOut.blocks.filter(b => b.kind === 'image').length, 1);
+  assert.equal(arrowOut.blocks.find(b => b.kind === 'image').clip, 'circle');
+  // no-face templates (bold-banner): the frame replaces the palette backdrop
+  const bb = covers.buildCoverPlan({ template: 'bold-banner', size: 'youtube', headline: 'HI' });
+  const out2 = covers.coverWithFrame(bb, src);
+  assert.equal(out2.blocks[0].kind, 'image', 'image first in painter order');
+  assert.equal(out2.blocks[0].role, 'background');
+  assert.equal(out2.blocks[0].clip, 'rect');
+  assert.equal(out2.blocks[0].w, 1280);
+  assert.equal(out2.blocks[0].h, 720);
+  assert.ok(!out2.blocks.some(b => b.role === 'background' && b.kind === 'rect'),
+    'palette background rect dropped');
+  assert.deepStrictEqual(out2.blocks.slice(1), bb.blocks.filter(b => b.role !== 'background'),
+    'everything else kept in order');
+  // junk dataUrl -> the plan comes back deep-equal, no image layer
+  for (const junk of [null, '', 123, {}, 'http://nope', 'data:text/plain,hi', 'file:///x.png']) {
+    assert.deepStrictEqual(covers.coverWithFrame(bb, junk), bb, `junk dataUrl ${String(junk)}`);
+  }
+  // junk plans -> returned as-is, never thrown
+  assert.equal(covers.coverWithFrame(null, src), null);
+  assert.equal(covers.coverWithFrame(undefined, src), undefined);
+  assert.deepStrictEqual(covers.coverWithFrame({ foo: 1 }, src), { foo: 1 });
+  assert.deepStrictEqual(covers.coverWithFrame({ blocks: 'nope' }, src), { blocks: 'nope' });
+  // face template without a usable size still gets the face image (geometry
+  // comes from the circle block, not the size) - and never throws
+  const noSize = covers.coverWithFrame({ blocks: [{ kind: 'circle', role: 'face', x: 10, y: 10, w: 8, h: 8 }] }, src);
+  assert.equal(noSize.blocks.filter(b => b.kind === 'image').length, 1);
+});
+
+test('coverVariantFileName gives collision-free slug-safe export names', () => {
+  const base = { template: 'bold-banner', size: 'youtube', headline: 'My Big Idea' };
+  const set = covers.buildVariantSet(3, base);
+  const names = set.map(v => covers.coverVariantFileName(v, 'youtube'));
+  assert.deepEqual(names, ['my-big-idea-cover-youtube-a', 'my-big-idea-cover-youtube-b', 'my-big-idea-cover-youtube-c']);
+  for (const n of names) assert.match(n, /^[a-z0-9]+(-[a-z0-9]+)*$/, 'slug-safe');
+  // explicit sizeId wins over the plan size
+  assert.ok(covers.coverVariantFileName(set[0], 'igSquare').endsWith('-cover-igsquare-a'));
+  // junk entry / letterless name -> the plain coverFileName fallback, still safe
+  assert.equal(covers.coverVariantFileName(null, null), 'cover-cover-youtube');
+  assert.equal(covers.coverVariantFileName(null, null), covers.coverFileName(null, null),
+    'junk degrades to the plain coverFileName');
+  assert.equal(covers.coverVariantFileName({ name: 'no letter', plan: set[0].plan }, 'youtube'),
+    'my-big-idea-cover-youtube');
+  assert.match(covers.coverVariantFileName({ name: '??', plan: null }, 'shorts'), /^[a-z0-9]+(-[a-z0-9]+)*$/);
+});

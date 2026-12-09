@@ -39,6 +39,14 @@ import {
   angleBadgeLabel, groupColor, planDurationForGroup, planBoundariesForGroup,
   multicamFragmentLayout, MULTICAM_NAME_MAX
 } from './multicam.js';
+// Sprint 14B (task-34): the shipped cover engine + the pure GUI helpers
+// appended to it in S14-B (field visibility, preview-fit math, cover-crop
+// math, the frame image layer and variant export names).
+import {
+  COVER_TEMPLATES, COVER_SIZES, buildCoverPlan, buildVariantSet, coverFileName,
+  coverFieldsForTemplate, coverPreviewFit, coverImageCrop,
+  coverWithFrame, coverVariantFileName
+} from './covers.js';
 import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
@@ -3895,6 +3903,465 @@ function wireMulticam() {
   });
 }
 
+// ---------- 🖼 Covers (Sprint 14B: Thumbnail & Cover Studio, GUI half) ----------
+// The GUI half of the shipped covers.js engine: the modal drives
+// buildCoverPlan with live form state, paints every plan with a small
+// painter-order canvas renderer (text/rect/circle/arrow + the 'image' blocks
+// coverWithFrame may insert), and batch-exports the deterministic A/B set.
+//
+// FRAME-GRAB DECISION — option (a): the engine is vector-first and DOM-free,
+// so "Use current frame" captures the preview canvas via preview.frameDataUrl
+// (safe-zone guides hidden for the grab, exactly like saveFrame) and passes
+// the dataURL to the appended pure helper coverWithFrame, which returns a new
+// plan with ONE minimal 'image' block: face-circle / arrow-callout templates
+// fill their face circle with it (circular clip + cover-crop), every other
+// template swaps the palette backdrop for the full-frame image. The engine
+// stays pure geometry; all drawing lives here in app.js.
+//
+// EXPORT PATH: window.api.saveCard(dataUrl, name) - the established
+// canvas→PNG→file path the title-card and templates flows already use (main
+// process writes userData/cards/<name>-<timestamp>.png, no dialog). "Export
+// all" loops it once per variant; coverVariantFileName keeps the three names
+// distinct. Files land in the cards folder rather than the media bin because
+// covers are deliverables, not timeline clips.
+
+let cvTemplateId = 'bold-banner';
+let cvSizeId = 'youtube';
+let cvPaletteId = BRAND_PALETTES[0].id;
+let cvSafeZone = false;
+let cvFrameData = null;          // captured preview frame (dataURL) or null
+let cvVariants = [];             // buildVariantSet(3, ...) output
+const cvFrameImages = new Map(); // dataURL -> Image (loaded lazily, cached)
+let cvPreviewTimer = null;
+
+function cvOpts() {
+  // every field is sent; the engine ignores what the template does not read
+  // and repairs junk (caps, defaults, warnings) - see covers.js
+  return {
+    template: cvTemplateId,
+    size: cvSizeId,
+    headline: $('cv-headline').value,
+    subtext: $('cv-subtext').value,
+    number: $('cv-number').value,
+    before: $('cv-before').value,
+    after: $('cv-after').value,
+    caption: $('cv-caption').value,
+    palette: cvPaletteId
+  };
+}
+
+function cvCurrentPlan() {
+  return buildCoverPlan(cvOpts());
+}
+
+// The plan actually painted/exported: the raw engine plan, plus the captured
+// frame layer when one was grabbed (coverWithFrame is pure + total).
+function cvPaintedPlan(plan) {
+  return cvFrameData ? coverWithFrame(plan, cvFrameData) : plan;
+}
+
+function cvFrameImage(src) {
+  let img = cvFrameImages.get(src);
+  if (!img) {
+    img = new Image();
+    img.onload = () => {
+      // repaint every visible canvas as soon as the frame decodes
+      if (!$('covers-modal').classList.contains('hidden')) scheduleCvPreview();
+    };
+    img.src = src;
+    cvFrameImages.set(src, img);
+  }
+  return img;
+}
+
+function cvImageReady(img) {
+  if (img.complete && img.naturalWidth > 0) return Promise.resolve(true);
+  return new Promise(res => {
+    img.addEventListener('load', () => res(true), { once: true });
+    img.addEventListener('error', () => res(false), { once: true });
+  });
+}
+
+// ---------- canvas painter (painter order per the covers.js block contract) ----------
+function cvPaintArrow(ctx, b) {
+  const horizontal = b.rotate === 0 || b.rotate === 180;
+  const len = horizontal ? b.w : b.h;      // in-frame length along the tip axis
+  const thick = horizontal ? b.h : b.w;    // bbox width across the tip axis
+  const headLen = Math.max(4, Math.min(len * 0.5, thick * 1.5));
+  const shaftT = Math.max(2, thick * 0.42);
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  ctx.rotate((b.rotate || 0) * Math.PI / 180); // 0=right, 90=down, 180=left, 270=up
+  ctx.fillStyle = b.color;
+  ctx.fillRect(-len / 2, -shaftT / 2, len - headLen, shaftT); // shaft
+  ctx.beginPath();                                        // head
+  ctx.moveTo(len / 2, 0);
+  ctx.lineTo(len / 2 - headLen, -thick / 2);
+  ctx.lineTo(len / 2 - headLen, thick / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
+
+function cvPaintImage(ctx, b) {
+  const img = cvFrameImage(b.src);
+  if (!img.complete || !img.naturalWidth) { scheduleCvPreview(); return; } // redraw once decoded
+  const dw = b.w, dh = b.h;
+  const crop = coverImageCrop(img.naturalWidth, img.naturalHeight, dw, dh);
+  if (!(crop.sw > 0 && crop.sh > 0)) return;
+  ctx.save();
+  if (b.clip === 'circle') {
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, Math.min(dw, dh) / 2, 0, Math.PI * 2);
+    ctx.clip();
+  }
+  ctx.drawImage(img, crop.sx, crop.sy, crop.sw, crop.sh, b.x - dw / 2, b.y - dh / 2, dw, dh);
+  ctx.restore();
+}
+
+function cvPaintText(ctx, b) {
+  const display = b.role === 'headline' || b.role === 'label';
+  ctx.font = display
+    ? `700 ${b.fontSize}px Fredoka, Nunito, 'Segoe UI', sans-serif`
+    : `600 ${b.fontSize}px Nunito, 'Segoe UI', sans-serif`;
+  ctx.fillStyle = b.color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(b.text, b.x, b.y);
+}
+
+/**
+ * Paint a cover plan into a canvas of cw x ch: letterbox-fit via
+ * coverPreviewFit, blocks in painter order, optional dashed safe-zone guide
+ * from plan.zone. Total: junk plans/dims paint nothing instead of throwing.
+ */
+function paintCoverPlan(ctx, plan, cw, ch, showZone) {
+  ctx.clearRect(0, 0, cw, ch);
+  if (!plan || !Array.isArray(plan.blocks) || !plan.size) return;
+  const fit = coverPreviewFit(plan.size.width, plan.size.height, cw, ch);
+  if (!(fit.scale > 0)) return;
+  ctx.save();
+  ctx.translate(fit.dx, fit.dy);
+  ctx.scale(fit.scale, fit.scale);
+  for (const b of plan.blocks) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.kind === 'rect') {
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x - b.w / 2, b.y - b.h / 2, b.w, b.h);
+    } else if (b.kind === 'circle') {
+      ctx.fillStyle = b.color;
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, Math.max(0.5, Math.min(b.w, b.h) / 2), 0, Math.PI * 2);
+      ctx.fill();
+    } else if (b.kind === 'arrow') {
+      cvPaintArrow(ctx, b);
+    } else if (b.kind === 'image') {
+      cvPaintImage(ctx, b);
+    } else if (b.kind === 'text' && b.text) {
+      cvPaintText(ctx, b);
+    }
+  }
+  if (showZone && plan.zone && plan.zone.w > 0 && plan.zone.h > 0) {
+    ctx.strokeStyle = 'rgba(255, 92, 147, .95)';
+    ctx.lineWidth = 2 / fit.scale; // ~2px on screen whatever the fit scale
+    ctx.setLineDash([8 / fit.scale, 6 / fit.scale]);
+    ctx.strokeRect(plan.zone.x, plan.zone.y, plan.zone.w, plan.zone.h);
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}
+
+// Render a plan at its FULL platform size (export path): offscreen canvas,
+// no guides, PNG dataURL.
+function cvRenderFullSize(plan) {
+  const w = plan && plan.size ? plan.size.width : 0;
+  const h = plan && plan.size ? plan.size.height : 0;
+  if (!(w > 0 && h > 0)) return null;
+  const cv = document.createElement('canvas');
+  cv.width = w;
+  cv.height = h;
+  paintCoverPlan(cv.getContext('2d'), plan, w, h, false);
+  try {
+    return cv.toDataURL('image/png');
+  } catch (e) {
+    return null;
+  }
+}
+
+// ---------- modal rendering ----------
+function applyCvFieldVisibility() {
+  const f = coverFieldsForTemplate(cvTemplateId);
+  $('cv-headline-row').classList.toggle('hidden', !f.headline);
+  $('cv-subtext-row').classList.toggle('hidden', !f.subtext);
+  $('cv-number-row').classList.toggle('hidden', !f.number);
+  $('cv-beforeafter-row').classList.toggle('hidden', !f.beforeAfter);
+  $('cv-caption-row').classList.toggle('hidden', !f.caption);
+}
+
+function renderCvTemplates() {
+  const host = $('cv-templates');
+  if (!host) return;
+  host.textContent = '';
+  for (const t of COVER_TEMPLATES) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'cv-tpl' + (cvTemplateId === t.id ? ' active' : '');
+    card.title = t.description;
+    const cv = document.createElement('canvas');
+    cv.width = 128;
+    cv.height = 80;
+    cv.className = 'cv-tpl-canvas';
+    cv.setAttribute('aria-hidden', 'true');
+    const label = document.createElement('span');
+    label.className = 'cv-tpl-name';
+    label.textContent = t.name;
+    card.append(cv, label);
+    card.addEventListener('click', () => {
+      if (cvTemplateId === t.id) return;
+      cvTemplateId = t.id;
+      applyCvFieldVisibility();
+      updateCvFrameUi();
+      renderCvTemplates();
+      drawCvPreview();
+    });
+    host.appendChild(card);
+    // mini preview: this template under the LIVE form state + palette + size
+    const mini = cvPaintedPlan(buildCoverPlan({ ...cvOpts(), template: t.id }));
+    paintCoverPlan(cv.getContext('2d'), mini, cv.width, cv.height, false);
+  }
+}
+
+function renderCvSizes() {
+  const host = $('cv-sizes');
+  if (!host) return;
+  host.textContent = '';
+  for (const s of Object.values(COVER_SIZES)) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'cv-size' + (cvSizeId === s.id ? ' active' : '');
+    const nm = document.createElement('span');
+    nm.textContent = s.name;
+    const dm = document.createElement('small');
+    dm.textContent = `${s.width} × ${s.height}`;
+    b.append(nm, dm);
+    b.addEventListener('click', () => {
+      if (cvSizeId === s.id) return;
+      cvSizeId = s.id;
+      renderCvSizes();
+      renderCvTemplates();
+      drawCvPreview();
+    });
+    host.appendChild(b);
+  }
+}
+
+function renderCvPalettes() {
+  const host = $('cv-palettes');
+  if (!host) return;
+  host.textContent = '';
+  for (const p of BRAND_PALETTES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (cvPaletteId === p.id ? ' active' : '');
+    const sw = document.createElement('span');
+    sw.className = 'style-swatch';
+    for (const c of [p.from, p.to, p.accent]) {
+      const i = document.createElement('i');
+      i.style.background = c;
+      sw.appendChild(i);
+    }
+    const label = document.createElement('span');
+    label.textContent = p.name;
+    b.append(sw, label);
+    b.addEventListener('click', () => {
+      cvPaletteId = p.id;
+      renderCvPalettes();
+      renderCvTemplates();
+      drawCvPreview();
+    });
+    host.appendChild(b);
+  }
+}
+
+function drawCvPreview() {
+  const cv = $('cv-preview');
+  if (!cv) return;
+  const plan = cvPaintedPlan(cvCurrentPlan());
+  // canvas sized to the cover aspect (letterboxing is the fit helper's job,
+  // but matching the aspect keeps the modal preview crisp at any size)
+  const ratio = plan.size.width / plan.size.height;
+  const box = 380;
+  const w = ratio >= 1 ? box : Math.round(box * ratio);
+  const h = ratio >= 1 ? Math.round(box / ratio) : box;
+  cv.width = w;
+  cv.height = h;
+  paintCoverPlan(cv.getContext('2d'), plan, w, h, cvSafeZone);
+}
+
+function scheduleCvPreview() {
+  if (cvPreviewTimer) clearTimeout(cvPreviewTimer);
+  cvPreviewTimer = setTimeout(() => {
+    renderCvTemplates();
+    drawCvPreview();
+  }, 120);
+}
+
+function renderCvVariants() {
+  const host = $('cv-variants');
+  const hint = $('cv-variants-hint');
+  const exportBtn = $('cv-export-all');
+  if (!host) return;
+  host.textContent = '';
+  if (!cvVariants.length) {
+    if (hint) hint.classList.remove('hidden');
+    exportBtn.disabled = true;
+    return;
+  }
+  if (hint) hint.classList.add('hidden');
+  exportBtn.disabled = false;
+  for (const v of cvVariants) {
+    const card = document.createElement('div');
+    card.className = 'cv-variant';
+    const cv = document.createElement('canvas');
+    cv.width = 112;
+    cv.height = 70;
+    cv.setAttribute('aria-hidden', 'true');
+    const name = document.createElement('span');
+    name.className = 'cv-variant-name';
+    name.textContent = v.name;
+    card.append(cv, name);
+    host.appendChild(card);
+    paintCoverPlan(cv.getContext('2d'), cvPaintedPlan(v.plan), cv.width, cv.height, false);
+  }
+}
+
+function updateCvFrameUi() {
+  const btn = $('cv-frame');
+  const note = $('cv-frame-note');
+  if (!btn || !note) return;
+  if (cvFrameData) {
+    btn.textContent = '🗑 Remove captured frame';
+    const hasFace = cvCurrentPlan().blocks.some(b => b && b.role === 'face');
+    note.textContent = hasFace
+      ? 'The captured frame fills the face circle of this template (circular crop).'
+      : 'This template has no face circle, so the captured frame becomes the full-frame background under the text.';
+    note.classList.remove('hidden');
+  } else {
+    btn.textContent = '📸 Use current frame';
+    note.classList.add('hidden');
+  }
+}
+
+// ---------- actions ----------
+function useCurrentFrame() {
+  if (cvFrameData) {
+    cvFrameData = null;
+    updateCvFrameUi();
+    scheduleCvPreview();
+    toast('Captured frame removed', 'info', 1800);
+    return;
+  }
+  if (timelineDuration() <= 0) {
+    toast('Nothing on the timeline to grab a frame from yet', 'warn');
+    return;
+  }
+  // frameDataUrl renders the live canvas synchronously at the playhead; hide
+  // the safe-zone guides for the grab so they never bake in (saveFrame pattern)
+  const prevSafe = state.safeZones;
+  let data = null;
+  try {
+    state.safeZones = false;
+    data = preview.frameDataUrl('image/png');
+  } finally {
+    state.safeZones = prevSafe;
+  }
+  if (!data) { toast('Could not render the frame', 'bad'); return; }
+  cvFrameData = data;
+  cvFrameImage(data); // warm the decode cache so the next repaint has it ready
+  updateCvFrameUi();
+  scheduleCvPreview();
+  toast('Current frame captured ✨', 'good');
+  setStatus('Cover frame captured at the playhead');
+}
+
+function generateCvVariants() {
+  cvVariants = buildVariantSet(3, cvOpts());
+  renderCvVariants();
+  toast('A/B set generated — palettes rotate, odd variants mirror/flip ✨', 'info', 3800);
+  setStatus('Cover A/B set generated (3 variants)');
+}
+
+async function exportAllCovers() {
+  if (!cvVariants.length) { toast('Generate an A/B set first', 'warn'); return; }
+  const btn = $('cv-export-all');
+  btn.disabled = true;
+  let saved = 0;
+  try {
+    if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
+    for (const v of cvVariants) {
+      try {
+        const dataUrl = cvRenderFullSize(cvPaintedPlan(v.plan));
+        if (!dataUrl) continue;
+        const p = await window.api.saveCard(dataUrl, coverVariantFileName(v, cvSizeId));
+        if (p) saved++;
+      } catch (e) { /* one bad variant never sinks the batch */ }
+    }
+    if (saved) {
+      toast(`${saved} cover${saved === 1 ? '' : 's'} saved to the cards folder 🖼`, 'good', 4600);
+      setStatus(`Covers exported: ${saved} PNG file${saved === 1 ? '' : 's'} in the cards folder`);
+    } else {
+      toast('No covers were saved', 'warn');
+    }
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveCurrentCover() {
+  const plan = cvPaintedPlan(cvCurrentPlan());
+  if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
+  const dataUrl = cvRenderFullSize(plan);
+  if (!dataUrl) { toast('Could not render the cover', 'bad'); return; }
+  try {
+    const p = await window.api.saveCard(dataUrl, coverFileName(plan, cvSizeId));
+    if (p) {
+      toast('Cover saved to the cards folder 🖼', 'good', 4200);
+      setStatus('Cover exported');
+    }
+  } catch (e) {
+    toast('Could not save the cover: ' + e.message, 'bad', 5000);
+  }
+}
+
+function openCovers() {
+  if (!state.project) return;
+  $('covers-modal').classList.remove('hidden');
+  applyCvFieldVisibility();
+  renderCvTemplates();
+  renderCvSizes();
+  renderCvPalettes();
+  renderCvVariants();
+  updateCvFrameUi();
+  drawCvPreview();
+}
+
+function wireCovers() {
+  $('btn-covers').addEventListener('click', openCovers);
+  $('cv-close').addEventListener('click', () => $('covers-modal').classList.add('hidden'));
+  $('cv-done').addEventListener('click', () => $('covers-modal').classList.add('hidden'));
+  $('cv-save').addEventListener('click', saveCurrentCover);
+  $('cv-generate').addEventListener('click', generateCvVariants);
+  $('cv-export-all').addEventListener('click', exportAllCovers);
+  $('cv-frame').addEventListener('click', useCurrentFrame);
+  $('cv-safezone').addEventListener('change', () => {
+    cvSafeZone = $('cv-safezone').checked;
+    drawCvPreview();
+  });
+  for (const id of ['cv-headline', 'cv-subtext', 'cv-number', 'cv-before', 'cv-after', 'cv-caption']) {
+    $(id).addEventListener('input', scheduleCvPreview);
+  }
+}
+
 // ---------- ⚡ Shorts Factory (Sprint 7) ----------
 // The GUI half of highlights.js / the CLI `shorts` command: score the current
 // edit for postable moments (marker weights, scene-change clusters, beat
@@ -4599,6 +5066,7 @@ function openHelp() {
       ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
       ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
       ['🎥 Multicam — angle groups, waveform sync, switch-plan live cuts', '🎥 Multicam toolbar button'],
+      ['🖼 Covers — platform-sized thumbnails, safe-zone guide, A/B test set', '🖼 Covers toolbar button'],
       ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
       ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
@@ -4682,6 +5150,7 @@ function wireKeys() {
       $('autocut-modal').classList.add('hidden');
       $('scenecut-modal').classList.add('hidden');
       $('multicam-modal').classList.add('hidden');
+      $('covers-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
@@ -4832,6 +5301,7 @@ async function boot() {
   wireAutoCut();
   wireSceneCuts();
   wireMulticam();
+  wireCovers();
   wireShorts();
   wireCard();
   wireTemplates();
@@ -4886,7 +5356,7 @@ async function boot() {
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers
     };
   }
 }
