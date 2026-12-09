@@ -109,6 +109,15 @@ try {
   wordtimingLib = await import(pathToFileURL(CORE + 'wordtiming.js').href);
 } catch { /* optional module */ }
 
+// Transcript Editing engine (renderer/js/transcript.js, Sprint 21A). Loaded
+// optionally like the engines above: an older install may not ship it, and
+// `transcript-clean` then reports "transcript module unavailable" (exit 2)
+// instead of taking down every other command at startup.
+let transcriptLib = null;
+try {
+  transcriptLib = await import(pathToFileURL(CORE + 'transcript.js').href);
+} catch { /* optional module */ }
+
 // Recipe engine (renderer/js/recipes.js, Sprint 16). Loaded optionally like
 // autocut/scenes/sfx: an older install may not ship it, and `recipe` then
 // reports "recipe module unavailable" (exit 2) instead of taking down every
@@ -165,7 +174,7 @@ const FFPROBE = process.env.NOVACUT_FFPROBE || req('ffprobe-static').path;
 const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
-  'subtitle-list', 'transcript-import', 'feedback-import', 'export', 'frame',
+  'subtitle-list', 'transcript-import', 'transcript-clean', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
   'sfx', 'tts', 'shorts', 'recipe'
 ];
@@ -582,6 +591,7 @@ function cmdHelp() {
       'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
       'node cli/cli.mjs transcript-import --project project.ncproj --file words.json',
+      'node cli/cli.mjs transcript-clean --project project.ncproj --fillers en --min-pause 0.5 --dry-run',
       'node cli/cli.mjs feedback-import --project project.ncproj --file review.json --dry-run',
       'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
@@ -605,6 +615,7 @@ function cmdHelp() {
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
+      'transcript-clean is the text-based editing core (Sprint 21A): builds the transcript model from the caption cues (cue.words when present, else tokenizeCue + even distribution), detects filler words and cuts them like autocut cuts silences. --fillers "en,zh" selects the built-in lists or pass a csv list of literal fillers (default: both built-in lists; en phrases match consecutive words case-insensitively, zh matches atoms exactly/substring). --min-pause S (default 0.4) also flags same-cue silence gaps >= S as confidence-0 "pause" candidates. Each cut region is padded by --pad S (default 0.05, clamped to neighbors); adjacent fillers closer than 0.15s merge; a cut that would leave a fragment < 0.35s merges into its neighbor and a fully consumed clip is removed (locked tracks are left untouched). data { words (model summary {wordCount,cueCount,clipCount,fillerCount}), cutCount, removedSec, fillers (detection results [{from,to,filler,start,end,confidence}]), warnings }. Exit 2 on a missing project, no transcript words or an unresolvable --fillers.',
       'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text,id?}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached twice - as project markers labelled "💬 author · label: text" (kept for click-to-seek jump-compat; the 120-char label cap can truncate long text) AND as full-fidelity project.comments entries ({id,time,author,label,text,annotations?}: full 500-char text, doc comment ids preserved when they do not collide, annotations matched pinId -> exact time -> nearest comment within 2s and persisted, orphans warned). Re-imports dedupe on r3 time + author + text against the existing comment store - skipped entries are counted in commentsSkipped, not silently dropped (markers still ride along for jump-compat). Legacy projects without a comments array are seeded only when a comment actually lands. data { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }. --dry-run previews without writing (--no-save also works).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
@@ -2234,6 +2245,286 @@ async function cmdAutocut(args, command) {
   return mutateProject(args, command, planAndMaybeApply);
 }
 
+// ---------- transcript-clean (Transcript Editing engine) - Sprint 21A ----------
+// Core engine: renderer/js/transcript.js (buildTranscriptModel, deleteWordRange,
+// FILLER_WORDS, normalizeFillerList, findFillerWords, planFillerCuts,
+// summarizeTranscript), loaded optionally at startup as transcriptLib.
+//
+// The command mirrors the autocut family: build the transcript model from the
+// loaded project, detect fillers, plan cuts (merge/pad/min-fragment rules
+// live in the engine), then apply the plan through an applier that mirrors
+// applyAutoCutPlan - first op reshapes the clip, later ops become fragments
+// under fresh ids, the outgoing transition rides the LAST fragment, touched
+// tracks reconcile - with one addition: model clips that carry NO ops were
+// fully consumed by the cuts and are deleted (autocut's min-fragment rule
+// never removes a whole clip; transcript deletes can).
+
+function requireTranscript() {
+  if (!transcriptLib || typeof transcriptLib.buildTranscriptModel !== 'function'
+    || typeof transcriptLib.findFillerWords !== 'function'
+    || typeof transcriptLib.planFillerCuts !== 'function') {
+    throw new CliError('transcript module unavailable (renderer/js/transcript.js)');
+  }
+  return transcriptLib;
+}
+
+// --fillers resolution: "en,zh|csv-list". Language ids (case-insensitive en/zh)
+// select the built-in lists; every other token is a literal filler entry.
+// Absent flag -> both built-in lists. An unresolvable/empty value is exit 2.
+function resolveFillers(args, command) {
+  const lib = requireTranscript();
+  const builtinEn = lib.FILLER_WORDS && Array.isArray(lib.FILLER_WORDS.en) ? lib.FILLER_WORDS.en : [];
+  const builtinZh = lib.FILLER_WORDS && Array.isArray(lib.FILLER_WORDS.zh) ? lib.FILLER_WORDS.zh : [];
+  const raw = args['fillers'];
+  if (raw === undefined) {
+    return { fillers: [...builtinEn, ...builtinZh], warnings: [] };
+  }
+  if (raw === true || String(raw).trim() === '') {
+    throw new CliError(`missing value for --fillers for command "${command}" (expected "en,zh" or a csv list of filler words)`);
+  }
+  const entries = [];
+  for (const part of String(raw).split(',')) {
+    const t = part.trim();
+    if (t) entries.push(t);
+  }
+  if (!entries.length) {
+    throw new CliError('--fillers resolved to no entries; pass language ids (en, zh) or literal filler words');
+  }
+  const rawList = [];
+  for (const t of entries) {
+    const low = t.toLowerCase();
+    if (low === 'en') rawList.push(...builtinEn);
+    else if (low === 'zh') rawList.push(...builtinZh);
+    else rawList.push(t);
+  }
+  const { fillers, warnings } = lib.normalizeFillerList(rawList);
+  if (!fillers.length) {
+    throw new CliError(`--fillers resolved to no usable entries (${warnings.join('; ') || 'all entries dropped'})`);
+  }
+  return { fillers, warnings };
+}
+
+// Apply a transcript plan (deleteWordRange/planFillerCuts shape) to the loaded
+// project. Mirrors applyAutoCutPlan: shifts move starts directly (moveClip's
+// media clamp is wrong for ripple-left moves), the first op of a clipId
+// re-shapes the original clip, later ops become new clips (fresh id, copied
+// properties) placed contiguously after it, identity ops are skipped so
+// untouched clips are not churned, and every touched track goes through
+// store.reconcileTrack. Differences from the autocut applier: ops carry an
+// explicit start (validated, but placement uses the cursor pattern so a shift
+// always wins), and model clips with NO ops are fully consumed -> deleted.
+function applyTranscriptPlan(plan, modelClips, warnings) {
+  const shiftByClip = new Map();
+  for (const s of Array.isArray(plan.shifts) ? plan.shifts : []) {
+    if (!s || s.clipId === undefined || s.clipId === null) continue;
+    const start = Number(s.start);
+    if (!Number.isFinite(start) || start < 0) {
+      throw new CliError(`transcript plan produced an invalid shift start ${s.start} for clip ${s.clipId}`);
+    }
+    shiftByClip.set(String(s.clipId), start);
+  }
+
+  const opsByClip = new Map();
+  for (const op of Array.isArray(plan.ops) ? plan.ops : []) {
+    if (!op || op.clipId === undefined || op.clipId === null) continue;
+    const key = String(op.clipId);
+    if (!opsByClip.has(key)) opsByClip.set(key, []);
+    opsByClip.get(key).push(op);
+  }
+
+  const touched = new Set();
+  let createdCount = 0;
+  let removedCount = 0;
+  const seen = new Set();
+  for (const mc of Array.isArray(modelClips) ? modelClips : []) {
+    const clipId = mc && typeof mc.clipId === 'string' ? mc.clipId : '';
+    if (!clipId || seen.has(clipId)) continue;
+    seen.add(clipId);
+    const ops = opsByClip.get(clipId);
+    if (!ops || !ops.length) {
+      // fully consumed by the plan: delete the clip from its track
+      const clip = store.getClip(clipId);
+      if (!clip) continue; // already gone (defensive)
+      const track = store.findClipTrack(clipId);
+      if (!track) throw new CliError(`track not found for clip ${clipId}`);
+      track.clips = track.clips.filter(c => c.id !== clipId);
+      touched.add(track);
+      removedCount++;
+      continue;
+    }
+    const clip = store.getClip(clipId);
+    if (!clip) throw new CliError(`clip not found: ${clipId}`);
+    const track = store.findClipTrack(clipId);
+    if (!track) throw new CliError(`track not found for clip ${clipId}`);
+    touched.add(track);
+    const media = store.getMedia(clip.mediaId);
+    const speed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+    // A clip's transition is its OUTGOING transition: when the clip is split,
+    // it must end up on the LAST fragment (matching applyAutoCutPlan).
+    const originalTransition = clip.transition || null;
+    let lastFrag = null;
+    let cursor = shiftByClip.has(clipId) ? shiftByClip.get(clipId) : clip.start;
+    let isFirst = true;
+    for (const op of ops) {
+      if (op.start !== undefined && op.start !== null && !Number.isFinite(Number(op.start))) {
+        throw new CliError(`transcript plan produced an invalid start ${op.start} for clip ${clipId}`);
+      }
+      const inPoint = Number(op.inPoint);
+      const duration = Number(op.duration);
+      if (!Number.isFinite(inPoint) || inPoint < 0) {
+        throw new CliError(`transcript plan produced an invalid inPoint ${op.inPoint} for clip ${clipId}`);
+      }
+      if (!Number.isFinite(duration) || !(duration > 0)) {
+        throw new CliError(`transcript plan produced an invalid duration ${op.duration} for clip ${clipId}`);
+      }
+      // keep the fragment inside the media's remaining source (store invariant)
+      let dur = duration;
+      if (media && Number.isFinite(media.duration)) {
+        const maxSource = media.duration - inPoint;
+        if (maxSource <= 0) {
+          throw new CliError(`transcript inPoint ${inPoint}s is past the end of "${media.name}" (${media.duration}s)`);
+        }
+        if (dur * speed > maxSource + 1e-6) dur = Math.max(0, maxSource) / speed;
+      }
+      if (isFirst) {
+        isFirst = false;
+        const identity = Math.abs(cursor - clip.start) < 1e-6
+          && Math.abs(inPoint - clip.inPoint) < 1e-6
+          && Math.abs(dur - clip.duration) < 1e-6;
+        if (!identity) {
+          clip.start = cursor;
+          clip.inPoint = inPoint;
+          clip.duration = dur;
+        }
+        cursor += dur;
+        continue;
+      }
+      // later fragment: clone the clip's properties under a fresh id
+      const frag = JSON.parse(JSON.stringify(clip));
+      frag.id = util.uid();
+      frag.start = cursor;
+      frag.inPoint = inPoint;
+      frag.duration = dur;
+      frag.transition = null;
+      track.clips.push(frag);
+      lastFrag = frag;
+      createdCount++;
+      cursor += dur;
+    }
+    if (ops.length > 1) {
+      clip.transition = null;
+      if (lastFrag) lastFrag.transition = originalTransition;
+    }
+  }
+  // shifts for clips without ops (defensive; removed clips carry no shift)
+  for (const [clipId, start] of shiftByClip) {
+    if (opsByClip.has(clipId)) continue;
+    const clip = store.getClip(clipId);
+    if (!clip) continue;
+    clip.start = start;
+    const t = store.findClipTrack(clipId);
+    if (t) touched.add(t);
+  }
+  for (const t of touched) store.reconcileTrack(t);
+  if (createdCount && Array.isArray(warnings)) {
+    warnings.push(`transcript-clean created ${createdCount} new clip(s) from cut fragments.`);
+  }
+  if (removedCount && Array.isArray(warnings)) {
+    warnings.push(`transcript-clean removed ${removedCount} clip(s) consumed entirely by filler cuts.`);
+  }
+  return { createdCount, removedCount };
+}
+
+async function cmdTranscriptClean(args, command) {
+  requireTranscript();
+  const dryRun = bool(args['dry-run']);
+  let minPauseSec = 0.4;
+  if (args['min-pause'] !== undefined) {
+    const v = num(args['min-pause'], '--min-pause');
+    if (!(v >= 0)) throw new CliError(`--min-pause must be >= 0 (got ${args['min-pause']})`);
+    minPauseSec = v;
+  }
+  let padSec = 0.05;
+  if (args['pad'] !== undefined) {
+    const v = num(args['pad'], '--pad');
+    if (!(v >= 0)) throw new CliError(`--pad must be >= 0 (got ${args['pad']})`);
+    padSec = v;
+  }
+  const { fillers, warnings: fillerWarnings } = resolveFillers(args, command);
+
+  const planAndMaybeApply = async () => {
+    const project = store.state.project;
+    const model = transcriptLib.buildTranscriptModel(project);
+    if (!model || !Array.isArray(model.words) || !Array.isArray(model.clips)) {
+      throw new CliError('transcript model building failed: buildTranscriptModel returned no model');
+    }
+    // Locked tracks are left untouched (cmdAutocut policy): their clips and
+    // words drop out of the PLANNING model, so no cut is planned there and
+    // their tracks never ripple. (A pause gap spanning a locked clip may
+    // still be flagged - confidence 0, guarded by minClipSec.)
+    const lockedNames = [];
+    const lockedClipIds = new Set();
+    for (const t of project.tracks) {
+      if (t.locked) {
+        lockedNames.push(t.name || t.id);
+        for (const c of t.clips) lockedClipIds.add(c.id);
+      }
+    }
+    let planModel = model;
+    if (lockedClipIds.size) {
+      planModel = {
+        words: model.words.filter(w => w.clipId === null || w.clipId === undefined || !lockedClipIds.has(w.clipId)),
+        clips: model.clips.filter(c => !lockedClipIds.has(c.clipId)),
+        warnings: [...(model.warnings || [])]
+      };
+      for (const n of lockedNames) fillerWarnings.push(`Track "${n}" is locked; its clips were left untouched.`);
+    }
+    if (!planModel.words.length) {
+      throw new CliError('the project has no transcript words; add subtitle cues first');
+    }
+    const found = transcriptLib.findFillerWords(planModel, { fillers, opts: { minPauseSec } });
+    const plan = transcriptLib.planFillerCuts(planModel, fillers, { padSec, minPauseSec });
+    if (!plan || !Array.isArray(plan.ops)) {
+      throw new CliError('transcript planning failed: planFillerCuts returned no plan');
+    }
+    const round6 = (x) => Math.round(x * 1e6) / 1e6;
+    const summary = typeof transcriptLib.summarizeTranscript === 'function'
+      ? transcriptLib.summarizeTranscript(model, found)
+      : { wordCount: model.words.length, cueCount: 0, clipCount: model.clips.length };
+    const data = {
+      dryRun,
+      words: summary,
+      cutCount: Number(plan.cutCount) || 0,
+      removedSec: round6(Number(plan.removedSec) || 0),
+      fillers: found,
+      warnings: [
+        ...fillerWarnings,
+        ...(model.warnings || []),
+        ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+        ...(store.state.lastWarnings || [])
+      ]
+    };
+    if (dryRun) return data;
+
+    // Only errors the plan itself introduces block the save: a project that
+    // was already invalid stays as invalid as it was (cmdAutocut policy).
+    const errorsBefore = (store.validateProject(JSON.parse(store.serialize())).errors || []).slice();
+    applyTranscriptPlan(plan, planModel.clips, data.warnings);
+    const errorsAfter = store.validateProject(JSON.parse(store.serialize())).errors || [];
+    const newErrors = errorsAfter.filter(e => !errorsBefore.includes(e));
+    if (newErrors.length) {
+      throw new CliError(`transcript-clean left the project invalid: ${newErrors.join('; ')}`);
+    }
+    return data;
+  };
+
+  if (dryRun) {
+    loadProject(args, command);
+    return planAndMaybeApply();
+  }
+  return mutateProject(args, command, planAndMaybeApply);
+}
+
 // ---------- scene commands (scenes) ----------
 // Core engine: renderer/js/scenes.js (SCENE_DEFAULTS, parseSceneShowinfo,
 // detectScenes, planSceneMarkers), loaded optionally at startup as scenesLib.
@@ -3016,6 +3307,7 @@ async function run(command, args) {
     case 'subtitle-add': return cmdSubtitleAdd(args, command);
     case 'subtitle-list': return cmdSubtitleList(args, command);
     case 'transcript-import': return cmdTranscriptImport(args, command);
+    case 'transcript-clean': return cmdTranscriptClean(args, command);
     case 'feedback-import': return cmdFeedbackImport(args, command);
     case 'export': return cmdExport(args, command);
     case 'frame': return cmdFrame(args, command);

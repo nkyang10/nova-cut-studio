@@ -1,0 +1,449 @@
+// tests/transcript.test.mjs - unit tests for the Transcript Editing engine
+// (renderer/js/transcript.js, Sprint 21A). Pure + fast: no ffmpeg is ever
+// spawned, no files are touched - every fixture is a plain in-memory project.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { core } from './helpers.mjs';
+
+const T = await core('transcript');
+const {
+  MAX_TRANSCRIPT_WORDS, FILLER_WORDS, buildTranscriptModel, deleteWordRange,
+  normalizeFillerList, findFillerWords, planFillerCuts, summarizeTranscript
+} = T;
+
+// Shared fixture project: clip c1 [0,6] speed 1 inPoint 0; clip c2 [6,10]
+// speed 2 inPoint 4 (source [4,12]). Media long enough for every case.
+const mkProject = (extra = {}) => ({
+  name: 't', width: 1920, height: 1080, fps: 30,
+  media: [{ id: 'm1', path: 'C:\\x\\a.mp4', name: 'a.mp4', kind: 'video', duration: 60 }],
+  tracks: [{
+    id: 'tr1', kind: 'video', name: 'V1',
+    clips: [
+      { id: 'c1', mediaId: 'm1', start: 0, duration: 6, speed: 1, inPoint: 0 },
+      { id: 'c2', mediaId: 'm1', start: 6, duration: 4, speed: 2, inPoint: 4 }
+    ]
+  }],
+  subtitles: [],
+  ...extra
+});
+const wordsCue = (id, start, end, words) => ({ id, start, end, text: 'x', words });
+
+// ---------- frozen contracts ----------
+
+test('MAX_TRANSCRIPT_WORDS + FILLER_WORDS match the frozen contract', () => {
+  assert.equal(MAX_TRANSCRIPT_WORDS, 20000);
+  assert.deepEqual(FILLER_WORDS.en, ['um', 'uh', 'er', 'ah', 'like', 'you know', 'i mean', 'sort of']);
+  assert.deepEqual(FILLER_WORDS.zh, ['嗯', '那个', '就是', '然后', '其实', '所以说']);
+});
+
+// ---------- buildTranscriptModel ----------
+
+test('buildTranscriptModel: cue.words are used verbatim (r3) + clip wordRange mapping', () => {
+  const p = mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'hello', start: 0.2, end: 0.6 },
+    { word: 'world', start: 1.0, end: 1.4 }
+  ])] });
+  const m = buildTranscriptModel(p);
+  assert.deepEqual(m.words, [
+    { i: 0, word: 'hello', start: 0.2, end: 0.6, cueIndex: 0, clipId: 'c1', sourceInPoint: 0.2 },
+    { i: 1, word: 'world', start: 1.0, end: 1.4, cueIndex: 0, clipId: 'c1', sourceInPoint: 1.0 }
+  ]);
+  assert.deepEqual(m.warnings, []);
+  assert.equal(m.clips[0].clipId, 'c1');
+  assert.deepEqual(m.clips[0].wordRange, [0, 1]);
+  assert.equal(m.clips[1].clipId, 'c2');
+  assert.equal(m.clips[1].wordRange, null, 'a clip owning no words gets wordRange null');
+  // clip entry shape (trackId/trackIndex are the ripple grouping additions)
+  assert.equal(m.clips[0].trackId, 'tr1');
+  assert.equal(m.clips[0].trackIndex, 0);
+  assert.equal(m.clips[0].mediaId, 'm1');
+});
+
+test('buildTranscriptModel: cues without words fall back to tokenizeCue + even distribution', () => {
+  const p = mkProject({ subtitles: [{ id: 'q1', start: 0, end: 2, text: 'alpha beta gamma' }] });
+  const m = buildTranscriptModel(p);
+  assert.equal(m.words.length, 3);
+  assert.deepEqual(m.words.map(w => [w.start, w.end]), [[0, 0.667], [0.667, 1.333], [1.333, 2]]);
+  assert.deepEqual(m.words.map(w => w.word), ['alpha', 'beta', 'gamma']);
+});
+
+test('buildTranscriptModel: emphasis markup stays one atom (tokenizeCue pattern)', () => {
+  const p = mkProject({ subtitles: [{ id: 'q1', start: 0, end: 3, text: 'say *hi* there' }] });
+  const m = buildTranscriptModel(p);
+  assert.deepEqual(m.words.map(w => w.word), ['say', '*hi*', 'there']);
+});
+
+test('buildTranscriptModel: cues are processed in timeline order (cueIndex = sorted position)', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'qLate', start: 4, end: 5, text: 'late' },
+    { id: 'qEarly', start: 0, end: 1, text: 'early' }
+  ] });
+  const m = buildTranscriptModel(p);
+  assert.deepEqual(m.words.map(w => w.word), ['early', 'late']);
+  assert.deepEqual(m.words.map(w => w.cueIndex), [0, 1]);
+});
+
+test('buildTranscriptModel: orphan words get clipId null; sourceInPoint is speed-aware', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'q1', start: 6, end: 8, text: 'a b' },      // even -> [6,7], [7,8] inside c2 (speed 2, inPoint 4)
+    { id: 'q2', start: 12, end: 13, text: 'orphan cue here' } // past every clip's end (10)
+  ] });
+  const m = buildTranscriptModel(p);
+  assert.equal(m.words[0].clipId, 'c2');
+  assert.equal(m.words[0].sourceInPoint, 4);  // 4 + (6 - 6) * 2
+  assert.equal(m.words[1].clipId, 'c2');
+  assert.equal(m.words[1].sourceInPoint, 6);  // 4 + (7 - 6) * 2
+  assert.equal(m.words[2].clipId, null, 'orphan word stays selectable');
+  assert.equal(m.words[2].sourceInPoint, null);
+});
+
+test('buildTranscriptModel: maxWords cap truncates with a warning; junk maxWords falls back', () => {
+  const p = mkProject({ subtitles: [{ id: 'q1', start: 0, end: 4, text: 'one two three four' }] });
+  const m = buildTranscriptModel(p, { maxWords: 2 });
+  assert.equal(m.words.length, 2);
+  assert.ok(m.warnings.some(w => /truncated to 2 words/.test(w)), JSON.stringify(m.warnings));
+  const def = buildTranscriptModel(p);
+  assert.equal(def.words.length, 4);
+  const junk = buildTranscriptModel(p, { maxWords: 'lots' });
+  assert.equal(junk.words.length, 4);
+  assert.ok(junk.warnings.some(w => /not a positive integer/.test(w)));
+});
+
+test('buildTranscriptModel: empty/absent cues yield an empty transcript (warning only when absent)', () => {
+  const absent = buildTranscriptModel(mkProject({ subtitles: undefined }));
+  assert.deepEqual(absent.words, []);
+  assert.equal(absent.clips.length, 2);
+  assert.ok(absent.warnings.some(w => /no subtitles array/.test(w)), JSON.stringify(absent.warnings));
+  const empty = buildTranscriptModel(mkProject({ subtitles: [] }));
+  assert.deepEqual(empty.words, []);
+  assert.deepEqual(empty.warnings, []);
+});
+
+test('buildTranscriptModel: deterministic + pure', () => {
+  const p = mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.2, end: 0.6 }, { word: 'so', start: 1.0, end: 1.4 }
+  ])] });
+  const snapshot = JSON.stringify(p);
+  const m1 = buildTranscriptModel(p);
+  const m2 = buildTranscriptModel(p);
+  assert.equal(JSON.stringify(m1), JSON.stringify(m2), 'two builds must agree byte-for-byte');
+  assert.equal(JSON.stringify(p), snapshot, 'the project must never be mutated');
+});
+
+// ---------- deleteWordRange ----------
+
+test('deleteWordRange: middle word -> two contiguous fragments (ripple within the clip)', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.5, end: 1.0 },
+    { word: 'so', start: 1.5, end: 2.0 },
+    { word: 'today', start: 2.5, end: 3.0 }
+  ])] }));
+  const r = deleteWordRange(m, { from: 1, to: 1 }); // span [1.5, 2.0] inside c1 [0,6]
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0, duration: 1.5 },
+    { clipId: 'c1', start: 1.5, inPoint: 2, duration: 4 },  // kept fragment shifts left over the cut
+    { clipId: 'c2', start: 5.5, inPoint: 4, duration: 4 }   // identity op, rippled by c1's 0.5s cut
+  ]);
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5.5 }]);
+  assert.equal(r.cutCount, 1);
+  assert.equal(r.removedSec, 0.5);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('deleteWordRange: speed != 1 uses the speed-aware inPoint math', () => {
+  // c2: timeline [6,10], speed 2, inPoint 4 -> source [4,12]. Delete span [7.5, 8.0]
+  // -> source cut [7, 8]; kept: source [4,7] (timeline dur 1.5) + source [8,12] (dur 2).
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 6, 9, [
+    { word: 'a', start: 6.5, end: 7.0 },
+    { word: 'b', start: 7.5, end: 8.0 },
+    { word: 'c', start: 8.5, end: 9.0 }
+  ])] }));
+  const r = deleteWordRange(m, { from: 1, to: 1 });
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0, duration: 6 },   // identity
+    { clipId: 'c2', start: 6, inPoint: 4, duration: 1.5 },
+    { clipId: 'c2', start: 7.5, inPoint: 8, duration: 2 }
+  ]);
+  assert.equal(r.removedSec, 0.5); // timeline seconds, not source seconds
+});
+
+test('deleteWordRange: ripple shifts following clips on the track', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.5, end: 1.0 },
+    { word: 'so', start: 1.5, end: 2.0 }
+  ])] }));
+  const r = deleteWordRange(m, { from: 0, to: 0 }); // span [0.5, 1.0] in c1 -> 0.5s removed
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5.5 }]);
+  assert.equal(r.removedSec, 0.5);
+  const c2op = r.ops.find(o => o.clipId === 'c2');
+  assert.equal(c2op.start, 5.5, 'identity ops carry the rippled placement');
+});
+
+test('deleteWordRange: fragments < minClipSec merge into the cut region', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 1, [
+    { word: 'um', start: 0.1, end: 0.2 }
+  ])] }));
+  const r = deleteWordRange(m, { from: 0, to: 0 }, { minClipSec: 0.35 });
+  // head fragment [0, 0.1] < 0.35 -> the cut extends to [0, 0.2]; kept [0.2, 6];
+  // c2 ripples left by the 0.2s removed
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0.2, duration: 5.8 },
+    { clipId: 'c2', start: 5.8, inPoint: 4, duration: 4 }
+  ]);
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5.8 }]);
+  assert.equal(r.removedSec, 0.2);
+  assert.ok(r.warnings.some(w => /shorter than minClipSec/.test(w)), JSON.stringify(r.warnings));
+});
+
+test('deleteWordRange: a span covering a whole clip removes it (no ops for it)', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 6, [
+    { word: 'a', start: 0, end: 3 },
+    { word: 'b', start: 3, end: 6 }
+  ])] }));
+  const r = deleteWordRange(m, { from: 0, to: 1 }); // span [0, 6] = all of c1
+  assert.deepEqual(r.ops, [{ clipId: 'c2', start: 0, inPoint: 4, duration: 4 }]); // c1 gone; c2 ripples to 0
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 0 }]);
+  assert.equal(r.removedSec, 6);
+  assert.ok(r.warnings.some(w => /whole clip/.test(w)), JSON.stringify(r.warnings));
+});
+
+test('deleteWordRange: orphan-only range is a documented no-op with a warning', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [
+    { id: 'q1', start: 12, end: 13, text: 'orphan word' }
+  ] }));
+  const r = deleteWordRange(m, { from: 0, to: 0 });
+  assert.ok(r.warnings.some(w => /orphan words/.test(w)), JSON.stringify(r.warnings));
+  assert.ok(r.warnings.some(w => /covers no clip/.test(w)));
+  assert.equal(r.cutCount, 0);
+  assert.equal(r.removedSec, 0);
+});
+
+test('deleteWordRange: junk/out-of-range indices warn (and clamp), never throw', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'a', start: 0.5, end: 1.0 }, { word: 'b', start: 1.5, end: 2.0 }
+  ])] }));
+  const junk = deleteWordRange(m, { from: 'x', to: 1 });
+  assert.deepEqual(junk.ops, []);
+  assert.ok(junk.warnings.some(w => /must be integers/.test(w)), JSON.stringify(junk.warnings));
+  const clamped = deleteWordRange(m, { from: -2, to: 5 });
+  assert.ok(clamped.warnings.some(w => /clamped/.test(w)));
+  assert.equal(clamped.cutCount, 1, 'the clamped range still deletes');
+  const swapped = deleteWordRange(m, { from: 1, to: 0 });
+  assert.ok(swapped.warnings.some(w => /swapped/.test(w)));
+  assert.equal(swapped.cutCount, 1);
+  const empty = deleteWordRange(buildTranscriptModel(mkProject()), { from: 0, to: 0 });
+  assert.deepEqual(empty.ops, []);
+  assert.ok(empty.warnings.some(w => /no words/.test(w)));
+});
+
+test('deleteWordRange: pure (model never mutated) + deterministic', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.5, end: 1.0 }, { word: 'so', start: 1.5, end: 2.0 }
+  ])] }));
+  const snapshot = JSON.stringify(m);
+  const r1 = deleteWordRange(m, { from: 0, to: 0 });
+  const r2 = deleteWordRange(m, { from: 0, to: 0 });
+  assert.equal(JSON.stringify(r1), JSON.stringify(r2));
+  assert.equal(JSON.stringify(m), snapshot, 'the model must never be mutated');
+});
+
+// ---------- normalizeFillerList ----------
+
+test('normalizeFillerList: case-insensitive en, exact zh, dedupe, whitespace collapse', () => {
+  const r = normalizeFillerList(['Um', 'um', ' UM ', 'you  know', '嗯', '嗯', '', '   ']);
+  assert.deepEqual(r.fillers, ['um', 'you know', '嗯']);
+  assert.deepEqual(r.warnings, []);
+  assert.deepEqual(normalizeFillerList('um,uh').fillers, ['um', 'uh']);
+  assert.deepEqual(normalizeFillerList(null).fillers, []);
+  assert.deepEqual(normalizeFillerList([42, {}, 'ok']).fillers, ['ok']);
+});
+
+test('normalizeFillerList: entry length + list caps warn', () => {
+  const long = normalizeFillerList(['x'.repeat(41)]);
+  assert.deepEqual(long.fillers, []);
+  assert.ok(long.warnings.some(w => /longer than 40/.test(w)), JSON.stringify(long.warnings));
+  const many = normalizeFillerList(Array.from({ length: 120 }, (_, i) => `f${i}`));
+  assert.equal(many.fillers.length, 100);
+  assert.ok(many.warnings.some(w => /truncated to 100/.test(w)));
+});
+
+// ---------- findFillerWords ----------
+
+test('findFillerWords: en single atoms, case-insensitive (markup stripped)', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'UM', start: 0.1, end: 0.5 },
+    { word: 'so', start: 0.6, end: 0.8 },
+    { word: '*uh*', start: 1.0, end: 1.3 }
+  ])] }));
+  const f = findFillerWords(m, { fillers: FILLER_WORDS.en });
+  assert.deepEqual(f, [
+    { from: 0, to: 0, filler: 'um', start: 0.1, end: 0.5, confidence: 1 },
+    { from: 2, to: 2, filler: 'uh', start: 1.0, end: 1.3, confidence: 1 }
+  ]);
+});
+
+test('findFillerWords: en phrases match consecutive atoms; emphasized atoms match too', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [
+    wordsCue('q1', 0, 4, [
+      { word: 'so', start: 0.2, end: 0.4 },
+      { word: 'you', start: 0.5, end: 0.8 },
+      { word: 'know', start: 0.9, end: 1.2 },
+      { word: 'that', start: 1.3, end: 1.6 }
+    ]),
+    wordsCue('q2', 5, 7, [
+      { word: '*you know*', start: 5.2, end: 5.9 } // one atom carrying the whole phrase
+    ])
+  ] }));
+  const f = findFillerWords(m, { fillers: ['you know'] });
+  assert.deepEqual(f, [
+    { from: 1, to: 2, filler: 'you know', start: 0.5, end: 1.2, confidence: 1 },
+    { from: 4, to: 4, filler: 'you know', start: 5.2, end: 5.9, confidence: 1 }
+  ]);
+});
+
+test('findFillerWords: zh = exact atom match or substring within one atom', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 6, [
+    { word: '嗯', start: 0.2, end: 0.8 },
+    { word: '其实我不知道', start: 0.9, end: 2.5 }, // no spaces: one atom carries a clause
+    { word: '那个东西', start: 2.6, end: 4.0 }
+  ])] }));
+  const f = findFillerWords(m, { fillers: FILLER_WORDS.zh });
+  assert.deepEqual(f.map(x => [x.from, x.to, x.filler, x.confidence]), [
+    [0, 0, '嗯', 1],
+    [1, 1, '其实', 1],
+    [2, 2, '那个', 1]
+  ]);
+});
+
+test('findFillerWords: langs filter restricts filler languages', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 4, [
+    { word: 'um', start: 0.2, end: 0.6 },
+    { word: '嗯', start: 0.8, end: 1.2 } // gap 0.2 < minPauseSec: no pause candidate
+  ])] }));
+  const all = [...FILLER_WORDS.en, ...FILLER_WORDS.zh];
+  const enOnly = findFillerWords(m, { fillers: all, langs: ['en'] });
+  assert.deepEqual(enOnly.map(x => x.filler), ['um']);
+  const zhOnly = findFillerWords(m, { fillers: all, langs: ['zh'] });
+  assert.deepEqual(zhOnly.map(x => x.filler), ['嗯']);
+});
+
+test('findFillerWords: pause fallback - same-cue gaps >= minPauseSec, confidence 0', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [
+    wordsCue('q1', 0, 5, [
+      { word: 'hello', start: 0.2, end: 0.6 },
+      { word: 'world', start: 1.8, end: 2.2 }  // gap 1.2 >= 0.4 -> candidate
+    ]),
+    wordsCue('q2', 5, 8, [
+      { word: 'aaa', start: 5.2, end: 5.5 },
+      { word: 'bbb', start: 5.7, end: 6.0 }    // gap 0.2 < 0.4 -> nothing
+    ]),
+    wordsCue('q3', 8, 12, [
+      { word: 'ccc', start: 8.2, end: 8.5 }    // cross-cue "gaps" never count
+    ])
+  ] }));
+  const f = findFillerWords(m, { fillers: ['zzz'], opts: { minPauseSec: 0.4 } });
+  assert.deepEqual(f, [
+    { from: 0, to: 1, filler: 'pause', start: 0.6, end: 1.8, confidence: 0 }
+  ]);
+  // a tighter minPauseSec surfaces the smaller gap too
+  const f2 = findFillerWords(m, { fillers: ['zzz'], opts: { minPauseSec: 0.15 } });
+  assert.equal(f2.length, 2);
+});
+
+test('findFillerWords: matches never overlap (greedy left-to-right)', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.2, end: 0.6 },
+    { word: 'um', start: 0.8, end: 1.2 },
+    { word: 'um', start: 1.4, end: 1.8 }
+  ])] }));
+  const f = findFillerWords(m, { fillers: ['um'] });
+  assert.deepEqual(f.map(x => [x.from, x.to]), [[0, 0], [1, 1], [2, 2]]);
+});
+
+// ---------- planFillerCuts ----------
+
+test('planFillerCuts: adjacent fillers closer than minGapSec merge into one region', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 1.0, end: 1.4 },
+    { word: 'uh', start: 1.5, end: 1.9 } // gap 0.1 < 0.15 -> merge
+  ])] }));
+  const r = planFillerCuts(m, ['um', 'uh']);
+  // merged [1.0, 1.9] -> padded [0.95, 1.95] -> one cut inside c1 [0,6];
+  // fragments stay contiguous on the new timeline; c2 ripples left by 1.0s
+  assert.equal(r.cutCount, 1);
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0, duration: 0.95 },
+    { clipId: 'c1', start: 0.95, inPoint: 1.95, duration: 4.05 },
+    { clipId: 'c2', start: 5, inPoint: 4, duration: 4 }
+  ]);
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5 }]);
+  assert.equal(r.removedSec, 1);
+});
+
+test('planFillerCuts: padding is clamped to neighbours (touching regions merge again)', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 4, [
+    { word: 'um', start: 1.0, end: 1.3 },
+    { word: 'uh', start: 1.38, end: 1.6 } // gap 0.08 = minGapSec -> no pre-merge
+  ])] }));
+  const r = planFillerCuts(m, ['um', 'uh'], { minGapSec: 0.08, padSec: 0.05 });
+  // padded [0.95, 1.35] + [1.33, 1.65] -> clamped -> touch at 1.33 -> merged [0.95, 1.65];
+  // fragments contiguous; c2 ripples left by the 0.7s removed
+  assert.equal(r.cutCount, 1);
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0, duration: 0.95 },
+    { clipId: 'c1', start: 0.95, inPoint: 1.65, duration: 4.35 },
+    { clipId: 'c2', start: 5.3, inPoint: 4, duration: 4 }
+  ]);
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5.3 }]);
+  assert.equal(r.removedSec, 0.7);
+});
+
+test('planFillerCuts: a region covering no clip is skipped with a warning', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 12, 13, [
+    { word: 'um', start: 12.2, end: 12.6 } // past every clip's end
+  ])] }));
+  const r = planFillerCuts(m, ['um']);
+  assert.equal(r.cutCount, 0);
+  assert.equal(r.removedSec, 0);
+  assert.ok(r.warnings.some(w => /covers no clip/.test(w)), JSON.stringify(r.warnings));
+});
+
+test('planFillerCuts: the min-fragment rule merges small fragments into the cut', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 2, [
+    { word: 'um', start: 0.1, end: 0.2 } // near the clip head
+  ])] }));
+  const r = planFillerCuts(m, ['um']);
+  // region [0.05, 0.25]; head fragment [0, 0.05] < 0.35 -> cut extends to [0, 0.25];
+  // c2 ripples left by the 0.25s removed from c1
+  assert.deepEqual(r.ops, [
+    { clipId: 'c1', start: 0, inPoint: 0.25, duration: 5.75 },
+    { clipId: 'c2', start: 5.75, inPoint: 4, duration: 4 }
+  ]);
+  assert.deepEqual(r.shifts, [{ clipId: 'c2', start: 5.75 }]);
+  assert.ok(r.warnings.some(w => /shorter than minClipSec/.test(w)), JSON.stringify(r.warnings));
+});
+
+test('planFillerCuts: deterministic + pure', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 1.0, end: 1.4 }, { word: 'uh', start: 1.5, end: 1.9 }
+  ])] }));
+  const snapshot = JSON.stringify(m);
+  const r1 = planFillerCuts(m, ['um', 'uh']);
+  const r2 = planFillerCuts(m, ['um', 'uh']);
+  assert.equal(JSON.stringify(r1), JSON.stringify(r2));
+  assert.equal(JSON.stringify(m), snapshot, 'the model must never be mutated');
+});
+
+// ---------- summarizeTranscript ----------
+
+test('summarizeTranscript: counts; fillerCount only when fillers are passed', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [
+    { id: 'q1', start: 0, end: 2, text: 'um so' },
+    { id: 'q2', start: 3, end: 4, text: 'today' }
+  ] }));
+  assert.deepEqual(summarizeTranscript(m), { wordCount: 3, cueCount: 2, clipCount: 2 });
+  assert.deepEqual(summarizeTranscript(m, [{ filler: 'um' }]),
+    { wordCount: 3, cueCount: 2, clipCount: 2, fillerCount: 1 });
+  assert.deepEqual(summarizeTranscript(m, []),
+    { wordCount: 3, cueCount: 2, clipCount: 2, fillerCount: 0 });
+});

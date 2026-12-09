@@ -2336,3 +2336,164 @@ test('Follow-up A: help documents the comment-attachment contract', () => {
   assert.ok(blob.includes('project.comments'), 'help must mention the comment store');
   assert.ok(blob.includes('markersAdded'), 'the S17A data keys must stay documented');
 });
+
+// ---------------------------------------------------------------------------
+// transcript-clean (Transcript Editing engine, Sprint 21A). Hermetic: the
+// synthetic project carries word-timed caption cues with en/zh fillers, so no
+// ffmpeg is ever spawned. Expected geometry (defaults: pad 0.05, minGap 0.15,
+// minClip 0.35):
+//   'um'     [0.1, 0.5]  -> region [0.05, 0.55]; clip_a [0,6]: head fragment
+//                           0.05 < 0.35 -> cut extends to [0, 0.55] -> clip_a
+//                           becomes { start 0, inPoint 0.55, duration 5.45 }
+//   'you know' [6.1, 6.6] -> region [6.05, 6.65]; clip_b [6,12] inPoint 10:
+//                           head fragment 0.05 < 0.35 -> cut [6, 6.65] ->
+//                           ripple shifts clip_b to start 5.45, kept fragment
+//                           { inPoint 10.65, duration 5.35 }
+// ---------------------------------------------------------------------------
+
+const transcriptCleanFixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const clip = (id, start, inPoint, duration) => ({
+    id, mediaId: 'media_1', start, inPoint, duration, speed: 1,
+    volume: 1, opacity: 1, muted: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+  });
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 'transcript-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [{
+        id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+        clips: [clip('clip_a', 0, 0, 6), clip('clip_b', 6, 10, 6)]
+      }],
+      media: [{
+        id: 'media_1', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 30,
+        width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null
+      }],
+      subtitles: [
+        { id: 'cue_1', start: 0, end: 3, text: 'um so today we talk about editing', words: [
+          { word: 'um', start: 0.1, end: 0.5 },
+          { word: 'so', start: 0.6, end: 0.8 },
+          { word: 'today', start: 0.9, end: 1.2 },
+          { word: 'we', start: 1.3, end: 1.5 },
+          { word: 'talk', start: 1.6, end: 1.9 },
+          { word: 'about', start: 2.0, end: 2.3 },
+          { word: 'editing', start: 2.4, end: 2.9 }
+        ] },
+        { id: 'cue_2', start: 6, end: 9, text: 'you know it is quite long', words: [
+          { word: 'you', start: 6.1, end: 6.3 },
+          { word: 'know', start: 6.3, end: 6.6 },
+          { word: 'it', start: 6.8, end: 7.0 },
+          { word: 'is', start: 7.1, end: 7.3 },
+          { word: 'quite', start: 7.4, end: 7.7 },
+          { word: 'long', start: 7.8, end: 8.4 }
+        ] }
+      ],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+const clipGeometry = (p) => JSON.parse(fs.readFileSync(p, 'utf8')).project.tracks[0].clips
+  .map(c => ({ id: c.id, start: c.start, inPoint: c.inPoint, duration: c.duration }));
+
+test('help lists transcript-clean', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  assert.ok(Array.isArray(r.json.data.commands) && r.json.data.commands.includes('transcript-clean'),
+    'help must list transcript-clean');
+});
+
+test('transcript-clean applies the filler cuts and saves', () => {
+  const p = transcriptCleanFixture('t-tc-apply.ncproj');
+  const r = run(['transcript-clean', '--project', p]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.dryRun, false);
+  assert.equal(r.json.data.cutCount, 2);
+  assert.equal(r.json.data.removedSec, 1.2);
+  // model summary + detection results
+  assert.deepEqual(r.json.data.words, { wordCount: 13, cueCount: 2, clipCount: 2, fillerCount: 2 });
+  assert.deepEqual(r.json.data.fillers, [
+    { from: 0, to: 0, filler: 'um', start: 0.1, end: 0.5, confidence: 1 },
+    { from: 7, to: 8, filler: 'you know', start: 6.1, end: 6.6, confidence: 1 }
+  ]);
+  assert.ok(Array.isArray(r.json.data.warnings));
+  // the saved project carries the cut geometry (min-fragment merges + ripple)
+  assert.deepEqual(clipGeometry(p), [
+    { id: 'clip_a', start: 0, inPoint: 0.55, duration: 5.45 },
+    { id: 'clip_b', start: 5.45, inPoint: 10.65, duration: 5.35 }
+  ]);
+});
+
+test('transcript-clean --dry-run plans without writing a single byte', () => {
+  const p = transcriptCleanFixture('t-tc-dry.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['transcript-clean', '--project', p, '--dry-run']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.dryRun, true);
+  assert.equal(r.json.data.cutCount, 2);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+});
+
+test('transcript-clean --fillers selects language lists (zh finds nothing here)', () => {
+  const p = transcriptCleanFixture('t-tc-zh.ncproj');
+  const r = run(['transcript-clean', '--project', p, '--fillers', 'zh']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.cutCount, 0);
+  assert.equal(r.json.data.removedSec, 0);
+  assert.deepEqual(r.json.data.fillers, []);
+  assert.deepEqual(clipGeometry(p), [
+    { id: 'clip_a', start: 0, inPoint: 0, duration: 6 },
+    { id: 'clip_b', start: 6, inPoint: 10, duration: 6 }
+  ], 'a zero-cut run must leave the geometry alone');
+});
+
+test('transcript-clean accepts a csv list of literal fillers', () => {
+  const p = transcriptCleanFixture('t-tc-csv.ncproj');
+  const r = run(['transcript-clean', '--project', p, '--fillers', 'um, you know']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.cutCount, 2);
+  assert.equal(r.json.data.removedSec, 1.2);
+});
+
+test('transcript-clean rejects bad fillers / bad numbers / missing project (exit 2)', () => {
+  const p = transcriptCleanFixture('t-tc-bad.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const cases = [
+    ['transcript-clean', '--project', p, '--fillers', ''],
+    ['transcript-clean', '--project', p, '--fillers'],
+    ['transcript-clean', '--project', p, '--min-pause', '-1'],
+    ['transcript-clean', '--project', p, '--min-pause', 'loud'],
+    ['transcript-clean', '--project', p, '--pad', '-0.5'],
+    ['transcript-clean', '--project', nodePath.join(TMP, 't-tc-nope.ncproj')]
+  ];
+  for (const args of cases) {
+    const r = run(args);
+    assert.equal(r.code, 2, `${args.join(' ')} must exit 2, got ${r.code}: ${r.json && r.json.error}`);
+    assert.equal(r.json.ok, false);
+  }
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'failed runs must not touch the project');
+});
+
+test('transcript-clean on a project without cues is a usage error (exit 2)', () => {
+  const p = fresh('t-tc-nocues.ncproj');
+  const r = run(['transcript-clean', '--project', p]);
+  assert.equal(r.code, 2);
+  assert.ok(/transcript words|subtitle cues/i.test(r.json.error || ''), `error must explain: ${r.json && r.json.error}`);
+});
+
+test('transcript-clean --no-save plans without writing', () => {
+  const p = transcriptCleanFixture('t-tc-nosave.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['transcript-clean', '--project', p, '--no-save']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.cutCount, 2);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write');
+});
