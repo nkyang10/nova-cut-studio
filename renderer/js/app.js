@@ -13,7 +13,8 @@ import {
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, applyTranscriptPlan, splitClipAt, makeClip,
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
   addComment, removeComment, getCommentsAt, importReviewComments,
-  setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword
+  setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword,
+  relinkMediaBatch, MEDIA_KIND_EXTS // Sprint 26C (task-58): batch relink wizard
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -2297,6 +2298,13 @@ function wireLocale() {
       if (shLastPlan) renderShortsList(shLastPlan);
     }
     updateMediaBulkBar();
+    // Sprint 26C: the batch relink dialog is t()-driven JS-built DOM - re-render
+    // its chrome + rows when the locale switches with the dialog open (picks
+    // survive via the mediaId-keyed state map; mid-apply is left alone).
+    if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden') && !relinkBatchDlg.applying) {
+      renderRelinkBatchChrome();
+      renderRelinkBatchList(relinkBatchDlg.lastMissing);
+    }
     const versions = $('versions-modal');
     if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
       $('vs-cap-note').textContent = t('versions.capnote', { n: RETENTION_CAP });
@@ -4541,6 +4549,403 @@ function wireDiskReport() {
       }
       renderDiskReport();
     });
+  }
+}
+
+// ---------- 🔗 batch relink wizard (Sprint 26C, task-58) ----------
+// The S18-B disk report relinks ONE missing media inline (relinkMedia above -
+// pushHistory + direct patch + emit, no store API existed then). S26-C adds
+// the batch wizard that note deferred, now that store.js has the relink API
+// (relinkMediaBatch - ONE history step for the whole batch).
+//
+// PLACEMENT (house decision, documented): the trigger button rides the disk
+// report's action row, appended at wire time (index.html is out of this task's
+// write scope - the runtime rename-dialog JS-built-DOM precedent). The dialog
+// itself is JS-built at boot (buildRelinkBatchDialog) and wired BEFORE
+// wireModalFocus() in boot(), so the S19-B focus manager adopts the root
+// (focus-in / Tab trap / restore) exactly like the runtime rename dialog.
+//
+// MISSING LIST (documented reuse): a fresh scan reuses the disk-usage IPC via
+// runDiskScan() - the SAME mediaorg diskReportRows math the disk report
+// renders. Rows with sizeBytes null are the missing set; there is no second
+// detection path.
+//
+// KIND-MATCHED SUGGESTIONS (documented): each row shows its kind badge + the
+// original extension it wants; a pick is pre-checked client-side against
+// store.js MEDIA_KIND_EXTS (single source of truth), then re-checked by the
+// media:probe IPC ({path, kind}) and by relinkMediaBatch at apply time. The
+// native picker (window.api.openMediaDialog) filters to MEDIA_EXTS; a per-row
+// extension filter would need a new dialog IPC (out of scope) - the triple
+// check below is the kind match.
+//
+// FLOW: pick per row -> Apply all probes each pick (window.api.mediaProbe,
+// timeout-bounded in main) -> ONE relinkMediaBatch call (ONE undo step) ->
+// per-row result toasts + summary -> stale thumbs regenerate -> fresh disk
+// scan re-renders the list. CANCEL-SAFE: nothing touches the store until
+// Apply, and close/cancel are disabled mid-apply so the dialog is never torn
+// down while the batch runs (Esc rides the wireKeys sweep via
+// closeRelinkBatch). The display name, tags and albums stay with the media
+// (the relinkMedia precedent: everything keys off the media entry).
+let relinkBatchDlg = null; // { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows, lastMissing, applying }
+
+function relinkKindBadge(kind) {
+  if (kind === 'audio') return 'AUDIO';
+  if (kind === 'image') return 'IMAGE';
+  return 'VIDEO';
+}
+
+// Extension of a path (lowercased, leading dot; '' when none) - the store's
+// relinkExtname rule, local copy (the store does not export it).
+function relinkExtOf(p) {
+  const s = String(p);
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  const base = i >= 0 ? s.slice(i + 1) : s;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
+
+// kind of a path by extension (inverse of store MEDIA_KIND_EXTS; null when
+// unknown - the kindmismatch toast then says "unknown", relinkMedia precedent)
+function relinkKindOfExt(p) {
+  const e = relinkExtOf(p);
+  for (const kind of Object.keys(MEDIA_KIND_EXTS)) {
+    if (MEDIA_KIND_EXTS[kind].includes(e)) return kind;
+  }
+  return null;
+}
+
+function buildRelinkBatchDialog() {
+  const root = document.createElement('div');
+  root.id = 'relink-batch-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box wide';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'relink-batch-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'relink-batch-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body dk-body';
+  const hint = document.createElement('div');
+  hint.className = 'export-hint';
+  hint.id = 'relink-batch-hint';
+  const status = document.createElement('div');
+  status.className = 'export-summary';
+  status.id = 'relink-batch-status';
+  status.setAttribute('aria-live', 'polite');
+  const list = document.createElement('div');
+  list.id = 'relink-batch-list';
+  list.className = 'dk-table'; // the disk report's row grid + scroll box
+  list.setAttribute('role', 'list');
+  body.append(hint, status, list);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'relink-batch-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  const applyBtn = document.createElement('button');
+  applyBtn.id = 'relink-batch-apply';
+  applyBtn.className = 'tbtn accent';
+  applyBtn.type = 'button';
+  applyBtn.setAttribute('data-autofocus', '');
+  actions.append(cancelBtn, applyBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  relinkBatchDlg = { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows: [], lastMissing: [], applying: false };
+
+  closeBtn.addEventListener('click', closeRelinkBatch);
+  cancelBtn.addEventListener('click', closeRelinkBatch);
+  applyBtn.addEventListener('click', applyRelinkBatch);
+}
+
+function updateRelinkBatchApplyLabel() {
+  const d = relinkBatchDlg;
+  if (!d) return;
+  const n = d.rows.filter(r => r.picked).length;
+  d.applyBtn.textContent = n === 1 ? t('relink.batch.apply.one') : t('relink.batch.apply.many', { n });
+  // cancel-safety chrome: mid-apply the dialog cannot be dismissed or re-picked
+  d.applyBtn.disabled = d.applying;
+  d.cancelBtn.disabled = d.applying;
+  d.closeBtn.disabled = d.applying;
+}
+
+function renderRelinkBatchChrome() {
+  const d = relinkBatchDlg;
+  if (!d) return;
+  d.title.textContent = t('relink.batch.title');
+  d.hint.textContent = t('relink.batch.intro');
+  d.closeBtn.setAttribute('aria-label', t('relink.batch.close.aria'));
+  d.closeBtn.title = t('relink.batch.close.title');
+  d.cancelBtn.textContent = t('relink.batch.cancel');
+  updateRelinkBatchApplyLabel();
+}
+
+// Render the missing-media rows. `missing` is the filtered diskReport row set
+// ({mediaId, name, clipCount} shape). Picks survive a re-render (locale
+// switch) via the mediaId-keyed previous-state map.
+function renderRelinkBatchList(missing) {
+  const d = relinkBatchDlg;
+  if (!d) return;
+  d.lastMissing = Array.isArray(missing) ? missing : [];
+  const prev = new Map(d.rows.map(r => [r.mediaId, r]));
+  d.list.textContent = '';
+  if (!d.lastMissing.length) {
+    const empty = document.createElement('div');
+    empty.className = 'export-hint';
+    empty.textContent = t('relink.batch.empty');
+    d.list.appendChild(empty);
+    d.rows = [];
+    return;
+  }
+  // header: visual scaffolding (S19-B pattern - rows carry composed aria-labels)
+  const head = document.createElement('div');
+  head.className = 'dk-row dk-head';
+  head.setAttribute('aria-hidden', 'true');
+  for (const [cls, label] of [
+    ['dk-c-name', t('disk.col.name')], ['dk-c-size', t('relink.batch.col.kind')],
+    ['dk-c-used', t('relink.batch.col.sel')], ['dk-c-clips', t('disk.col.clips')], ['dk-c-act', '']
+  ]) {
+    const cell = document.createElement('span');
+    cell.className = cls;
+    cell.textContent = label;
+    head.appendChild(cell);
+  }
+  d.list.appendChild(head);
+  d.rows = [];
+  for (const r of d.lastMissing) {
+    const media = getMedia(r.mediaId);
+    if (!media) continue; // pruned while the dialog was open (defensive)
+    const row = document.createElement('div');
+    row.className = 'dk-row';
+    row.setAttribute('role', 'listitem'); // #relink-batch-list is role="list"
+    row.setAttribute('aria-label', t('relink.batch.row.aria', {
+      name: media.name,
+      kind: relinkKindBadge(media.kind),
+      clips: r.clipCount === 1 ? t('disk.row.clip.one') : t('disk.row.clip.many', { n: r.clipCount })
+    }));
+    const nameCell = document.createElement('span');
+    nameCell.className = 'dk-c-name';
+    nameCell.textContent = media.name;
+    nameCell.title = media.path; // the recorded (missing) path until a pick
+    const kindCell = document.createElement('span');
+    kindCell.className = 'dk-c-size';
+    const origExt = relinkExtOf(media.path);
+    kindCell.textContent = `${relinkKindBadge(media.kind)} · ${origExt || '?'}`;
+    kindCell.title = t('relink.batch.wants.title');
+    const selCell = document.createElement('span');
+    selCell.className = 'dk-c-used';
+    selCell.textContent = t('relink.batch.sel.no');
+    const clipsCell = document.createElement('span');
+    clipsCell.className = 'dk-c-clips';
+    clipsCell.textContent = String(r.clipCount);
+    const act = document.createElement('span');
+    act.className = 'dk-c-act';
+    const pickBtn = document.createElement('button');
+    pickBtn.className = 'mini pill';
+    pickBtn.type = 'button';
+    pickBtn.textContent = t('relink.batch.pick');
+    pickBtn.title = t('relink.batch.pick.title', { name: media.name, kind: media.kind });
+    pickBtn.disabled = d.applying;
+    const st = { mediaId: r.mediaId, media, clipCount: r.clipCount, picked: null, nameCell, selCell, pickBtn };
+    pickBtn.addEventListener('click', () => pickRelinkTarget(st));
+    act.appendChild(pickBtn);
+    row.append(nameCell, kindCell, selCell, clipsCell, act);
+    d.list.appendChild(row);
+    const before = prev.get(r.mediaId);
+    if (before && before.picked) { st.picked = before.picked; applyRelinkRowPick(st); }
+    d.rows.push(st);
+  }
+}
+
+function applyRelinkRowPick(st) {
+  st.selCell.textContent = t('relink.batch.sel.yes');
+  st.nameCell.title = st.picked; // preview: the replacement path
+}
+
+// Per-row file picker: the established window.api.openMediaDialog pattern
+// (relinkMedia uses it too). The native dialog multi-selects, so the FIRST
+// path wins; a kind-mismatched pick is rejected here (client pre-check) and
+// re-checked by media:probe + relinkMediaBatch downstream.
+async function pickRelinkTarget(st) {
+  const d = relinkBatchDlg;
+  if (!d || d.applying) return;
+  const paths = await window.api.openMediaDialog();
+  if (!paths.length) return; // cancelled
+  const p = paths[0];
+  const exts = MEDIA_KIND_EXTS[st.media.kind];
+  if (exts && !exts.includes(relinkExtOf(p))) {
+    toast(t('relink.kindmismatch', {
+      kind: relinkKindOfExt(p) || t('relink.kind.unknown'),
+      name: st.media.name, want: st.media.kind
+    }), 'warn', 5200);
+    return; // keep the dialog open; the row keeps its previous pick
+  }
+  st.picked = p;
+  applyRelinkRowPick(st);
+  updateRelinkBatchApplyLabel();
+}
+
+async function openRelinkBatch() {
+  if (!state.project || !relinkBatchDlg) return;
+  const d = relinkBatchDlg;
+  d.applying = false;
+  d.rows = [];
+  d.root.setAttribute('aria-label', t('relink.batch.title'));
+  d.root.classList.remove('hidden');
+  renderRelinkBatchChrome();
+  d.status.textContent = t('relink.batch.scanning');
+  d.list.textContent = '';
+  updateRelinkBatchApplyLabel();
+  // Fresh scan via the disk-usage IPC (documented reuse). An unsaved project
+  // has nothing on disk yet - the disk report's hint says exactly that.
+  if (!state.currentFile) {
+    d.status.textContent = '';
+    const hintEl = document.createElement('div');
+    hintEl.className = 'export-hint';
+    hintEl.textContent = t('disk.unsaved.hint');
+    d.list.appendChild(hintEl);
+    d.lastMissing = [];
+    return;
+  }
+  await runDiskScan(); // sets diskReport (null on failure) + renders the disk table
+  if (!diskReport) {
+    d.status.textContent = '';
+    d.lastMissing = [];
+    const el = document.createElement('div');
+    el.className = 'export-hint';
+    el.textContent = t('relink.batch.scanfailed');
+    d.list.appendChild(el);
+    return;
+  }
+  d.status.textContent = '';
+  renderRelinkBatchList(diskReport.rows.filter(r => r.sizeBytes === null && r.mediaId && getMedia(r.mediaId)));
+}
+
+// Apply all: probe each pick -> ONE relinkMediaBatch (ONE undo step) ->
+// per-row result toasts -> thumbs + fresh scan. Never throws at file level
+// (mediaProbe never does); a transport failure lands in the per-row catch.
+async function applyRelinkBatch() {
+  const d = relinkBatchDlg;
+  if (!d || d.applying) return;
+  const picks = d.rows.filter(r => r.picked);
+  if (!picks.length) { toast(t('relink.batch.nopicks'), 'warn'); return; }
+  d.applying = true;
+  updateRelinkBatchApplyLabel();
+  for (const r of d.rows) r.pickBtn.disabled = true;
+  // wasSame flags a pick that equals the recorded path BEFORE the batch: such
+  // an entry skips in relinkMediaBatch (no-op policy), so it must not count
+  // as applied even though the paths read equal afterwards.
+  const norm = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
+  for (const r of picks) r.wasSame = norm(r.media.path) === norm(r.picked);
+  const entries = [];
+  let failed = 0;
+  let done = 0;
+  for (const r of picks) {
+    d.status.textContent = t('relink.batch.progress', { done, total: picks.length });
+    done++;
+    try {
+      const info = await window.api.mediaProbe({ path: r.picked, kind: r.media.kind });
+      if (!info || info.exists !== true) {
+        failed++;
+        toast(t('relink.batch.rowfail', { name: r.media.name, reason: t('relink.batch.row.missing') }), 'bad', 5200);
+        continue;
+      }
+      if (info.isMedia !== true) {
+        failed++;
+        toast(t('relink.batch.rowfail', { name: r.media.name, reason: t('relink.batch.row.kind', { want: r.media.kind }) }), 'bad', 5200);
+        continue;
+      }
+      if (info.error) {
+        failed++;
+        toast(t('relink.batch.rowfail', { name: r.media.name, reason: String(info.error).slice(0, 160) }), 'bad', 5200);
+        continue;
+      }
+      entries.push({
+        mediaId: r.mediaId, path: r.picked,
+        meta: {
+          duration: info.duration, width: info.width, height: info.height, fps: info.fps,
+          hasVideo: info.hasVideo, hasAudio: info.hasAudio
+        }
+      });
+    } catch (e) {
+      failed++;
+      toast(t('relink.batch.rowfail', { name: r.media.name, reason: t('relink.batch.row.probe') }), 'bad', 5200);
+    }
+  }
+  d.status.textContent = t('relink.batch.applying');
+  const res = relinkMediaBatch(entries); // ONE history step for the whole batch
+  // per-row results: applied = probed OK AND the store actually changed it
+  const appliedIds = new Set();
+  for (const r of picks) {
+    if (!r.wasSame && entries.some(e => e.mediaId === r.mediaId) && getMedia(r.mediaId)) {
+      appliedIds.add(r.mediaId);
+      toast(t('relink.done', { name: r.media.name }), 'good', 4200);
+    } else {
+      toast(t('relink.batch.rowskipped', { name: r.media.name }), 'info', 4200);
+    }
+  }
+  // stale thumbs: regenerate for every applied media (relinkMedia precedent)
+  for (const id of appliedIds) {
+    const m = getMedia(id);
+    if (m) generateThumb(m);
+  }
+  const skippedTotal = res.skipped + failed;
+  d.status.textContent = '';
+  toast(t('relink.batch.done', { applied: res.applied, skipped: skippedTotal }), res.applied ? 'good' : 'info', 5200);
+  setStatus(t('relink.batch.status', { applied: res.applied, skipped: skippedTotal }));
+  // fresh scan: the report (and this dialog) reflect the new paths. A failed
+  // re-scan (diskReport null) leaves the pre-apply list on screen - the disk
+  // report's own status line carries the error.
+  await runDiskScan();
+  d.applying = false;
+  if (diskReport) {
+    renderRelinkBatchList(diskReport.rows.filter(r => r.sizeBytes === null && r.mediaId && getMedia(r.mediaId)));
+  }
+  updateRelinkBatchApplyLabel();
+}
+
+function closeRelinkBatch() {
+  const d = relinkBatchDlg;
+  if (!d) return;
+  // cancel-safe: the batch is atomic once started - never tear the dialog
+  // down mid-run (the chrome disables close/cancel while applying anyway).
+  if (d.applying) return;
+  d.root.classList.add('hidden');
+}
+
+function wireRelinkBatch() {
+  buildRelinkBatchDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+  // Trigger placement (documented above): the disk report's action row.
+  // Appended at wire time (index.html out of scope); data-i18n keeps the
+  // label in sync - applyLocaleDom() queries the LIVE DOM on locale change.
+  const actions = document.querySelector('#disk-modal .modal-actions');
+  if (actions) {
+    const btn = document.createElement('button');
+    btn.id = 'dk-relink-batch';
+    btn.className = 'tbtn';
+    btn.type = 'button';
+    btn.setAttribute('data-i18n', 'relink.batch.button');
+    btn.setAttribute('data-i18n-title', 'relink.batch.button.title');
+    btn.textContent = t('relink.batch.button');
+    btn.title = t('relink.batch.button.title');
+    btn.addEventListener('click', openRelinkBatch);
+    actions.insertBefore(btn, actions.firstChild);
   }
 }
 
@@ -7787,6 +8192,8 @@ function openHelp() {
       // S19-B: the media bin is keyboard-discoverable (Tab) and operable
       [t('help.row.mediakeys'), t('help.row.mediakeys.keys')],
       [t('help.row.relink'), t('help.row.relink.keys')],
+      // Sprint 26C: the batch relink wizard (disk report action row)
+      [t('help.row.relinkbatch'), t('help.row.relinkbatch.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
     [t('help.group.projects'), [
@@ -8286,6 +8693,9 @@ function wireKeys() {
       // task-45: the rename dialog is built at runtime, so it is not in the
       // $() sweep above - close it through its module reference instead.
       if (renameDlg && !renameDlg.root.classList.contains('hidden')) closeRenameDialog();
+      // task-58: same for the runtime-built batch relink dialog (close is a
+      // no-op mid-apply - cancel-safe by contract).
+      if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
       return;
     }
     if (isTyping(e)) return;
@@ -8617,6 +9027,8 @@ async function boot() {
   // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees
   // the runtime-created rename dialog root (focus-in / trap / restore for free).
   wireRenameDialog();
+  // task-58: same adoption for the runtime-built batch relink dialog.
+  wireRelinkBatch();
   wireModalFocus(); // S19-B: dialog focus on open / trap / restore
   wireCtxMenu();    // S19-B: keyboard-operable context-menu items
   wireMenus();
@@ -8676,7 +9088,9 @@ async function boot() {
       makeItAShort, exportAllShorts,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
-      addMediaKeyword, removeMediaKeyword, dropBrollAt
+      addMediaKeyword, removeMediaKeyword, dropBrollAt,
+      // Sprint 26C (task-58): batch relink wizard
+      openRelinkBatch, closeRelinkBatch, relinkMediaBatch
     };
   }
 }

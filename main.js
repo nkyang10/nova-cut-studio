@@ -394,8 +394,15 @@ handle('dialog:openMedia', async () => {
   return r.filePaths.filter(p => MEDIA_EXTS.includes(path.extname(p).toLowerCase()));
 });
 
-handle('media:probe', async (_e, filePath) => {
-  return await probeMedia(filePath);
+handle('media:probe', async (_e, payload) => {
+  // Sprint 26C (task-58): ONE channel, TWO shapes (documented):
+  //  - string payload -> the S18-B import probe (probeMedia below, unchanged).
+  //  - {path, kind}   -> the batch-relink target probe (probeRelinkTarget):
+  //    fs.stat + kind-extension check FIRST, ffprobe (timeout-bounded) only
+  //    for files that pass, so a missing/wrong-kind pick never spawns a
+  //    process.
+  if (payload && typeof payload === 'object') return await probeRelinkTarget(payload);
+  return await probeMedia(payload);
 });
 
 async function probeMedia(filePath) {
@@ -425,6 +432,88 @@ async function probeMedia(filePath) {
     hasVideo: !!v,
     hasAudio: !!a
   };
+}
+
+// Sprint 26C (task-58): relink target probe. RELINK_KIND_EXTS is the CJS
+// mirror of store.js's MEDIA_KIND_EXTS (main.js cannot import renderer ESM -
+// the proxyCacheName mirror precedent; tests/store.test.mjs pins the store
+// side). Video mirrors the probeMedia classification above (.gif stays video
+// because IMAGE_EXTS excludes it; subtitle extensions are absent because
+// ffprobe cannot probe them).
+// CONFINEMENT (documented): relink targets are arbitrary USER-PICKED files -
+// every path passes through a native open dialog (dialog:openMedia) before
+// the renderer ever sees it - so there is NO project-anchored path
+// restriction here (unlike media:thumb's userData confinement). The only
+// content rule is the kind extension check below; an unknown/junk kind skips
+// the kind check and falls back to the full MEDIA_EXTS list.
+const RELINK_KIND_EXTS = {
+  video: ['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mpg', '.mpeg', '.wmv', '.flv', '.ts', '.m2ts', '.3gp', '.gif'],
+  image: ['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif'],
+  audio: ['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']
+};
+const RELINK_PROBE_TIMEOUT_MS = 8000;
+
+// {path, kind} -> {path, exists, isMedia, kind, width, height, duration, fps,
+// hasVideo, hasAudio, error} (error null on a clean probe). File-level
+// problems NEVER throw - the renderer maps exists/isMedia/error to its own
+// i18n strings (relinkMediaBatch consumes the shape).
+async function probeRelinkTarget(payload) {
+  const p = typeof payload.path === 'string' ? payload.path : '';
+  if (!p) return { path: '', exists: false, isMedia: false, kind: null, width: 0, height: 0, duration: 0, fps: 0, hasVideo: false, hasAudio: false, error: 'invalid path' };
+  const kind = typeof payload.kind === 'string' ? payload.kind.trim().toLowerCase() : '';
+  const ext = path.extname(p).toLowerCase();
+  let st = null;
+  try { st = await fs.promises.stat(p); } catch (e) { /* missing/unreadable */ }
+  if (!st || !st.isFile()) {
+    return { path: p, exists: false, isMedia: false, kind: kind || null, width: 0, height: 0, duration: 0, fps: 0, hasVideo: false, hasAudio: false, error: 'file not found' };
+  }
+  const allowed = RELINK_KIND_EXTS[kind];
+  if (allowed) {
+    if (!allowed.includes(ext)) {
+      return { path: p, exists: true, isMedia: false, kind, width: 0, height: 0, duration: 0, fps: 0, hasVideo: false, hasAudio: false, error: `extension "${ext || '(none)'}" is not ${kind} media` };
+    }
+  } else if (!MEDIA_EXTS.includes(ext)) {
+    return { path: p, exists: true, isMedia: false, kind: kind || null, width: 0, height: 0, duration: 0, fps: 0, hasVideo: false, hasAudio: false, error: `extension "${ext || '(none)'}" is not a media extension` };
+  }
+  const out = {
+    path: p, exists: true, isMedia: true,
+    kind: allowed ? kind : (isImage(p) ? 'image' : (isAudio(p) ? 'audio' : 'video')),
+    width: 0, height: 0, duration: 0, fps: 30, hasVideo: false, hasAudio: false, error: null
+  };
+  // ffprobe for dimensions/duration/fps (same parse as probeMedia; images get
+  // probeMedia's 5s duration convention). Timeout-bounded (runProcessTimeout
+  // precedent): a wedged ffprobe must not hang the dialog.
+  const args = ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', p];
+  const { code, stdout, stderr, timedOut } = await runProcessTimeout(ffprobePath, args, RELINK_PROBE_TIMEOUT_MS);
+  if (code !== 0) {
+    out.error = timedOut ? 'probe timed out' : 'probe failed: ' + String(stderr || '').slice(-200);
+    return out;
+  }
+  try {
+    const info = JSON.parse(stdout);
+    const streams = Array.isArray(info.streams) ? info.streams : [];
+    const v = streams.find(s => s.codec_type === 'video');
+    const a = streams.find(s => s.codec_type === 'audio');
+    out.hasVideo = !!v;
+    out.hasAudio = !!a;
+    if (v) {
+      out.width = parseInt(v.width, 10) || 0;
+      out.height = parseInt(v.height, 10) || 0;
+      if (v.avg_frame_rate && String(v.avg_frame_rate).includes('/')) {
+        const [n, d] = String(v.avg_frame_rate).split('/').map(Number);
+        if (d > 0) out.fps = Math.round((n / d) * 1000) / 1000;
+      }
+    }
+    if (isImage(p)) out.duration = 5; // probeMedia's image convention
+    else {
+      const fmtDur = info.format ? parseFloat(info.format.duration) : 0;
+      out.duration = v ? (parseFloat(v.duration) || fmtDur || 0) : (fmtDur || 0);
+    }
+    return out;
+  } catch (e) {
+    out.error = 'probe output unreadable';
+    return out;
+  }
 }
 
 handle('media:thumb', async (_e, { src, time, outPath }) => {

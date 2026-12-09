@@ -612,3 +612,160 @@ test('applyTranscriptPlan: malformed plans return 0; invalid numbers throw BEFOR
   }), /past the end/);
   assert.equal(JSON.stringify(state.project), before, 'a rejected plan never mutates');
 });
+
+// =====================================================================
+// Sprint 26C (task-58): setMediaPath + relinkMediaBatch - the store API
+// behind the batch relink wizard. The store stays DOM/node-free: the
+// path-EXISTS/probe check is the CALLER's job via the main.js 'media:probe'
+// IPC (preload mediaProbe), so these hermetic tests pin the STORE contract
+// only - extension/kind validation, one-history-step bulk semantics, the
+// no-op policy and the emit pair. The IPC itself is Electron-bound and has
+// no hermetic surface here (documented in the task report; the store side is
+// what a bad probe feeds into).
+// =====================================================================
+
+// Count emits for the assertions below (listeners are module-global; each
+// test counts its own closure so earlier registrations never interfere).
+function countS26Events(...evts) {
+  const counts = {};
+  for (const e of evts) {
+    counts[e] = 0;
+    S.on(e, () => { counts[e]++; });
+  }
+  return counts;
+}
+
+test('S26-C: setMediaPath applies a valid relink with ONE history step + change/media emits', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const before = S.getMedia('m1').path;
+  const counts = countS26Events('change', 'media');
+  assert.equal(S.setMediaPath('m1', 'C:\\b-roll\\beach-sunrise.mp4'), true);
+  assert.equal(S.getMedia('m1').path, 'C:\\b-roll\\beach-sunrise.mp4');
+  assert.ok(counts.change >= 1 && counts.media >= 1, 'the relink emits change + media');
+  // ONE step: undo restores the original path, redo re-applies (seed() cleared
+  // the history stack, so nothing else sits between the two assertions).
+  assert.equal(S.undo(), true);
+  assert.equal(S.getMedia('m1').path, before);
+  assert.equal(S.redo(), true);
+  assert.equal(S.getMedia('m1').path, 'C:\\b-roll\\beach-sunrise.mp4');
+});
+
+test('S26-C: setMediaPath rejects a wrong-kind extension without touching history', () => {
+  seed([clip('A', 'm1', 0, 5), clip('B', 'm2', 0, 5)]);
+  const before = JSON.stringify(state.project);
+  assert.equal(S.setMediaPath('m1', 'C:\\pics\\photo.png'), false, 'video media rejects an image extension');
+  assert.equal(S.setMediaPath('m2', 'C:\\music\\song.txt'), false, 'a non-media extension rejects');
+  assert.equal(S.setMediaPath('m2', 'C:\\music\\'), false, 'a path with no extension rejects');
+  assert.equal(JSON.stringify(state.project), before, 'a rejected relink never mutates');
+  assert.equal(S.undo(), false, 'no history step was pushed');
+});
+
+test('S26-C: setMediaPath rejects unknown mediaId and junk paths', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  assert.equal(S.setMediaPath('nope', 'C:\\x\\clip1.mp4'), false);
+  assert.equal(S.setMediaPath('m1', ''), false);
+  assert.equal(S.setMediaPath('m1', null), false);
+  assert.equal(S.setMediaPath('m1', 42), false);
+  assert.equal(S.undo(), false);
+});
+
+test('S26-C: setMediaPath no-op (same path, case/separator-insensitive) pushes nothing', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const p = S.getMedia('m1').path; // <ROOT>/testmedia/clip1.mp4 (forward slashes)
+  // Windows case-insensitivity + separator mix (the importMedia normPath rule)
+  assert.equal(S.setMediaPath('m1', p.replace(/\//g, '\\').toUpperCase()), false);
+  assert.equal(S.getMedia('m1').path, p, 'the recorded path stays byte-identical');
+  assert.equal(S.undo(), false, 'a no-op pushes no history step');
+});
+
+test('S26-C: setMediaPath meta merges probe fields and nulls the stale thumb', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const m = S.getMedia('m1');
+  m.thumbUrl = '/__media/old-thumb.jpg';
+  assert.equal(S.setMediaPath('m1', 'D:\\media\\clip1.mp4', {
+    duration: 12.5, width: 1280, height: 720, fps: 29.97, hasVideo: true, hasAudio: false, junk: 'x'
+  }), true);
+  assert.equal(m.duration, 12.5);
+  assert.equal(m.width, 1280);
+  assert.equal(m.height, 720);
+  assert.equal(m.fps, 29.97);
+  assert.equal(m.hasVideo, true);
+  assert.equal(m.hasAudio, false);
+  assert.equal(m.thumbUrl, null, 'the stale thumb is dropped with the metadata');
+  assert.equal('junk' in m, false, 'unknown meta keys are ignored');
+});
+
+test('S26-C: relinkMediaBatch rides N relinks in ONE history step', () => {
+  seed([clip('A', 'm1', 0, 5), clip('B', 'm2', 5, 5)],
+    [media('m1', 'clip1.mp4', 'video', 10), media('m2', 'clip2.mp4', 'video', 10)]);
+  const before1 = S.getMedia('m1').path, before2 = S.getMedia('m2').path;
+  const counts = countS26Events('change', 'media');
+  const res = S.relinkMediaBatch([
+    { mediaId: 'm1', path: 'E:\\relinked\\one.mp4', meta: { duration: 8 } },
+    { mediaId: 'm2', path: 'E:\\relinked\\two.mov' }
+  ]);
+  assert.deepEqual(res, { applied: 2, skipped: 0, warnings: [] });
+  assert.equal(S.getMedia('m1').path, 'E:\\relinked\\one.mp4');
+  assert.equal(S.getMedia('m1').duration, 8, 'per-entry meta rides along');
+  assert.equal(S.getMedia('m2').path, 'E:\\relinked\\two.mov');
+  assert.ok(counts.change >= 1 && counts.media >= 1, 'the batch emits once (change + media)');
+  // ONE step: a single undo restores BOTH paths, redo re-applies both
+  assert.equal(S.undo(), true);
+  assert.equal(S.getMedia('m1').path, before1);
+  assert.equal(S.getMedia('m2').path, before2);
+  assert.equal(S.redo(), true);
+  assert.equal(S.getMedia('m1').path, 'E:\\relinked\\one.mp4');
+  assert.equal(S.getMedia('m2').path, 'E:\\relinked\\two.mov');
+});
+
+test('S26-C: relinkMediaBatch mixed valid/invalid -> applied/skipped counts + warnings', () => {
+  seed([clip('A', 'm1', 0, 5), clip('B', 'm2', 0, 5)],
+    [media('m1', 'clip1.mp4', 'video', 10), media('m2', 'music.mp3', 'audio', 10)]);
+  const m2Before = S.getMedia('m2').path;
+  const res = S.relinkMediaBatch([
+    { mediaId: 'm1', path: 'F:\\ok\\clip1.mp4' },       // valid
+    { mediaId: 'ghost', path: 'F:\\ok\\x.mp4' },         // unknown media id
+    { mediaId: 'm2', path: 'F:\\wrong\\clip2.mp4' },     // kind mismatch (audio media, video ext)
+    { mediaId: 'm1', path: '' },                          // junk path
+    null                                                   // junk entry
+  ]);
+  assert.equal(res.applied, 1);
+  assert.equal(res.skipped, 4);
+  assert.equal(res.warnings.length, 4, 'every skip carries a warning');
+  assert.ok(res.warnings.every(w => typeof w === 'string' && w.length > 0));
+  assert.equal(S.getMedia('m1').path, 'F:\\ok\\clip1.mp4');
+  assert.equal(S.getMedia('m2').path, m2Before, 'the kind-mismatched pick never sticks');
+  // ONE step for the single applied entry: undo restores it
+  assert.equal(S.undo(), true);
+  assert.notEqual(S.getMedia('m1').path, 'F:\\ok\\clip1.mp4');
+});
+
+test('S26-C: relinkMediaBatch empty / all-skipped batch is a no-op without history', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const before = JSON.stringify(state.project);
+  const counts = countS26Events('change', 'media');
+  assert.deepEqual(S.relinkMediaBatch([]), { applied: 0, skipped: 0, warnings: [] });
+  assert.deepEqual(S.relinkMediaBatch(null), { applied: 0, skipped: 0, warnings: [] });
+  const res = S.relinkMediaBatch([{ mediaId: 'ghost', path: 'x.mp4' }]);
+  assert.equal(res.applied, 0);
+  assert.equal(res.skipped, 1);
+  assert.equal(JSON.stringify(state.project), before, 'nothing mutates');
+  assert.equal(counts.change, 0, 'nothing emits');
+  assert.equal(S.undo(), false, 'no history step was pushed');
+});
+
+test('S26-C: MEDIA_KIND_EXTS mirrors the main.js probeMedia classification', () => {
+  // main.js: kind = isImage ? image : isAudio ? audio : video over MEDIA_EXTS
+  // (.gif stays video because IMAGE_EXTS excludes it; subtitle extensions are
+  // absent because ffprobe cannot probe them). The store map is the mirror.
+  assert.ok(S.MEDIA_KIND_EXTS.video.includes('.mp4'));
+  assert.ok(S.MEDIA_KIND_EXTS.video.includes('.mkv'));
+  assert.ok(S.MEDIA_KIND_EXTS.video.includes('.gif'), '.gif rides the video set (main.js IMAGE_EXTS excludes it)');
+  assert.ok(S.MEDIA_KIND_EXTS.image.includes('.png'));
+  assert.ok(S.MEDIA_KIND_EXTS.image.includes('.jpeg'));
+  assert.ok(!S.MEDIA_KIND_EXTS.image.includes('.gif'));
+  assert.ok(S.MEDIA_KIND_EXTS.audio.includes('.mp3'));
+  assert.ok(S.MEDIA_KIND_EXTS.audio.includes('.flac'));
+  assert.ok(!S.MEDIA_KIND_EXTS.video.includes('.png'));
+  assert.ok(!S.MEDIA_KIND_EXTS.audio.includes('.mp4'));
+});

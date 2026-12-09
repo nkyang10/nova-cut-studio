@@ -379,6 +379,149 @@ export function findMedia(query = {}) {
   });
 }
 
+// ---------- relink (Sprint 26C task-58: batch relink wizard) ----------
+// The S18-B disk report relinks ONE missing media inline (app.js relinkMedia:
+// pushHistory + direct patch + emit - the renameMulticamGroup precedent)
+// because the store had NO path-replacement API. This section is that API,
+// generalised to a batch (the S18-B note deferred exactly this):
+//
+//   setMediaPath(mediaId, newPath, meta?)   one relink
+//   relinkMediaBatch(entries)              N relinks in ONE history step
+//
+// CONTRACTS (documented):
+//  - The store stays DOM/node-free: it NEVER touches the filesystem. The
+//    "path exists + is probeable" check is the CALLER's job via the main.js
+//    'media:probe' IPC (preload mediaProbe) - the store validates shape only.
+//  - Kind validation: newPath's extension must match the media's kind per
+//    MEDIA_KIND_EXTS below. The map mirrors main.js's probeMedia kind
+//    classification (CJS mirror precedent - proxyCacheName): .gif counts as
+//    video because main.js's IMAGE_EXTS excludes it, and subtitle extensions
+//    (.srt/.vtt/.ass/.ssa) are absent because ffprobe cannot probe them (they
+//    never become media). A media whose kind is NOT one of the three (junk /
+//    legacy) accepts any extension - validate.js repairs kinds on load, so
+//    this only guards hand-built state.
+//  - No-op policy (S18-A media-org precedent): unknown mediaId, junk path,
+//    kind mismatch or a path equal to the current one (Windows case- and
+//    separator-insensitive - the importMedia normPath precedent) return false
+//    WITHOUT pushing history.
+//  - meta (optional): probe-derived fields {duration, width, height, fps,
+//    hasVideo, hasAudio} merged onto the entry (finite numbers / booleans
+//    only, junk ignored). When meta applies, thumbUrl is nulled (the old thumb
+//    is stale - the caller regenerates it, the relinkMedia precedent).
+//  - Every successful mutation is ONE history step (relinkMediaBatch: ONE
+//    step for the whole batch - applyTranscriptPlan's bulk shape) and emits
+//    'change' + 'media' (removeMedia's event pair: the bin listens to 'media').
+export const MEDIA_KIND_EXTS = Object.freeze({
+  video: ['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mpg', '.mpeg', '.wmv', '.flv', '.ts', '.m2ts', '.3gp', '.gif'],
+  image: ['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif'],
+  audio: ['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']
+});
+
+// Extension of a path (lowercased, leading dot) without node:path - the store
+// is renderer/CLI shared pure ESM. '' when the path carries no extension.
+function relinkExtname(p) {
+  const s = String(p);
+  const i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+  const base = i >= 0 ? s.slice(i + 1) : s;
+  const dot = base.lastIndexOf('.');
+  return dot > 0 ? base.slice(dot).toLowerCase() : '';
+}
+
+// Windows case/separator-insensitive path key (importMedia normPath precedent).
+function normRelinkPath(p) { return String(p).replace(/[\\/]+/g, '/').toLowerCase(); }
+
+// Validate a relink target against a media entry; null when the entry accepts
+// the path, else a short English reason (the GUI maps reasons to its own i18n
+// strings - the store never imports i18n; applyTranscriptPlan's warnings
+// precedent).
+function relinkRejectReason(media, newPath) {
+  if (typeof newPath !== 'string' || !newPath) return 'empty path';
+  const exts = MEDIA_KIND_EXTS[typeof media.kind === 'string' ? media.kind : ''];
+  if (exts) {
+    const ext = relinkExtname(newPath);
+    if (!ext || !exts.includes(ext)) return `extension does not match ${media.kind} media`;
+  }
+  if (normRelinkPath(newPath) === normRelinkPath(media.path)) return 'path unchanged';
+  return null;
+}
+
+// Merge probe-derived metadata onto a media entry (finite numbers / booleans
+// only; junk ignored). Returns true when anything applied - the stale-thumb
+// null rides along with a real meta application.
+function applyRelinkMeta(media, meta) {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return false;
+  let applied = false;
+  for (const k of ['duration', 'width', 'height', 'fps']) {
+    if (meta[k] === undefined || meta[k] === null) continue;
+    const v = Number(meta[k]);
+    if (Number.isFinite(v)) { media[k] = v; applied = true; }
+  }
+  for (const k of ['hasVideo', 'hasAudio']) {
+    if (typeof meta[k] === 'boolean') { media[k] = meta[k]; applied = true; }
+  }
+  if (applied) media.thumbUrl = null;
+  return applied;
+}
+
+// Point one media entry at a replacement file. ONE history step + emit.
+// Returns true on apply, false on unknown id / junk path / kind mismatch /
+// no-op (all without history - the no-op policy above). The caller must have
+// probed the path first (media:probe IPC): the store never stats the fs.
+export function setMediaPath(mediaId, newPath, meta = null) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  if (relinkRejectReason(media, newPath)) return false;
+  pushHistory(); // ONE undo step per relink (house bulk pattern)
+  media.path = newPath;
+  applyRelinkMeta(media, meta);
+  emit('change'); emit('media');
+  return true;
+}
+
+// Bulk variant: entries = [{ mediaId, path, meta? }] in application order.
+// ONE history step for the whole batch (applyTranscriptPlan's bulk shape).
+// Invalid entries are SKIPPED - the pre-pass validates everything first, so a
+// batch never half-applies; each skip carries a warning. A repeated mediaId
+// applies in order (the second entry validates against the first entry's
+// result, so an identical repeat reads as a no-op skip).
+// Returns { applied, skipped, warnings }; an empty batch (or one where every
+// entry skips) pushes NO history and emits nothing (the applyTranscriptPlan
+// "nothing to do" policy).
+export function relinkMediaBatch(entries) {
+  const result = { applied: 0, skipped: 0, warnings: [] };
+  if (!Array.isArray(entries) || !entries.length) return result;
+  const ok = [];
+  for (const e of entries) {
+    if (!e || typeof e !== 'object' || Array.isArray(e)) {
+      result.skipped++;
+      result.warnings.push('batch relink: entry is not an object.');
+      continue;
+    }
+    const media = getMedia(e.mediaId);
+    if (!media) {
+      result.skipped++;
+      result.warnings.push(`batch relink: unknown media id "${typeof e.mediaId === 'string' ? e.mediaId : String(e.mediaId)}".`);
+      continue;
+    }
+    const reason = relinkRejectReason(media, e.path);
+    if (reason) {
+      result.skipped++;
+      result.warnings.push(`batch relink: "${media.name}" skipped (${reason}).`);
+      continue;
+    }
+    ok.push({ media, path: e.path, meta: e.meta });
+  }
+  if (!ok.length) return result; // no-op: no history step, no emit
+  pushHistory(); // ONE history step for the whole batch
+  for (const item of ok) {
+    item.media.path = item.path;
+    applyRelinkMeta(item.media, item.meta);
+    result.applied++;
+  }
+  emit('change'); emit('media');
+  return result;
+}
+
 // ---------- proxy media registry (Sprint 8A, session-only) ----------
 // Low-res 480p proxies live in userData/proxies (main.js 'media:proxy'); the
 // preview/thumbs decode them while the export always uses the originals.

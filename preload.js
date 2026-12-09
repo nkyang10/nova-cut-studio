@@ -30,6 +30,13 @@ contextBridge.exposeInMainWorld('api', {
   },
   openMediaDialog: () => ipcRenderer.invoke('dialog:openMedia'),
   probe: (p) => ipcRenderer.invoke('media:probe', p),
+  // Sprint 26C (task-58): batch-relink target probe (same channel as probe(),
+  // object payload shape). CONTRACT (main.js): mediaProbe({path, kind}) ->
+  // {path, exists, isMedia, kind, width, height, duration, fps, hasVideo,
+  // hasAudio, error} - fs.stat + kind-extension check first, ffprobe
+  // (timeout-bounded) only for files that pass; file-level problems never
+  // throw (error carries the reason).
+  mediaProbe: (payload) => ipcRenderer.invoke('media:probe', payload),
   thumb: (src, time, outPath) => ipcRenderer.invoke('media:thumb', { src, time, outPath }),
   // Sprint 8A: low-res preview proxy (cached in userData/proxies by source hash)
   proxy: (src, mediaId) => ipcRenderer.invoke('media:proxy', { src, mediaId }),
