@@ -57,7 +57,7 @@
 |---|---|---|
 | 53 | Render queue v2 (priorities + dependencies) | ✅ done — engine ✅ (task-90: 6392a22, 37 tests) + GUI ✅ (task-96: app-side scheduler — priority selects + dependency chips + blockedBy waiting hints, resolveDependencies feeds the serial gate so execution order == resolver order, cycle-error banner runs NOTHING, persistence migration with defaults; 22 i18n keys; 175/175; commit eb6016e) |
 | 54 | Macro recorder (deterministic record + replay) | ✅ done — engine ✅ (task-91: 6affedf, wrapper-based zero-store-change, 21 tests) + GUI ✅ (task-97: Studio-panel record/stop/play, ui-prefs macro library (cap 64), 10 wrapper-routed edit call sites, literal+batch replay w/ refusal toasts, golden-pin collisions resolved w/o editing existing tests, capture boundaries documented; 48 i18n keys; 1538/1538; commit ba3f753) |
-| 55 | Batch from data (template + CSV) | 🟡 engine ✅ (task-92: batch.js NEW — quote-aware CSV parser + column mapping (missing-column = REFUSAL) + variation generation composing with template/recipe appliers + variationQueueSpec; 37 tests; commit f251f16); GUI queued (S55-B) |
+| 55 | Batch from data (template + CSV) | ✅ done — engine ✅ (task-92: f251f16, quote-aware CSV + mapping + variation generation, 37 tests) + GUI ✅ (task-98: toolbar 📊 Batch dialog — CSV browse/paste, template/recipe selector, auto column-mapping over detected headers, variation preview w/ coerced-param chips, per-row project snapshots feeding the appliers, queued via the S53-B funnel, row-failure toast cap; 56 i18n keys; 191/191; commit a8913b4) |
 | 56 | Project template library | ⚪ planned |
 | 57 | Unattended batch render | ⚪ planned (after S53) |
 | 58 | Automation chains (recipe/preset chains) | ⚪ planned |
