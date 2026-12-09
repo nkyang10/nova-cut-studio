@@ -550,6 +550,64 @@
           </div>
         </div>
 
+        <!-- Sprint 66B (task-114): Guided Audio-Cleanup GUI on top of the
+             S66-A engine (renderer/js/audiocleanup.js - READ-ONLY:
+             CLEANUP_RULE_IDS, CLEANUP_RULES, CLEANUP_THRESHOLDS,
+             suggestRepairs, buildCleanupPlan). SURFACE DECISION (documented):
+             the flow rides the Studio panel's audio surface as its own card,
+             directly under the 📊 Audio meter card - the audio surface reads
+             Sound -> Ducking -> chain -> repair -> mastering -> METER ->
+             CLEAN (the meter measures the mix, this flow is what you DO with
+             a measurement; the house's other candidates were a button inside
+             the meter card and a dialog, and the card wins because the flow
+             needs the track selector + the measure inputs + the suggestion
+             checklist + the plan preview + the apply gate). FLOW: MEASURE
+             (pull the meter session - the astats kind only, the documented
+             derivation boundary - / paste raw measure output / the ?dev=1
+             ingestCleanupMeasure hook), SUGGEST (suggestRepairs/buildCleanupPlan
+             - every suggestion rides the engine's verbatim reason quoting the
+             measured value), OVERRIDE (the checklist checkboxes ARE the
+             opts.rules subset - unticking recomposes the plan), APPLY (the
+             plan's presets feed the SAME S63-B repair apply - the whole plan
+             persists on track.audioRepair as ONE undo step and rides the
+             audioRepairs / audioRepairFilters carrier keys; exporter.js is NOT
+             modified). The suggestion rows + their reason text are
+             runtime-built (data-rule delegation - the acb stage-row contract,
+             no per-control ids); the checklist + the plan summary announce
+             (aria-live - the S59-B a11y precedent). Nothing is applied until
+             💾 Apply cleanup. -->
+        <div class="card" id="cln-card">
+          <div class="card-head" data-i18n="cln.title">🧹 Clean audio</div>
+          <div class="beats-info" data-i18n="cln.hint">The guided cleanup flow of the audio surface: MEASURE — pull the 📊 meter session reading (astats kind only — only astats carries a noise floor), paste raw FFmpeg measure output, or feed structured measurements through the ?dev=1 ingestCleanupMeasure hook; SUGGEST — the cleanup engine fires its documented rules and every suggestion quotes its measured value in a reason; OVERRIDE — untick any suggested repair and the plan recomposes from the ticked subset; APPLY — the plan's presets feed the same repair apply as the 🩹 card: the whole cleanup persists on the track as ONE undo step and rides every export job through the audioRepairs / audioRepairFilters carrier keys.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="arp.track">Track</span>
+              <select id="cln-track" data-i18n-title="cln.track.title" title="The track whose audio the cleanup applies to — the plan persists on that track's repair model"></select>
+            </label>
+          </div>
+          <label class="fld wide"><span data-i18n="cln.paste">Measure text (paste)</span>
+            <textarea id="cln-paste" rows="3" data-i18n-ph="cln.paste.ph" placeholder="Paste raw FFmpeg measure output here — the astats text; its Noise floor dB lines feed the noise-floor rule" data-i18n-title="cln.paste.title" title="Raw measure output for the cleanup rules — astats text (the Noise floor dB key is the floor source); ebur128 / volumedetect text carries no floor"></textarea>
+          </label>
+          <div class="row-split">
+            <button id="cln-pull" class="mini pill" data-i18n="cln.pull" data-i18n-title="cln.pull.title" title="Pull the 📊 meter session reading into the cleanup rules (the astats kind only — only astats measures a noise floor)">📥 Pull meter reading</button>
+            <button id="cln-suggest" class="mini pill" data-i18n="cln.suggest" data-i18n-title="cln.suggest.title" title="Run the cleanup rules over the pasted measure text and list the suggested repairs with their reasons">🔍 Suggest from paste</button>
+          </div>
+          <div id="cln-checklist-head" class="cln-checklist-head hidden" data-i18n="cln.checklist">Suggested repairs — untick what you do not want applied</div>
+          <div id="cln-suggestions" class="cln-suggestions" role="list" aria-live="polite"></div>
+          <div id="cln-empty" class="beats-info hidden"></div>
+          <div id="cln-warnings" class="cln-warnings" aria-live="polite"></div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="acb.preview">FFmpeg filter preview</span>
+            <button id="cln-copy" class="mini" data-i18n="acb.copy" data-i18n-aria="arp.copy.aria" data-i18n-title="arp.copy.title" title="Copy the filter string to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="cln-preview" class="acb-preview"></code>
+          <div id="cln-plan-sum" class="cln-plan-sum hidden" aria-live="polite"></div>
+          <div class="acb-actions">
+            <span class="tb-spacer"></span>
+            <button id="cln-reset" class="mini pill" data-i18n="cln.reset" data-i18n-title="cln.reset.title" title="Drop the session measurements, suggestions and paste (the track selection stays)">↺ Reset session</button>
+            <button id="cln-apply" class="mini pill accent" data-i18n="cln.apply" data-i18n-title="cln.apply.title" title="Persist the cleanup plan on the track's repair model through the same apply as the 🩹 card (ONE undo step)">💾 Apply cleanup</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
           <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>

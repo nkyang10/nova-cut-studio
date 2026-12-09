@@ -2798,7 +2798,48 @@ export const CATALOGS = {
     'met.clear.title': 'Drop the session reading and return the meter to its no-reading state',
     'met.cleared': 'Meter reading cleared',
     'help.row.met': 'Audio meter — the LUFS + peak bars and the RMS readout over the metering engine\'s readMeter(kind, text) contract (ebur128 / astats / volumedetect), with null → muted dash handling, per-kind unit notes and the exact meterArgs FFmpeg measure contract shown for the chosen kind; the feed is the ?dev=1 ingestMeterReading hook until a dedicated meter IPC lands (documented boundary)',
-    'help.row.met.keys': 'Studio · 📊 Audio meter'
+    'help.row.met.keys': 'Studio · 📊 Audio meter',
+    // ----- Sprint 66B (task-114): Guided Audio-Cleanup GUI -----
+    // The Studio-panel guided flow on top of the S66-A cleanup engine
+    // (audiocleanup.js — READ-ONLY this sprint): MEASURE (pull the meter
+    // session's astats reading — the documented derivation boundary: only
+    // astats carries a noise floor — / paste raw measure output / the
+    // ?dev=1 ingestCleanupMeasure hook), SUGGEST (suggestRepairs /
+    // buildCleanupPlan — every suggestion rides the engine's verbatim reason
+    // quoting the measured value), OVERRIDE (the checklist checkboxes ARE the
+    // opts.rules subset), APPLY (the plan's presets feed the SAME S63-B
+    // setTrackProp repair apply — ONE undo step, riding the audioRepairs /
+    // audioRepairFilters carrier keys with no new keys). The preset NAME
+    // labels reuse the arp.preset.* keys (the product names are shared).
+    'cln.title': '🧹 Clean audio',
+    'cln.hint': 'The guided cleanup flow of the audio surface: MEASURE — pull the 📊 meter session reading (astats kind only — only astats carries a noise floor), paste raw FFmpeg measure output, or feed structured measurements through the ?dev=1 ingestCleanupMeasure hook; SUGGEST — the cleanup engine fires its documented rules and every suggestion quotes its measured value in a reason; OVERRIDE — untick any suggested repair and the plan recomposes from the ticked subset; APPLY — the plan\'s presets feed the same repair apply as the 🩹 card: the whole cleanup persists on the track as ONE undo step and rides every export job through the audioRepairs / audioRepairFilters carrier keys.',
+    'cln.track.title': 'The track whose audio the cleanup applies to — the plan persists on that track\'s repair model',
+    'cln.paste': 'Measure text (paste)',
+    'cln.paste.ph': 'Paste raw FFmpeg measure output here — the astats text; its Noise floor dB lines feed the noise-floor rule',
+    'cln.paste.title': 'Raw measure output for the cleanup rules — astats text (the Noise floor dB key is the floor source); ebur128 / volumedetect text carries no floor',
+    'cln.pull': '📥 Pull meter reading',
+    'cln.pull.title': 'Pull the 📊 meter session reading into the cleanup rules (the astats kind only — only astats measures a noise floor)',
+    'cln.suggest': '🔍 Suggest from paste',
+    'cln.suggest.title': 'Run the cleanup rules over the pasted measure text and list the suggested repairs with their reasons',
+    'cln.checklist': 'Suggested repairs — untick what you do not want applied',
+    'cln.empty.measure': 'No measurements yet — pull the meter reading or paste raw measure output, and the rules suggest the repairs.',
+    'cln.empty.clean': 'Measurements are inside every documented threshold — nothing to suggest.',
+    'cln.no.meter': 'The 📊 audio meter carries no reading — feed one first (pull the meter or paste its output)',
+    'cln.no.floor.kind': 'Only the astats meter kind carries a noise floor — switch the 📊 meter to astats, or paste its output here',
+    'cln.no.paste': 'Paste raw measure output first — the astats text',
+    'cln.pulled': 'Meter reading pulled — the rules re-evaluated',
+    'cln.pasted': 'Pasted measurements — the rules re-evaluated',
+    'cln.preview.empty': 'No cleanup filter — nothing suggested',
+    'cln.plan.sum': '{n} repairs in the plan — applying persists them on the track as ONE undo step',
+    'cln.applied': 'Cleanup applied to {track} — {n} repairs, ONE undo step',
+    'cln.noop': 'Nothing to apply — no suggested repairs are ticked',
+    'cln.reset': '↺ Reset session',
+    'cln.reset.title': 'Drop the session measurements, suggestions and paste (the track selection stays)',
+    'cln.apply': '💾 Apply cleanup',
+    'cln.apply.title': 'Persist the cleanup plan on the track\'s repair model through the same apply as the 🩹 card (ONE undo step)',
+    'cln.reset.done': 'Cleanup session reset',
+    'help.row.clean': 'Clean audio — the guided measure → suggest → apply flow on the cleanup engine: pull the meter reading or paste measure output, review the per-preset reasons (each quoting the measured value), override the checklist, and apply the plan as ONE undo step; the ?dev=1 ingestCleanupMeasure hook feeds structured measurements',
+    'help.row.clean.keys': 'Studio · 🧹 Clean audio'
   },
 
   'zh-CN': {
@@ -5544,7 +5585,45 @@ export const CATALOGS = {
     'met.clear.title': '丢弃会话读数，让电平表回到无读数状态',
     'met.cleared': '电平表读数已清除',
     'help.row.met': '音频电平表 —— 电平引擎 readMeter(kind, text) 契约之上的 LUFS + 峰值表针与 RMS 读数（ebur128 / astats / volumedetect），空读数 → 灰色短横线、按类型标注单位说明，并列出所选类型的 meterArgs FFmpeg 测量命令契约；在专用电平表 IPC 落地之前，馈入走 ?dev=1 的 ingestMeterReading 钩子（文档化边界）',
-    'help.row.met.keys': '工作室面板 → 📊 音频电平表'
+    'help.row.met.keys': '工作室面板 → 📊 音频电平表',
+    // ----- Sprint 66B（task-114）：引导式音频清理 GUI -----
+    // 工作室面板上的引导式流程，构建在 S66-A 清理引擎（audiocleanup.js ——
+    // 本冲刺只读）之上：测量（从电平表会话拉取 astats 读数 —— 文档化的
+    // 推导边界：只有 astats 带噪声底 —— / 粘贴原始测量输出 / ?dev=1 的
+    // ingestCleanupMeasure 钩子）、建议（suggestRepairs / buildCleanupPlan
+    // —— 每条建议都带引擎的原文理由并引用实测值）、覆盖（勾选清单就是
+    // opts.rules 子集）、应用（计划的预设走同一个 S63-B setTrackProp 修复
+    // 应用 —— 单条撤销步骤，随 audioRepairs / audioRepairFilters 载体键
+    // 走，不带新键）。预设名称标签复用 arp.preset.* 键（产品名共用）。
+    'cln.title': '🧹 音频清理',
+    'cln.hint': '音频表面的引导式清理流程：测量 —— 从 📊 电平表会话拉取读数（仅 astats 类型 —— 只有 astats 带噪声底）、粘贴原始 FFmpeg 测量输出，或通过 ?dev=1 的 ingestCleanupMeasure 钩子喂入结构化测量；建议 —— 清理引擎按文档化阈值触发规则，每条建议都在理由中引用实测值；覆盖 —— 取消勾选任意建议修复，计划即按勾选子集重组；应用 —— 计划的预设走与 🩹 卡片相同的修复应用：整份清理计划作为单条撤销步骤写入轨道修复模型，并通过 audioRepairs / audioRepairFilters 载体键随每个导出作业走。',
+    'cln.track.title': '清理应用到的轨道 —— 计划持久化在该轨道的修复模型上',
+    'cln.paste': '测量文本（粘贴）',
+    'cln.paste.ph': '在此粘贴原始 FFmpeg 测量输出 —— astats 文本；其 Noise floor dB 行是噪声底来源',
+    'cln.paste.title': '清理规则使用的原始测量输出 —— astats 文本（Noise floor dB 键是噪声底来源）；ebur128 / volumedetect 文本不带噪声底',
+    'cln.pull': '📥 拉取电平表读数',
+    'cln.pull.title': '把 📊 电平表会话读数拉入清理规则（仅 astats 类型 —— 只有 astats 测噪声底）',
+    'cln.suggest': '🔍 从粘贴内容建议',
+    'cln.suggest.title': '对粘贴的测量文本运行清理规则，列出带理由的建议修复',
+    'cln.checklist': '建议的修复 —— 取消勾选你不希望应用的项',
+    'cln.empty.measure': '还没有测量 —— 拉取电平表读数或粘贴原始测量输出，规则随即给出建议。',
+    'cln.empty.clean': '测量值都在所有文档化阈值之内 —— 没有可建议的修复。',
+    'cln.no.meter': '📊 音频电平表还没有读数 —— 先馈入一个（拉取电平表或粘贴其输出）',
+    'cln.no.floor.kind': '只有 astats 电平类型带噪声底 —— 把 📊 电平表切到 astats，或把它的输出粘贴到这里',
+    'cln.no.paste': '先粘贴原始测量输出 —— astats 文本',
+    'cln.pulled': '已拉取电平表读数 —— 规则已重新评估',
+    'cln.pasted': '已粘贴测量值 —— 规则已重新评估',
+    'cln.preview.empty': '没有清理滤镜 —— 没有建议',
+    'cln.plan.sum': '计划中共 {n} 项修复 —— 应用后作为单条撤销步骤持久化到轨道',
+    'cln.applied': '已对 {track} 应用清理 —— {n} 项修复，单条撤销步骤',
+    'cln.noop': '没有可应用的内容 —— 没有勾选任何建议修复',
+    'cln.reset': '↺ 重置会话',
+    'cln.reset.title': '丢弃会话测量、建议与粘贴内容（轨道选择保留）',
+    'cln.apply': '💾 应用清理',
+    'cln.apply.title': '通过与 🩹 卡片相同的修复应用，把清理计划持久化到轨道修复模型（单条撤销步骤）',
+    'cln.reset.done': '清理会话已重置',
+    'help.row.clean': '音频清理 —— 清理引擎之上的引导式 测量 → 建议 → 应用 流程：拉取电平表读数或粘贴测量输出，审阅每条引用实测值的预设理由，覆盖勾选清单，并把计划作为单条撤销步骤应用；?dev=1 的 ingestCleanupMeasure 钩子喂入结构化测量',
+    'help.row.clean.keys': '工作室面板 → 🧹 音频清理'
   }
 };
 

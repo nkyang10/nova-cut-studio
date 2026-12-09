@@ -5143,3 +5143,293 @@ test('S65-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S66-B
+   Guided Audio-Cleanup GUI (task-114, research phase-8 deep audio capstone):
+   the Studio-panel 🧹 Clean audio measure -> suggest -> apply flow on top of
+   the S66-A engine (renderer/js/audiocleanup.js - READ-ONLY). Static contract
+   checks over index.html / app.js / style.css / the catalogs / README, plus
+   the engine behavior pins the GUI renders (the pure ESM engine is imported
+   directly; the full rule/threshold suite lives in tests/audiocleanup.test.mjs
+   - these pins are the GUI-facing contract only). Documented decisions the
+   pins enforce:
+     - SURFACE: a dedicated 🧹 Clean audio card in the Studio panel's audio
+       surface, directly under the 📊 Audio meter card - the audio surface
+       reads Sound -> Ducking -> chain -> repair -> mastering -> METER ->
+       CLEAN (the meter measures the mix, the flow is what you DO with a
+       measurement; the house candidates were a button inside the meter card
+       and a dialog, and the card wins - the flow needs the track selector +
+       the measure inputs + the suggestion checklist + the plan preview + the
+       apply gate).
+     - MEASURE (three feeds, ONE engine measurement object - the
+       { noiseFloorDb? / astats? / hum? / sibilanceDb? / clickCount? } schema):
+       (1) the 📊 meter-session pull - the astats kind ONLY (the documented
+       derivation boundary: ebur128/volumedetect carry NO noise floor - the
+       engine's own header), (2) the paste path (the raw text rides the
+       engine's astats STRING path - its own "Noise floor dB" key,
+       last-wins; a parseAstats result rides the OBJECT path - rmsTrough,
+       the documented floor surrogate), (3) the ?dev=1 ingestCleanupMeasure
+       hook (the ingestMeterReading precedent - main.js/preload.js are out of
+       this sprint's write scope).
+     - SUGGEST: suggestRepairs over ALL rules; the checklist renders each
+       suggestion with the preset name (the arp.preset.* keys - the product
+       names are shared) + the engine's VERBATIM reason (the reason quotes
+       the measured value; the engine stays i18n-free by contract).
+     - OVERRIDE: the checklist checkboxes ARE the opts.rules subset -
+       unticking recomposes the plan through buildCleanupPlan (pure +
+       deterministic).
+     - APPLY (ONE undo step): the plan's presets feed the SAME S63-B apply -
+       the canonical repair model (enabled = the plan's presets at the engine
+       params; the rest off at the schema defaults) persists on
+       track.audioRepair through ONE setTrackProp; composeWithAudioChain
+       verifies the composite + toasts the warnings verbatim (the
+       arpApplyNow stance). An empty plan never touches the store.
+     - INTEGRATION SEAM: NO new carrier keys - buildCleanupPlan's presets ARE
+       the S63 repair model, so an applied cleanup rides exportJobs EXACTLY
+       like hand-applied repairs (audioRepairs + audioRepairFilters through
+       the existing repairExportCarriers read). exporter.js is NOT modified.
+     - STATE: session-local (clnTrackId + clnMeasurements + clnSuggestions +
+       clnChecked) - the target track follows the store (the arpOnStoreChange
+       precedent), the measurement session is capture-derived (store churn
+       never clears it) and the project lifecycle DOES reset it
+       (clnResetSession next to arpResetSession: openProjectPath / doNew /
+       template install).
+     - BYTE STABILITY: no measurements -> no suggestions -> an empty plan ->
+       the Apply gate stays disabled (the arp all-off stance). */
+
+const CLN = await import('../renderer/js/audiocleanup.js');
+
+test('S66-B: the clean card exists, is labelled, and binds the CLEANUP registry', () => {
+  // the fixed containers live in the Studio panel's audio surface (the
+  // documented placement); only these ids are declared (the suggestion rows
+  // are runtime-built with data attributes - the acb stage-row contract)
+  for (const id of ['cln-card', 'cln-track', 'cln-paste', 'cln-pull', 'cln-suggest',
+    'cln-reset', 'cln-apply', 'cln-copy', 'cln-suggestions', 'cln-checklist-head',
+    'cln-empty', 'cln-warnings', 'cln-preview', 'cln-plan-sum']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // house placement: between the meter card and the beat-sync card (the audio
+  // surface now reads Sound -> Ducking -> chain -> repair -> mastering ->
+  // meter -> CLEAN; the S63-B/S64-B/S65-B placement pins keep standing)
+  const iMet2 = html.indexOf('id="met-card"');
+  const iCln = html.indexOf('id="cln-card"');
+  const iBeats2 = html.indexOf('data-i18n="studio.beats"');
+  assert.ok(iMet2 > -1 && iCln > iMet2 && iBeats2 > iCln,
+    'the clean card rides between the meter card and the beat-sync card');
+  // a11y: the checklist + warnings + plan summary announce (the S59-B
+  // precedent); the suggestion container carries role="list" (the S43
+  // runtime-row precedent)
+  assert.match(html, /id="cln-suggestions" class="cln-suggestions" role="list" aria-live="polite"/);
+  assert.match(html, /id="cln-warnings" class="cln-warnings" aria-live="polite"/);
+  assert.match(html, /id="cln-plan-sum" class="cln-plan-sum hidden" aria-live="polite"/);
+  assert.match(html, /id="cln-track"[^>]*data-i18n-title="cln\.track\.title"/);
+  // the app imports the engine symbols (audiocleanup.js READ-ONLY) + the
+  // metering parser the paste path rides (a THIRD metering import statement -
+  // the S61-B/S65-B pins own the two lines above byte-identically)
+  assert.match(appJs, /import \{\s+CLEANUP_RULE_IDS, suggestRepairs, buildCleanupPlan\s+\} from '\.\/audiocleanup\.js';/);
+  assert.match(appJs, /import \{ parseAstats \} from '\.\/metering\.js';/);
+  // the wiring rides boot + one listener per control family
+  assert.match(appJs, /wireAudioCleanup\(\);/);
+  assert.match(appJs, /\$\('cln-track'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('cln-pull'\)\.addEventListener\('click', clnPullFromMeter\);/);
+  assert.match(appJs, /\$\('cln-suggest'\)\.addEventListener\('click', clnSuggestFromPaste\);/);
+  assert.match(appJs, /\$\('cln-reset'\)\.addEventListener\('click', clnResetNow\);/);
+  assert.match(appJs, /\$\('cln-apply'\)\.addEventListener\('click', clnApplyNow\);/);
+  assert.match(appJs, /\$\('cln-copy'\)\.addEventListener\('click'/);
+  assert.match(appJs, /\$\('cln-suggestions'\)\.addEventListener\('change', clnOnCheckEvent\);/);
+  // the session state (the documented four)
+  assert.match(appJs, /let clnTrackId = null;/);
+  assert.match(appJs, /let clnMeasurements = null;/);
+  assert.match(appJs, /let clnSuggestions = null;/);
+  assert.match(appJs, /let clnChecked = new Set\(\);/);
+  // project lifecycle resets ride next to the repair/mastering resets
+  // (definition + openProjectPath + doNew + template install + wire guard)
+  assert.ok((appJs.match(/clnResetSession\(\)/g) || []).length >= 4,
+    'clnResetSession must be defined + called on every project lifecycle reset');
+  // the CSS rides the house tokens; no new keyframes + NO transitions (the
+  // checklist + plan repaint discretely on every measure/suggest/override -
+  // the S43 motion stance)
+  assert.match(css, /\.cln-sugg \{/);
+  assert.match(css, /\.cln-sugg-reason \{/);
+  assert.match(css, /\.cln-checklist-head \{/);
+  assert.match(css, /\.cln-plan-sum \{/);
+  const clnCssSlice = css.slice(css.indexOf('/* ===== Sprint 66B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(clnCssSlice.length > 0 && !clnCssSlice.includes('@keyframes'),
+    'the clean card CSS adds no keyframes');
+  assert.ok(!clnCssSlice.includes('transition'),
+    'the clean card CSS adds no transitions (discrete repaint on measure/suggest/override)');
+});
+
+test('S66-B: measure -> suggest -> apply, the reasons ride verbatim, ONE undo step', () => {
+  // MEASURE feed 1 - the meter-session pull: the astats kind ONLY (the
+  // documented derivation boundary - the sentinels drive the honest toasts);
+  // the raw text rides the engine's astats STRING path
+  assert.match(appJs, /function clnMeasureFromMeter\(\) \{/);
+  assert.match(appJs, /if \(metText === null\) return 'no-reading';/);
+  assert.match(appJs, /if \(metKind !== 'astats'\) return 'no-floor-kind';/);
+  assert.match(appJs, /return \{ astats: metText \}; \/\/ the raw text: the engine reads its own floor key, last-wins/);
+  // MEASURE feed 2 - the paste path: the raw text when it carries the
+  // filter's own floor line; the parseAstats rmsTrough surrogate otherwise
+  assert.match(appJs, /if \(\/Noise floor dB:\/\.test\(s\)\) return \{ astats: s \};/);
+  assert.match(appJs, /const parsed = parseAstats\(s\);\s+if \(Number\.isFinite\(parsed\.rmsTrough\)\) return \{ astats: parsed \};/);
+  // MEASURE feed 3 - the ?dev=1 structured ingest (object-validated; junk
+  // degrades per rule inside the engine, never throws)
+  assert.match(appJs, /function ingestCleanupMeasure\(measurements\) \{/);
+  assert.match(appJs, /if \(measurements === null \|\| typeof measurements !== 'object' \|\| Array\.isArray\(measurements\)\) return false;/);
+  // SUGGEST: every feed lands on ONE entry point - suggestRepairs over ALL
+  // rules + the checklist starts fully ticked (the suggestions ARE the
+  // default selection; the override is the user's)
+  assert.match(appJs, /function clnRunMeasurements\(measurements, toastKey\) \{/);
+  assert.match(appJs, /const res = suggestRepairs\(measurements\);/);
+  assert.match(appJs, /clnChecked = new Set\(CLEANUP_RULE_IDS\.filter\(id => res\.suggestions\.some\(s => s\.ruleId === id\)\)\);/);
+  // the checklist rows: the preset-name toggle (data-rule delegation) + the
+  // engine's VERBATIM reason (the reason quotes the measured value; the
+  // engine stays i18n-free by contract)
+  assert.match(appJs, /inp\.dataset\.rule = s\.ruleId;/);
+  assert.match(appJs, /name\.textContent = CLN_PRESET_LABEL_KEYS\[s\.presetId\] \? t\(CLN_PRESET_LABEL_KEYS\[s\.presetId\]\) : s\.presetId;/);
+  assert.match(appJs, /reason\.textContent = s\.reason;/);
+  // the preset NAME labels ride the 🩹 card's keys (the product names shared)
+  assert.match(appJs, /const CLN_PRESET_LABEL_KEYS = Object\.freeze\(\{\s+deEss: 'arp\.preset\.deEss', deClick: 'arp\.preset\.deClick',\s+deHum: 'arp\.preset\.deHum', denoise: 'arp\.preset\.denoise'\s+\}\);/);
+  // APPLY (ONE undo step): the plan's presets feed the SAME S63-B apply -
+  // the canonical repair model persists on track.audioRepair through ONE
+  // setTrackProp; composeWithAudioChain verifies + toasts verbatim; the empty
+  // plan never touches the store (the byte-stability stance)
+  assert.match(appJs, /if \(!plan\.presets\.length\) \{ toast\(t\('cln\.noop'\), 'info'\); return; \}/);
+  assert.match(appJs, /for \(const id of REPAIR_PRESET_IDS\) model\[id\] = \{ on: false, \.\.\.repairPresetParams\(id\) \};/);
+  assert.match(appJs, /model\[p\.presetId\] = \{ on: true, \.\.\.p\.params \};/);
+  assert.match(appJs, /const composed = composeWithAudioChain\(getTrackAudioChain\(clnTrackId\), ids, opts\);/);
+  assert.match(appJs, /setTrackProp\(clnTrackId, 'audioRepair', model\); \/\/ ONE undo step/);
+  assert.match(appJs, /for \(const w of composed\.warnings\) toast\(w, 'warn', 6500\);/);
+  // the Apply gate: disabled while the plan is empty or no track is selected
+  assert.match(appJs, /if \(apply\) apply\.disabled = !plan\.presets\.length \|\| !clnTrackId;/);
+  // the measurement session is capture-derived: store churn never clears it
+  // (only the target track follows the store - the arpOnStoreChange precedent)
+  assert.match(appJs, /function clnOnStoreChange\(\) \{\s+if \(clnTrackId && !getTrack\(clnTrackId\)\) clnTrackId = null;/);
+});
+
+test('S66-B: the override checklist + the export seam + the dev hooks', () => {
+  // OVERRIDE: the checklist checkboxes ARE the opts.rules subset (the engine
+  // restricts the suggestion set to the ticked rules; empty = deliberate
+  // opt-out -> empty plan, no warning)
+  assert.match(appJs, /return buildCleanupPlan\(clnMeasurements, \{ rules: \[\.\.\.clnChecked\] \}\);/);
+  assert.match(appJs, /if \(el\.checked === true\) clnChecked\.add\(ruleId\);\s+else clnChecked\.delete\(ruleId\);/);
+  // INTEGRATION SEAM: NO new carrier keys - the applied cleanup rides the
+  // S63-B audioRepairs/audioRepairFilters carrier (the documented comment
+  // rides the exportJobs carrier block; the S63-B carrier pins keep standing)
+  assert.match(appJs, /Sprint 66B \(task-114\): the guided cleanup flow rides THIS carrier with NO\s+\/\/ new keys/);
+  assert.match(appJs, /const repCarriers = repairExportCarriers\(\);/);
+  assert.match(appJs, /base\.audioRepairs = repCarriers\.repairs;/);
+  assert.match(appJs, /base\.audioRepairFilters = repCarriers\.filters;/);
+  // ?dev=1 hooks: session inspection + the registry-validated rule toggle +
+  // the measure/suggest/apply entry points + the structured ingest seam
+  assert.match(appJs, /getCleanSession: \(\) => \{/);
+  assert.match(appJs, /checked: CLEANUP_RULE_IDS\.filter\(id => clnChecked\.has\(id\)\),/);
+  assert.match(appJs, /setCleanRule: \(id, on\) => \{/);
+  assert.match(appJs, /if \(typeof id !== 'string' \|\| !CLEANUP_RULE_IDS\.includes\(id\)\) return false;/);
+  assert.match(appJs, /pullMeterClick: clnPullFromMeter,/);
+  assert.match(appJs, /suggestPasteClick: clnSuggestFromPaste,/);
+  assert.match(appJs, /applyCleanupClick: clnApplyNow,/);
+  assert.match(appJs, /resetCleanupClick: clnResetNow,/);
+  assert.match(appJs, /ingestCleanupMeasure,/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S62-B/S63-B/S64-B/S65-B pins ride it too)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  // ENGINE behavior pins - the GUI-facing contract (the full rule/threshold
+  // suite lives in tests/audiocleanup.test.mjs): the registry order, the
+  // reason quoting the measured value, the plan's atomicity (ONE filter
+  // string == composeRepairChains over the plan data), the override subset,
+  // the junk -> empty-plan contract and the frozen pure-data outputs
+  assert.deepEqual([...CLN.CLEANUP_RULE_IDS], ['noiseFloor', 'hum', 'sibilance', 'impulses']);
+  const dirtyAstats = '[Parsed_astats_0 @ 000001c0e4bfa000] Channel: 1\n'
+    + '[Parsed_astats_0 @ 000001c0e4bfa000] Peak level dB: -3.2\n'
+    + '[Parsed_astats_0 @ 000001c0e4bfa000] RMS level dB: -12.5\n'
+    + '[Parsed_astats_0 @ 000001c0e4bfa000] Noise floor dB: -42.0\n';
+  const res = CLN.suggestRepairs({ astats: dirtyAstats });
+  assert.equal(res.suggestions.length, 1);
+  assert.equal(res.suggestions[0].ruleId, 'noiseFloor');
+  assert.equal(res.suggestions[0].presetId, 'denoise');
+  // the REASON quotes the measured value (the checklist renders it verbatim)
+  assert.ok(res.suggestions[0].reason.includes('-42 dBFS'), 'the reason must quote the measured floor');
+  assert.deepEqual(res.suggestions[0].measured, { noiseFloorDb: -42 });
+  const plan = CLN.buildCleanupPlan({ astats: dirtyAstats });
+  assert.deepEqual(plan.presets.map(p => p.presetId), ['denoise']);
+  assert.ok(plan.filter.length > 0);
+  // atomicity: the plan filter IS composeRepairChains over the plan data
+  assert.equal(plan.filter, ARP.composeRepairChains(['denoise'], { denoise: plan.presets[0].params }).filter);
+  // pure data: deep-frozen + JSON round-trip (the ONE-UNDO-STEP contract)
+  assert.ok(Object.isFrozen(plan) && Object.isFrozen(plan.presets));
+  assert.deepEqual(JSON.parse(JSON.stringify(plan)), { presets: plan.presets.map(p => ({ presetId: p.presetId, params: p.params, reason: p.reason })), filter: plan.filter, warnings: plan.warnings });
+  // the override subset restricts the suggestion set (canonical order kept)
+  const all = CLN.suggestRepairs({ astats: dirtyAstats, hum: { freq: 50 }, sibilanceDb: -25, clickCount: 3 });
+  assert.deepEqual(all.suggestions.map(s => s.presetId), ['deClick', 'deHum', 'denoise', 'deEss']);
+  const onlyHum = CLN.suggestRepairs({ astats: dirtyAstats, hum: { freq: 50 }, sibilanceDb: -25, clickCount: 3 }, { rules: ['hum'] });
+  assert.deepEqual(onlyHum.suggestions.map(s => s.presetId), ['deHum']);
+  // junk never throws: missing/junk measurements degrade to an EMPTY plan
+  // (the GUI's empty-state + disabled-gate path)
+  for (const junk of [null, undefined, 'junk', 42, []]) {
+    const jp = CLN.buildCleanupPlan(junk);
+    assert.deepEqual(jp.presets, []);
+    assert.equal(jp.filter, '');
+  }
+  assert.deepEqual(CLN.buildCleanupPlan({}).warnings, []); // valid empty: no warnings
+  assert.ok(CLN.suggestRepairs({ noiseFloorDb: 'junk' }).warnings.length >= 1);
+});
+
+test('S66-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const clnKeys = [
+    'cln.title', 'cln.hint', 'cln.track.title',
+    'cln.paste', 'cln.paste.ph', 'cln.paste.title',
+    'cln.pull', 'cln.pull.title', 'cln.suggest', 'cln.suggest.title',
+    'cln.checklist', 'cln.empty.measure', 'cln.empty.clean',
+    'cln.no.meter', 'cln.no.floor.kind', 'cln.no.paste',
+    'cln.pulled', 'cln.pasted', 'cln.preview.empty',
+    'cln.plan.sum', 'cln.applied', 'cln.noop',
+    'cln.reset', 'cln.reset.title', 'cln.apply', 'cln.apply.title', 'cln.reset.done',
+    'help.row.clean', 'help.row.clean.keys'
+  ];
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of clnKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product terms (清理/建议/修复 - not
+  // transliterations; the FFmpeg filter names stay verbatim - locale-neutral
+  // like codec tokens) + the S43/S59 house quote style (no ASCII quotes) +
+  // no sprint tokens (the S43 whole-catalog gate)
+  const zh2 = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh2['cln.title'], '🧹 音频清理');
+  assert.ok(zh2['cln.hint'].includes('测量'));
+  assert.ok(zh2['cln.hint'].includes('建议'));
+  assert.ok(zh2['cln.apply'].includes('应用'));
+  assert.equal(zh2['help.row.clean.keys'], '工作室面板 → 🧹 音频清理');
+  const SQ2 = String.fromCharCode(34);
+  for (const k of clnKeys) assert.ok(!zh2[k].includes(SQ2), `zh.${k} must not carry ASCII quotes`);
+  const tokenRe2 = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of clnKeys) {
+    assert.ok(!tokenRe2.test(I18N.CATALOGS.en[k]) && !tokenRe2.test(zh2[k]),
+      `no sprint tokens may leak into ${k}`);
+  }
+  // the plan summary + the apply toast interpolate (single-pass)
+  assert.ok(I18N.CATALOGS.en['cln.plan.sum'].includes('{n}'));
+  assert.ok(zh2['cln.plan.sum'].includes('{n}'));
+  assert.ok(I18N.CATALOGS.en['cln.applied'].includes('{track}'));
+  assert.ok(I18N.CATALOGS.en['cln.applied'].includes('{n}'));
+  assert.ok(zh2['cln.applied'].includes('{track}'));
+  assert.ok(zh2['cln.applied'].includes('{n}'));
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.clean'\), t\('help\.row\.clean\.keys'\)\],/);
+  // the README grows the cleanup bullet (the feature list is the product
+  // surface record) + names the engine contract + the ONE-undo-step seam
+  const readme2 = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme2, /Guided audio cleanup \(S66-B\)/);
+  assert.match(readme2, /suggestRepairs/);
+  assert.match(readme2, /buildCleanupPlan/);
+  assert.match(readme2, /ingestCleanupMeasure/);
+  assert.match(readme2, /audioRepairs/);
+  assert.match(readme2, /audioRepairFilters/);
+  assert.match(readme2, /ONE undo step/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});

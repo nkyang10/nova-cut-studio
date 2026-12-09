@@ -3367,3 +3367,40 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 /* The muted state: readMeter's null contract (a missing reading) dims the
    row - the dash + empty bar already say "no reading"; never a fake zero. */
 .met-row.met-off .met-row-label, .met-row.met-off .met-row-val { color: var(--nc-text-muted); }
+
+/* ===== Sprint 66B (task-114): Guided Audio-Cleanup GUI ===== */
+/* Namespaced .cln-* and appended at the END of this file (the S47
+   collision-guard convention). No new @keyframes (the reduced-motion roster
+   stands) and NO transitions: the checklist + plan preview repaint
+   discretely on every measure/suggest/override (the S43 motion stance). The
+   card reuses the house blocks (.card / .card-head / .beats-info /
+   .row-split / .fld(.wide) / .chk / .acb-preview-head / .acb-preview /
+   .acb-dirty / .acb-actions / .tb-spacer); only the suggestion rows +
+   reasons, the warnings stack, the checklist head and the plan summary are
+   new. */
+.cln-checklist-head {
+  font-size: 11px; font-weight: 700; color: var(--nc-text-soft); margin-top: 10px;
+}
+.cln-suggestions {
+  margin-top: 6px; display: flex; flex-direction: column; gap: 6px;
+}
+.cln-sugg {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  padding: 6px 8px; background: var(--nc-surface);
+}
+.cln-sugg-pick { flex: 0 0 auto; font-weight: 700; }
+.cln-sugg-reason {
+  font-size: 10.5px; color: var(--nc-text-soft); flex: 1 1 200px;
+}
+.cln-warnings { margin-top: 6px; font-size: 10.5px; color: var(--nc-text-muted); }
+.cln-plan-sum { font-size: 11px; color: var(--nc-text-muted); margin-top: 6px; }
+/* The paste field: the house monospace (the filter/contract lines' family) +
+   the full-width field box (.fld.wide carries the layout). */
+#cln-paste {
+  width: 100%; box-sizing: border-box; border-radius: var(--r-sm);
+  font-family: 'Consolas', 'Menlo', monospace; font-size: 11px; resize: vertical;
+  user-select: text; background: var(--nc-surface); color: var(--nc-text);
+  border: 1px solid var(--nc-border); padding: 6px 8px;
+}
+#cln-paste:focus { outline: none; border-color: var(--nc-accent); }

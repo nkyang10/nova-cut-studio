@@ -315,6 +315,27 @@ import {
 // import statement on purpose: the S61-B pin owns the readMeter line above
 // byte-identically - the recipes.js precedent.)
 import { METER_KINDS, meterArgs } from './metering.js';
+// Sprint 66B (task-114): the parseAstats import - the cleanup card's paste
+// path uses the metering parser's RMS-trough floor surrogate when the pasted
+// text carries no "Noise floor dB" line (the engine's documented object
+// path). metering.js stays READ-ONLY; a THIRD import statement on purpose
+// (the S61-B/S65-B pins own the two lines above byte-identically - the
+// recipes.js precedent).
+import { parseAstats } from './metering.js';
+// Sprint 66B (task-114): the S66-A Guided Audio-Cleanup engine
+// (renderer/js/audiocleanup.js - READ-ONLY this sprint; imports audiorepair.js
+// only, commit b96dceb). CLEANUP_RULE_IDS is the frozen rule registry the
+// override checklist orders (noiseFloor/hum/sibilance/impulses - 1:1 onto the
+// four S63 repair presets); suggestRepairs(measurements, opts) ->
+// { suggestions, warnings } with each suggestion's REASON quoting the measured
+// value; buildCleanupPlan(measurements, opts) -> { presets, filter, warnings }
+// - the canonically ordered plan whose filter is ONE composed FFmpeg
+// filtergraph string (the pure-data ONE-UNDO-STEP unit: its presets feed the
+// SAME S63-B setTrackProp apply). Junk measurements degrade to an empty plan
+// and never throw (the house junk-tolerance pattern).
+import {
+  CLEANUP_RULE_IDS, suggestRepairs, buildCleanupPlan
+} from './audiocleanup.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -2826,6 +2847,7 @@ async function openProjectPath(p) {
     dkResetSession(); // Sprint 62B: the ducking editor session reloads from the new project's mix
     arpResetSession(); // Sprint 63B: the repair editor session is session-local too
     mstResetSession(); // Sprint 64B: the mastering editor session is session-local too
+    clnResetSession(); // Sprint 66B: the cleanup session is capture-derived - a new project re-measures
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2866,6 +2888,7 @@ function doNew(preset = null) {
   acbResetSession(); // Sprint 40B: a new project has no chain-builder session yet
   dkResetSession(); // Sprint 62B: a new project's ducking session reloads from the (default) mix
   arpResetSession(); // Sprint 63B: a new project has no repair session yet
+  clnResetSession(); // Sprint 66B: a new project has no cleanup session yet - re-measure
   mstResetSession(); // Sprint 64B: a new project has no mastering session yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
@@ -4634,6 +4657,11 @@ function exportJobs(outPath) {
     base.audioRepairs = repCarriers.repairs;
     base.audioRepairFilters = repCarriers.filters;
   }
+  // Sprint 66B (task-114): the guided cleanup flow rides THIS carrier with NO
+  // new keys - buildCleanupPlan's presets ARE the S63 repair model (the plan
+  // is pure data: its presets feed the same setTrackProp apply), so an applied
+  // cleanup surfaces here exactly like hand-applied repairs (the documented
+  // seam: cleanup state -> track.audioRepair -> repairExportCarriers).
   // Sprint 64B (task-112): the applied mastering state rides EVERY job's
   // settings - audioMastering ({ trackId: canonical model } for every track
   // with an applied master) + audioMasteringFilters ({ trackId: the composed
@@ -8655,6 +8683,404 @@ function wireAudioMeter() {
   // t()-driven DOM)
   onLocaleChange(() => { renderMeterUI(); });
   renderMeterUI();
+}
+
+// ---------- guided audio cleanup (Sprint 66B, task-114) ----------
+// The Guided Audio-Cleanup GUI on top of the S66-A engine
+// (renderer/js/audiocleanup.js - READ-ONLY). DESIGN DECISIONS (documented):
+//   - SURFACE (house placement): the flow rides the Studio panel's audio
+//     surface as its own 🧹 Clean audio card, directly under the 📊 Audio
+//     meter card - the audio surface reads Sound -> Ducking -> chain ->
+//     repair -> mastering -> METER -> CLEAN: the meter measures the mix and
+//     this flow is what you DO with a measurement. The house candidates were
+//     this, a button inside the meter card and a dialog; the card wins because
+//     the flow needs a track selector + the measure inputs + the suggestion
+//     checklist + the plan preview + the apply gate, and the guided flow is
+//     the phase-8 deep-audio capstone users are meant to discover.
+//   - FLOW (the deliverable): MEASURE (three feeds, one measurement object -
+//     the engine's { noiseFloorDb? / astats? / hum? / sibilanceDb? /
+//     clickCount? } schema): (1) PULL the 📊 meter session - the astats kind
+//     ONLY, the documented derivation boundary (ebur128 measures K-weighted
+//     loudness and volumedetect the max/mean pair; NEITHER carries a noise
+//     floor - the engine's own header says so, so the pull states the boundary
+//     instead of feeding a field the engine would reject); (2) PASTE raw
+//     FFmpeg measure output - the raw text rides the engine's astats STRING
+//     path (its own "Noise floor dB" key, LAST-OCCURRENCE-WINS) and a
+//     parseAstats result rides the OBJECT path (rmsTrough, the documented
+//     floor surrogate) when the text carries no such line; (3) the ?dev=1
+//     ingestCleanupMeasure hook hands the structured object straight in (the
+//     ingestMeterReading precedent - main.js/preload.js are OUT of this
+//     sprint's write scope; a dedicated cleanup IPC would run the measure
+//     contract, parse the stderr with the metering parsers and feed the same
+//     hook). SUGGEST: suggestRepairs runs every rule over the measurements and
+//     the checklist renders each suggestion - the preset name + the engine's
+//     VERBATIM reason (the reason quotes the measured value; the engine stays
+//     i18n-free by contract, the house pattern - warnings toast verbatim,
+//     reasons render verbatim). OVERRIDE: the checklist checkboxes are the
+//     opts.rules subset - unticking recomposes the plan through
+//     buildCleanupPlan (pure + deterministic, so the preview re-renders on
+//     every toggle). APPLY (ONE undo step): the plan's presets feed the SAME
+//     S63-B apply - the canonical repair model (enabled = the plan's presets
+//     at the engine params; the rest off at the schema defaults) persists on
+//     track.audioRepair through ONE setTrackProp; composeWithAudioChain
+//     verifies the composite + collects the warnings (toast verbatim, the
+//     arpApplyNow stance) and the 🩹 card below refreshes through its own
+//     store subscription.
+//   - INTEGRATION SEAM (documented loudly, S61-B/S62-B/S63-B/S64-B carrier
+//     precedent): the cleanup ships NO new carrier keys - buildCleanupPlan's
+//     presets ARE the S63 repair model (the plan is pure data), so an applied
+//     cleanup rides exportJobs EXACTLY like hand-applied repairs:
+//     audioRepairs ({ trackId: canonical model }) + audioRepairFilters
+//     ({ trackId: the composeRepairChains repair half }) through the existing
+//     repairExportCarriers() read of the PERSISTED track.audioRepair. The
+//     READ-ONLY exporter knows nothing of either - the carrier keys are the
+//     app-side contract (the queue restart snapshot, the CLI/batch consumers
+//     and a future exporter repair-awareness read them) - and exporter.js is
+//     NOT modified. The export summary already names the applied repair state
+//     (arpAppliedTrackCount), so an applied cleanup surfaces there too.
+//   - STATE: session-local (clnTrackId + clnMeasurements + clnSuggestions +
+//     clnChecked), the metText/arpTrackId hybrid - the track TARGET follows
+//     the store (the arpOnStoreChange precedent: fallback when the track
+//     vanished, badges refresh), but the MEASUREMENT session is capture-
+//     derived (it describes a captured file, not the project): store churn
+//     never clears it, and the project lifecycle resets DO (openProjectPath /
+//     doNew / template install - clnResetSession next to arpResetSession:
+//     after a project switch the old capture belongs to the old project, and
+//     re-measuring is one click away). Nothing is persisted.
+//   - BYTE STABILITY: no measurements -> no suggestions -> an empty plan ->
+//     the Apply gate stays disabled (the arp all-off stance); applying with
+//     every suggestion unticked toasts the noop and never touches the store.
+let clnTrackId = null;        // the track the plan applies to (session-local)
+let clnMeasurements = null;   // the measurement object the last suggest ran over
+let clnSuggestions = null;    // the last suggestRepairs suggestions (frozen) | null
+let clnWarnings = [];         // the engine warnings from the last suggest (rendered)
+let clnChecked = new Set();   // the override checklist: the ticked rule ids
+
+// Preset NAME labels ride the 🩹 card's i18n keys (the product names are
+// shared; the literal-key-map precedent - a miss falls back to the raw id,
+// never a crash). The checklist rows order by the engine's suggestion output
+// (the canonical preset order); clnChecked reads ride CLEANUP_RULE_IDS so the
+// dev-hook inspection is deterministic too.
+const CLN_PRESET_LABEL_KEYS = Object.freeze({
+  deEss: 'arp.preset.deEss', deClick: 'arp.preset.deClick',
+  deHum: 'arp.preset.deHum', denoise: 'arp.preset.denoise'
+});
+
+const clnTracks = () => ((state.project && state.project.tracks) || []);
+
+function clnDefaultTrackId() {
+  const tracks = clnTracks();
+  const audio = tracks.find(tr => tr.kind === 'audio'); // an audio track first (the arp precedent)
+  return (audio || tracks[0] || { id: null }).id;
+}
+
+// ---- MEASURE: the three feeds shape ONE engine measurement object ----
+
+// The meter-session pull. The astats kind ONLY carries the floor derivation
+// boundary (the engine's header: ebur128 contributes NOTHING to the floor,
+// volumedetect has no floor key) - the sentinels drive the honest toasts.
+function clnMeasureFromMeter() {
+  if (metText === null) return 'no-reading';
+  if (metKind !== 'astats') return 'no-floor-kind';
+  return { astats: metText }; // the raw text: the engine reads its own floor key, last-wins
+}
+
+// The paste path: the raw text rides the engine's astats STRING path when it
+// carries the filter's own "Noise floor dB" line; otherwise the parseAstats
+// OBJECT path (rmsTrough, the documented floor surrogate). Text neither path
+// can read still rides the string path - the engine degrades it to no floor
+// (an empty plan, never a throw - the junk-tolerance contract).
+function clnMeasureFromPaste(text) {
+  const s = typeof text === 'string' ? text : '';
+  if (!s.trim()) return null;
+  if (/Noise floor dB:/.test(s)) return { astats: s };
+  const parsed = parseAstats(s);
+  if (Number.isFinite(parsed.rmsTrough)) return { astats: parsed };
+  return { astats: s };
+}
+
+// One measure entry point: every feed lands here - the measurements replace
+// the session state, suggestRepairs re-runs over ALL rules, the checklist
+// starts fully ticked (the suggestions ARE the default selection; the
+// override is the user's) and the warnings render verbatim.
+function clnRunMeasurements(measurements, toastKey) {
+  clnMeasurements = measurements;
+  const res = suggestRepairs(measurements);
+  clnSuggestions = res.suggestions;
+  clnWarnings = res.warnings.slice();
+  clnChecked = new Set(CLEANUP_RULE_IDS.filter(id => res.suggestions.some(s => s.ruleId === id)));
+  renderCleanAll();
+  if (toastKey) toast(toastKey, 'info', 2600);
+}
+
+function clnPullFromMeter() {
+  const m = clnMeasureFromMeter();
+  if (m === 'no-reading') { toast(t('cln.no.meter'), 'info', 4200); return; }
+  if (m === 'no-floor-kind') { toast(t('cln.no.floor.kind'), 'info', 5200); return; }
+  clnRunMeasurements(m, t('cln.pulled'));
+}
+
+function clnSuggestFromPaste() {
+  const el = $('cln-paste');
+  const m = clnMeasureFromPaste(el ? el.value : '');
+  if (!m) { toast(t('cln.no.paste'), 'info'); return; }
+  clnRunMeasurements(m, t('cln.pasted'));
+}
+
+// ?dev=1 ingest seam (THE documented structured feed): hand the engine its
+// measurement object directly (the schema above; junk degrades per rule with
+// a warning, never throws) and the flow measures + suggests immediately.
+// Returns true when the session now carries measurements. A dedicated cleanup
+// IPC (main.js/preload.js - out of this sprint's write scope) feeds the same
+// hook: it runs the measure contract and parses the stderr with the metering
+// parsers (the house parsers) before handing the object here.
+function ingestCleanupMeasure(measurements) {
+  if (measurements === null || typeof measurements !== 'object' || Array.isArray(measurements)) return false;
+  clnRunMeasurements(measurements, null);
+  return true;
+}
+
+// The CURRENT plan: buildCleanupPlan over the session measurements restricted
+// to the ticked rules (the override checklist IS the opts.rules subset; an
+// empty selection is the engine's deliberate opt-out -> an empty plan, no
+// warning). Pure + deterministic - the preview re-renders on every toggle.
+function clnCurrentPlan() {
+  if (!clnMeasurements) return { presets: [], filter: '' };
+  return buildCleanupPlan(clnMeasurements, { rules: [...clnChecked] });
+}
+
+// ---- rendering ----
+function renderCleanTrackOptions() {
+  const sel = $('cln-track');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const tracks = clnTracks();
+  if (!tracks.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = t('arp.track.none');
+    sel.appendChild(o);
+    return;
+  }
+  for (const tr of tracks) {
+    const o = document.createElement('option');
+    o.value = tr.id;
+    const icon = tr.kind === 'audio' ? '🎧' : '🎬'; // timeline.js chip parity (the arp precedent)
+    const model = arpTrackModel(tr.id); // the 🩹 card's canonical read (shared model, shared badge)
+    const repaired = REPAIR_CANONICAL_ORDER.some(id => model[id].on);
+    o.textContent = `${icon} ${tr.name}${repaired ? ' · ' + t('arp.track.hasrepair') : ''}`;
+    sel.appendChild(o);
+  }
+  sel.value = clnTrackId && tracks.some(tr => tr.id === clnTrackId) ? clnTrackId : (tracks[0] || { id: '' }).id;
+}
+
+// The override checklist: one row per suggestion - the preset-name toggle
+// (runtime-built, data-rule delegation - the acb stage-row contract, no
+// per-control ids) + the engine's VERBATIM reason (the reason quotes the
+// measured value; the engine stays i18n-free by contract).
+function renderCleanSuggestions() {
+  const host = $('cln-suggestions');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const s of (clnSuggestions || [])) {
+    const row = document.createElement('div');
+    row.className = 'cln-sugg';
+    row.setAttribute('role', 'listitem'); // the container carries role="list" (the S43 precedent)
+    const lab = document.createElement('label');
+    lab.className = 'chk cln-sugg-pick';
+    const inp = document.createElement('input');
+    inp.type = 'checkbox';
+    inp.dataset.rule = s.ruleId;
+    inp.checked = clnChecked.has(s.ruleId);
+    const name = document.createElement('span');
+    name.textContent = CLN_PRESET_LABEL_KEYS[s.presetId] ? t(CLN_PRESET_LABEL_KEYS[s.presetId]) : s.presetId;
+    lab.append(inp, name);
+    const reason = document.createElement('span');
+    reason.className = 'cln-sugg-reason';
+    reason.textContent = s.reason;
+    row.append(lab, reason);
+    host.appendChild(row);
+  }
+}
+
+// The engine warnings render verbatim under the checklist (the measurement/
+// opts degradation notes - e.g. a hum without a usable frequency).
+function renderCleanWarnings() {
+  const el = $('cln-warnings');
+  if (!el) return;
+  el.innerHTML = '';
+  for (const w of clnWarnings) {
+    const d = document.createElement('div');
+    d.textContent = w;
+    el.appendChild(d);
+  }
+}
+
+// The live half: the checklist head + the empty states (no measurements yet
+// vs measurements inside every threshold), the plan preview, the plan summary
+// and the Apply gate (disabled while the plan is empty or no track is
+// selected - the arpApplyNow gate stance).
+function updateCleanLive() {
+  const sugg = clnSuggestions || [];
+  const head = $('cln-checklist-head');
+  if (head) head.classList.toggle('hidden', sugg.length === 0);
+  const empty = $('cln-empty');
+  if (empty) {
+    if (!clnMeasurements) {
+      empty.textContent = t('cln.empty.measure');
+      empty.classList.remove('hidden');
+    } else if (!sugg.length) {
+      empty.textContent = t('cln.empty.clean');
+      empty.classList.remove('hidden');
+    } else {
+      empty.classList.add('hidden');
+    }
+  }
+  const plan = clnCurrentPlan();
+  const prev = $('cln-preview');
+  if (prev) {
+    prev.textContent = plan.filter || t('cln.preview.empty');
+    prev.classList.toggle('acb-preview-empty', !plan.filter);
+  }
+  const sum = $('cln-plan-sum');
+  if (sum) {
+    sum.textContent = plan.presets.length ? t('cln.plan.sum', { n: plan.presets.length }) : '';
+    sum.classList.toggle('hidden', !plan.presets.length);
+  }
+  const apply = $('cln-apply');
+  if (apply) apply.disabled = !plan.presets.length || !clnTrackId;
+}
+
+function renderCleanAll() {
+  renderCleanTrackOptions();
+  renderCleanSuggestions();
+  renderCleanWarnings();
+  updateCleanLive();
+}
+
+// ---- actions ----
+// Project lifecycle: the session is capture-derived - a project switch
+// re-measures (the arpResetSession stance; the meter pull is one click away).
+function clnResetSession() {
+  clnTrackId = clnDefaultTrackId();
+  clnMeasurements = null;
+  clnSuggestions = null;
+  clnWarnings = [];
+  clnChecked = new Set();
+  const el = $('cln-paste');
+  if (el) el.value = '';
+  renderCleanAll();
+}
+
+// Every store change: the target track follows the store (badges refresh, the
+// selection falls back when its track vanished - the arpOnStoreChange
+// precedent). The measurement session is capture-derived and survives store
+// churn (it describes a captured file, not the project - the metText stance).
+function clnOnStoreChange() {
+  if (clnTrackId && !getTrack(clnTrackId)) clnTrackId = null; // removed under us
+  if (!clnTrackId) clnTrackId = clnDefaultTrackId();
+  renderCleanAll();
+}
+
+// 💾 Apply cleanup (ONE undo step): the plan's presets feed the SAME S63-B
+// apply - the canonical repair model (enabled = the plan's presets at the
+// engine params; the rest off at the schema defaults) persists on
+// track.audioRepair through ONE setTrackProp. composeWithAudioChain verifies
+// the composite (the repairs slot IN FRONT of the track's chain stages) +
+// collects the warnings (toast verbatim, the arpApplyNow stance); the 🩹 card
+// below refreshes through its own store subscription - what the user sees is
+// what will export. An empty plan (nothing ticked) never touches the store
+// (the byte-stability stance).
+function clnApplyNow() {
+  if (!clnTrackId) return;
+  const plan = clnCurrentPlan();
+  if (!plan.presets.length) { toast(t('cln.noop'), 'info'); return; }
+  const model = {};
+  for (const id of REPAIR_PRESET_IDS) model[id] = { on: false, ...repairPresetParams(id) };
+  const ids = [];
+  const opts = {};
+  for (const p of plan.presets) {
+    model[p.presetId] = { on: true, ...p.params };
+    ids.push(p.presetId);
+    opts[p.presetId] = p.params;
+  }
+  const composed = composeWithAudioChain(getTrackAudioChain(clnTrackId), ids, opts);
+  setTrackProp(clnTrackId, 'audioRepair', model); // ONE undo step
+  renderCleanAll(); // the track badges refresh (the repair card already followed the store)
+  toast(t('cln.applied', { track: acbTrackName(clnTrackId), n: plan.presets.length }), 'good', 4200);
+  for (const w of composed.warnings) toast(w, 'warn', 6500);
+}
+
+// ↺ Reset session: an ACTION control - the measurements, the suggestions, the
+// warnings and the paste drop; the track selection stays (it is a UI
+// preference, the metClearNow stance).
+function clnResetNow() {
+  clnMeasurements = null;
+  clnSuggestions = null;
+  clnWarnings = [];
+  clnChecked = new Set();
+  const el = $('cln-paste');
+  if (el) el.value = '';
+  renderCleanAll();
+  toast(t('cln.reset.done'), 'info', 3200);
+}
+
+// Copy: the preview is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C
+// (the arpCopyPreview pattern).
+async function clnCopyPreview() {
+  const el = $('cln-preview');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text || text === t('cln.preview.empty')) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2200);
+  } catch (e) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast(t('acb.copy.select'), 'info', 3200);
+    } catch (e2) {
+      toast(t('acb.copy.fail'), 'warn');
+    }
+  }
+}
+
+// The override checklist: container delegation - a tick toggles the rule in
+// clnChecked and the plan preview recomposes through clnCurrentPlan (the
+// engine is pure + deterministic, so the recompose is exact).
+function clnOnCheckEvent(e) {
+  const el = e.target;
+  const ruleId = el.dataset ? el.dataset.rule : undefined;
+  if (!ruleId || !CLEANUP_RULE_IDS.includes(ruleId)) return;
+  if (el.checked === true) clnChecked.add(ruleId);
+  else clnChecked.delete(ruleId);
+  updateCleanLive();
+}
+
+function wireAudioCleanup() {
+  if (!$('cln-card')) return; // the card ships with the Studio panel; guard
+  clnResetSession(); // default track + first paint
+  $('cln-track').addEventListener('change', e => {
+    clnTrackId = e.target.value || null;
+    updateCleanLive(); // the apply gate follows the target (the session stays)
+  });
+  $('cln-pull').addEventListener('click', clnPullFromMeter);
+  $('cln-suggest').addEventListener('click', clnSuggestFromPaste);
+  $('cln-reset').addEventListener('click', clnResetNow);
+  $('cln-apply').addEventListener('click', clnApplyNow);
+  $('cln-copy').addEventListener('click', () => { void clnCopyPreview(); });
+  $('cln-suggestions').addEventListener('change', clnOnCheckEvent);
+  // the target track follows the store; the measurement session is
+  // capture-derived (the metText/arpTrackId hybrid above) + locale switches
+  // repaint the t()-driven DOM
+  on('change', clnOnStoreChange);
+  onLocaleChange(() => { renderCleanAll(); });
+  renderCleanAll();
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -16379,6 +16805,8 @@ function openHelp() {
       [t('help.row.mst'), t('help.row.mst.keys')],
       // Sprint 65B (task-113): Audio Metering GUI (LUFS + peak meters over the readMeter contract)
       [t('help.row.met'), t('help.row.met.keys')],
+      // Sprint 66B (task-114): Guided Audio-Cleanup GUI (measure -> suggest -> apply with per-preset reasons)
+      [t('help.row.clean'), t('help.row.clean.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20303,6 +20731,7 @@ function newProjectFromTemplate(id) {
   dkResetSession(); // Sprint 62B: the ducking editor session is session-local to the old project too
   arpResetSession(); // Sprint 63B: the repair editor session is session-local to the old project too
   mstResetSession(); // Sprint 64B: the mastering editor session is session-local to the old project too
+  clnResetSession(); // Sprint 66B: the cleanup session is session-local to the old project too
   renderMediaBin();
   renderBrandPicker();
   renderStudio();
@@ -21732,7 +22161,8 @@ async function boot() {
   wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
   wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
   wireMasteringChain();  // Sprint 64B (task-112): Mastering chain card (preset picker + S61 target compose + live filter preview + apply/clear)
-  wireAudioMeter();      // Sprint 65B (task-113): Audio meter card (LUFS + peak bars + RMS readout over readMeter's contract + the meterArgs measure contract + the ingest seam)
+  wireAudioMeter();      // Sprint 65B (task-113): Audio meter card (LUFS + peak bars + RMS readout over readMeter's contract + the meterArgs measure contract +
+  wireAudioCleanup();    // Sprint 66B (task-114): Guided audio-cleanup card (meter pull + paste measure -> suggestion checklist with verbatim reasons -> override + plan preview -> apply ONE undo step) the ingest seam)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
@@ -22155,6 +22585,35 @@ async function boot() {
       setMeterKind,
       clearMeterClick: metClearNow,
       ingestMeterReading,
+      // Sprint 66B (task-114): guided audio-cleanup GUI - session inspection +
+      // the registry-validated rule toggle (the override checklist) + the
+      // measure/suggest/apply entry points + the structured measurement ingest
+      // seam (the ?dev=1 feed until a dedicated cleanup IPC lands - the
+      // ingestMeterReading precedent). ingestLoudnessMeasure below stays the
+      // last key - its pin stands.
+      getCleanSession: () => {
+        const plan = clnCurrentPlan();
+        return {
+          trackId: clnTrackId,
+          measurements: clnMeasurements,
+          suggestions: clnSuggestions ? clnSuggestions.map(s => ({ ruleId: s.ruleId, presetId: s.presetId, reason: s.reason })) : null,
+          checked: CLEANUP_RULE_IDS.filter(id => clnChecked.has(id)),
+          filter: plan.filter,
+          presetIds: plan.presets.map(p => p.presetId)
+        };
+      },
+      setCleanRule: (id, on) => {
+        if (typeof id !== 'string' || !CLEANUP_RULE_IDS.includes(id)) return false;
+        if (on === true) clnChecked.add(id);
+        else clnChecked.delete(id);
+        renderCleanAll();
+        return true;
+      },
+      pullMeterClick: clnPullFromMeter,
+      suggestPasteClick: clnSuggestFromPaste,
+      applyCleanupClick: clnApplyNow,
+      resetCleanupClick: clnResetNow,
+      ingestCleanupMeasure,
       ingestLoudnessMeasure
     };
   }
