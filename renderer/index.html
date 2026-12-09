@@ -270,6 +270,64 @@
           <div id="mix-preset-hint" class="mix-hint"></div>
         </div>
 
+        <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
+             top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
+             DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,
+             duckingFilterArgs, resolveSidechainSource). SURFACE DECISION
+             (documented): the editor rides the Studio panel's audio surface
+             as its own card, directly under the 🎚 Sound card whose ducking
+             gate it refines - the house's two candidates were this or a
+             section inside the S40-B audio-chain card, and the standalone
+             card wins because ducking is a PROJECT-level final-mix decision
+             while the audio-chain card is per-track; the four param controls
+             + sidechain picker + live filter preview also need the room.
+             Every param control carries the DUCKING_SCHEMA range as
+             min/max; the source picker's options are runtime-built in app.js
+             (renderDuckSourceOptions - the #acb-track precedent); the
+             trigger line + filter preview announce (aria-live - the S59-B
+             a11y precedent). The defaults ARE the shipped ducking (the
+             engine's byte-stability contract). -->
+        <div class="card" id="dk-card">
+          <div class="card-head" data-i18n="dk.title">🎚 Ducking</div>
+          <div class="beats-info" data-i18n="dk.hint">Sidechain ducking craft (research N38): the compressor rides the sound you want to duck, the trigger is the track that ducks it, and recovery is set by ear. The defaults ARE the shipped ducking — nothing changes until you edit.</div>
+          <label class="chk"><input type="checkbox" id="dk-enabled" checked data-i18n-title="dk.enabled.title" title="Master switch: off emits no sidechain-compression filter at all"> <span data-i18n="dk.enabled">Enable ducking</span></label>
+          <div class="dk-param">
+            <span class="dk-param-label" data-i18n="dk.threshold">Threshold (dB)</span>
+            <input type="range" id="dk-threshold" min="-60" max="0" step="0.5" value="-26" data-i18n-aria="dk.threshold.aria" aria-label="Duck depth threshold in decibels, minus 60 to 0">
+            <input type="number" id="dk-threshold-num" min="-60" max="0" step="0.5" value="-26" data-i18n-aria="dk.threshold.aria" aria-label="Duck depth threshold in decibels, minus 60 to 0">
+          </div>
+          <div class="dk-param">
+            <span class="dk-param-label" data-i18n="dk.ratio">Ratio</span>
+            <input type="range" id="dk-ratio" min="1" max="20" step="0.5" value="6" data-i18n-aria="dk.ratio.aria" aria-label="Ducking compression ratio, 1 to 20">
+            <input type="number" id="dk-ratio-num" min="1" max="20" step="0.5" value="6" data-i18n-aria="dk.ratio.aria" aria-label="Ducking compression ratio, 1 to 20">
+          </div>
+          <div class="dk-param">
+            <span class="dk-param-label" data-i18n="dk.attack">Attack (ms)</span>
+            <input type="range" id="dk-attack" min="0.1" max="500" step="0.5" value="18" data-i18n-aria="dk.attack.aria" aria-label="Duck attack time in milliseconds, 0.1 to 500">
+            <input type="number" id="dk-attack-num" min="0.1" max="500" step="0.5" value="18" data-i18n-aria="dk.attack.aria" aria-label="Duck attack time in milliseconds, 0.1 to 500">
+          </div>
+          <div class="dk-param">
+            <span class="dk-param-label" data-i18n="dk.release">Release (ms)</span>
+            <input type="range" id="dk-release" min="1" max="2000" step="5" value="420" data-i18n-aria="dk.release.aria" aria-label="Duck release recovery time in milliseconds, 1 to 2000">
+            <input type="number" id="dk-release-num" min="1" max="2000" step="5" value="420" data-i18n-aria="dk.release.aria" aria-label="Duck release recovery time in milliseconds, 1 to 2000">
+          </div>
+          <label class="fld"><span data-i18n="dk.source">Sidechain trigger</span>
+            <select id="dk-source" data-i18n-title="dk.source.title" title="The track whose audio gates the duck — a track id, or the voice role the shipped ducking uses"></select>
+          </label>
+          <div id="dk-trigger-sum" class="dk-trigger-sum" aria-live="polite"></div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="dk.preview">FFmpeg filter preview</span>
+            <button id="dk-copy" class="mini" data-i18n="dk.copy" data-i18n-aria="dk.copy.aria" data-i18n-title="dk.copy.title" title="Copy the filter string to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="dk-preview" class="acb-preview"></code>
+          <div class="acb-actions">
+            <span id="dk-dirty" class="acb-dirty hidden" data-i18n="dk.dirty">unsaved</span>
+            <span class="tb-spacer"></span>
+            <button id="dk-reset" class="mini pill" data-i18n="dk.reset" data-i18n-title="dk.reset.title" title="Fill the editor with the shipped-ducking defaults (the engine byte-stability contract); Apply persists them">↺ Reset to defaults</button>
+            <button id="dk-apply" class="mini pill accent" data-i18n="dk.apply" data-i18n-title="dk.apply.title" title="Persist the ducking model on the project mix and arm the ducking gate (ONE undo step)">💾 Apply to project</button>
+          </div>
+        </div>
+
         <!-- Sprint 40B (task-79): Audio Chain Builder card - the per-track
              processing-chain editor on top of the S40-A engine (audiochain.js).
              SURFACE DECISION (documented): the timeline track headers are

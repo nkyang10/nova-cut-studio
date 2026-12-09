@@ -4268,3 +4268,200 @@ test('S61-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S62-B
+   Ducking Editor & Sidechain Routing GUI (task-110, research N38 phase-8
+   deep audio): the Studio-panel ducking editor on top of the S62-A engine
+   (renderer/js/ducking.js - READ-ONLY). Static contract checks over
+   index.html / app.js / style.css / the catalogs / README, plus the engine
+   byte-stability pins (the pure ESM engine is imported directly). Documented
+   decisions the pins enforce:
+     - SURFACE: a dedicated 🎚 Ducking card in the Studio panel's audio
+       surface, directly under the 🎚 Sound card (the house's two candidates
+       were this or a section inside the S40-B audio-chain card; ducking is
+       a PROJECT-level final-mix decision while the audio-chain card is
+       per-track, and the controls + picker + preview need the room).
+     - CONTROLS: threshold/ratio/attack/release bind the DUCKING_SCHEMA
+       ranges (min/max + defaults); the sidechain picker resolves through
+       resolveSidechainSource over the project tracks; the enable toggle is
+       the engine's master switch; the LIVE preview is duckingFilterArgs of
+       the current editor state (the GUI never hand-shapes a filter string).
+     - INTEGRATION SEAM: exportJobs carries duckingParams + duckingFilter on
+       EVERY job's settings (the S61-B loudness-carrier precedent). The
+       READ-ONLY exporter keeps its shipped hardcoded sidechaincompress byte
+       string and consumes only the boolean ducking - exporter.js is NOT
+       modified this sprint (the carrier keys are the app-side contract).
+     - BYTE-STABILITY DEFAULT: normalizeDucking(null) is exactly
+       DUCKING_DEFAULTS and duckingFilterArgs over the defaults is a fixed
+       deterministic string - an untouched editor changes nothing. */
+
+const DUCK = await import('../renderer/js/ducking.js');
+const exporterJsS62 = read('renderer/js/exporter.js'); // the S40-B const is block-scoped; re-read for the seam pins
+
+test('S62-B: the ducking editor exists, is labelled, and binds the DUCKING_SCHEMA ranges', () => {
+  // the fixed containers live in the Studio panel's audio surface (the
+  // documented placement); only these ids are declared
+  for (const id of ['dk-card', 'dk-enabled', 'dk-threshold', 'dk-threshold-num',
+    'dk-ratio', 'dk-ratio-num', 'dk-attack', 'dk-attack-num', 'dk-release',
+    'dk-release-num', 'dk-source', 'dk-trigger-sum', 'dk-preview', 'dk-copy',
+    'dk-dirty', 'dk-apply', 'dk-reset']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // house placement: between the Sound card's ducking gate and the
+  // audio-chain card (the audio surface groups together)
+  const iSound = html.indexOf('id="mix-ducking"');
+  const iDk = html.indexOf('id="dk-card"');
+  const iAcb = html.indexOf('id="acb-card"');
+  assert.ok(iSound > -1 && iDk > iSound && iAcb > iDk,
+    'the ducking card rides between the Sound card and the audio-chain card');
+  // every param control carries the schema range as min/max and starts at the
+  // schema default (the schema is the single source of truth)
+  for (const key of ['threshold', 'ratio', 'attack', 'release']) {
+    const spec = DUCK.DUCKING_SCHEMA[key];
+    assert.ok(html.includes(`id="dk-${key}" min="${spec.min}" max="${spec.max}"`),
+      `#dk-${key} must bind the DUCKING_SCHEMA range`);
+    assert.ok(html.includes(`id="dk-${key}-num" min="${spec.min}" max="${spec.max}"`),
+      `#dk-${key}-num must bind the DUCKING_SCHEMA range`);
+    assert.ok(html.includes(`value="${spec.default}"`),
+      `the ${key} control must start at the schema default ${spec.default}`);
+  }
+  // a11y: the trigger line announces; the source picker is labelled + titled;
+  // the param inputs carry accessible names (the S59-B precedent)
+  assert.match(html, /id="dk-trigger-sum" class="dk-trigger-sum" aria-live="polite"/);
+  assert.match(html, /id="dk-preview" class="acb-preview"/);
+  assert.match(html, /id="dk-source"[^>]*data-i18n-title="dk\.source\.title"/);
+  for (const key of ['threshold', 'ratio', 'attack', 'release']) {
+    assert.ok(new RegExp(`id="dk-${key}"[^>]*data-i18n-aria="dk\\.${key}\\.aria"`).test(html),
+      `#dk-${key} must carry an accessible name`);
+  }
+  // the app imports the engine symbols (ducking.js READ-ONLY)
+  assert.match(appJs, /import \{\s+DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking, duckingFilterArgs,\s+resolveSidechainSource\s+\} from '\.\/ducking\.js';/);
+  // the wiring rides boot + one listener per control family
+  assert.match(appJs, /wireDuckingEditor\(\);/);
+  assert.match(appJs, /\$\('dk-enabled'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('dk-source'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('dk-apply'\)\.addEventListener\('click', dkApplyNow\);/);
+  assert.match(appJs, /\$\('dk-reset'\)\.addEventListener\('click', dkResetNow\);/);
+  assert.match(appJs, /\$\('dk-copy'\)\.addEventListener\('click'/);
+  // the param controls come FROM the schema (number-type keys, schema order)
+  assert.match(appJs, /const DK_PARAM_KEYS = Object\.keys\(DUCKING_SCHEMA\)\.filter\(k => DUCKING_SCHEMA\[k\]\.type === 'number'\);/);
+  // the sidechain picker resolves through the engine over the project tracks
+  // and offers the voice-role default + every track (runtime-built options)
+  assert.match(appJs, /resolveSidechainSource\(dkTracks\(\), dkState\.sidechainSource, null\)/);
+  assert.match(appJs, /voice\.value = 'voice';/);
+  assert.match(appJs, /o\.value = tr\.id;/);
+  // apply = ONE undo step: the model persists + the gate arms together
+  assert.match(appJs, /setMix\(\{ ducking: model\.enabled, duckingParams: model \}\);/);
+  // project lifecycle resets ride next to the chain-builder resets
+  // (definition + openProjectPath + doNew + template install)
+  assert.ok((appJs.match(/dkResetSession\(\)/g) || []).length >= 4,
+    'dkResetSession must be defined + called on every project lifecycle reset');
+  // the CSS rides the house tokens; no new keyframes (the reduced-motion
+  // roster stands - the S43 gate)
+  assert.match(css, /\.dk-param \{/);
+  assert.match(css, /\.dk-trigger-sum \{/);
+  assert.match(css, /\.dk-preview-off \{/);
+  const dkCssSlice = css.slice(css.indexOf('/* ===== Sprint 62B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(dkCssSlice.length > 0 && !dkCssSlice.includes('@keyframes'),
+    'the ducking card CSS adds no keyframes');
+});
+
+test('S62-B: the editor drives the job contract; the exporter ducking stage stays byte-parity (untouched)', () => {
+  // exportJobs rides the normalized model + the composed filter on EVERY job
+  // (base covers the primary render + the batch targets)
+  assert.match(appJs, /const duckModel = normalizeDucking\(dkState\);\s+base\.duckingParams = \{ \.\.\.duckModel \};\s+base\.duckingFilter = duckingFilterArgs\(duckModel\);/);
+  // the live preview is duckingFilterArgs of the current editor state
+  assert.match(appJs, /const filter = duckingFilterArgs\(dkState\);/);
+  // the READ-ONLY exporter: the shipped hardcoded ducking stands
+  // byte-identical and the exporter never imports the ducking engine
+  // (exporter.js is NOT modified this sprint - the carrier keys are the
+  // documented app-side seam)
+  assert.match(exporterJsS62, /sidechaincompress=threshold=0\.05:ratio=6:attack=18:release=420:level_sc=1:makeup=1/);
+  assert.ok(!exporterJsS62.includes('./ducking.js'),
+    'exporter.js must not import ducking.js this sprint');
+  // the export summary: the shipped literal at the default state (byte
+  // stability), the edited model names its own numbers
+  assert.match(appJs, /parts\.push\(dmDefault \? 'auto-ducking' : t\('export\.ducking\.edited'/);
+  // ?dev=1 hooks: session inspection + the schema-validated setter + the
+  // two action entry points (automation parity)
+  assert.match(appJs, /getDuckingSession: \(\) => \(\{/);
+  assert.match(appJs, /setDuckingParam: \(key, value\) => \{/);
+  assert.match(appJs, /Object\.hasOwn\(DUCKING_SCHEMA, key\)/);
+  assert.match(appJs, /applyDuckingClick: dkApplyNow,/);
+  assert.match(appJs, /resetDuckingClick: dkResetNow,/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S62-B: default byte-stability - no editor state IS the shipped ducking', () => {
+  // normalizeDucking with NO editor state is exactly the defaults, silently
+  assert.deepEqual(DUCK.normalizeDucking(undefined), DUCK.DUCKING_DEFAULTS);
+  assert.deepEqual(DUCK.normalizeDucking(null), DUCK.DUCKING_DEFAULTS);
+  // idempotent (the engine contract the editor rides)
+  const once = DUCK.normalizeDucking({ threshold: '-30', ratio: 999 });
+  assert.deepEqual(DUCK.normalizeDucking(once), once);
+  // the defaults compose the fixed deterministic filter string - the shipped
+  // graph position (the -26 dB default is the clean product rounding of the
+  // shipped 0.05-linear threshold; the ducking.js header documents the
+  // functional identity)
+  assert.equal(DUCK.duckingFilterArgs(DUCK.DUCKING_DEFAULTS),
+    'sidechaincompress=threshold=-26dB:ratio=6:attack=18:release=420:level_sc=1:makeup=1');
+  // disabled emits nothing (the enable toggle's contract)
+  assert.equal(DUCK.duckingFilterArgs({ ...DUCK.DUCKING_DEFAULTS, enabled: false }), null);
+  // the app's editor session starts there: dkState initializes at the silent
+  // defaults and dkResetSession reloads the project mix through
+  // normalizeDucking (absent duckingParams -> the defaults, no warnings)
+  assert.match(appJs, /let dkState = normalizeDucking\(null\);/);
+  assert.match(appJs, /dkState = normalizeDucking\(mix\.duckingParams\);/);
+  // routing: the voice-role default + the junk fallbacks the picker relies on
+  const tracks = [
+    { id: 't1', kind: 'audio', role: 'voice', name: 'VO' },
+    { id: 't2', kind: 'audio', role: 'music', name: 'Bed' }
+  ];
+  assert.equal(DUCK.resolveSidechainSource(tracks, 'voice').id, 't1');
+  assert.equal(DUCK.resolveSidechainSource(tracks, 't2').id, 't2');
+  assert.equal(DUCK.resolveSidechainSource(tracks, 'nope').id, 't1'); // fallback: first voice track
+  assert.equal(DUCK.resolveSidechainSource([{ id: 't2', role: 'music' }], 'voice'), null); // no voice track
+});
+
+test('S62-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const dkKeys = [
+    'dk.title', 'dk.hint', 'dk.enabled', 'dk.enabled.title',
+    'dk.threshold', 'dk.threshold.title', 'dk.threshold.aria',
+    'dk.ratio', 'dk.ratio.title', 'dk.ratio.aria',
+    'dk.attack', 'dk.attack.title', 'dk.attack.aria',
+    'dk.release', 'dk.release.title', 'dk.release.aria',
+    'dk.source', 'dk.source.title', 'dk.source.voice',
+    'dk.trigger.resolved', 'dk.trigger.none',
+    'dk.preview', 'dk.preview.disabled',
+    'dk.copy', 'dk.copy.aria', 'dk.copy.title',
+    'dk.dirty', 'dk.apply', 'dk.apply.title', 'dk.applied',
+    'dk.reset', 'dk.reset.title', 'dk.reset.done',
+    'export.ducking.edited', 'help.row.dk', 'help.row.dk.keys'
+  ];
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of dkKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product term (闪避, not a transliteration) + the
+  // S43/S59 house quote style (「」 interpolated names, no ASCII quotes)
+  const zh = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh['dk.title'], '🎚 自动闪避');
+  assert.ok(zh['dk.hint'].includes('侧链'));
+  assert.ok(zh['dk.release'].includes('恢复'));
+  assert.equal(zh['help.row.dk.keys'], '工作室面板 → 🎚 自动闪避');
+  const SQ = String.fromCharCode(34);
+  for (const k of dkKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.dk'\), t\('help\.row\.dk\.keys'\)\],/);
+  // the README grows the ducking-editor bullet (the feature list is the
+  // product surface record)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Ducking editor & sidechain routing \(S62-B\)/);
+  assert.match(readme, /duckingParams/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});

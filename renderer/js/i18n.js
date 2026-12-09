@@ -2621,7 +2621,49 @@ export const CATALOGS = {
     'loud.measure.samplepeak': 'astats cross-check: sample peak {peak} dB / RMS {rms} dB (sample peak — not true peak)',
     'loud.measure.source': 'sources: {source}',
     'help.row.loud': 'Per-platform loudness — pick the platform target (YouTube / Apple Music / Podcast / Spotify / TikTok / Broadcast, or a custom LUFS + TP pair) in the export dialog: the target rides every export job, 💿 Master to target composes the platform loudnorm for the final mix and arms it (ONE undo step), and 📏 Measure loudness compares the ebur128 reading with the target (astats cross-check)',
-    'help.row.loud.keys': 'Export dialog → Finishing touches'
+    'help.row.loud.keys': 'Export dialog → Finishing touches',
+
+    // ----- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI -----
+    // The Studio-panel ducking editor on the S62-A engine (ducking.js -
+    // READ-ONLY): threshold/ratio/attack/release + the sidechain-source
+    // picker + the live sidechaincompress filter preview. The defaults ARE
+    // the shipped ducking (the engine's byte-stability contract).
+    'dk.title': '🎚 Ducking',
+    'dk.hint': 'Sidechain ducking craft (research N38): the compressor rides the sound you want to duck, the trigger is the track that ducks it, and recovery is set by ear. The defaults ARE the shipped ducking — nothing changes until you edit.',
+    'dk.enabled': 'Enable ducking',
+    'dk.enabled.title': 'Master switch: off emits no sidechain-compression filter at all',
+    'dk.threshold': 'Threshold (dB)',
+    'dk.threshold.title': 'How hot the trigger must be before the duck engages (−60 to 0 dB; −26 is the shipped ducking)',
+    'dk.threshold.aria': 'Duck depth threshold in decibels, minus 60 to 0',
+    'dk.ratio': 'Ratio',
+    'dk.ratio.title': 'How hard the ducked track is compressed while the trigger is hot (1 to 20; 6 is the shipped ducking)',
+    'dk.ratio.aria': 'Ducking compression ratio, 1 to 20',
+    'dk.attack': 'Attack (ms)',
+    'dk.attack.title': 'How fast the duck engages once the trigger crosses the threshold (0.1 to 500 ms; 18 ms is the shipped ducking)',
+    'dk.attack.aria': 'Duck attack time in milliseconds, 0.1 to 500',
+    'dk.release': 'Release (ms)',
+    'dk.release.title': 'Recovery — how fast the ducked track returns to full level after the trigger drops (1 to 2000 ms; 420 ms is the shipped ducking, N38 "set recovery by ear")',
+    'dk.release.aria': 'Duck release recovery time in milliseconds, 1 to 2000',
+    'dk.source': 'Sidechain trigger',
+    'dk.source.title': 'The track whose audio gates the duck — a track id, or the voice role the shipped ducking uses',
+    'dk.source.voice': 'Voice (auto — first voice track)',
+    'dk.trigger.resolved': 'Trigger: {name}',
+    'dk.trigger.none': 'No trigger track yet — add a voice track and the duck will follow it',
+    'dk.preview': 'FFmpeg filter preview',
+    'dk.preview.disabled': '(ducking disabled — no sidechain-compression filter emitted)',
+    'dk.copy': '⧉ Copy',
+    'dk.copy.aria': 'Copy the filter string',
+    'dk.copy.title': 'Copy the filter string to the clipboard',
+    'dk.dirty': 'unsaved',
+    'dk.apply': '💾 Apply to project',
+    'dk.apply.title': 'Persist the ducking model on the project mix and arm the ducking gate (ONE undo step)',
+    'dk.applied': 'Ducking settings applied — ONE undo step',
+    'dk.reset': '↺ Reset to defaults',
+    'dk.reset.title': 'Fill the editor with the shipped-ducking defaults (the engine byte-stability contract); Apply persists them',
+    'dk.reset.done': 'Editor reset to the shipped-ducking defaults — press Apply to persist',
+    'export.ducking.edited': 'ducking {threshold} dB · ratio {ratio} · {attack}/{release} ms',
+    'help.row.dk': 'Ducking editor — threshold / ratio / attack / release + a sidechain-source picker over your tracks and a live sidechaincompress filter preview; 💾 Apply to project persists the model in ONE undo step (the defaults ARE the shipped ducking — nothing changes until you edit)',
+    'help.row.dk.keys': 'Studio · 🎚 Ducking'
   },
 
   'zh-CN': {
@@ -5195,7 +5237,48 @@ export const CATALOGS = {
     'loud.measure.samplepeak': 'astats 交叉校验：采样峰值 {peak} dB / RMS {rms} dB（采样峰值 —— 非真峰值）',
     'loud.measure.source': '来源：{source}',
     'help.row.loud': '按平台响度 —— 在导出对话框选择平台目标（YouTube / Apple Music / 播客 / Spotify / TikTok / 广播，或自定义 LUFS + TP）：目标随每个导出任务走，💿 一键对齐目标为最终混音合成并启用响度标准化（单条撤销步骤），📏 测量响度把 ebur128 读数与目标对比（astats 交叉校验）',
-    'help.row.loud.keys': '导出对话框 → 收尾处理'
+    'help.row.loud.keys': '导出对话框 → 收尾处理',
+
+    // ----- Sprint 62B (task-110): 自动闪避编辑器与侧链路由 GUI -----
+    // Studio 面板的闪避编辑器，构建在 S62-A 引擎（ducking.js —— 本冲刺只读）
+    // 之上：阈值 / 比率 / 建立 / 恢复 + 侧链触发源选择器 + 实时
+    // sidechaincompress 滤镜预览。默认值就是出厂闪避（引擎字节稳定契约）。
+    'dk.title': '🎚 自动闪避',
+    'dk.hint': '侧链闪避的手艺（研究 N38）：压缩器挂在你要压低的音频上，触发源是压低它的轨道，恢复时间靠耳朵调。默认值就是出厂闪避 —— 不改动就一切照旧。',
+    'dk.enabled': '启用自动闪避',
+    'dk.enabled.title': '总开关：关闭时完全不生成侧链压缩滤镜',
+    'dk.threshold': '阈值（dB）',
+    'dk.threshold.title': '触发源要多响，音乐才压低（−60 至 0 dB；−26 是出厂闪避的阈值）',
+    'dk.threshold.aria': '闪避阈值（dB，−60 至 0）',
+    'dk.ratio': '比率',
+    'dk.ratio.title': '触发期间对被压低轨道的压缩强度（1 至 20；6 是出厂比率）',
+    'dk.ratio.aria': '闪避压缩比率（1 至 20）',
+    'dk.attack': '建立时间（毫秒）',
+    'dk.attack.title': '触发越过阈值后，压低动作有多快（0.1 至 500 毫秒；18 毫秒是出厂值）',
+    'dk.attack.aria': '闪避建立时间（毫秒，0.1 至 500）',
+    'dk.release': '恢复时间（毫秒）',
+    'dk.release.title': '触发消失后，被压低轨道回到原音量的速度（1 至 2000 毫秒；420 毫秒是出厂值 —— N38 说「恢复时间靠耳朵调」）',
+    'dk.release.aria': '闪避恢复时间（毫秒，1 至 2000）',
+    'dk.source': '侧链触发源',
+    'dk.source.title': '用哪条轨道的音频来压低音乐 —— 轨道 id，或出厂闪避使用的人声角色',
+    'dk.source.voice': '人声（自动 —— 第一条人声轨道）',
+    'dk.trigger.resolved': '触发源：{name}',
+    'dk.trigger.none': '还没有触发轨道 —— 添加一条人声轨道，闪避就会跟随它',
+    'dk.preview': 'FFmpeg 滤镜预览',
+    'dk.preview.disabled': '（自动闪避已关闭 —— 不生成侧链压缩滤镜）',
+    'dk.copy': '⧉ 复制',
+    'dk.copy.aria': '复制滤镜字符串',
+    'dk.copy.title': '把滤镜字符串复制到剪贴板',
+    'dk.dirty': '未应用',
+    'dk.apply': '💾 应用到项目',
+    'dk.apply.title': '把闪避模型写入项目混音并启用闪避开关（单条撤销步骤）',
+    'dk.applied': '已应用闪避设置 —— 单条撤销步骤',
+    'dk.reset': '↺ 恢复默认',
+    'dk.reset.title': '用出厂闪避的默认值填充编辑器（引擎字节稳定契约）；按「应用到项目」才会持久化',
+    'dk.reset.done': '编辑器已恢复出厂默认 —— 按「应用到项目」才会持久化',
+    'export.ducking.edited': '闪避 {threshold} dB · 比率 {ratio} · 建立/恢复 {attack}/{release} 毫秒',
+    'help.row.dk': '自动闪避编辑器 —— 阈值 / 比率 / 建立 / 恢复 + 轨道侧链触发源选择器与实时 sidechaincompress 滤镜预览；💾 应用到项目把模型写入项目混音（单条撤销步骤）。默认值就是出厂闪避 —— 不改动就一切照旧',
+    'help.row.dk.keys': '工作室面板 → 🎚 自动闪避'
   }
 };
 

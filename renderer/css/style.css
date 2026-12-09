@@ -3260,3 +3260,26 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   color: var(--nc-text-muted);
 }
 .loud-muted { color: var(--nc-text-muted); }
+
+/* ===== Sprint 62B (task-110): Ducking editor & sidechain routing GUI ===== */
+/* Namespaced .dk-* and appended at the END of this file (the S47
+   collision-guard convention). No new @keyframes (the reduced-motion roster
+   stands). The param grid rows + trigger line ride the existing surface
+   tokens; the filter preview + actions reuse the S40-B card's .acb-preview /
+   .acb-actions / .acb-dirty blocks (the house monospace preview idiom). */
+.dk-param {
+  display: grid; grid-template-columns: minmax(96px, 1fr) 110px 64px;
+  align-items: center; gap: 8px; margin-top: 6px;
+}
+.dk-param-label {
+  font-size: 11px; font-weight: 700; color: var(--nc-text-soft);
+}
+.dk-param input[type=range] { width: 100%; min-width: 0; }
+.dk-param input[type=number] {
+  width: 64px; font-size: 11px; padding: 2px 4px;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface); color: var(--nc-text);
+}
+.dk-param input:focus-visible { outline: 2px solid var(--nc-focus); outline-offset: 1px; }
+.dk-trigger-sum { font-size: 11px; color: var(--nc-text-muted); }
+.dk-preview-off { color: var(--nc-text-muted); font-style: italic; }

@@ -258,6 +258,19 @@ import {
   measureLoudnessArgs, parseLoudnessMeasure, masterToTarget
 } from './loudness.js';
 import { readMeter } from './metering.js';
+// Sprint 62B (task-110): the S62-A Ducking Editor & Sidechain Routing engine
+// (renderer/js/ducking.js - READ-ONLY this sprint; dependency-free pure ESM,
+// commit 05867da). DUCKING_SCHEMA is the single source of truth for the
+// editor's control ranges (product ranges, strict subsets of the verified
+// FFmpeg sidechaincompress option ranges); DUCKING_DEFAULTS encodes the
+// SHIPPED ducking (the byte-stability contract: no editor state IS the
+// existing behaviour); normalizeDucking repairs junk; duckingFilterArgs is
+// the byte-parity sidechaincompress builder (the GUI never hand-shapes a
+// filter string); resolveSidechainSource routes the trigger track.
+import {
+  DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking, duckingFilterArgs,
+  resolveSidechainSource
+} from './ducking.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -2766,6 +2779,7 @@ async function openProjectPath(p) {
     clearBeatGrids(); // Sprint 38B: the beat-grid lane cache is session-local too
     clearPacing(); // Sprint 39B: the pacing session is session-local to the old project
     acbResetSession(); // Sprint 40B: the chain-builder session is session-local too
+    dkResetSession(); // Sprint 62B: the ducking editor session reloads from the new project's mix
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2804,6 +2818,7 @@ function doNew(preset = null) {
   clearBeatGrids(); // Sprint 38B: a new project has no beat grids yet
   clearPacing(); // Sprint 39B: a new project has no pacing session yet
   acbResetSession(); // Sprint 40B: a new project has no chain-builder session yet
+  dkResetSession(); // Sprint 62B: a new project's ducking session reloads from the (default) mix
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -4479,7 +4494,19 @@ function updateExportSummary() {
     const lt = resolveLoudTarget();
     parts.push(t('loud.summary.short', { lufs: loudDb(lt.lufs), tp: loudDb(lt.tp), label: loudPlatformLabel(lt.platform, lt.label) }));
   }
-  if ($('exp-ducking').checked) parts.push('auto-ducking');
+  if ($('exp-ducking').checked) {
+    // Sprint 62B (task-110): the summary keeps the shipped 'auto-ducking'
+    // literal while the editor state IS the default (byte-stability: an
+    // untouched editor changes nothing anywhere); an edited ducking model
+    // names its own numbers there instead.
+    const dm = normalizeDucking(dkState);
+    const dmDefault = dm.threshold === DUCKING_DEFAULTS.threshold && dm.ratio === DUCKING_DEFAULTS.ratio
+      && dm.attack === DUCKING_DEFAULTS.attack && dm.release === DUCKING_DEFAULTS.release
+      && dm.sidechainSource === DUCKING_DEFAULTS.sidechainSource;
+    parts.push(dmDefault ? 'auto-ducking' : t('export.ducking.edited', {
+      threshold: dm.threshold, ratio: dm.ratio, attack: dm.attack, release: dm.release
+    }));
+  }
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);
   const extras = [...exportTargetState.entries()].filter(([id, on]) => on && EXPORT_TARGETS.find(t => t.id === id)).map(([id]) => EXPORT_TARGETS.find(t => t.id === id));
   if ($('exp-batch').checked && extras.length) parts.push(`+${extras.length} extra size${extras.length === 1 ? '' : 's'}`);
@@ -4513,6 +4540,22 @@ function exportJobs(outPath) {
     policy: loudTarget.policy
   };
   base.loudnessFilter = loudnormArgs(loudTarget);
+  // Sprint 62B (task-110): the ducking editor state rides EVERY job's
+  // settings - duckingParams (the normalized model: DUCKING_SCHEMA keys,
+  // junk-repaired by normalizeDucking) + duckingFilter (duckingFilterArgs,
+  // the byte-parity sidechaincompress shape). INTEGRATION SEAM (documented
+  // loudly, S61-B carrier precedent): the READ-ONLY exporter's final-mix
+  // ducking stage is the SHIPPED hardcoded sidechaincompress (threshold=0.05
+  // linear - functionally identical to the model's -26 dB default, see the
+  // ducking.js header) and consumes only the boolean ducking key, so the
+  // carrier keys are the app-side contract - the queue restart snapshot, the
+  // CLI/batch consumers and a future exporter ducking-awareness read them -
+  // and exporter.js is NOT modified. With NO editor state the model is
+  // exactly DUCKING_DEFAULTS and the shipped ducking stays the default
+  // behaviour (the engine's byte-stability contract).
+  const duckModel = normalizeDucking(dkState);
+  base.duckingParams = { ...duckModel };
+  base.duckingFilter = duckingFilterArgs(duckModel);
   // Sprint 15B: encoder selection rides in the job settings (exporter.js
   // builds the argv segment; 'auto' is resolved to a concrete id already).
   const enc = selectedEncoderForExport();
@@ -7128,6 +7171,271 @@ function wireAudioChainBuilder() {
   // it via acbResetSession) + every store change + locale switches
   on('change', acbOnStoreChange); // Sprint 40B: the bus stacks subscribers
   onLocaleChange(() => { renderAcbAll(); }); // Sprint 40B: t()-driven DOM
+}
+
+// ---------- ducking editor (Sprint 62B, task-110) ----------
+// The Ducking Editor & Sidechain Routing GUI on top of the S62-A engine
+// (renderer/js/ducking.js - READ-ONLY). DESIGN DECISIONS (documented):
+//   - SURFACE (house placement): the editor rides the Studio panel's audio
+//     surface as its own 🎚 Ducking card, directly under the 🎚 Sound card
+//     whose ducking gate (mix.ducking) it refines - the house's two
+//     candidates were this or a section inside the S40-B audio-chain card,
+//     and the standalone card wins because ducking is a PROJECT-level
+//     final-mix decision (the Sound card's gate + the export dialog's
+//     per-render override) while the audio-chain card is per-track; the four
+//     param controls + sidechain picker + live filter preview also need the
+//     room. Fixed containers live in index.html; the source picker's options
+//     are runtime-built (the #acb-track precedent).
+//   - STATE: session-local (dkState), the acbStages precedent - editing
+//     never pushes history; 💾 Apply is the store commit (setMix, ONE undo
+//     step: duckingParams persists on the project mix + the enable toggle
+//     arms the mix.ducking gate together). The session reloads from the
+//     project lifecycle (openProjectPath/doNew/template-install reset it via
+//     dkResetSession) and follows the store ONLY while it holds no unsaved
+//     edits (the acbOnStoreChange precedent).
+//   - RANGES: every param control carries the DUCKING_SCHEMA min/max (the
+//     schema is the single source of truth - the GUI never invents a range);
+//     the engine's normalizeDucking repairs anything junk still reaches it.
+//   - PREVIEW: duckingFilterArgs of the CURRENT editor state - the exact
+//     sidechaincompress string the model composes (byte-parity with the
+//     shipped exporter ducking at the defaults). The GUI never hand-shapes
+//     a filter string. Disabled -> the engine emits null and the preview
+//     says so.
+//   - INTEGRATION SEAM (documented loudly): exportJobs carries the model on
+//     EVERY job's settings as duckingParams + duckingFilter (the S61-B
+//     loudness-carrier precedent). The READ-ONLY exporter's ducking stage is
+//     the shipped hardcoded sidechaincompress (threshold=0.05 linear - the
+//     ducking.js header documents its functional identity with the -26 dB
+//     default) and consumes only the boolean ducking key; the carrier keys
+//     are the app-side contract (queue restart snapshot + CLI/batch
+//     consumers + a future exporter ducking-awareness read them). exporter.js
+//     is NOT modified this sprint.
+//   - BYTE-STABILITY DEFAULT: dkState starts at normalizeDucking(null) =
+//     exactly DUCKING_DEFAULTS (silent), so an untouched editor changes
+//     nothing - the shipped ducking stays the default behaviour, and the
+//     export summary keeps the shipped 'auto-ducking' literal (the edited
+//     model names its own numbers there instead).
+//   - RESEARCH N38: sidechain/ducking is a craft with routing + recovery
+//     decisions - the compressor rides the sound you want to duck, the
+//     picker follows the trigger path (resolveSidechainSource over the
+//     project tracks, voice-role auto-resolution included), and the release
+//     control is the "set recovery by ear" decision.
+let dkState = normalizeDucking(null); // session-local editor model (defaults = the shipped ducking)
+
+// The param controls = the DUCKING_SCHEMA number keys in schema order
+// (threshold/ratio/attack/release) - bound to the schema, never hand-listed
+// ranges; sidechainSource/enabled get their own controls below.
+const DK_PARAM_KEYS = Object.keys(DUCKING_SCHEMA).filter(k => DUCKING_SCHEMA[k].type === 'number');
+
+const dkTracks = () => ((state.project && state.project.tracks) || []);
+
+// The resolved trigger track (the engine's routing rules own the fallbacks:
+// track id -> role token -> first voice track -> null). warnings stay null -
+// the picker only ever sends schema-canonical values; the engine's repair
+// notices would have no caller surface here.
+const dkResolvedSource = () => resolveSidechainSource(dkTracks(), dkState.sidechainSource, null);
+
+// Canonical unsaved-edits comparison (the acbDirtyJson stance): both sides
+// ride normalizeDucking, so the badge can never disagree with the engine's
+// repair policy (normalizeDucking emits the schema keys in a fixed order, so
+// the JSON comparison is deterministic).
+function dkIsDirty() {
+  const mix = (state.project && state.project.mix) || {};
+  return JSON.stringify(normalizeDucking(dkState)) !== JSON.stringify(normalizeDucking(mix.duckingParams));
+}
+
+// ---- rendering ----
+function renderDuckSourceOptions() {
+  const sel = $('dk-source');
+  if (!sel) return;
+  const keep = dkState.sidechainSource;
+  sel.innerHTML = '';
+  const voice = document.createElement('option');
+  voice.value = 'voice'; // the role token the shipped ducking resolves (the default)
+  voice.textContent = t('dk.source.voice');
+  sel.appendChild(voice);
+  for (const tr of dkTracks()) {
+    const o = document.createElement('option');
+    o.value = tr.id;
+    const icon = tr.kind === 'audio' ? '🎧' : '🎬'; // timeline.js chip parity (the acb precedent)
+    const role = typeof tr.role === 'string' && tr.role !== '' ? ' · ' + tr.role : '';
+    o.textContent = `${icon} ${tr.name}${role}`;
+    sel.appendChild(o);
+  }
+  // Keep the selection while the value is still among the options; a vanished
+  // track id shows the voice default (the engine's resolveSidechainSource
+  // fallback matches: unknown source -> the first voice track).
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : 'voice';
+}
+
+// LIVE FILTER-STRING PREVIEW: duckingFilterArgs of the current editor state
+// (the engine normalizes + repairs; the emitted string is always the exact
+// sidechaincompress shape the model composes). Disabled -> null -> the
+// disabled line.
+function renderDuckPreview() {
+  const el = $('dk-preview');
+  if (!el) return;
+  const filter = duckingFilterArgs(dkState);
+  el.classList.toggle('dk-preview-off', filter === null);
+  el.textContent = filter === null ? t('dk.preview.disabled') : filter;
+}
+
+function renderDuckTrigger() {
+  const el = $('dk-trigger-sum');
+  if (!el) return;
+  const src = dkResolvedSource();
+  el.textContent = src
+    ? t('dk.trigger.resolved', { name: src.name || src.id })
+    : t('dk.trigger.none');
+}
+
+// Picker state -> DOM: controls, dirty badge + Apply gate, trigger line,
+// preview, then the export summary (the edited model names itself there).
+// skipControls = the param 'input' path (keeps focus/caret while typing -
+// the acbOnStageEvent precedent); everything else still refreshes.
+function updateDkUI(skipControls = false) {
+  if (!skipControls) {
+    const en = $('dk-enabled');
+    if (en) en.checked = !!dkState.enabled;
+    for (const key of DK_PARAM_KEYS) {
+      const spec = DUCKING_SCHEMA[key];
+      const r = $('dk-' + key);
+      const n = $('dk-' + key + '-num');
+      if (r) r.value = String(clamp(dkState[key], spec.min, spec.max));
+      if (n) n.value = String(dkState[key]);
+    }
+    const sel = $('dk-source');
+    if (sel && [...sel.options].some(o => o.value === dkState.sidechainSource)) sel.value = dkState.sidechainSource;
+  }
+  const dirty = dkIsDirty();
+  const badge = $('dk-dirty');
+  if (badge) badge.classList.toggle('hidden', !dirty);
+  const apply = $('dk-apply');
+  if (apply) apply.disabled = !dirty; // Apply stays disabled while clean (the acb Save stance)
+  renderDuckTrigger();
+  renderDuckPreview();
+  updateExportSummary();
+}
+
+// ---- actions ----
+// 💾 Apply: ONE undo step via setMix - the normalized model persists on the
+// project mix (duckingParams round-trips the .ncproj: validate.js fills
+// MIX_DEFAULTS keys but never prunes unknown ones, the loudnessTarget
+// precedent) and the enable toggle arms the mix.ducking gate in the SAME
+// step, so the Sound card's checkbox stays honest.
+function dkApplyNow() {
+  const model = normalizeDucking(dkState);
+  setMix({ ducking: model.enabled, duckingParams: model });
+  const mixDk = $('mix-ducking');
+  if (mixDk) mixDk.checked = model.enabled;
+  updateDkUI();
+  toast(t('dk.applied'), 'good', 3200);
+}
+
+// ↺ Reset to defaults: an ACTION control (fills the editor; the acb preset
+// semantics) - the defaults ARE the shipped ducking (normalizeDucking(null)
+// is silent by contract). Apply persists them.
+function dkResetNow() {
+  dkState = normalizeDucking(null);
+  renderDuckSourceOptions();
+  updateDkUI();
+  toast(t('dk.reset.done'), 'info', 3200);
+}
+
+// Copy: the preview is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C
+// (the acbCopyPreview pattern).
+async function dkCopyPreview() {
+  const el = $('dk-preview');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text || text === t('dk.preview.disabled')) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2200);
+  } catch (e) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection();
+    if (selection) { selection.removeAllRanges(); selection.addRange(range); }
+    toast(t('acb.copy.select'), 'warn', 4200);
+  }
+}
+
+// Param controls: 'input' syncs the sibling control WITHOUT a re-render of
+// both inputs (keeps focus/selection while typing) and stores the raw value -
+// the preview repairs through normalizeDucking; 'change' clamps into the
+// schema range in place (the acbOnStageEvent number-param precedent).
+function dkOnParamEvent(e) {
+  const el = e.target;
+  const key = el.id.replace(/^dk-/, '').replace(/-num$/, '');
+  if (!DK_PARAM_KEYS.includes(key)) return;
+  const spec = DUCKING_SCHEMA[key];
+  if (e.type === 'input') {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v)) return;
+    dkState[key] = v;
+    const sib = $(el.type === 'range' ? `dk-${key}-num` : `dk-${key}`);
+    if (sib) sib.value = String(clamp(v, spec.min, spec.max));
+    updateDkUI(true);
+    return;
+  }
+  if (e.type === 'change') {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v)) return;
+    const c = clamp(v, spec.min, spec.max);
+    dkState[key] = c;
+    for (const id of [`dk-${key}`, `dk-${key}-num`]) {
+      const s = $(id);
+      if (s) s.value = String(c);
+    }
+    updateDkUI();
+  }
+}
+
+// Project lifecycle + store: the source options refresh (track names/kinds
+// may have changed) and the editor follows the store ONLY while it holds no
+// unsaved edits (undo after an Apply surfaces as "unsaved" until re-applied -
+// the acbOnStoreChange precedent).
+function dkOnStoreChange() {
+  renderDuckSourceOptions();
+  if (!dkIsDirty()) {
+    const mix = (state.project && state.project.mix) || {};
+    dkState = normalizeDucking(mix.duckingParams); // absent -> exactly DUCKING_DEFAULTS (silent)
+  }
+  updateDkUI();
+}
+
+// Session reset: reload from the CURRENT project's mix (absent duckingParams
+// -> the silent defaults) - openProjectPath/doNew/template-install call it
+// next to acbResetSession (the sessions are session-local to the old project).
+function dkResetSession() {
+  const mix = (state.project && state.project.mix) || {};
+  dkState = normalizeDucking(mix.duckingParams);
+  renderDuckSourceOptions();
+  updateDkUI();
+}
+
+function wireDuckingEditor() {
+  if (!$('dk-card')) return; // the card ships with the Studio panel; guard
+  dkResetSession(); // load from the project mix + first paint
+  $('dk-enabled').addEventListener('change', e => { dkState.enabled = e.target.checked === true; updateDkUI(); });
+  for (const key of DK_PARAM_KEYS) {
+    for (const id of [`dk-${key}`, `dk-${key}-num`]) {
+      const el = $(id);
+      if (!el) continue;
+      el.addEventListener('input', dkOnParamEvent);
+      el.addEventListener('change', dkOnParamEvent);
+    }
+  }
+  $('dk-source').addEventListener('change', e => { dkState.sidechainSource = e.target.value; updateDkUI(); });
+  $('dk-apply').addEventListener('click', dkApplyNow);
+  $('dk-reset').addEventListener('click', dkResetNow);
+  $('dk-copy').addEventListener('click', () => { void dkCopyPreview(); });
+  // the session follows the project lifecycle (dkResetSession) + every store
+  // change + locale switches (the t()-driven DOM)
+  on('change', dkOnStoreChange);
+  onLocaleChange(() => { renderDuckSourceOptions(); updateDkUI(); });
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -14844,6 +15152,8 @@ function openHelp() {
       [t('help.row.pacing'), t('help.row.pacing.keys')],
       // Sprint 40B: Audio Chain Builder GUI (per-track processing chains)
       [t('help.row.acb'), t('help.row.acb.keys')],
+      // Sprint 62B (task-110): Ducking editor GUI (sidechain routing + live filter preview)
+      [t('help.row.dk'), t('help.row.dk.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -18765,6 +19075,7 @@ function newProjectFromTemplate(id) {
   clearPacing();
   acbResetSession();
   clearAutosavePointer(); // a fresh project must never offer the old autosave back
+  dkResetSession(); // Sprint 62B: the ducking editor session is session-local to the old project too
   renderMediaBin();
   renderBrandPicker();
   renderStudio();
@@ -20191,6 +20502,7 @@ async function boot() {
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
+  wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
@@ -20488,6 +20800,34 @@ async function boot() {
       },
       masterToTargetClick: masterToTargetNow,
       measureLoudnessClick: measureLoudnessNow,
+      // Sprint 62B (task-110): ducking editor GUI - session inspection (the
+      // model + the resolved trigger + the composed filter), the param setter
+      // (schema-validated) and the apply/reset entry points for automation
+      // parity (the S62-A engine stays a pure import; ingestLoudnessMeasure
+      // above stays the last key - its pin stands).
+      getDuckingSession: () => ({
+        state: { ...dkState },
+        source: (() => { const s = dkResolvedSource(); return s ? s.id : null; })(),
+        dirty: dkIsDirty(),
+        filter: duckingFilterArgs(dkState)
+      }),
+      setDuckingParam: (key, value) => {
+        if (typeof key !== 'string' || !Object.hasOwn(DUCKING_SCHEMA, key)) return false;
+        const spec = DUCKING_SCHEMA[key];
+        if (spec.type === 'boolean') dkState[key] = value === true;
+        else if (spec.type === 'number') {
+          const n = Number(value);
+          if (!Number.isFinite(n)) return false;
+          dkState[key] = clamp(n, spec.min, spec.max);
+        } else {
+          if (typeof value !== 'string') return false;
+          dkState[key] = value;
+        }
+        updateDkUI();
+        return true;
+      },
+      applyDuckingClick: dkApplyNow,
+      resetDuckingClick: dkResetNow,
       ingestLoudnessMeasure
     };
   }
