@@ -8,7 +8,7 @@ import {
   addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue,
   setSubtitleStyle, replaceSubtitleCues, applyCaptionStyle,
   setProjectPreset, setProjectFormat, setProjectName,
-  addMarker, setBrand, setMix, setTrackRole, setClipFit,
+  addMarker, updateMarker, setBrand, setMix, setTrackRole, setClipFit,
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip,
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
@@ -6078,6 +6078,172 @@ function wireReview() {
   on('review-open', openReview); // timeline context-menu entry
 }
 
+// ---------- timeline rename dialog (task-45: the prompt() replacement) ----
+// The timeline context menu's "Rename Marker…" / "Rename Track…" items used
+// to call window.prompt(), which Electron does not support - it throws
+// "prompt() is not supported" (verified on this build), so BOTH menu items
+// were dead. They now emit 'rename-marker' / 'rename-track' (the 'review-open'
+// ctx-menu -> dialog route) and ONE modal - reused for both targets - collects
+// the new name: pre-filled input, Enter confirms, Esc/cancel closes, confirm
+// applies. The dialog is created at runtime here (index.html is out of this
+// task's write scope) and joins the S19-B modal focus manager automatically:
+// wireRenameDialog() runs BEFORE wireModalFocus() in boot(), so the MutationObserver
+// sees the root, moves focus to [data-autofocus] on open (the input) and runs
+// the restore chain on close (the invoking ctx item is already hidden by then -
+// renderCtxMenu hides the menu before the action fires - so the house fallback
+// chain, same as every other ctx-menu dialog, takes over).
+// Length contract (READ from store.js / validate.js, mirrored client-side):
+//   - marker labels slice at 120 chars in BOTH store.updateMarker and
+//     validate.js, so the input carries maxLength=120 in marker mode;
+//   - track names carry NO length cap anywhere in the contract (validate.js
+//     only requires a non-empty string), so track mode is uncapped.
+// Empty/whitespace input is rejected with a warn toast and keeps the dialog
+// open (the bulk-modal "type a value first" pattern); an unchanged name
+// closes silently without burning an undo step.
+const RENAME_MARKER_LABEL_MAX = 120; // store.updateMarker + validate.js both slice at 120
+
+let renameDlg = null; // { root, title, labelText, input, confirmBtn, cancelBtn, closeBtn, mode, targetId }
+
+function buildRenameDialog() {
+  const root = document.createElement('div');
+  root.id = 'rename-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'rename-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'rename-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  // label.fld.wide + for= wiring: the existing .fld CSS styles the input, and
+  // the label gives it an accessible name (same shape as #bulk-input-row).
+  const label = document.createElement('label');
+  label.className = 'fld wide';
+  label.id = 'rename-label';
+  label.setAttribute('for', 'rename-input');
+  const labelText = document.createElement('span');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.id = 'rename-input';
+  input.spellcheck = false;
+  input.setAttribute('data-autofocus', '');
+  label.append(labelText, input);
+  body.appendChild(label);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'rename-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  const confirmBtn = document.createElement('button');
+  confirmBtn.id = 'rename-confirm';
+  confirmBtn.className = 'tbtn accent big';
+  confirmBtn.type = 'button';
+  actions.append(cancelBtn, confirmBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  renameDlg = { root, title, labelText, input, confirmBtn, cancelBtn, closeBtn, mode: null, targetId: null };
+
+  closeBtn.addEventListener('click', closeRenameDialog);
+  cancelBtn.addEventListener('click', closeRenameDialog);
+  confirmBtn.addEventListener('click', applyRenameDialog);
+  // The org-token input precedent (app.js): keep global shortcuts - incl. Esc -
+  // out of the input; Enter confirms, Escape cancels. Esc from the dialog's
+  // buttons reaches the wireKeys sweep instead (which closes this dialog too).
+  input.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); applyRenameDialog(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeRenameDialog(); }
+  });
+}
+
+// JS-owned per-mode copy keys (the BULK_ORG_COPY pattern): the dialog re-reads
+// the catalog on every open, so a locale switch is picked up next time.
+const RENAME_COPY = {
+  marker: { title: 'rename.marker.title', label: 'rename.marker.label' },
+  track: { title: 'rename.track.title', label: 'rename.track.label' }
+};
+
+function openRenameDialog(mode, payload) {
+  if (!renameDlg || !payload || !payload.id) return;
+  const d = renameDlg;
+  d.mode = mode;
+  d.targetId = payload.id;
+  const isMarker = mode === 'marker';
+  const copy = RENAME_COPY[mode];
+  const title = t(copy.title);
+  d.title.textContent = title;
+  d.root.setAttribute('aria-label', title);
+  d.labelText.textContent = t(copy.label);
+  d.closeBtn.setAttribute('aria-label', t('rename.close.aria'));
+  d.closeBtn.title = t('rename.close.title');
+  d.cancelBtn.textContent = t('rename.cancel');
+  d.confirmBtn.textContent = t('rename.confirm');
+  // mirror the contract: cap the marker input at 120; track mode carries no
+  // cap (removeAttribute, so no maxLength ambiguity in either mode)
+  if (isMarker) d.input.maxLength = RENAME_MARKER_LABEL_MAX;
+  else d.input.removeAttribute('maxlength');
+  d.input.value = String((isMarker ? payload.label : payload.name) || '');
+  d.root.classList.remove('hidden');
+  // The S19-B focus manager moves focus to [data-autofocus] on open (next
+  // frame); this direct focus + select() mirrors what prompt() used to give.
+  try { d.input.focus({ preventScroll: true }); d.input.select(); } catch (e) { /* never block on focus */ }
+}
+
+function closeRenameDialog() {
+  if (!renameDlg) return;
+  renameDlg.mode = null;
+  renameDlg.targetId = null;
+  renameDlg.root.classList.add('hidden');
+}
+
+function applyRenameDialog() {
+  const d = renameDlg;
+  if (!d || !d.mode) return;
+  const next = String(d.input.value == null ? '' : d.input.value).trim();
+  if (!next) { toast(t('rename.empty'), 'warn'); return; } // keep the dialog open
+  if (d.mode === 'marker') {
+    const current = (state.project.markers || []).find(m => m.id === d.targetId);
+    if (!current) { closeRenameDialog(); return; } // gone while the dialog was open
+    const label = next.slice(0, RENAME_MARKER_LABEL_MAX);
+    if (label !== current.label) updateMarker(d.targetId, { label }); // store: pushHistory + emit('change')
+    closeRenameDialog();
+    return;
+  }
+  // track: the store has NO rename API - house pattern (renameMulticamGroup +
+  // the pre-fix timeline handler): snapshot BEFORE the name changes, patch, emit.
+  const track = getTrack(d.targetId);
+  if (!track) { closeRenameDialog(); return; }
+  if (next !== track.name) {
+    pushHistory();
+    track.name = next;
+    emit('change');
+  }
+  closeRenameDialog();
+}
+
+function wireRenameDialog() {
+  buildRenameDialog();
+  on('rename-marker', (payload) => openRenameDialog('marker', payload));
+  on('rename-track', (payload) => openRenameDialog('track', payload));
+}
+
 // ---------- ⚡ Shorts Factory (Sprint 7) ----------
 // The GUI half of highlights.js / the CLI `shorts` command: score the current
 // edit for postable moments (marker weights, scene-change clusters, beat
@@ -6896,6 +7062,9 @@ function wireKeys() {
       $('format-modal').classList.add('hidden');
       $('export-done').classList.add('hidden');
       $('ctxmenu').classList.add('hidden');
+      // task-45: the rename dialog is built at runtime, so it is not in the
+      // $() sweep above - close it through its module reference instead.
+      if (renameDlg && !renameDlg.root.classList.contains('hidden')) closeRenameDialog();
       return;
     }
     if (isTyping(e)) return;
@@ -7219,6 +7388,9 @@ async function boot() {
   wireWelcome();
   wireTour();
   wireKeys();
+  // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees
+  // the runtime-created rename dialog root (focus-in / trap / restore for free).
+  wireRenameDialog();
   wireModalFocus(); // S19-B: dialog focus on open / trap / restore
   wireCtxMenu();    // S19-B: keyboard-operable context-menu items
   wireMenus();

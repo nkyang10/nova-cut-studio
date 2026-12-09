@@ -703,7 +703,18 @@ export const CATALOGS = {
     'help.row.startscreen': 'Start screen',
     'help.row.startscreen.keys': 'Click the logo or Ctrl + Shift + W',
     'help.row.queue': 'Background export queue',
-    'help.row.queue.keys': '📦 panel bottom-right while renders run'
+    'help.row.queue.keys': '📦 panel bottom-right while renders run',
+
+    // ----- timeline rename dialog (task-45: the window.prompt() replacement) -----
+    'rename.marker.title': 'Rename marker',
+    'rename.marker.label': 'Marker label',
+    'rename.track.title': 'Rename track',
+    'rename.track.label': 'Track name',
+    'rename.confirm': 'Rename',
+    'rename.cancel': 'Cancel',
+    'rename.close.aria': 'Close rename dialog',
+    'rename.close.title': 'Close (Esc)',
+    'rename.empty': 'Type a name first'
   },
 
   'zh-CN': {
@@ -1370,7 +1381,18 @@ export const CATALOGS = {
     'help.row.startscreen': '开始屏幕',
     'help.row.startscreen.keys': '点击 Logo 或 Ctrl + Shift + W',
     'help.row.queue': '后台导出队列',
-    'help.row.queue.keys': '渲染时右下角的 📦 面板'
+    'help.row.queue.keys': '渲染时右下角的 📦 面板',
+
+    // ----- timeline rename dialog (task-45: 替代 window.prompt() 的重命名对话框) -----
+    'rename.marker.title': '重命名标记',
+    'rename.marker.label': '标记名称',
+    'rename.track.title': '重命名轨道',
+    'rename.track.label': '轨道名称',
+    'rename.confirm': '重命名',
+    'rename.cancel': '取消',
+    'rename.close.aria': '关闭重命名对话框',
+    'rename.close.title': '关闭（Esc）',
+    'rename.empty': '先输入名称'
   }
 };
 

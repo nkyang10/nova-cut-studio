@@ -6,7 +6,7 @@ import {
   setPlayhead, splitClipAt, reconcileTrack, pushHistory, setClipProp,
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
   addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION,
-  setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker,
+  setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap,
   getProxyPath, getGroupForClip, removeComment
 } from './store.js';
 import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
@@ -1827,10 +1827,11 @@ function showTimelineContextMenu(x, y, hit) {
 
   if (hit && hit.type === 'marker') {
     push('Rename Marker…', () => {
-      const marker = hit.marker;
-      const next = prompt('Marker label:', marker.label || '');
-      if (next == null) return;
-      updateMarker(marker.id, { label: next });
+      // Electron does not support window.prompt() (it throws "prompt() is not
+      // supported" on this build), so the old prompt() flow was dead code.
+      // The rename now runs in the house modal app.js builds for it - the
+      // 'review-open' emit below is the same ctx-menu -> dialog route.
+      emit('rename-marker', { id: hit.marker.id, label: hit.marker.label || '' });
     });
     push('Delete Marker', () => { removeMarker(hit.id); setStatus('Marker removed'); }, { danger: true });
     sep();
@@ -1874,12 +1875,10 @@ function showTimelineContextMenu(x, y, hit) {
   if (hit && hit.type === 'header') {
     const track = getTrack(hit.trackId);
     push('Rename Track…', () => {
-      const name = prompt('Track name:', track.name);
-      const trimmed = name == null ? '' : name.trim();
-      if (!trimmed || trimmed === track.name) return;
-      pushHistory();          // snapshot BEFORE the name changes
-      track.name = trimmed;
-      emit('change');
+      // Same Electron constraint as the marker rename above: no window.prompt().
+      // The app.js rename dialog applies the new name with the house pattern
+      // (pushHistory + direct patch + emit - the store has no track rename API).
+      emit('rename-track', { id: track.id, name: track.name });
     });
     if (track.kind === 'audio') {
       push('Track role', null, { labelOnly: true });

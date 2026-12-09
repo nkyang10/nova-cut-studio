@@ -246,3 +246,109 @@ test('S19-B: global shortcuts never double-fire on a focused button (S19-B Space
   assert.match(appJs, /actTag === 'button'[\s\S]{0,160}e\.key === ' ' \|\| e\.key === 'Enter'/,
     'the interactive-target guard is missing from wireKeys');
 });
+
+// =====================================================================
+// task-45 - the timeline context-menu rename dialog. The "Rename Marker…" /
+// "Rename Track…" items used window.prompt(), which THROWS in Electron
+// ("prompt() is not supported") - both menu items were dead. They now emit
+// 'rename-marker' / 'rename-track' and app.js collects the new name in one
+// runtime-built modal that reuses the S19-B focus manager. Same hermetic,
+// static-assert pattern as the blocks above; nothing here launches Electron.
+// =====================================================================
+const I18N = await import('../renderer/js/i18n.js');
+
+// Every string the rename dialog shows, in the order app.js serves them.
+const RENAME_KEYS = [
+  'rename.marker.title', 'rename.marker.label',
+  'rename.track.title', 'rename.track.label',
+  'rename.confirm', 'rename.cancel',
+  'rename.close.aria', 'rename.close.title',
+  'rename.empty'
+];
+
+test('task-45: window.prompt is gone from timeline.js (Electron throws on it)', () => {
+  // Source-level pin on CODE (comments stripped first - the fix documents the
+  // Electron prompt() throw in prose): a bare prompt( call would dead-end both
+  // ctx-menu items again. confirm() is fine (Electron supports it) and stays.
+  const tlCode = timelineJs.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.ok(!/\bprompt\s*\(/.test(tlCode),
+    'timeline.js must not call prompt() - the rename items emit to the app.js dialog instead');
+  // both menu items still exist and now route through the event bus
+  assert.match(timelineJs, /push\('Rename Marker…'[\s\S]{0,400}emit\('rename-marker', \{ id: hit\.marker\.id, label: hit\.marker\.label \|\| '' \}\)/,
+    'the marker rename item must emit rename-marker with the marker snapshot');
+  assert.match(timelineJs, /push\('Rename Track…'[\s\S]{0,400}emit\('rename-track', \{ id: track\.id, name: track\.name \}\)/,
+    'the track rename item must emit rename-track with the track snapshot');
+});
+
+test('task-45: the rename dialog is wired (root, autofocus, label, keyboard loop)', () => {
+  // ONE modal reused for both targets, created at runtime in app.js (index.html
+  // is out of the task's write scope) - the root must match the S19-B modal
+  // root selector ('.modal, .overlay, #tour') so the focus manager adopts it.
+  assert.match(appJs, /root\.id = 'rename-modal';/, 'the dialog root needs id rename-modal');
+  assert.match(appJs, /root\.className = 'modal hidden';/, 'the dialog root must be a .modal, hidden at build time');
+  assert.match(appJs, /root\.setAttribute\('role', 'dialog'\);/, 'the dialog needs role=dialog');
+  assert.match(appJs, /root\.setAttribute\('aria-modal', 'true'\);/, 'the dialog needs aria-modal');
+  // the input is the autofocus target and carries a real label (for= pair)
+  assert.match(appJs, /input\.id = 'rename-input';/, 'the dialog input needs id rename-input');
+  assert.match(appJs, /input\.setAttribute\('data-autofocus', ''\);/, 'the input must carry data-autofocus');
+  assert.match(appJs, /label\.setAttribute\('for', 'rename-input'\);/, 'the label must be wired to the input via for=');
+  // keyboard loop: Enter confirms, Escape cancels (org-token input precedent)
+  assert.match(appJs, /if \(e\.key === 'Enter'\) \{ e\.preventDefault\(\); applyRenameDialog\(\); \}/,
+    'Enter in the input must confirm');
+  assert.match(appJs, /else if \(e\.key === 'Escape'\) \{ e\.preventDefault\(\); closeRenameDialog\(\); \}/,
+    'Escape in the input must cancel');
+  // the wireKeys Esc sweep must also close it (focus can sit on a dialog button)
+  assert.match(appJs, /if \(renameDlg && !renameDlg\.root\.classList\.contains\('hidden'\)\) closeRenameDialog\(\);/,
+    'the global Esc sweep must close the runtime-built dialog');
+  // app.js listens for both events the timeline menu emits
+  assert.match(appJs, /on\('rename-marker', \(payload\) => openRenameDialog\('marker', payload\)\);/, 'rename-marker listener missing');
+  assert.match(appJs, /on\('rename-track', \(payload\) => openRenameDialog\('track', payload\)\);/, 'rename-track listener missing');
+  // built BEFORE wireModalFocus() so the S19-B MutationObserver adopts the root
+  const build = appJs.indexOf('wireRenameDialog();');
+  const focus = appJs.indexOf('wireModalFocus();');
+  assert.ok(build > 0 && focus > 0 && build < focus,
+    'wireRenameDialog() must run before wireModalFocus() in boot()');
+});
+
+test('task-45: rename respects the store/validate length contract and undo pattern', () => {
+  // marker labels: store.updateMarker AND validate.js both slice at 120 - the
+  // input mirrors the cap client-side; track names carry no cap in the contract.
+  assert.match(appJs, /const RENAME_MARKER_LABEL_MAX = 120;/, 'the marker label cap must mirror store/validate (120)');
+  assert.match(appJs, /if \(isMarker\) d\.input\.maxLength = RENAME_MARKER_LABEL_MAX;\s*\n\s*else d\.input\.removeAttribute\('maxlength'\);/,
+    'marker mode caps the input at 120; track mode stays uncapped (no cap in the contract)');
+  assert.match(appJs, /const label = next\.slice\(0, RENAME_MARKER_LABEL_MAX\);/, 'the applied label must be sliced to the cap');
+  // marker rename rides the existing store API (updateMarker = pushHistory + emit)
+  assert.match(appJs, /updateMarker\(d\.targetId, \{ label \}\)/, 'marker rename must go through store.updateMarker');
+  // track rename has NO store API - the house pattern is pushHistory + patch + emit
+  assert.match(appJs, /pushHistory\(\);\s*\n\s*track\.name = next;\s*\n\s*emit\('change'\);/,
+    'track rename must follow the house bulk pattern (snapshot before the change)');
+});
+
+test('task-45: rename dialog strings resolve in both locales', async () => {
+  // every key the dialog can show exists and is non-empty in en AND zh-CN
+  const missing = [];
+  for (const k of RENAME_KEYS) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'rename keys missing from the catalogs');
+  // no drift: every quoted 'rename.*' literal in app.js (direct t() calls AND
+  // the RENAME_COPY per-mode table) is a known dialog string
+  const used = new Set();
+  for (const m of appJs.matchAll(/'(rename\.[\w.]+)'/g)) used.add(m[1]);
+  assert.deepEqual([...used].sort(), [...RENAME_KEYS].sort(),
+    'app.js rename-key usage drifted from the documented rename key set');
+  // and the fallback chain really serves them (t() with an explicit locale)
+  try {
+    I18N.setLocale('zh-CN');
+    assert.equal(I18N.t('rename.marker.title'), '重命名标记');
+    I18N.setLocale('en');
+    assert.equal(I18N.t('rename.marker.title'), 'Rename marker');
+  } finally {
+    // this module instance belongs to THIS test file only - drop the explicit
+    // locale so nothing leaks (the i18n.test.mjs hermetic pattern)
+    I18N.resetLocale();
+  }
+});
