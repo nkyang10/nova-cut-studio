@@ -60,11 +60,11 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 61 | Per-platform loudness targets | ⚪ planned (wave 1 engine) |
-| 62 | Ducking editor & sidechain routing | ⚪ planned (wave 1 engine) |
-| 63 | Audio-repair presets | ⚪ planned (wave 1 engine) |
+| 61 | Per-platform loudness targets | 🟡 engine ✅ (task-103: loudness.js NEW — 7-target LUFS registry w/ policy stances + empirically-verified loudnorm args (audiochain byte-parity) + two-pass/single-pass + ebur128/astats/loudnorm-json measure parsing, live-FFmpeg-probed; 24 tests; commit 7fa8d26); GUI queued (S61-B) |
+| 62 | Ducking editor & sidechain routing | 🟡 engine ✅ (task-104: ducking.js NEW — sidechaincompress 2-input model (acompressor alternative DISPROVED empirically) + dB-threshold probe-verified + routing resolution + default byte-stability w/ shipped exporter parity; 25 tests; commit 05867da); GUI queued (S62-B) |
+| 63 | Audio-repair presets | 🟡 engine ✅ (task-105: audiorepair.js NEW — deEss/deClick/deHum/denoise chains empirically verified on real FFmpeg 6.1.1 (deesser m-inverse product param, no-notch EQ de-hum w/ harmonics, adeclick threshold map), canonical deClick→deHum→denoise→deEss order + audiochain compose; 18 tests; commit 8e89e4d); GUI queued (S63-B) |
 | 64 | Mastering chain presets | ⚪ planned (after S61) |
-| 65 | Audio metering | ⚪ planned (wave 1 engine) |
+| 65 | Audio metering | 🟡 engine ✅ (task-106: metering.js NEW — ebur128/astats/volumedetect parsers pinned to real FFmpeg captures + readMeter contract + meterArgs; 26 tests; commit 7d79ef3); GUI queued (S65-B) |
 | 66 | Guided audio-repair workflow | ⚪ planned (after S63/S65) |
 | 67 | Phase-8 polish + audit | ⚪ planned |
 | 68 | v2.6.0 release gate | ⚪ planned |
