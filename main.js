@@ -496,11 +496,17 @@ handle('export:prepareTexts', async (_e, texts) => {
   for (const item of list) {
     if (!item || typeof item !== 'object' || item.id == null) continue;
     const id = String(item.id);
-    const base = safeTextFileName(id);
+    // Sprint 10 (Color Studio): lut: payloads are 3D LUT .cube documents -
+    // ffmpeg's lut3d picks its parser from the FILE EXTENSION (.cube/.dat/
+    // .3dl/.m3d/.csp only; anything else fails with "Unrecognized file type"),
+    // so LUT temp files must keep a .cube suffix while every other text keeps
+    // .txt. See renderer/js/color.js for the full channel contract.
+    const ext = id.startsWith('lut:') ? '.cube' : '.txt';
+    const base = safeTextFileName(id).replace(/\.txt$/, ext);
     let name = base;
     let n = 1;
     while (used.has(name.toLowerCase())) {
-      name = base.replace(/\.txt$/, '') + `-${n++}.txt`;
+      name = base.replace(/\.(txt|cube)$/, '') + `-${n++}${ext}`;
     }
     used.add(name.toLowerCase());
     const p = path.join(dir, name);

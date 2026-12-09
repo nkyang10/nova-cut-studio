@@ -5,6 +5,7 @@
 import { uid, TRANSITION_LIST, FIT_IDS, TITLE_ANIM_IDS, normalizeColor } from './util.js';
 import { presetIdFor, PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
 import { normalizeKeyframes } from './keyframes.js';
+import { normalizeClipColor } from './color.js';
 
 export const MIN_TRANSITION = 0.1;
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500 };
@@ -457,6 +458,31 @@ export function normalizeProject(input) {
       clip.fadeOut = clampNum(finiteOr(clip.fadeOut, 0, null, ''), 0, clip.duration);
       // ---- chroma key (per-clip green screen, Sprint 4) ----
       clip.chroma = normalizeChroma(clip.chroma, clip.id, mediaById, warn);
+      // ---- per-clip color grading (Sprint 10 Color Studio) ----
+      // MISSING stays missing: the key is never seeded, so legacy projects
+      // round-trip byte-stable (same policy as keyframes). An explicit color
+      // object is repaired through color.js normalizeClipColor (sliders clamp
+      // to -1..1, LUT values whitelist); a custom .cube LUT path must be an
+      // absolute LOCAL path like media paths (mediaPathProblem, SSRF policy
+      // F5) - color.js already enforces the .cube extension structurally.
+      if ('color' in clip && clip.color !== undefined) {
+        if (clip.color === null) {
+          delete clip.color; // explicit null == missing
+        } else if (!isObj(clip.color)) {
+          warn(`Clip ${clip.id}: color is not an object; ignored.`);
+          delete clip.color;
+        } else {
+          clip.color = normalizeClipColor(clip.color, (msg) => warn(`Clip ${clip.id}: ${msg}`));
+          const lut = clip.color.lut;
+          if (lut && typeof lut === 'object' && typeof lut.custom === 'string') {
+            const problem = mediaPathProblem(lut.custom);
+            if (problem) {
+              warn(`Clip ${clip.id}: custom LUT path rejected (${problem}); using no LUT.`);
+              clip.color.lut = 'none';
+            }
+          }
+        }
+      }
       if (clip.transition === undefined) clip.transition = null;
       if (clip.transition !== null && clip.transition !== undefined) {
         if (!isObj(clip.transition)) {

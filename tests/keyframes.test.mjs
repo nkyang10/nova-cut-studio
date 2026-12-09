@@ -649,3 +649,98 @@ test('keyframed clip with fades + chroma + title keeps the chain coherent', () =
   assert.match(g.graph, /colorchannelmixer=aa=0\.8/); // clip opacity still applies
   assertNoDoubleConsumedLabel(g.graph);
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 9B (task-22): the pure helpers extracted from the Motion inspector
+// (renderer/js/props.js). That module is DOM-free at import time - the
+// section is built on demand inside initProps() - so these run hermetically
+// under node --test. The DOM behaviour itself is covered by ui-wiring.test.mjs
+// (id contract) and manual QA, never here.
+// ---------------------------------------------------------------------------
+const P = await core('props');
+
+test('keyAt: finds the (t, prop) key with float-safe equality, rejects junk', () => {
+  const list = [kf(0, 'x', 0), kf(1, 'x', 5), kf(1, 'y', 7)];
+  assert.equal(P.keyAt(list, 1, 'x').value, 5);
+  assert.equal(P.keyAt(list, 1, 'y').value, 7);
+  assert.equal(P.keyAt(list, 0, 'x').value, 0);
+  assert.equal(P.keyAt(list, 2, 'x'), undefined);   // no key there
+  assert.equal(P.keyAt(list, 1, 'scale'), undefined); // right t, wrong prop
+  // same float-safe rule as removeKeyframe: 0.1+0.2 !== 0.3 exactly
+  const l2 = [kf(0.3, 'x', 9)];
+  assert.ok(P.keyAt(l2, 0.1 + 0.2, 'x'));
+  assert.equal(P.keyAt(l2, 0.4, 'x'), undefined);
+  assert.equal(P.keyAt(null, 1, 'x'), undefined);
+  assert.equal(P.keyAt([], 1, 'x'), undefined);
+  assert.equal(P.keyAt(list, NaN, 'x'), undefined);
+});
+
+test('motionValueAt: keyed props evaluate, others fall back to statics', () => {
+  const clip = {
+    transform: { x: 10, y: 20, scale: 1.5, rotation: 30 },
+    keyframes: [kf(0, 'x', 0), kf(2, 'x', 100)]
+  };
+  assert.equal(P.motionValueAt(clip, 'x', 1), 50);  // linear midpoint
+  assert.equal(P.motionValueAt(clip, 'x', -1), 0);  // clamped before first key
+  assert.equal(P.motionValueAt(clip, 'x', 9), 100); // clamped after last key
+  assert.equal(P.motionValueAt(clip, 'y', 1), 20);  // unkeyed -> static
+  assert.equal(P.motionValueAt(clip, 'scale', 1), 1.5);
+  assert.equal(P.motionValueAt(clip, 'rotation', 1), 30);
+  // no keyframes at all -> pure statics, any t
+  const plain = { transform: { x: 4, y: 5, scale: 2, rotation: 90 } };
+  assert.deepEqual(
+    ['x', 'y', 'scale', 'rotation'].map(p => P.motionValueAt(plain, p, 7)),
+    [4, 5, 2, 90]
+  );
+  // junk statics / junk clips fall back to the per-prop defaults (UI never NaN)
+  assert.equal(P.motionValueAt({ transform: { x: 'zz' } }, 'x', 0), 0);
+  assert.equal(P.motionValueAt({}, 'scale', 0), 1);
+  assert.equal(P.motionValueAt(null, 'rotation', 0), 0);
+  // an 'opacity'-style unknown prop is not part of the model: defaults only
+  assert.equal(P.motionValueAt({ transform: { x: 3 } }, 'opacity', 0), undefined);
+});
+
+test('toggleKeyframe: adds when absent, removes when present, never mutates', () => {
+  const list = [kf(0, 'x', 0), kf(2, 'x', 10)];
+  const add = P.toggleKeyframe(list, 1, 'scale', 1.2);
+  assert.equal(add.added, true);
+  assert.deepEqual(add.list.map(k => [k.t, k.prop, k.value, k.ease]),
+    [[0, 'x', 0, 'linear'], [1, 'scale', 1.2, 'linear'], [2, 'x', 10, 'linear']]);
+  assert.equal(list.length, 2); // input untouched
+
+  const rem = P.toggleKeyframe(list, 2, 'x', 99);
+  assert.equal(rem.added, false);
+  assert.deepEqual(rem.list.map(k => [k.t, k.prop]), [[0, 'x']]);
+  assert.equal(list.length, 2);
+
+  // double toggle at the same spot round-trips back to the original list
+  const t1 = P.toggleKeyframe(list, 1, 'y', 7);
+  const t2 = P.toggleKeyframe(t1.list, 1, 'y', 7);
+  assert.equal(t2.added, false);
+  assert.deepEqual(t2.list, list);
+
+  // junk input list: the add path still produces a valid single-key list
+  const fromNull = P.toggleKeyframe(null, 1.5, 'x', 5);
+  assert.equal(fromNull.added, true);
+  assert.deepEqual(fromNull.list, [kf(1.5, 'x', 5)]);
+});
+
+test('MOTION_PRESETS: table shape, every builder spans [0, duration] cleanly', () => {
+  assert.deepEqual(P.MOTION_PRESETS.map(p => p.id), ['kenburns', 'drift', 'spinin']);
+  for (const p of P.MOTION_PRESETS) {
+    assert.ok(p.label && p.title && typeof p.build === 'function', `${p.id} row incomplete`);
+    const r = p.build({ duration: 2 });
+    assert.deepEqual(r.warnings, []);
+    assert.ok(r.keyframes.length >= 2, `${p.id} should key at least two times`);
+    const ts = r.keyframes.map(k => k.t);
+    assert.equal(Math.min(...ts), 0);
+    assert.equal(Math.max(...ts), 2); // keys always fill the clip
+  }
+  // prop coverage matches the engine's preset contract
+  const propsOf = (id) => [...new Set(
+    P.MOTION_PRESETS.find(p => p.id === id).build({ duration: 2 }).keyframes.map(k => k.prop)
+  )].sort();
+  assert.deepEqual(propsOf('kenburns'), ['scale']); // centred punch-in: scale only
+  assert.deepEqual(propsOf('drift'), ['x', 'y']);
+  assert.deepEqual(propsOf('spinin'), ['rotation', 'scale']);
+});

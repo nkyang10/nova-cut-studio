@@ -10,6 +10,11 @@ import { wrapSubText, parseEmphasis, hasEmphasis, wrapSubRuns } from './subtitle
 // clip at the current clip-relative time on top of the static transform;
 // without keyframes it returns the static values unchanged.
 import { resolveTransform } from './keyframes.js';
+// Sprint 10: per-clip color grading preview. previewFilterString() maps
+// clip.color onto CSS filter functions for ctx.filter; an empty string means
+// "no grading" and callers must not touch ctx.filter. Pack/custom LUTs are
+// export-only (canvas cannot load .cube files) - documented in color.js.
+import { previewFilterString } from './color.js';
 
 const canvas = document.getElementById('preview-canvas');
 const ctx = canvas.getContext('2d');
@@ -588,9 +593,18 @@ function paintClip(clip, media, t, alpha, wipe) {
     const keyed = keyClipFrame(el, vw, vh, spec);
     if (keyed) drawSrc = keyed;
   }
+  // Sprint 10 (Color Studio): grade the clip draw through ctx.filter. The
+  // export runs the color stage on the clip stream AFTER the keyframe/overlay
+  // stage and BEFORE title/opacity, so the preview wraps exactly this draw -
+  // feature-guarded (ctx.filter is a string on Chromium/Electron canvases)
+  // and scoped by the save/restore around it. It does not interact with the
+  // keyframe resolve above (the filter rides the resolved placement).
+  const colorFilter = typeof ctx.filter === 'string' ? previewFilterString(clip.color) : '';
+  if (colorFilter) ctx.filter = colorFilter;
   try {
     ctx.drawImage(drawSrc, g.x - px, g.y - py, g.dw, g.dh);
   } catch (e) { /* not drawable yet */ }
+  if (colorFilter) ctx.filter = 'none';
   ctx.restore();
 }
 

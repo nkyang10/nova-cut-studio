@@ -11,6 +11,7 @@ import {
 } from './store.js';
 import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
 import { getSceneData, allSceneData, planSceneMarkers } from './scenes.js';
+import { hasKeyframes } from './keyframes.js';
 
 const HEADER_W = 186;
 const RULER_H = 34;
@@ -105,6 +106,7 @@ const COLORS = {
   gridLine: '#FFE9F2',
   beat: '#CDB4FF',
   marker: '#6FB3F2',
+  kfDim: 'rgba(74,59,82,.5)',
   drop: '#FF5C93'
 };
 
@@ -377,6 +379,27 @@ function ensureProxyThumb(media) {
   })();
 }
 
+// Keyframe diamond geometry (Sprint 9B), shared by drawClip and hitTest so
+// the painted diamond and its click target can never drift apart. One diamond
+// per UNIQUE time (presets emit keys of several props at the same t - stacked
+// diamonds would just read as one); times closer than 3px merge too. Tiny
+// clips get a smaller diamond and every centre clamps inside the clip rect so
+// the edge stays usable. Empty pos = the clip has no keyframes (zero
+// regression: nothing is drawn or hit-tested).
+function kfDiamondLayout(clip, x, w, y) {
+  const half = w < 26 ? 3 : 4;
+  const cy = y + half + 3;
+  const pos = [];
+  if (!hasKeyframes(clip)) return { half, cy, pos };
+  for (const k of clip.keyframes) {
+    if (!k || !Number.isFinite(Number(k.t))) continue;
+    const dx = timeToX(clip.start + Number(k.t)); // clip-relative t -> timeline x
+    if (pos.some(p => Math.abs(p.x - dx) < 3)) continue;
+    pos.push({ x: dx, cx: clamp(dx, x + half + 1, x + w - half - 1), t: Number(k.t) });
+  }
+  return { half, cy, pos };
+}
+
 function drawClip(clip, track, ty, sl) {
   const x = timeToX(clip.start);
   const w = clip.duration * pxPerSec();
@@ -501,6 +524,26 @@ function drawClip(clip, track, ty, sl) {
       ctx.moveTo(tx + 0.5, y + 3);
       ctx.lineTo(tx + 0.5, y + h - 3);
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Keyframe diamonds (Sprint 9B): one per unique key time along the clip's
+  // top edge. The selected clip's keys accent pink, the others stay muted.
+  // No keyframes -> nothing drawn (byte-identical to before Sprint 9B).
+  const kfLayout = kfDiamondLayout(clip, x, w, y);
+  if (kfLayout.pos.length) {
+    ctx.save();
+    for (const d of kfLayout.pos) {
+      ctx.save();
+      ctx.translate(d.cx, kfLayout.cy);
+      ctx.rotate(Math.PI / 4);
+      ctx.fillStyle = selected ? COLORS.selBorder : COLORS.kfDim;
+      ctx.strokeStyle = 'rgba(255,255,255,.95)';
+      ctx.lineWidth = 1.2;
+      ctx.fillRect(-kfLayout.half, -kfLayout.half, kfLayout.half * 2, kfLayout.half * 2);
+      ctx.strokeRect(-kfLayout.half, -kfLayout.half, kfLayout.half * 2, kfLayout.half * 2);
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -845,6 +888,18 @@ function hitTest(mx, my) {
     for (const clip of clips) {
       const x0 = timeToX(clip.start), x1 = timeToX(clipEnd(clip));
       if (t >= xToTime(x0) - 0.001 && t <= xToTime(x1) + 0.001) {
+        // Keyframe diamonds live in the clip's top-edge band: a pointer within
+        // ~5px of one hits the key (click-to-seek). Select tool only - the
+        // razor keeps splitting. Cheap: only clips that actually carry keys
+        // pay for the geometry.
+        if (state.tool !== 'razor' && hasKeyframes(clip)) {
+          const lay = kfDiamondLayout(clip, x0, x1 - x0, ty + 4);
+          if (my >= lay.cy - lay.half - 2 && my <= lay.cy + lay.half + 2) {
+            for (const d of lay.pos) {
+              if (Math.abs(mx - d.cx) <= 5) return { type: 'keyframe', time: clip.start + d.t, clipId: clip.id };
+            }
+          }
+        }
         // L-16: the edge grab zone is min(8px, 25% of the clip width) in time
         // units, so a clip shorter than 16px still has a usable middle body.
         const edgeTime = Math.min(8 / pxPerSec(), clip.duration * 0.25);
@@ -930,6 +985,12 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
+  if (hit.type === 'keyframe') {
+    // click a keyframe diamond: seek the playhead to that key's time
+    setPlayhead(hit.time);
+    return;
+  }
+
   if (hit.type === 'ruler') {
     drag = { mode: 'scrub' };
     seekFromEvent(e);
@@ -1003,6 +1064,7 @@ canvas.addEventListener('pointermove', (e) => {
     if (hit) {
       if (hit.type === 'ruler') cursor = 'col-resize';
       else if (hit.type === 'marker') { cursor = 'pointer'; hover = { type: 'marker', id: hit.id }; }
+      else if (hit.type === 'keyframe') { cursor = 'pointer'; hover = { type: 'keyframe', id: hit.clipId }; }
       else if (hit.type === 'header') cursor = 'pointer';
       else if (hit.type === 'transition') {
         cursor = 'pointer'; hover = { id: hit.id, type: 'transition' };

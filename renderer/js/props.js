@@ -2,9 +2,13 @@
 import {
   state, on, getClip, getMedia, findClipTrack, clipEnd,
   setClipProp, setClipDuration, setClipInPoint, setTransition, selectedClip,
-  setClipFit, rippleDelete, deleteSelection, pushHistory
+  setClipFit, rippleDelete, deleteSelection, pushHistory, setPlayhead
 } from './store.js';
 import { FIT_MODES } from './util.js';
+import {
+  hasKeyframes, evaluate, addKeyframe, removeKeyframe,
+  keyframesForProp, kenBurnsPunchIn, drift, spinIn
+} from './keyframes.js';
 
 const $ = (id) => document.getElementById(id);
 let suppress = false; // avoid feedback loops when programmatically setting inputs
@@ -12,6 +16,10 @@ let suppress = false; // avoid feedback loops when programmatically setting inpu
 export function initProps() {
   on('selection', renderProps);
   on('change', renderProps);
+  // Playback fires 'playhead' ~60x/s: only the Motion section's live readouts
+  // refresh per tick (updateMotionLive); the full re-render stays on
+  // selection/change so a focused number input is never rebuilt mid-edit.
+  on('playhead', () => { const c = selectedClip(); if (c) updateMotionLive(c); });
 
   bindNumber('prop-start', v => { const c = selectedClip(); if (c) { setClipProp(c.id, 'start', Math.max(0, v)); } });
   bindNumber('prop-duration', v => { const c = selectedClip(); if (c) setClipDuration(c.id, v); });
@@ -58,6 +66,7 @@ export function initProps() {
   });
 
   bindChromaControls();
+  bindMotionControls();
   renderProps();
 }
 
@@ -344,6 +353,292 @@ function renderChromaImagePicker(bg) {
   }
 }
 
+// ---------- motion / keyframe section (Sprint 9B) ----------
+// The GUI half of renderer/js/keyframes.js: per-property rows (X/Y/Scale/
+// Rotation) with the live effective value at the playhead, a static-value
+// number input (same transform.* setClipProp path as the Frame section), and
+// a ◆ toggle that adds/removes a key at the playhead. Preset buttons replace
+// the clip's keyframes with a builder output spanning the clip duration.
+// Same on-demand pattern as the Chroma section: created with
+// document.createElement (index.html is owned by another workstream), direct
+// element refs only - no id lookups - so the static ui-wiring id contract
+// stays intact.
+
+// Pure keyframe bookkeeping, exported for tests/keyframes.test.mjs (hermetic;
+// this module is DOM-free at import time - the section is built on demand).
+
+// The keyframe of `prop` sitting at clip-relative time t (the same float-safe
+// equality removeKeyframe() uses), or undefined when there is none.
+export function keyAt(list, t, prop) {
+  if (!Array.isArray(list)) return undefined;
+  const tt = Number(t);
+  if (!Number.isFinite(tt)) return undefined;
+  for (const k of list) {
+    if (k && k.prop === prop && Number.isFinite(Number(k.t)) && Math.abs(Number(k.t) - tt) < 1e-9) return k;
+  }
+  return undefined;
+}
+
+// Effective value of one motion prop at clip-relative time t: the evaluated
+// keyframe value when the prop is keyed, otherwise the static transform value
+// (the same fallback resolveTransform() uses; junk statics fall back to the
+// per-prop defaults so the UI never shows NaN).
+export function motionValueAt(clip, prop, t) {
+  const dflt = { x: 0, y: 0, scale: 1, rotation: 0 }[prop];
+  const tf = (clip && clip.transform) || {};
+  const staticV = Number.isFinite(Number(tf[prop])) ? Number(tf[prop]) : dflt;
+  if (hasKeyframes(clip)) {
+    const ev = evaluate(clip.keyframes, t, prop);
+    if (ev !== undefined) return ev;
+  }
+  return staticV;
+}
+
+// Pure ◆ toggle: a NEW list with a key added at (t, prop) = value when none
+// exists there, or with that key removed when one does. Returns
+// { list, added }; the input is never mutated.
+export function toggleKeyframe(list, t, prop, value) {
+  const base = Array.isArray(list) ? list : [];
+  if (keyAt(base, t, prop)) return { list: removeKeyframe(base, t, prop), added: false };
+  return { list: addKeyframe(base, { t, prop, value, ease: 'linear' }), added: true };
+}
+
+// Preset buttons: each builder output REPLACES the clip's keyframes over the
+// clip duration (one setClipProp step = one undo entry).
+export const MOTION_PRESETS = [
+  { id: 'kenburns', label: 'Ken Burns', title: 'Slow punch-in zoom across the clip', build: kenBurnsPunchIn },
+  { id: 'drift', label: 'Drift', title: 'Gentle diagonal pan across the clip', build: drift },
+  { id: 'spinin', label: 'Spin-in', title: 'Spin + scale settle entrance', build: spinIn }
+];
+
+// Row definitions mirror the Frame section's transform editing: the same
+// clamps bindNumber() applies to prop-scale/prop-rotation (x/y stay free).
+const MOTION_PROPS = [
+  { prop: 'x', label: 'X', unit: 'px', step: '1', clamp: null },
+  { prop: 'y', label: 'Y', unit: 'px', step: '1', clamp: null },
+  { prop: 'scale', label: 'Scale', unit: '×', step: '0.05', clamp: [0.1, 5] },
+  { prop: 'rotation', label: 'Rotation', unit: '°', step: '1', clamp: [-180, 180] }
+];
+
+let motionSection = null;
+// Direct references to the runtime-created controls (see chromaEls note).
+const motionEls = { rows: {} };
+
+// Clip-relative playhead time, clamped into [0, duration]: a key past the
+// clip's end could never be seen while the clip plays.
+function motionLocalT(clip) {
+  const t = state.playhead - (clip.start || 0);
+  const d = Number.isFinite(Number(clip.duration)) ? Math.max(0, Number(clip.duration)) : 0;
+  return Math.min(Math.max(0, t), d);
+}
+
+function fmtMotionValue(prop, v) {
+  if (!Number.isFinite(v)) return '—';
+  if (prop === 'scale') return v.toFixed(2);
+  return String(Math.round(v));
+}
+
+function kfToast(msg, kind = 'good', ms = 2400) {
+  const wrap = document.getElementById('toast-wrap');
+  if (!wrap) return;
+  const n = document.createElement('div');
+  n.className = 'toast ' + kind;
+  const icon = document.createElement('span');
+  icon.textContent = kind === 'good' ? '✅' : kind === 'warn' ? '💡' : '✨';
+  const text = document.createElement('span');
+  text.textContent = String(msg);
+  n.append(icon, text);
+  wrap.appendChild(n);
+  setTimeout(() => {
+    n.classList.add('out');
+    setTimeout(() => n.remove(), 260);
+  }, Math.max(1200, ms));
+}
+
+function ensureMotionSection() {
+  if (motionSection) return motionSection;
+  const form = $('props-form');
+  if (!form) return null;
+  const sec = el('div', 'prop-section hidden');
+  sec.id = 'sec-motion';
+  sec.append(el('div', 'prop-head', 'Motion'));
+
+  sec.append(el('div', 'prop-hint', 'Animate position, scale and rotation. ◆ keys the property at the playhead; presets replace all keyframes (one undo step).'));
+
+  // preset buttons
+  const presetRow = el('div', 'prop-row');
+  presetRow.append(el('label', null, 'Presets'));
+  const presets = el('div', 'kf-presets');
+  for (const p of MOTION_PRESETS) {
+    const b = el('button', 'mini pill', p.label);
+    b.type = 'button';
+    b.title = p.title;
+    b.dataset.motionPreset = p.id;
+    presets.appendChild(b);
+  }
+  presetRow.append(presets);
+  sec.append(presetRow);
+
+  // per-property rows + keyframe lists
+  for (const def of MOTION_PROPS) {
+    const row = el('div', 'prop-row kf-row');
+    row.append(el('label', null, def.label));
+    const value = el('span', 'prop-static kf-value');
+    const unit = el('span', 'unit', def.unit);
+    const input = el('input');
+    input.type = 'number';
+    input.step = def.step;
+    input.title = `Static ${def.label} (the value with no key at the playhead)`;
+    const diamond = el('button', 'mini kf-diamond', '◆');
+    diamond.type = 'button';
+    diamond.title = `Add a ${def.label} key at the playhead`;
+    row.append(value, unit, input, diamond);
+    sec.append(row);
+
+    const list = el('div', 'kf-list');
+    sec.append(list);
+    motionEls.rows[def.prop] = { def, value, input, diamond, list };
+  }
+
+  // insert ahead of the transition section when present (Chroma lands before
+  // it too, so the panel reads ... Title, Chroma, Motion, Transition)
+  const trans = $('sec-transition');
+  if (trans && trans.parentNode === form) form.insertBefore(sec, trans);
+  else form.appendChild(sec);
+  motionSection = sec;
+  return sec;
+}
+
+function bindMotionControls() {
+  const sec = ensureMotionSection();
+  if (!sec) return;
+  for (const b of sec.querySelectorAll('[data-motion-preset]')) {
+    b.addEventListener('click', () => {
+      if (suppress) return;
+      applyMotionPreset(MOTION_PRESETS.find(p => p.id === b.dataset.motionPreset));
+    });
+  }
+  for (const def of MOTION_PROPS) {
+    const els = motionEls.rows[def.prop];
+    // static value edit: the exact transform.* path the Frame section uses
+    els.input.addEventListener('change', () => {
+      if (suppress) return;
+      const c = selectedClip();
+      if (!c) return;
+      let v = parseFloat(els.input.value);
+      if (!Number.isFinite(v)) return;
+      if (def.clamp) v = clampNum(v, def.clamp[0], def.clamp[1]);
+      setClipProp(c.id, 'transform.' + def.prop, v);
+    });
+    // ◆ toggle: add/remove a key at the playhead for this property
+    els.diamond.addEventListener('click', () => {
+      if (suppress) return;
+      const c = selectedClip();
+      if (!c) return;
+      toggleMotionKey(c, def);
+    });
+  }
+}
+
+function toggleMotionKey(clip, def) {
+  const t = motionLocalT(clip);
+  const value = motionValueAt(clip, def.prop, t);
+  const res = toggleKeyframe(clip.keyframes, t, def.prop, value);
+  // whole-list replacement = exactly one history step (setClipProp commits)
+  if (setClipProp(clip.id, 'keyframes', res.list)) {
+    setStatus(res.added
+      ? `◆ ${def.label} key added at ${t.toFixed(2)}s into the clip`
+      : `${def.label} key removed at ${t.toFixed(2)}s`);
+  }
+}
+
+function applyMotionPreset(p) {
+  if (!p) return;
+  const c = selectedClip();
+  if (!c) return;
+  const duration = Math.max(0.05, Number.isFinite(Number(c.duration)) ? Number(c.duration) : 0.05);
+  const r = p.build({ duration, width: state.project.width, height: state.project.height });
+  if (setClipProp(c.id, 'keyframes', r.keyframes)) {
+    kfToast(`${p.label} applied across ${duration.toFixed(2)}s — undo with Ctrl+Z`, 'good', 2600);
+    setStatus(`${p.label} keyframes applied`);
+  }
+}
+
+// Keyframe chips for one property: click a chip to seek the playhead to the
+// key, ✕ removes it. Rebuilt per render (the list is small and the model is
+// the source of truth); handlers re-fetch the clip by id so a stale closure
+// can never write to a replaced clip.
+function renderMotionKeyList(clip, def, keys) {
+  const listEl = motionEls.rows[def.prop].list;
+  listEl.textContent = '';
+  const ks = keyframesForProp(keys, def.prop);
+  if (!ks.length) {
+    listEl.appendChild(el('span', 'kf-empty', 'no keys yet'));
+    return;
+  }
+  for (const k of ks) {
+    const chip = el('div', 'kf-chip');
+    const seek = el('button', 'kf-chip-seek');
+    seek.type = 'button';
+    seek.title = `Seek to ${Number(k.t).toFixed(2)}s into the clip`;
+    seek.append(
+      el('span', 'kf-chip-t', `${Number(k.t).toFixed(2)}s`),
+      el('span', 'kf-chip-v', fmtMotionValue(def.prop, k.value))
+    );
+    const del = el('button', 'kf-chip-del', '✕');
+    del.type = 'button';
+    del.title = `Delete this ${def.label} key`;
+    del.setAttribute('aria-label', `Delete ${def.label} key at ${Number(k.t).toFixed(2)}s`);
+    seek.addEventListener('click', () => {
+      if (suppress) return;
+      const c = getClip(clip.id);
+      if (c) setPlayhead(c.start + Number(k.t));
+    });
+    del.addEventListener('click', () => {
+      if (suppress) return;
+      const c = getClip(clip.id);
+      if (!c) return;
+      setClipProp(c.id, 'keyframes', removeKeyframe(c.keyframes, k.t, def.prop));
+      setStatus(`${def.label} key at ${Number(k.t).toFixed(2)}s removed`);
+    });
+    chip.append(seek, del);
+    listEl.appendChild(chip);
+  }
+}
+
+// Populate the section for the selected clip (called under suppress = true).
+function renderMotionInputs(clip) {
+  const t = motionLocalT(clip);
+  const keys = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  for (const def of MOTION_PROPS) {
+    const els = motionEls.rows[def.prop];
+    els.value.textContent = fmtMotionValue(def.prop, motionValueAt(clip, def.prop, t));
+    const tf = clip.transform || {};
+    const dflt = { x: 0, y: 0, scale: 1, rotation: 0 }[def.prop];
+    const sv = Number.isFinite(Number(tf[def.prop])) ? Number(tf[def.prop]) : dflt;
+    els.input.value = Math.round(sv * 100) / 100;
+    const has = !!keyAt(keys, t, def.prop);
+    els.diamond.classList.toggle('on', has);
+    els.diamond.title = has
+      ? `Remove the ${def.label} key at the playhead`
+      : `Add a ${def.label} key at the playhead`;
+    renderMotionKeyList(clip, def, keys);
+  }
+}
+
+// Playhead tick: refresh only the live readouts + ◆ states (no DOM rebuild),
+// the way the captions list avoids rebuilding during playback.
+function updateMotionLive(clip) {
+  if (!motionSection || motionSection.classList.contains('hidden')) return;
+  const t = motionLocalT(clip);
+  const keys = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  for (const def of MOTION_PROPS) {
+    const els = motionEls.rows[def.prop];
+    els.value.textContent = fmtMotionValue(def.prop, motionValueAt(clip, def.prop, t));
+    els.diamond.classList.toggle('on', !!keyAt(keys, t, def.prop));
+  }
+}
+
 // ---------- multi-selection helper panel (created on demand) ----------
 let multiPanel = null;
 function ensureMultiPanel() {
@@ -482,6 +777,15 @@ function renderProps() {
       if (showChroma) renderChromaInputs(clip);
     }
 
+    // motion section: video clips only (same gate as chroma - the keyframe
+    // engine animates the video transform path)
+    const motionSec = ensureMotionSection();
+    if (motionSec) {
+      const showMotion = !!(media && media.kind === 'video');
+      motionSec.classList.toggle('hidden', !showMotion);
+      if (showMotion) renderMotionInputs(clip);
+    }
+
     // transition section: show if this clip has an outgoing transition
     const hasTrans = !!clip.transition;
     $('sec-transition').classList.toggle('hidden', !hasTrans);
@@ -496,6 +800,7 @@ function renderProps() {
     $('sec-audio').classList.add('hidden');
     $('sec-title').classList.add('hidden');
     if (chromaSection) chromaSection.classList.add('hidden');
+    if (motionSection) motionSection.classList.add('hidden');
     $('sec-transition').classList.remove('hidden');
     if (transClip.transition) {
       $('prop-trans-type').value = transClip.transition.type;

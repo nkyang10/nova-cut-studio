@@ -1196,3 +1196,37 @@ test('built-in packs run on any project without ffmpeg or clip ids', async () =>
     assert.equal(json.ok, true);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 10 (Color Studio, task-23): pack LUTs travel the text temp-file
+// channel, but ffmpeg's lut3d picks its parser from the FILE EXTENSION
+// (.cube/.dat/.3dl/.m3d/.csp only - a .txt path dies with "Unrecognized
+// '.txt' file type", verified on the bundled 6.1.1). prepareTextFiles must
+// therefore write lut: ids as .cube files. A one-frame CLI render with an
+// active pack LUT pins the whole chain (collectTexts -> prepareTextFiles ->
+// lut3d=file=) end to end through the public command seam; before the
+// extension fix this exact command failed.
+// ---------------------------------------------------------------------------
+test('frame render with an active pack LUT succeeds (lut temp files keep .cube)', {
+  skip: !fs.existsSync(FFMPEG) ? 'bundled ffmpeg not available' : false
+}, () => {
+  const p = fresh('cli-lut-frame.ncproj');
+  const imp = run(['import', '--project', p, '--files', `${MEDIA}/clip1.mp4`]);
+  assert.equal(imp.code, 0);
+  const add = run(['add', '--project', p, '--media', 'clip1.mp4', '--at', '0']);
+  assert.equal(add.code, 0);
+  assert.ok(add.json.data.clipId);
+  // the props command has no color flags yet - set the grade on the fixture
+  const clipId = add.json.data.clipId;
+  const proj = JSON.parse(fs.readFileSync(p, 'utf8'));
+  proj.project.tracks.find(t => t.clips.some(c => c.id === clipId)).clips
+    .find(c => c.id === clipId).color = {
+    on: true, exposure: 0.2, contrast: 0, saturation: 0, temperature: 0.3, lut: 'teal-orange'
+  };
+  fs.writeFileSync(p, JSON.stringify(proj));
+  const out = nodePath.join(TMP, 'cli-lut-frame.png');
+  if (fs.existsSync(out)) fs.unlinkSync(out);
+  const r = run(['frame', '--project', p, '--at', '0.5', '--out', out, '--width', '160', '--height', '90']);
+  assert.equal(r.code, 0, `frame render with pack LUT failed: ${JSON.stringify(r.json)} ${(r.stderr || '').slice(-400)}`);
+  assert.ok(fs.existsSync(out), 'frame PNG must exist');
+});

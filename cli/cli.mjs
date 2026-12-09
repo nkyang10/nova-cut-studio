@@ -460,7 +460,11 @@ function prepareTextFiles(texts) {
   const files = {};
   for (const t of texts) {
     const safe = String(t.id).replace(/[^a-z0-9_.-]+/gi, '_') || 'text';
-    const file = nodePath.join(dir, safe + '.txt');
+    // Sprint 10 (Color Studio): lut3d gates its parser on the file extension
+    // (.cube/.dat/.3dl/.m3d/.csp only) - LUT payloads must land as .cube
+    // files. Same rule as main.js prepareTexts; see renderer/js/color.js.
+    const ext = String(t.id).startsWith('lut:') ? '.cube' : '.txt';
+    const file = nodePath.join(dir, safe + ext);
     fs.writeFileSync(file, String(t.text == null ? '' : t.text), 'utf8');
     files[t.id] = file;
   }

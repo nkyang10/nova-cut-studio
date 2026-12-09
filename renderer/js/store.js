@@ -3,6 +3,7 @@ import { uid, clamp, TRANSITION_LIST, FIT_IDS } from './util.js';
 import { getPreset, presetIdFor } from './presets.js';
 import { normalizeProject, reconcileClips, MIN_TRANSITION, CHROMA_DEFAULTS, CHROMA_BG_TYPES, VOICE_PRESETS } from './validate.js';
 import { normalizeKeyframes } from './keyframes.js';
+import { normalizeLut, COLOR_DEFAULTS } from './color.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -289,6 +290,15 @@ function chromaCopy(chroma) {
     ? { ...chroma, bg: { ...(chroma.bg || {}) } }
     : null;
 }
+// Detached copy of a clip's color (Sprint 10): the {custom} lut object is
+// nested, so a shallow {...clip} would share it between the copies. Returns
+// null for absent/invalid color so callers can keep "missing stays missing".
+function colorCopy(color) {
+  if (!color || typeof color !== 'object' || Array.isArray(color)) return null;
+  const out = { ...color };
+  if (out.lut && typeof out.lut === 'object' && !Array.isArray(out.lut)) out.lut = { ...out.lut };
+  return out;
+}
 
 export function makeClip(media, start, inPoint = 0) {
   const maxDur = Math.max(0.1, media.duration - inPoint);
@@ -524,6 +534,28 @@ export function setClipProp(clipId, key, value, commit = true) {
       }
       value = clean;
     }
+  } else if (key === 'color') {
+    // Sprint 10 (Color Studio): partial patches merge (see the mutation
+    // branch below): sanitise like the chroma patch so a cleared slider (NaN)
+    // never reaches the model, clamp the -1..1 knobs, and keep lut a known
+    // pack id or a {custom} object (normalizeLut drops anything else to
+    // 'none' silently - the load path in validate.js is where warnings live).
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const clean = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'exposure' || k === 'contrast' || k === 'saturation' || k === 'temperature') {
+          const n = Number(v);
+          if (Number.isFinite(n)) clean[k] = clamp(n, -1, 1);
+        } else if (k === 'on') {
+          clean[k] = !!v;
+        } else if (k === 'lut') {
+          clean[k] = normalizeLut(v);
+        } else {
+          clean[k] = v;
+        }
+      }
+      value = clean;
+    }
   }
 
   if (key === 'duration') return setClipDuration(clipId, value);
@@ -554,6 +586,17 @@ export function setClipProp(clipId, key, value, commit = true) {
         clip.chroma[k] = v;
       }
     }
+  } else if (key === 'color') {
+    // Merge semantics like chroma (Sprint 10): top-level keys assign onto the
+    // existing color object, created from COLOR_DEFAULTS when absent/invalid.
+    // A patch of { color: { exposure: 0.2 } } therefore keeps on/lut/etc.
+    // untouched. COLOR_DEFAULTS.lut is the string 'none', so the spread can
+    // never alias a shared mutable object (unlike chroma's nested bg).
+    if (!clip.color || typeof clip.color !== 'object' || Array.isArray(clip.color)) {
+      clip.color = { ...COLOR_DEFAULTS };
+    }
+    const patch = (value && typeof value === 'object' && !Array.isArray(value)) ? value : {};
+    for (const [k, v] of Object.entries(patch)) clip.color[k] = v;
   } else if (key === 'start') {
     // R11/M-02: the Properties "Start" field must clamp and reconcile like a drag
     const media = getMedia(clip.mediaId);
@@ -602,6 +645,12 @@ export function splitClipAt(clip, t) {
   const chromaB = chromaCopy(clip.chroma);
   if (chromaA) a.chroma = chromaA;
   if (chromaB) b.chroma = chromaB;
+  // color (Sprint 10) carries over to both halves, detached like chroma so
+  // the {custom} lut object is never shared. Absent stays absent.
+  const colorA = colorCopy(clip.color);
+  const colorB = colorCopy(clip.color);
+  if (colorA) a.color = colorA;
+  if (colorB) b.color = colorB;
   // keyframes (Sprint 9): detached so the halves never share one array. Both
   // halves keep the list as-is - times stay clip-relative, so the second half
   // replays the animation from the split point. Remapping times across a
@@ -689,6 +738,9 @@ export function duplicateClip(clipId) {
   };
   const copyChroma = chromaCopy(clip.chroma);
   if (copyChroma) copy.chroma = copyChroma;
+  // color (Sprint 10): detached like chroma/transform/title.
+  const copyColor = colorCopy(clip.color);
+  if (copyColor) copy.color = copyColor;
   // keyframes (Sprint 9): detach like transform/title - the copy animates its
   // own list from its own start.
   if (Array.isArray(clip.keyframes)) copy.keyframes = clip.keyframes.map(k => ({ ...k }));
@@ -1302,6 +1354,9 @@ export function applyAutoCutPlan(plan) {
           // per fragment; the first fragment reuses the original clip object
           // and keeps its list. Remapping is a later sprint's concern.
           const fragChroma = chromaCopy(clip.chroma);
+          // color (Sprint 10): grading is static per clip, so it carries over
+          // to every fragment (detached, like the first fragment's owner).
+          const fragColor = colorCopy(clip.color);
           c = {
             id: uid(), mediaId: clip.mediaId, start: 0, inPoint: 0, duration: 1,
             speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
@@ -1313,6 +1368,7 @@ export function applyAutoCutPlan(plan) {
               animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded'
             },
             ...(fragChroma ? { chroma: fragChroma } : {}),
+            ...(fragColor ? { color: fragColor } : {}),
             transition: null
           };
         }

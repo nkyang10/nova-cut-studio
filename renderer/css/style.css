@@ -605,6 +605,40 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .mg-hint { grid-column: 1 / -1; margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.45; }
 .prop-hint { color: var(--muted); font-size: 11px; margin-top: 4px; line-height: 1.5; }
 
+/* motion / keyframe inspector section (Sprint 9B) */
+.kf-presets { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+.kf-row .kf-value { min-width: 46px; text-align: right; flex-shrink: 0; }
+.kf-diamond {
+  flex-shrink: 0; width: 26px; height: 26px; padding: 0;
+  border-radius: 8px; font-size: 12px;
+}
+.kf-diamond.on {
+  background: var(--pink); border-color: var(--pink-deep); color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 92, 147, .25);
+}
+.kf-diamond.on:hover { background: var(--pink-deep); border-color: var(--pink-deep); }
+.kf-list { display: flex; flex-wrap: wrap; gap: 5px; margin: -3px 0 9px 95px; }
+.kf-list .kf-empty { color: var(--muted); font-size: 10.5px; font-style: italic; }
+.kf-chip {
+  display: inline-flex; align-items: stretch;
+  border: 1.5px solid var(--line-strong); border-radius: var(--r-pill);
+  background: var(--blush-50); overflow: hidden;
+}
+.kf-chip-seek {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: none; background: none; cursor: pointer;
+  padding: 3px 5px 3px 9px;
+  font-family: inherit; font-size: 10.5px; font-weight: 700; color: var(--ink-soft);
+}
+.kf-chip-seek:hover { color: var(--pink-deep); }
+.kf-chip-v { color: var(--muted); font-weight: 600; }
+.kf-chip-del {
+  border: none; background: none; cursor: pointer;
+  padding: 3px 8px 3px 3px;
+  font-size: 10px; line-height: 1; color: var(--muted);
+}
+.kf-chip-del:hover { color: #FF6B6B; }
+
 /* ---------------------------------------------------------------- timeline */
 #timeline-panel {
   height: 322px; flex-shrink: 0;

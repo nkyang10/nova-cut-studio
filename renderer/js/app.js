@@ -33,9 +33,10 @@ import {
   defaultTemplateOpts, overlayPhaseBoundary
 } from './templates.js';
 import { listSfx } from './sfx.js';
+import { KEYFRAME_PROPS, addKeyframe, resolveTransform } from './keyframes.js';
 import * as preview from './preview.js';
 import { initTimeline, renderCtxMenu, serializeProject, redrawTimeline, zoomFit } from './timeline.js';
-import { initProps } from './props.js';
+import { initProps, keyAt } from './props.js';
 import {
   runExport, isExporting, setFontDir,
   enqueueExports, cancelExportJob, cancelAllExports, clearFinishedExports,
@@ -1399,6 +1400,31 @@ function addMarkerAtPlayhead() {
   addMarker(state.playhead, 'marker');
   setStatus(`Marker at ${fmtTC(state.playhead, state.project.fps)}`);
   toast('Marker added', 'info', 1600);
+}
+
+// Ctrl+Shift+K (Sprint 9B): key ALL FOUR motion properties of the selected
+// video clip at the playhead in ONE history step. Props that already carry a
+// key at this t are left untouched (the engine's addKeyframe would only
+// replace them with the identical evaluated value). The Motion inspector
+// section (props.js) stays the per-property editing surface.
+function addKeyframesAtPlayhead() {
+  const clip = selectedClip();
+  if (!clip) { toast('Select a clip first — keyframes animate one clip', 'warn', 2200); return; }
+  const media = getMedia(clip.mediaId);
+  if (!media || media.kind !== 'video') { toast('Motion keyframes apply to video clips', 'warn', 2200); return; }
+  const t = Math.min(Math.max(0, state.playhead - clip.start), Math.max(0, clip.duration));
+  const rt = resolveTransform(clip, t); // effective value per prop (keys or statics)
+  let list = Array.isArray(clip.keyframes) ? clip.keyframes : [];
+  let added = 0;
+  for (const prop of KEYFRAME_PROPS) {
+    if (keyAt(list, t, prop)) continue; // already keyed right here
+    list = addKeyframe(list, { t, prop, value: rt[prop], ease: 'linear' });
+    added++;
+  }
+  if (!added) { toast('All four properties are already keyed at the playhead', 'info', 2200); return; }
+  setClipProp(clip.id, 'keyframes', list); // one history step
+  toast(`◆ Keyframe${added === 1 ? '' : 's'} at ${fmtTC(state.playhead, state.project.fps)} — ${added} propert${added === 1 ? 'y' : 'ies'}`, 'good', 2400);
+  setStatus(`Keyframe added at ${fmtTC(state.playhead, state.project.fps)}`);
 }
 
 // ---------- toolbar ----------
@@ -3308,6 +3334,7 @@ function openHelp() {
       ['Auto montage', 'Ctrl + M'],
       ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
       ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
+      ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
       ['Save frame / thumbnail', 'Ctrl + Shift + E'],
       ['Safe-zone guides', 'Ctrl + Shift + G'],
@@ -3409,6 +3436,9 @@ function wireKeys() {
       if (key === 'o') { e.preventDefault(); doOpen(); return; }
       if (key === 'i') { e.preventDefault(); doImport(); return; }
       if (key === 'e') { e.preventDefault(); if (e.shiftKey) saveFrame(); else openExportModal(false); return; }
+      // Ctrl+Shift+K must be tested BEFORE the plain Ctrl+K split branch:
+      // e.key lowercases, so the shift state is the only discriminator.
+      if (key === 'k' && e.shiftKey) { e.preventDefault(); addKeyframesAtPlayhead(); return; }
       if (key === 'k') { e.preventDefault(); if (splitAtPlayhead().length) setStatus('Split at playhead'); return; }
       if (key === 'n') { e.preventDefault(); doNew(); return; }
       if (key === 'm') { e.preventDefault(); openMontage(); return; }

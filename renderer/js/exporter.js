@@ -10,6 +10,7 @@ import {
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
 import { keyframeExpr } from './keyframes.js';
+import { buildColorFilters, lutById } from './color.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -253,6 +254,25 @@ export function collectTexts(project) {
       }
     }
   }
+  // Sprint 10 (Color Studio): pack LUTs ride the same temp-file channel as
+  // drawtext text. One DEDUPLICATED entry per active pack LUT id - ffmpeg's
+  // lut3d picks its parser from the FILE EXTENSION (.cube/.dat/.3dl/.m3d/.csp
+  // only, verified on the bundled 6.1.1), so the channel writers (main.js
+  // prepareTexts / cli.mjs prepareTextFiles) keep a .cube suffix for lut: ids
+  // and buildExportArgs refuses to wire anything else. Custom .cube paths are
+  // user files on disk and travel via escapeFilterPath directly (no temp copy).
+  const lutIds = new Set();
+  for (const track of project.tracks || []) {
+    if (!track || track.visible === false) continue;
+    if (track.kind !== 'video') continue; // grading belongs to visible video tracks
+    for (const clip of track.clips || []) {
+      const col = clip && clip.color;
+      if (!col || typeof col !== 'object' || col.on !== true) continue;
+      const lut = col.lut;
+      if (typeof lut === 'string' && lut !== 'none' && lutById(lut)) lutIds.add(lut);
+    }
+  }
+  for (const id of lutIds) out.push({ id: 'lut:' + id, text: lutById(id).cubeText() });
   if (st.on !== false) {
     let hasMarked = false;
     for (const cue of project.subtitles || []) {
@@ -767,7 +787,8 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         // an overlay stage between them. WITHOUT keyframes head+tail concat
         // into exactly the old single `post` chain (byte-identical args).
         // With keyframes the order is: chromakey -> animated scale -> pan
-        // overlay -> rotate -> title -> opacity/fades. Known approximations
+        // overlay -> [Sprint 10 color] -> rotate -> title -> opacity/fades.
+        // Known approximations
         // (documented, preview stays the WYSIWYG reference for static work):
         //  - animated pan is unclamped screen-space offset (the static cover/
         //    contain clamp rules applied to static pans only);
@@ -786,6 +807,15 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
           postHead.push(`scale=w='max(2,trunc(in_w*(${kfScaleExpr})))':h='max(2,trunc(in_h*(${kfScaleExpr})))':eval=frame`);
         }
         const postTail = [];
+        // Sprint 10 (Color Studio): per-clip color grading sits at the HEAD
+        // of the tail - after the chroma/keyframe stages (the tail runs after
+        // the animated overlay composites the clip) and before rotation/
+        // title/opacity/fades. buildColorFilters() emits validated literals
+        // only and NOTHING for a clip without color, so color-free projects
+        // build byte-identical args (golden-pinned in tests/color.test.mjs).
+        const colorStage = buildColorFilters(clip.color, { textFiles });
+        for (const w of colorStage.warnings) warnings.push(`Clip ${clip.id}: ${w}`);
+        postTail.push(...colorStage.filters);
         if (animRot) {
           // Animated rotation replaces the static angle: degrees -> radians
           // inside the expression, mirroring the static path's pre-computed
