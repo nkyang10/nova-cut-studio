@@ -887,10 +887,23 @@
       <div class="sh-right">
         <div class="export-targets-head" data-i18n="shorts.turn">Turn it into shorts</div>
         <p class="sh-hint" data-i18n-html="shorts.hint">Each proposed short becomes its own video track with the highlight materialised as clips — speed, volume, fit and transform are carried over from your original edit so the short looks like your edit. Run <b>Scene cuts</b> and <b>Auto Cut</b> first for richer scoring (both optional).</p>
+        <!-- Sprint 24B (Repurposing Pipeline 2.0): reframe + caption controls.
+             The chips themselves are JS-built (renderShortsPipelineControls) so
+             the engine's aspect-differs default can drive the active state. -->
+        <div class="sh-ctl">
+          <div class="export-targets-head" id="lbl-sh-fit" data-i18n="shorts.fit.label">Reframe for 9:16</div>
+          <div id="sh-fit-chips" class="sh-fit-chips" role="group" aria-labelledby="lbl-sh-fit"></div>
+          <div id="sh-fit-note" class="sh-fit-note" aria-live="polite"></div>
+        </div>
+        <div class="sh-ctl">
+          <div class="export-targets-head" id="lbl-sh-style" data-i18n="shorts.style.label">Caption style</div>
+          <div id="sh-style-chips" class="sh-style-chips" role="group" aria-labelledby="lbl-sh-style"></div>
+        </div>
         <div id="sh-summary" class="export-summary"></div>
         <div id="sh-warnings" class="export-summary"></div>
         <div class="sh-actions">
           <button id="sh-analyze" class="tbtn" data-i18n="shorts.reanalyze">🔍 Re-analyze</button>
+          <button id="sh-exportall" class="tbtn" disabled data-i18n="shorts.exportall">📦 Export all shorts</button>
           <button id="sh-go" class="tbtn accent big" disabled data-i18n="shorts.create">⚡ Create short track(s)</button>
         </div>
       </div>

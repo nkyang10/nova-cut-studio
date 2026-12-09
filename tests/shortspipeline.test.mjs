@@ -308,3 +308,249 @@ test('planShortsBatch: opts flow through to buildShortExportPlan', () => {
     assert.deepEqual(j.exportSpec, { targetName: j.targetName, width: 720, height: 1280, fps: 60, codec: 'auto' });
   }
 });
+
+// ============================================================================
+// SPRINT 24B (task-53) - the pure GUI-support helpers appended to the engine.
+// Same hermetic contract: inline fixtures, no DOM, no files, no ffmpeg.
+// ============================================================================
+
+const { shortReframeDefault, prepareShortItems, shortsBatchPaths, shortJobToQueueSpec } = SP;
+
+// ---------- shortReframeDefault ----------
+
+test('S24B shortReframeDefault: differing aspects default to blur (differs)', () => {
+  const r = shortReframeDefault(proj([srcClip('c1')]), 1080, 1920); // 16:9 -> 9:16
+  assert.equal(r.differs, true);
+  assert.equal(r.fit, 'blur');
+  assert.equal(r.reason, 'differs');
+});
+
+test('S24B shortReframeDefault: matching aspects keep the source fit (null)', () => {
+  const p = proj([srcClip('c1')], { width: 1080, height: 1920 });
+  const r = shortReframeDefault(p, 1080, 1920);
+  assert.equal(r.differs, false);
+  assert.equal(r.fit, null);
+  assert.equal(r.reason, 'match');
+});
+
+test('S24B shortReframeDefault: unknown/junk project size is treated as differing', () => {
+  for (const junk of [null, undefined, {}, { width: 0, height: 1080 }, { width: 'x', height: 'y' }]) {
+    const r = shortReframeDefault(junk, 1080, 1920);
+    assert.equal(r.differs, true, `junk ${JSON.stringify(junk)}`);
+    assert.equal(r.fit, 'blur');
+    assert.ok(r.reason === 'unknown' || r.reason === 'differs');
+  }
+  // junk target dims fall back to the defaults (1080x1920) without throwing
+  const r = shortReframeDefault(proj([srcClip('c1')]), 0, -5);
+  assert.equal(r.differs, true); // 16:9 vs the default 9:16
+});
+
+test('S24B shortReframeDefault: agrees with buildShortExportPlan on the fit', () => {
+  const cases = [
+    [proj([srcClip('c1')]), 1080, 1920],                       // differs
+    [proj([srcClip('c1')], { width: 1080, height: 1920 }), 1080, 1920], // match
+    [null, 1080, 1920]                                          // unknown
+  ];
+  for (const [p, w, h] of cases) {
+    const rd = shortReframeDefault(p, w, h);
+    const ep = buildShortExportPlan(shortOf(), p, { width: w, height: h });
+    if (rd.reason === 'match') {
+      // aspects match: the plan keeps the source clip fit ('contain' in the fixture)
+      assert.equal(ep.clips[0].fit, 'contain');
+    } else {
+      assert.equal(ep.clips[0].fit, 'blur', `plan fit must be the blur default for ${JSON.stringify(rd)}`);
+    }
+  }
+});
+
+// ---------- prepareShortItems fixtures ----------
+
+const mediaOf = (id, duration) => ({ id, path: `/m/${id}.mp4`, name: id, kind: 'video', duration, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true });
+
+const prepFixture = () => {
+  const clips = [
+    // c1: normal video clip; c2: slow-mo; c3: fast + muted; c4: media id absent from the library
+    { id: 'c1', mediaId: 'm1', speed: 1, volume: 0.8, opacity: 1, muted: false, fit: 'contain', transform: { x: 1, y: 2, scale: 1.1, rotation: 0 } },
+    { id: 'c2', mediaId: 'm1', speed: 0.5, volume: 1, opacity: 1, muted: false, fit: 'contain', transform: { x: 0, y: 0, scale: 1, rotation: 0 } },
+    { id: 'c3', mediaId: 'm2', speed: 2, volume: 1, opacity: 0.5, muted: true, fit: 'cover', transform: null },
+    { id: 'c4', mediaId: 'gone', speed: 1, volume: 1, opacity: 1, muted: false, fit: 'contain', transform: { x: 0, y: 0, scale: 1, rotation: 0 } }
+  ];
+  const media = [mediaOf('m1', 100), mediaOf('m2', 10)]; // 'gone' media is absent
+  return {
+    getClip: (id) => clips.find(c => c.id === id) || null,
+    getMedia: (id) => media.find(m => m.id === id) || null
+  };
+};
+
+const prepPlan = (clips) => ({ clips });
+
+test('S24B prepareShortItems: items carry media/src/inPoint/dur/speed/fit/transform', () => {
+  const acc = prepFixture();
+  const { items, warnings } = prepareShortItems(prepPlan([
+    { clipId: 'c1', start: 2, duration: 6, inPoint: 2, fit: 'blur', transform: { x: 1, y: 2, scale: 1.1, rotation: 0 } }
+  ]), acc);
+  assert.deepEqual(warnings, []);
+  assert.equal(items.length, 1);
+  const it = items[0];
+  assert.equal(it.media.id, 'm1');
+  assert.equal(it.src.id, 'c1');
+  assert.equal(it.inPoint, 2);
+  assert.equal(it.dur, 6);
+  assert.equal(it.speed, 1);
+  assert.equal(it.fit, 'blur');
+  assert.deepEqual(it.transform, { x: 1, y: 2, scale: 1.1, rotation: 0 });
+});
+
+test('S24B prepareShortItems: duration clamps to the remaining source, speed-aware, floor 0.1', () => {
+  const acc = prepFixture();
+  const { items } = prepareShortItems(prepPlan([
+    { clipId: 'c1', duration: 200, inPoint: 90, fit: 'blur' },   // maxDur = (100-90)/1 = 10
+    { clipId: 'c2', duration: 200, inPoint: 0, fit: 'blur' },    // speed 0.5: maxDur = 100/0.5 = 200 (fits)
+    { clipId: 'c3', duration: 200, inPoint: 8, fit: 'blur' }     // speed 2: maxDur = (10-8)/2 = 1 -> clamp to 1
+  ]), acc);
+  assert.equal(items[0].dur, 10);
+  assert.equal(items[1].dur, 200);
+  assert.equal(items[2].dur, 1);
+  // the 0.1 floor: a source range that is effectively gone still yields a slot
+  const tiny = prepareShortItems(prepPlan([
+    { clipId: 'c3', duration: 5, inPoint: 9.99, fit: 'blur' } // maxDur = (10-9.99)/2 = 0.005 -> floor 0.1
+  ]), acc);
+  assert.equal(tiny.items[0].dur, 0.1);
+});
+
+test('S24B prepareShortItems: missing media/skip cases warn, never throw', () => {
+  const acc = prepFixture();
+  const { items, warnings } = prepareShortItems(prepPlan([
+    { clipId: 'c4', duration: 5, inPoint: 0, fit: 'blur' },   // mediaId 'gone' -> no media
+    { clipId: 'nope', duration: 5, inPoint: 0, fit: 'blur' }, // no such clip -> no mediaId
+    { clipId: 'c1', duration: 0, inPoint: 0, fit: 'blur' },   // invalid span
+    { clipId: 'c1', duration: 'x', inPoint: 0, fit: 'blur' }, // NaN duration
+    null                                                       // junk entry
+  ]), acc);
+  assert.equal(items.length, 0);
+  assert.ok(warnings.length >= 5, `expected a warning per skipped entry, got ${JSON.stringify(warnings)}`);
+  // junk plans degrade to empty, never throw
+  for (const junk of [null, undefined, {}, { clips: null }, { clips: 'x' }]) {
+    const r = prepareShortItems(junk, acc);
+    assert.deepEqual(r.items, []);
+    assert.ok(Array.isArray(r.warnings));
+  }
+});
+
+test('S24B prepareShortItems: fit falls back to the source fit; missing accessors skip safely', () => {
+  const acc = prepFixture();
+  const r = prepareShortItems(prepPlan([
+    { clipId: 'c3', duration: 2, inPoint: 0 } // no fit on the entry -> source fit 'cover'
+  ]), acc);
+  assert.equal(r.items[0].fit, 'cover');
+  // no accessors at all: every entry skips with a warning, nothing throws
+  const bare = prepareShortItems(prepPlan([{ clipId: 'c1', duration: 2, inPoint: 0, fit: 'blur' }]));
+  assert.equal(bare.items.length, 0);
+  assert.equal(bare.warnings.length, 1);
+});
+
+test('S24B prepareShortItems: purity - inputs are never mutated', () => {
+  const acc = prepFixture();
+  const plan = prepPlan([
+    { clipId: 'c1', duration: 6, inPoint: 2, fit: 'blur', transform: { x: 1, y: 2, scale: 1.1, rotation: 0 } }
+  ]);
+  const before = deep(plan);
+  const srcBefore = deep(acc.getClip('c1'));
+  prepareShortItems(plan, acc);
+  assert.deepEqual(plan, before, 'plan mutated');
+  assert.deepEqual(acc.getClip('c1'), srcBefore, 'source clip mutated');
+});
+
+// ---------- shortsBatchPaths ----------
+
+test('S24B shortsBatchPaths: base.target.ext naming inside dir, 1:1 with jobs', () => {
+  const jobs = [
+    { targetName: 'hook-time' }, { targetName: 'first' }, { targetName: 'third' }
+  ];
+  const paths = shortsBatchPaths(jobs, { dir: 'C:\\out', base: 'show', ext: 'mp4', sep: '\\' });
+  assert.deepEqual(paths, [
+    'C:\\out\\show.hook-time.mp4',
+    'C:\\out\\show.first.mp4',
+    'C:\\out\\show.third.mp4'
+  ]);
+});
+
+test('S24B shortsBatchPaths: slug collisions get -2/-3 suffixes (CJK titles all slug to short)', () => {
+  const jobs = [{ targetName: 'short' }, { targetName: 'short' }, { targetName: 'short' }, { targetName: 'x' }];
+  const paths = shortsBatchPaths(jobs, { dir: 'D:\\s', base: 'b', ext: 'mp4' });
+  assert.deepEqual(paths, ['D:\\s\\b.short.mp4', 'D:\\s\\b.short-2.mp4', 'D:\\s\\b.short-3.mp4', 'D:\\s\\b.x.mp4']);
+});
+
+test('S24B shortsBatchPaths: junk tolerance, empty dir, forward-slash sep, base sanitising', () => {
+  // junk jobs still get a slot ('short' fallback), keeping index alignment
+  const paths = shortsBatchPaths([null, {}, { targetName: '' }, { targetName: 42 }], { dir: '', base: 's', ext: 'mp4' });
+  assert.equal(paths.length, 4);
+  assert.equal(paths[0], 's.short.mp4'); // empty dir -> bare file names
+  assert.ok(paths.every(p => !p.startsWith('\\')));
+  // forward-slash sep + unsafe base characters sanitised; targetName rides verbatim
+  const p2 = shortsBatchPaths([{ targetName: 'a:b' }], { dir: '/tmp/o', base: 'bad*name', ext: '.mp4', sep: '/' });
+  assert.equal(p2[0], '/tmp/o/bad-name.a:b.mp4');
+});
+
+// ---------- shortJobToQueueSpec ----------
+
+test('S24B shortJobToQueueSpec: settings carry the exportSpec geometry + defaults', () => {
+  const job = {
+    targetName: 'hook-time', suggestedTitle: 'Hook Time',
+    exportSpec: { targetName: 'hook-time', width: 1080, height: 1920, fps: 30, codec: 'auto' }
+  };
+  const spec = shortJobToQueueSpec(job, { path: 'C:\\o\\show.hook-time.mp4' });
+  assert.equal(spec.label, 'Hook Time');
+  assert.equal(spec.path, 'C:\\o\\show.hook-time.mp4');
+  assert.deepEqual(spec.settings, {
+    format: 'mp4', quality: 'high', loudnorm: false, ducking: false,
+    width: 1080, height: 1920, fps: 30
+    // codec 'auto' deliberately leaves settings.encoder unset (exporter default)
+  });
+});
+
+test('S24B shortJobToQueueSpec: label falls back to targetName; encoder opts ride when passed', () => {
+  const job = { targetName: 'fallback-name', exportSpec: { width: 720, height: 1280, fps: 60, codec: 'auto' } };
+  const spec = shortJobToQueueSpec(job, { path: 'o.mp4', loudnorm: true, ducking: true, encoder: 'h264_nvenc', encoderPreset: 'p5' });
+  assert.equal(spec.label, 'fallback-name');
+  assert.equal(spec.settings.loudnorm, true);
+  assert.equal(spec.settings.ducking, true);
+  assert.equal(spec.settings.encoder, 'h264_nvenc');
+  assert.equal(spec.settings.encoderPreset, 'p5');
+  assert.equal(spec.settings.width, 720);
+});
+
+test('S24B shortJobToQueueSpec: null without a path or an exportSpec', () => {
+  const job = { targetName: 'x', exportSpec: { width: 1, height: 2, fps: 3 } };
+  assert.equal(shortJobToQueueSpec(job, {}), null);            // no path
+  assert.equal(shortJobToQueueSpec(job, { path: '' }), null);  // empty path
+  assert.equal(shortJobToQueueSpec({ targetName: 'x' }, { path: 'p' }), null); // no exportSpec
+  assert.equal(shortJobToQueueSpec(null, { path: 'p' }), null);
+});
+
+// ---------- batch -> queue integration (pure mapping) ----------
+
+test('S24B: planShortsBatch jobs map 1:1 onto unique queue specs (deterministic)', () => {
+  const p = proj([srcClip('c1'), srcClip('c2', { start: 10 })]);
+  const plan = {
+    shorts: [
+      { start: 0, end: 10, duration: 10, score: 15, suggestedTitle: 'First', clips: [{ clipId: 'c1', mediaId: 'm1', start: 0, end: 10, inPoint: 0 }] },
+      { start: 10, end: 20, duration: 10, score: 9, suggestedTitle: '高光时刻', clips: [{ clipId: 'c2', mediaId: 'm1', start: 10, end: 20, inPoint: 0 }] }
+    ],
+    warnings: []
+  };
+  const batch = planShortsBatch(plan, { project: p });
+  const paths = shortsBatchPaths(batch.jobs, { dir: 'O', base: 'show', ext: 'mp4' });
+  const specs = batch.jobs.map((j, i) => shortJobToQueueSpec(j, { path: paths[i] }));
+  assert.equal(specs.length, 2);
+  // score order: 'First' (15) before '高光时刻' (9 -> slug 'short')
+  assert.deepEqual(specs.map(s => s.label), ['First', '高光时刻']);
+  assert.deepEqual(paths, ['O\\show.first.mp4', 'O\\show.short.mp4']);
+  for (const s of specs) {
+    assert.deepEqual([s.settings.width, s.settings.height, s.settings.fps], [1080, 1920, 30]);
+    assert.equal(s.settings.format, 'mp4');
+  }
+  // determinism: identical inputs produce identical specs
+  const paths2 = shortsBatchPaths(planShortsBatch(plan, { project: p }).jobs, { dir: 'O', base: 'show', ext: 'mp4' });
+  assert.deepEqual(paths2, paths);
+});

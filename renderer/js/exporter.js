@@ -1445,8 +1445,14 @@ export function onExportQueueChange(cb) {
   return () => queueListeners.delete(cb);
 }
 
-// specs: [{ label, path, settings }] - one queue job per output file, so a
-// multi-target batch export becomes one job per target size.
+// specs: [{ label, path, settings, project? }] - one queue job per output
+// file, so a multi-target batch export becomes one job per target size.
+// Sprint 24B (task-53): an OPTIONAL per-job `project` snapshot - the
+// Repurposing Pipeline's "Export all shorts" batch renders each short's own
+// materialised timeline without touching the live project. A job without one
+// renders state.project at render time exactly as before (null project = the
+// pre-24B behaviour, byte-identical args). The exporter never mutates the
+// snapshot; app.js owns building it.
 export function enqueueExports(specs) {
   const added = [];
   for (const s of Array.isArray(specs) ? specs : []) {
@@ -1456,6 +1462,7 @@ export function enqueueExports(specs) {
       label: typeof s.label === 'string' && s.label ? s.label : s.path,
       path: s.path,
       settings: s.settings,
+      project: (s.project && typeof s.project === 'object') ? s.project : null,
       status: 'queued',
       pct: 0,
       error: null
@@ -1545,7 +1552,10 @@ async function pumpQueue() {
 // One render pass: build the graph, stream progress into job.pct, run ffmpeg.
 // DOM-free - the pump reports state through emitQueue.
 async function runJob(job) {
-  const texts = collectTexts(state.project);
+  // Sprint 24B: a job may carry a per-project snapshot (repurposing batch
+  // exports); otherwise the live project renders exactly as before.
+  const project = (job.project && typeof job.project === 'object') ? job.project : state.project;
+  const texts = collectTexts(project);
   // texts go through files so apostrophes/newlines survive drawtext
   const prep = window.api && typeof window.api.prepareTexts === 'function'
     ? await window.api.prepareTexts(texts)
@@ -1554,7 +1564,7 @@ async function runJob(job) {
   let offProgress = null;
   try {
     if (job.cancelRequested) return { ok: false, canceled: true }; // canceled while preparing
-    const { args, total, filterScript } = buildExportArgs(state.project, job.settings, job.path, {
+    const { args, total, filterScript } = buildExportArgs(project, job.settings, job.path, {
       textFiles: prep.files || {},
       warnings,
       fontDir: fontDirCache || ''
@@ -1587,7 +1597,7 @@ async function runJob(job) {
       if (job.cancelRequested) return { ok: false, canceled: true };
       const fallbackSettings = { ...job.settings, encoder: 'libx264' };
       delete fallbackSettings.encoderPreset;
-      const retry = buildExportArgs(state.project, fallbackSettings, job.path, {
+      const retry = buildExportArgs(project, fallbackSettings, job.path, {
         textFiles: prep.files || {},
         warnings,
         fontDir: fontDirCache || ''

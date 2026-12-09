@@ -1111,6 +1111,28 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .sh-chip.reason { border-color: var(--blush-200); color: var(--nc-accent-deep); }
 
+/* Sprint 24B (Repurposing Pipeline 2.0): reframe + caption controls in the
+   Shorts dialog, the per-row preview chip and the one-click row action. */
+.sh-ctl { margin-top: 12px; }
+.sh-fit-chips, .sh-style-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.sh-fit-chip {
+  padding: 4px 10px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-pill);
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-soft);
+  cursor: pointer; line-height: 1.4;
+}
+.sh-fit-chip:hover { border-color: var(--blush-300); transform: translateY(-1px); }
+.sh-fit-chip.active { border-color: var(--nc-accent); background: var(--blush-50); color: var(--nc-accent); }
+.sh-fit-note {
+  margin-top: 6px;
+  font-size: 10.5px; color: var(--nc-text-muted); line-height: 1.55;
+}
+.sh-chip.plan { border-color: var(--blush-300); color: var(--nc-accent-deep); }
+.sh-row-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+.sh-row-actions .tbtn.mini { font-size: 10.5px; padding: 4px 12px; }
+.sh-style-chips .style-chip { font-size: 10.5px; }
+
 /* 🎥 Multicam dialog + timeline angle badges (S13-B) */
 .mc-body { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; }
 .mc-left, .mc-right { min-width: 0; }

@@ -269,3 +269,164 @@ export function planShortsBatch(shortsPlan, rawOpts = {}) {
 
   return { jobs, warnings };
 }
+
+// ============================================================================
+// SPRINT 24B (task-53) - pure GUI-support helpers, appended. Everything below
+// is DOM-free / node-free and as pure as the module contract above; the GUI
+// (renderer/js/app.js) consumes these so the repurposing flows share one
+// tested code path. Input objects are never mutated.
+// ============================================================================
+
+// shortReframeDefault(projectLike, width, height) -> { differs, fit, reason }
+//
+// Surfaces the engine's fit-default decision (the header's FIT-MODE DEFAULT
+// note) so the GUI can show WHY the toggle starts where it does:
+//   - aspects differ (or the project size is unknown): fit 'blur',
+//     reason 'differs' / 'unknown' - the conservative no-crop reframe.
+//   - aspects match: fit null (clips keep their source fit), reason 'match'.
+// The tolerance matches the engine (ASPECT_EPS). Junk-tolerant: a junk
+// project is treated as unknown (conservative blur), matching the engine.
+export function shortReframeDefault(projectLike, width, height) {
+  const d = SHORT_PIPELINE_DEFAULTS;
+  const { width: w, height: h } = normDims({ width, height }, []);
+  const p = (projectLike && typeof projectLike === 'object') ? projectLike : null;
+  const projW = p ? num(p.width, 0) : 0;
+  const projH = p ? num(p.height, 0) : 0;
+  const aspectsKnown = projW > 0 && projH > 0;
+  const targetAspect = w / h;
+  if (!aspectsKnown) return { differs: true, fit: d.fit, reason: 'unknown' };
+  const differs = Math.abs((projW / projH) - targetAspect) > ASPECT_EPS;
+  return { differs, fit: differs ? d.fit : null, reason: differs ? 'differs' : 'match' };
+}
+
+// prepareShortItems(exportPlan, accessors) -> { items, warnings }
+//
+// Materialisation prep shared by the GUI one-click "Make it a Short" and the
+// batch export's per-job snapshots. Mirrors the CLI prepareShortTracks()
+// rules (cli/cli.mjs) with ONE documented improvement: the plan entry is the
+// single source of truth - each entry's own duration/inPoint/fit is used and
+// the media is resolved THROUGH the source clip (getClip(clipId).mediaId ->
+// getMedia), instead of pairing exportPlan.clips[i] with short.clips[i] by
+// index (the CLI's pairing drifts when the engine skipped an invalid
+// sub-range; here a skipped entry simply never appears in the loop).
+//
+// exportPlan is anything shaped { clips: [{ clipId, start, duration, inPoint,
+// fit, transform? }] } - a buildShortExportPlan result OR a planShortsBatch
+// job (same shape). accessors = { getClip(clipId), getMedia(mediaId) } -
+// read-only lookups supplied by the caller (store in the GUI, fixtures in
+// tests); a missing accessor behaves like "not found".
+//
+// items: [{ src, media, inPoint, dur, speed, fit, transform }] where dur is
+// the timeline seconds (clamped to the media's remaining source, floor 0.1 -
+// the store invariant createShortTracks/applyShortTracks enforce) and fit is
+// the reframe mode from the plan entry (source fit fallback when the entry
+// carries none). A sub-range whose source clip or media is gone is SKIPPED
+// with a warning (the CLI/GUI materialise contract); invalid spans too.
+export function prepareShortItems(exportPlan, accessors = {}) {
+  const warnings = [];
+  const items = [];
+  const getClip = (accessors && typeof accessors.getClip === 'function') ? accessors.getClip : null;
+  const getMedia = (accessors && typeof accessors.getMedia === 'function') ? accessors.getMedia : null;
+  const clips = (exportPlan && Array.isArray(exportPlan.clips)) ? exportPlan.clips : [];
+  for (let i = 0; i < clips.length; i++) {
+    const e = clips[i];
+    if (!e || typeof e !== 'object') { warnings.push(`clip entry #${i} is not an object - skipped`); continue; }
+    const src = (getClip && e.clipId !== undefined && e.clipId !== null && e.clipId !== '')
+      ? getClip(e.clipId) : null;
+    const media = (getMedia && src && src.mediaId !== undefined && src.mediaId !== null && src.mediaId !== '')
+      ? getMedia(src.mediaId) : null;
+    if (!media) {
+      warnings.push(`clip "${e.clipId == null ? '?' : e.clipId}": source clip or media is no longer in the project - skipped`);
+      continue;
+    }
+    const durRaw = Number(e.duration);
+    if (!Number.isFinite(durRaw) || !(durRaw > 0)) {
+      warnings.push(`clip entry #${i} (${e.clipId}) has an invalid duration - skipped`);
+      continue;
+    }
+    const speed = (src && Number.isFinite(src.speed) && src.speed > 0) ? src.speed : 1;
+    const inRaw = Number(e.inPoint);
+    const inPoint = (Number.isFinite(inRaw) && inRaw >= 0) ? inRaw : 0;
+    // keep the fragment inside the media's remaining source (store invariant)
+    let d = durRaw;
+    const maxDur = (Number(media.duration) - inPoint) / speed;
+    if (Number.isFinite(maxDur) && maxDur > 0 && d > maxDur) d = maxDur;
+    items.push({
+      src: src || null,
+      media,
+      inPoint,
+      dur: Math.max(0.1, d),
+      speed,
+      fit: (typeof e.fit === 'string' && e.fit) ? e.fit : ((src && src.fit) || 'contain'),
+      transform: (e.transform && typeof e.transform === 'object') ? e.transform : null
+    });
+  }
+  return { items, warnings };
+}
+
+// shortsBatchPaths(jobs, opts) -> string[]
+//
+// Unique output file paths for a planShortsBatch job list. Naming follows the
+// house batch convention (cli.mjs target suffixes): "<base>.<targetName>.<ext>"
+// inside opts.dir; two jobs whose slugs collide get "-2", "-3", ... suffixes
+// so the batch never overwrites itself (CJK-only titles all slug to 'short',
+// so collisions are a real case, not a hypothetical).
+// opts: { dir = '', base = 'shorts', ext = 'mp4', sep = '\\' }. dir may be
+// '' (bare file names); sep joins dir and the file name. Junk jobs still get
+// a slot (targetName falls back to 'short'), keeping paths aligned 1:1 with
+// jobs by index.
+export function shortsBatchPaths(jobs, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const dir = typeof o.dir === 'string' ? o.dir : '';
+  const base = (typeof o.base === 'string' && o.base) ? o.base.replace(/[\\/:*?"<>|]+/g, '-') : 'shorts';
+  const ext = (typeof o.ext === 'string' && o.ext) ? o.ext.replace(/^\./, '') : 'mp4';
+  const sep = o.sep === '/' ? '/' : '\\';
+  const seen = new Set();
+  const out = [];
+  const list = Array.isArray(jobs) ? jobs : [];
+  for (let i = 0; i < list.length; i++) {
+    const j = list[i];
+    const name = (j && typeof j === 'object' && typeof j.targetName === 'string' && j.targetName)
+      ? j.targetName : 'short';
+    let file = `${base}.${name}.${ext}`;
+    let n = 2;
+    while (seen.has(file)) { file = `${base}.${name}-${n}.${ext}`; n++; }
+    seen.add(file);
+    out.push(dir ? dir + sep + file : file);
+  }
+  return out;
+}
+
+// shortJobToQueueSpec(job, opts) -> { label, path, settings } | null
+//
+// Maps ONE planShortsBatch job onto an S8 export-queue spec (the shape
+// exporter.js enqueueExports consumes: { label, path, settings }). The
+// exportSpec rides straight into the job settings (width/height/fps);
+// codec 'auto' deliberately leaves settings.encoder UNSET when no explicit
+// encoder is passed - the exporter then resolves its default (and the
+// runtime hardware->x264 fallback still applies when the caller DID pass a
+// hardware encoder). opts: { path, format = 'mp4', quality = 'high',
+// loudnorm = false, ducking = false, encoder?, encoderPreset? }. A job
+// without an exportSpec, or opts without a path, yields null (the caller
+// skips that job). Quality defaults to 'high' (CRF 18): social platforms
+// re-encode uploads, so starting from the highest-quality ladder rung is the
+// safe creator default.
+export function shortJobToQueueSpec(job, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const es = (job && typeof job === 'object') ? job.exportSpec : null;
+  if (!es || typeof es !== 'object' || typeof o.path !== 'string' || !o.path) return null;
+  const settings = {
+    format: typeof o.format === 'string' && o.format ? o.format : 'mp4',
+    quality: typeof o.quality === 'string' && o.quality ? o.quality : 'high',
+    loudnorm: o.loudnorm === true,
+    ducking: o.ducking === true,
+    width: es.width,
+    height: es.height,
+    fps: es.fps
+  };
+  if (typeof o.encoder === 'string' && o.encoder) settings.encoder = o.encoder;
+  if (typeof o.encoderPreset === 'string' && o.encoderPreset) settings.encoderPreset = o.encoderPreset;
+  const title = (job && typeof job.suggestedTitle === 'string' && job.suggestedTitle)
+    ? job.suggestedTitle : ((job && job.targetName) || 'Short');
+  return { label: String(title).slice(0, 120), path: o.path, settings };
+}

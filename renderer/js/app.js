@@ -67,6 +67,15 @@ import {
   coverGridCells, coverMockupSteps
 } from './covers.js';
 import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
+// Sprint 24B (task-53): the shipped Repurposing Pipeline 2.0 engine (S24-A,
+// commit 935f6be - buildShortExportPlan/planShortsBatch) + the pure GUI
+// helpers appended to it in S24-B (shortReframeDefault, prepareShortItems,
+// shortsBatchPaths, shortJobToQueueSpec). The engine is pure; the GUI half
+// lives in the shorts section below.
+import {
+  buildShortExportPlan, planShortsBatch, SHORT_PIPELINE_DEFAULTS,
+  shortReframeDefault, prepareShortItems, shortsBatchPaths, shortJobToQueueSpec
+} from './shortspipeline.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
   TEMPLATE_CATALOG, templateById, buildTemplate,
@@ -2285,6 +2294,13 @@ function wireLocale() {
     // them when the locale switches with the Covers modal open.
     const cvModal = $('covers-modal');
     if (cvModal && !cvModal.classList.contains('hidden')) renderCvContextChips();
+    // Sprint 24B: the Shorts repurposing chips (fit + caption style) and the
+    // per-row preview chips are t()-driven JS-built DOM too.
+    const shModal = $('shorts-modal');
+    if (shModal && !shModal.classList.contains('hidden')) {
+      renderShortsPipelineControls();
+      if (shLastPlan) renderShortsList(shLastPlan);
+    }
     updateMediaBulkBar();
     const versions = $('versions-modal');
     if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
@@ -6672,16 +6688,33 @@ function wireRenameDialog() {
   on('rename-track', (payload) => openRenameDialog('track', payload));
 }
 
-// ---------- ⚡ Shorts Factory (Sprint 7) ----------
+// ---------- ⚡ Shorts Factory (Sprint 7) + Repurposing 2.0 (Sprint 24B) ----------
 // The GUI half of highlights.js / the CLI `shorts` command: score the current
 // edit for postable moments (marker weights, scene-change clusters, beat
 // alignment, silence penalties), then materialise each proposed short as its
 // own video track. Planning is fully synchronous - scene data comes from the
 // scenes.js session cache (populated by Scene cuts), silences from
 // state.autoCut.byMedia (populated by Auto Cut) - so no ffmpeg is needed.
+//
+// Sprint 24B (task-53) layers the Repurposing Pipeline 2.0 (shortspipeline.js)
+// on top: per-short "⚡ Make it a Short" one-click materialisation (reframe
+// fit + caption style from the dialog controls, ONE history step) and a
+// "📦 Export all shorts" batch that feeds planShortsBatch jobs into the S8
+// export queue. Mechanism (documented per task-53): each batch job carries a
+// PER-JOB PROJECT SNAPSHOT (shortJobSnapshot) through the queue's optional
+// job.project opts pass (exporter.js enqueueExports/runJob) - the live
+// timeline is never mutated by a batch export, and jobs without a snapshot
+// render exactly as before. Target geometry is the engine's Shorts standard
+// (1080x1920 @ 30, SHORT_PIPELINE_DEFAULTS); the dialog scope is fit +
+// caption style, not resolution.
 let shCount = 3;
 let shTargetSec = 50;
 let shLastPlan = null;
+// Repurposing controls: shFitMode null = the engine default (blur when the
+// project aspect differs from the 9:16 target, source fit when they match);
+// 'blur'/'cover' override. shCaptionStyle is a presets.js style-id reference.
+let shFitMode = null;
+let shCaptionStyle = SHORT_PIPELINE_DEFAULTS.style;
 
 function shortsOpts() {
   return {
@@ -6692,6 +6725,70 @@ function shortsOpts() {
     scenesByMedia: allSceneData(),      // {} until Scene cuts has analyzed
     silencesByMedia: state.autoCut.byMedia // {} until Auto Cut has analyzed
   };
+}
+
+// The buildShortExportPlan / planShortsBatch opts for the current dialog
+// controls. width/height/fps stay the engine defaults (the Shorts standard).
+function shortsPipelineOpts() {
+  return {
+    fit: shFitMode || undefined, // undefined = engine default (blur when aspects differ)
+    style: shCaptionStyle
+  };
+}
+
+// The dialog's reframe + caption-style controls (Sprint 24B). The fit chips
+// surface the engine's aspect-differs default rationale (shortReframeDefault):
+// when the project aspect differs from 9:16 the default is 'blur' (whole frame
+// kept over a blurred fill - cover can silently crop a face or a caption);
+// when the aspects match there is nothing to reframe and clips keep their
+// source fit. Both chips re-render the list so every row's preview chip
+// reflects the current choice.
+function renderShortsPipelineControls() {
+  const fitHost = $('sh-fit-chips');
+  const noteEl = $('sh-fit-note');
+  if (!fitHost || !noteEl) return;
+  const p = state.project;
+  const rd = shortReframeDefault(p, SHORT_PIPELINE_DEFAULTS.width, SHORT_PIPELINE_DEFAULTS.height);
+  const effective = shFitMode || rd.fit; // 'blur' | 'cover' | null (source fit)
+  fitHost.textContent = '';
+  const options = [];
+  if (!rd.differs) options.push({ id: null, label: t('shorts.fit.source'), isDefault: true });
+  options.push({ id: 'blur', label: t('shorts.fit.blur'), isDefault: rd.differs });
+  options.push({ id: 'cover', label: t('shorts.fit.cover'), isDefault: false });
+  const refreshList = () => { renderShortsPipelineControls(); if (shLastPlan) renderShortsList(shLastPlan); };
+  for (const opt of options) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sh-fit-chip' + (effective === opt.id ? ' active' : '');
+    b.textContent = opt.isDefault ? `${opt.label} ${t('shorts.fit.default')}` : opt.label;
+    b.setAttribute('aria-pressed', effective === opt.id ? 'true' : 'false');
+    b.addEventListener('click', () => { shFitMode = opt.id; refreshList(); });
+    fitHost.appendChild(b);
+  }
+  noteEl.textContent = rd.reason === 'match' ? t('shorts.fit.note.match')
+    : rd.reason === 'unknown' ? t('shorts.fit.note.unknown')
+    : t('shorts.fit.note.differs', { aspect: aspectLabel(p && p.width, p && p.height) });
+  const styleHost = $('sh-style-chips');
+  if (!styleHost) return;
+  styleHost.textContent = '';
+  for (const st of CAPTION_STYLES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (shCaptionStyle === st.id ? ' active' : '');
+    b.setAttribute('aria-pressed', shCaptionStyle === st.id ? 'true' : 'false');
+    const sw = document.createElement('span');
+    sw.className = 'style-swatch';
+    for (const c of st.swatch) {
+      const i = document.createElement('i');
+      i.style.background = c;
+      sw.appendChild(i);
+    }
+    const label = document.createElement('span');
+    label.textContent = st.label;
+    b.append(sw, label);
+    b.addEventListener('click', () => { shCaptionStyle = st.id; refreshList(); });
+    styleHost.appendChild(b);
+  }
 }
 
 function renderShortsList(plan) {
@@ -6734,7 +6831,38 @@ function renderShortsList(plan) {
       c.textContent = r;
       chips.appendChild(c);
     }
+    // Sprint 24B: per-short repurposing preview - what "Make it a Short"
+    // would apply right now (target geometry + reframe fit + caption style),
+    // recomputed from the dialog controls on every render. buildShortExportPlan
+    // is pure and cheap, so rendering it live costs nothing.
+    if (state.project) {
+      const ep = buildShortExportPlan(s, state.project, shortsPipelineOpts());
+      const planChip = document.createElement('span');
+      planChip.className = 'sh-chip plan';
+      const bits = [`${ep.exportSpec.width}×${ep.exportSpec.height}`, `${ep.exportSpec.fps}fps`];
+      const fitRaw = ep.clips.length ? ep.clips[0].fit : '';
+      // literal catalog keys only - the i18n static scanner reads every
+      // single-quoted t() argument in this file as a key to verify
+      if (fitRaw === 'blur') bits.push(t('shorts.fit.blur'));
+      else if (fitRaw === 'cover') bits.push(t('shorts.fit.cover'));
+      else if (fitRaw) bits.push(fitRaw);
+      const st = captionStyle(ep.captionStyle);
+      bits.push(st ? st.label : ep.captionStyle);
+      planChip.textContent = bits.join(' · ');
+      chips.appendChild(planChip);
+    }
     row.append(head, chips);
+    // Sprint 24B: the one-click repurposing action for THIS short.
+    const actions = document.createElement('div');
+    actions.className = 'sh-row-actions';
+    const makeBtn = document.createElement('button');
+    makeBtn.type = 'button';
+    makeBtn.className = 'tbtn mini accent';
+    makeBtn.textContent = t('shorts.make');
+    makeBtn.setAttribute('aria-label', t('shorts.make.aria', { title: s.suggestedTitle || 'Short' }));
+    makeBtn.addEventListener('click', () => makeItAShort(s));
+    actions.appendChild(makeBtn);
+    row.appendChild(actions);
     listEl.appendChild(row);
   }
 }
@@ -6744,11 +6872,13 @@ function runShortsAnalysis() {
   const summaryEl = $('sh-summary');
   const warnEl = $('sh-warnings');
   const goBtn = $('sh-go');
+  const exportBtn = $('sh-exportall'); // Sprint 24B: enabled with the plan, like sh-go
   if (!$('sh-list')) return;
   summaryEl.textContent = '';
   warnEl.textContent = '';
   shLastPlan = null;
   goBtn.disabled = true;
+  if (exportBtn) exportBtn.disabled = true;
   if (!state.project) { statusEl.textContent = 'Open a project first.'; renderShortsList({ shorts: [] }); return; }
   // planShorts is pure and synchronous: inputs are never mutated, no ffmpeg
   const plan = planShorts(state.project, shortsOpts());
@@ -6761,6 +6891,7 @@ function runShortsAnalysis() {
   }
   statusEl.textContent = `Found ${summary.count} short${summary.count === 1 ? '' : 's'} — ${fmtDur(summary.totalSec)} of highlight ready to post.`;
   goBtn.disabled = false;
+  if (exportBtn) exportBtn.disabled = false;
   const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
   summaryEl.append(
     bold(`${summary.count} short${summary.count === 1 ? '' : 's'}`),
@@ -6852,12 +6983,205 @@ function createShortTracks() {
   for (const w of warnings) toast(w, 'warn', 5200);
 }
 
+// ---------- Repurposing Pipeline 2.0 GUI (Sprint 24B, task-53) ----------
+// Shared track builder for both materialise paths (the one-click action and
+// the batch snapshots): createShortTracks semantics - clips contiguous from 0,
+// speed/volume/opacity/muted/transform copied from the source clip - with the
+// reframe fit taken from the pipeline plan entry instead of the source clip.
+// Returns a DETACHED track (the caller decides whether it lands in the live
+// project or rides a queue job's snapshot).
+function buildShortTrackFromItems(title, items) {
+  const track = {
+    id: uid(), kind: 'video',
+    name: String(title || 'Short').slice(0, 120),
+    height: 64, muted: false, locked: false, visible: true, clips: []
+  };
+  let cursor = 0; // first clip at 0, subsequent clips contiguous
+  for (const it of items) {
+    const clip = makeClip(it.media, cursor, it.inPoint);
+    clip.duration = it.dur; // timeline seconds; prepareShortItems clamped to the remaining source
+    clip.speed = it.speed;
+    if (it.src) {
+      clip.volume = Number.isFinite(it.src.volume) ? it.src.volume : 1;
+      clip.opacity = Number.isFinite(it.src.opacity) ? it.src.opacity : 1;
+      clip.muted = !!it.src.muted;
+    }
+    clip.transform = { ...(it.transform || (it.src && it.src.transform) || { x: 0, y: 0, scale: 1, rotation: 0 }) };
+    clip.fit = it.fit; // S24 reframe: blur/cover per the plan (source fit when aspects match)
+    track.clips.push(clip);
+    cursor += it.dur;
+  }
+  return track;
+}
+
+// Per-short "⚡ Make it a Short": buildShortExportPlan -> preview controls
+// (the dialog's fit toggle + caption chips already show what will apply) ->
+// materialise. HISTORY STRATEGY (documented per task-53, matching/improving
+// createShortTracks): ONE pushHistory for the whole action, then the track is
+// built directly (the applyMontage pattern - addTrack/addClipToTrack would
+// each push their own entry). The caption-style patch rides the SAME step, so
+// a single Ctrl+Z undoes both the track and the style change - an improvement
+// over routing through store.applyCaptionStyle, which would push a second
+// history entry. The dialog stays open: the plan still describes the original
+// clips (the short track is a copy), so the next short can be made right away.
+function makeItAShort(short) {
+  if (!state.project || !short || typeof short !== 'object') return;
+  const ep = buildShortExportPlan(short, state.project, shortsPipelineOpts());
+  const { items, warnings } = prepareShortItems(ep, { getClip, getMedia });
+  for (const w of ep.warnings) toast('⚠ ' + w, 'warn', 5200);
+  for (const w of warnings) toast('⚠ ' + w, 'warn', 5200);
+  if (!items.length) { toast(t('shorts.make.noclips'), 'bad', 4200); return; }
+  pushHistory();
+  const track = buildShortTrackFromItems(short.suggestedTitle, items);
+  state.project.tracks.splice(Math.min(1, state.project.tracks.length), 0, track);
+  reconcileTrack(track);
+  // caption style rides the selection, inside the SAME history step
+  const style = captionStyle(shCaptionStyle);
+  if (style) {
+    if (!state.project.subtitleStyle || typeof state.project.subtitleStyle !== 'object') {
+      state.project.subtitleStyle = {};
+    }
+    Object.assign(state.project.subtitleStyle, style.patch);
+    state.project.subtitleStyle.style = style.id;
+  }
+  clearSelection();
+  for (const c of track.clips) state.selection.add(c.id);
+  emit('change'); emit('selection');
+  zoomFit();
+  refreshPreviewEmpty();
+  const styleLabel = style ? style.label : shCaptionStyle;
+  toast(t('shorts.make.done', { title: String(short.suggestedTitle || 'Short'), style: styleLabel }), 'good', 4600);
+  setStatus(`Shorts Factory: "${track.name}" created — ${items.length} clip${items.length === 1 ? '' : 's'}, ${styleLabel} captions (one undo reverses it)`);
+}
+
+// Shift the project's captions into a short's 0-based window so a batch
+// export burns the RIGHT words at the RIGHT times (the snapshot track starts
+// at 0 while the cues live on the original timeline). A cue fully outside the
+// window drops; word timings shift with their cue and clamp at 0. Pure.
+function remapShortCues(cues, start, duration) {
+  const out = [];
+  const r3 = (x) => Math.round(x * 1000) / 1000;
+  for (const cue of Array.isArray(cues) ? cues : []) {
+    if (!cue || typeof cue !== 'object') continue;
+    const s = Number(cue.start);
+    const e = Number(cue.end);
+    if (!Number.isFinite(s) || !Number.isFinite(e)) continue;
+    const ns = Math.max(0, r3(s - start));
+    const ne = Math.min(duration, r3(e - start));
+    if (!(ne > ns)) continue;
+    const nc = { ...cue, start: ns, end: ne };
+    if (Array.isArray(cue.words)) {
+      const words = [];
+      for (const w of cue.words) {
+        if (!w || typeof w !== 'object') continue;
+        const ws = Number(w.start);
+        const we = Number(w.end);
+        if (!Number.isFinite(ws) || !Number.isFinite(we)) continue;
+        const nws = Math.max(0, r3(ws - start));
+        const nwe = r3(we - start);
+        if (!(nwe > 0)) continue;
+        words.push({ ...w, start: nws, end: nwe });
+      }
+      if (words.length) nc.words = words;
+      else delete nc.words;
+    }
+    out.push(nc);
+  }
+  return out;
+}
+
+// PER-JOB PROJECT SNAPSHOT - the batch export mechanism (documented per
+// task-53). The S8 queue renders each job against state.project at render
+// time, so a per-short export needs its own view of the project: this builds
+// one WITHOUT touching the live timeline - just this short's materialised
+// track at the target geometry, the chosen caption style patched in, and the
+// project's cues remapped into the short's window. The snapshot rides the
+// queue's optional job.project opts pass (exporter.js); a job without one
+// renders the live project exactly as before. Media is shallow-copied so a
+// mid-render library change cannot corrupt an in-flight snapshot.
+function shortJobSnapshot(job) {
+  const p = state.project;
+  if (!p) return null;
+  const es = (job && typeof job === 'object' && job.exportSpec) ? job.exportSpec : {};
+  const { items, warnings } = prepareShortItems(job, { getClip, getMedia });
+  for (const w of warnings) console.warn('[shorts]', w);
+  if (!items.length) return null; // nothing renderable - the caller skips the job
+  const track = buildShortTrackFromItems(job.suggestedTitle || job.targetName, items);
+  reconcileTrack(track);
+  const total = items.reduce((acc, it) => acc + it.dur, 0);
+  const style = captionStyle(job.captionStyle);
+  const subtitleStyle = { ...(p.subtitleStyle || {}) };
+  if (style) { Object.assign(subtitleStyle, style.patch); subtitleStyle.style = style.id; }
+  return {
+    ...p,
+    width: es.width || p.width,
+    height: es.height || p.height,
+    fps: es.fps || p.fps,
+    tracks: [track],
+    subtitleStyle,
+    subtitles: remapShortCues(p.subtitles, Number(job.start) || 0, total),
+    media: Array.isArray(p.media) ? p.media.slice() : []
+  };
+}
+
+// "📦 Export all shorts": planShortsBatch over the current plan -> one queue
+// job per short (exportSpec geometry + the reframe ops applied via the
+// per-job snapshot) -> the S8 queue, so per-job progress rides the existing
+// queue panel and the timeline stays untouched. Output naming follows the
+// house batch convention: the picked file's directory + "<base>.<target>.mp4"
+// (shortsBatchPaths dedupes slug collisions). Quality is 'high' (CRF 18 -
+// social uploads re-encode), loudnorm/ducking ride the project mix, and the
+// encoder rides the export dialog's selection (Auto = best available).
+async function exportAllShorts() {
+  const plan = shLastPlan;
+  if (!state.project) return;
+  if (!plan || !plan.shorts.length) { toast(t('shorts.exportall.noplan'), 'warn'); return; }
+  const batch = planShortsBatch(plan, { project: state.project, order: 'score', ...shortsPipelineOpts() });
+  for (const w of batch.warnings) toast('⚠ ' + w, 'warn', 5200);
+  if (!batch.jobs.length) { toast(t('shorts.exportall.nojobs'), 'warn'); return; }
+  const picked = await window.api.exportDialog('shorts.mp4');
+  if (!picked) return; // the user cancelled the output picker - nothing queued
+  const slash = Math.max(picked.lastIndexOf('\\'), picked.lastIndexOf('/'));
+  const sep = picked.indexOf('\\') >= 0 ? '\\' : '/';
+  const dir = slash >= 0 ? picked.slice(0, slash) : '';
+  const dot = picked.lastIndexOf('.');
+  const baseRaw = (dot > slash ? picked.slice(slash + 1, dot) : picked.slice(slash + 1)) || 'shorts';
+  const paths = shortsBatchPaths(batch.jobs, { dir, base: baseRaw, ext: 'mp4', sep });
+  const loudnorm = !!(state.project.mix && state.project.mix.loudnorm);
+  const ducking = !!(state.project.mix && state.project.mix.ducking);
+  const enc = selectedEncoderForExport(); // dialog state; null for audio formats -> x264 default
+  const specs = [];
+  for (let i = 0; i < batch.jobs.length; i++) {
+    const job = batch.jobs[i];
+    const snapshot = shortJobSnapshot(job);
+    if (!snapshot) {
+      toast(t('shorts.exportall.skipped', { title: job.suggestedTitle || job.targetName }), 'warn', 5200);
+      continue;
+    }
+    const spec = shortJobToQueueSpec(job, {
+      path: paths[i], format: 'mp4', quality: 'high', loudnorm, ducking,
+      encoder: enc ? enc.name : undefined,
+      encoderPreset: enc && enc.preset ? enc.preset : undefined
+    });
+    if (spec) { spec.project = snapshot; specs.push(spec); }
+  }
+  if (!specs.length) { toast(t('shorts.exportall.nojobs'), 'bad', 4200); return; }
+  enqueueExports(specs);
+  showExportDock();
+  toast(t('shorts.exportall.queued', { n: specs.length }), 'info', 3600);
+  setStatus(`Repurposing: ${specs.length} short export${specs.length === 1 ? '' : 's'} queued — the timeline stays untouched, watch the queue panel`);
+}
+
 function openShorts() {
   if (!state.project) return;
   $('sh-count').value = String(shCount);
   $('sh-count-val').textContent = String(shCount);
   $('sh-target').value = String(shTargetSec);
   $('sh-target-val').textContent = `${shTargetSec}s`;
+  // Sprint 24B: the fit choice resets to the engine default every open (blur
+  // when the project aspect differs from 9:16); the caption style persists.
+  shFitMode = null;
+  renderShortsPipelineControls();
   $('shorts-modal').classList.remove('hidden');
   runShortsAnalysis(); // auto-run on open, like Auto Cut / Scene cuts
 }
@@ -6868,6 +7192,8 @@ function wireShorts() {
   $('sh-cancel').addEventListener('click', () => $('shorts-modal').classList.add('hidden'));
   $('sh-analyze').addEventListener('click', runShortsAnalysis);
   $('sh-go').addEventListener('click', createShortTracks);
+  // Sprint 24B: the repurposing batch action
+  $('sh-exportall').addEventListener('click', () => { exportAllShorts(); });
   // planning is synchronous and cheap: re-run immediately, no debounce
   $('sh-count').addEventListener('input', () => {
     shCount = parseInt($('sh-count').value, 10) || 3;
@@ -7390,6 +7716,8 @@ function openHelp() {
       [t('help.row.keyframes'), 'Ctrl + Shift + K'],
       [t('help.row.color'), t('help.row.color.keys')],
       [t('help.row.shorts'), 'Ctrl + Shift + H'],
+      // Sprint 24B: Repurposing Pipeline 2.0 lives inside the Shorts dialog
+      [t('help.row.shorts24'), t('help.row.shorts24.keys')],
       [t('help.row.saveframe'), 'Ctrl + Shift + E'],
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
@@ -8289,6 +8617,11 @@ async function boot() {
       openTranscript, closeTranscript, getTranscriptSession: () => trSession,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
+      // Sprint 24B (Repurposing GUI): plan + control inspection and the two
+      // one-click actions (makeItAShort takes a short from getShortsPlan().shorts)
+      getShortsPlan: () => shLastPlan,
+      getShortsControls: () => ({ fit: shFitMode, style: shCaptionStyle }),
+      makeItAShort, exportAllShorts,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt
