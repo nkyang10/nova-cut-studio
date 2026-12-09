@@ -37,6 +37,7 @@ import {
   defaultTemplateOpts, overlayPhaseBoundary
 } from './templates.js';
 import { listSfx } from './sfx.js';
+import { TTS_MAX_CHARS, sanitizeTtsText, clampRate, clampPitch } from './tts.js';
 import { KEYFRAME_PROPS, addKeyframe, resolveTransform } from './keyframes.js';
 import * as preview from './preview.js';
 import { initTimeline, renderCtxMenu, serializeProject, redrawTimeline, zoomFit } from './timeline.js';
@@ -714,10 +715,15 @@ async function timeAllCues() {
 // timeline must be re-based first. Cues whose words all went unmatched keep
 // whatever timings they had; unmatched words are reported, never fatal.
 async function importWordTimings() {
-  // The media dialog filters .json out (main.js MEDIA_EXTS), so the generic
-  // picker is the only exposed dialog that can return a word-timing file;
-  // readProject reads any text file and yields '' when the path is gone.
-  const p = await window.api.openProjectDialog();
+  // Sprint 12B: main.js now exposes a dedicated word-timing picker (JSON
+  // filter first, All Files escape hatch). Older preloads only carry the
+  // generic dialogs, so fall back to openProjectDialog when the new method
+  // is missing; readProject reads any text file and yields '' when the path
+  // is gone.
+  const pick = (window.api && typeof window.api.openWordTimings === 'function')
+    ? window.api.openWordTimings
+    : window.api.openProjectDialog;
+  const p = await pick();
   if (!p) return;
   let text;
   try {
@@ -1122,6 +1128,139 @@ async function toggleRecord() {
     btn.textContent = `● ${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
   }, 250);
   setStatus('Recording voiceover… press 🎙 again to stop');
+}
+
+// ---------- Voice Kit: 🗣 Narrate (Sprint 12B) ----------
+// Text-to-speech narration via the Windows SAPI engine (main.js tts:voices /
+// tts:speak; renderer/js/ttspipeline.js holds the shared script builders the
+// CLI uses). The generated wav lands in userData/tts (the same confinement
+// rule as the SFX library in userData/sfx) and is imported + placed like any
+// media. Text rules come from renderer/js/tts.js (the engine mirror).
+
+function ttsCharCount() {
+  const el = $('tts-text');
+  const count = $('tts-count');
+  if (!el || !count) return;
+  const n = [...el.value].length; // code points, not UTF-16 units (emoji-safe)
+  count.textContent = `${n} / ${TTS_MAX_CHARS}`;
+  count.classList.toggle('over', n > TTS_MAX_CHARS);
+}
+
+async function loadTtsVoices() {
+  const sel = $('tts-voice');
+  const status = $('tts-voice-status');
+  if (!sel || !status) return;
+  const keep = sel.value;
+  sel.innerHTML = '';
+  if (!window.api || typeof window.api.ttsVoices !== 'function') {
+    status.textContent = 'The voice list is unavailable in this build (the app bridge does not expose ttsVoices).';
+    return;
+  }
+  try {
+    const res = await window.api.ttsVoices();
+    const voices = (res && Array.isArray(res.voices)) ? res.voices : [];
+    if (!voices.length) {
+      status.textContent = 'No installed Windows voices were found — check Settings → Time & language → Speech.';
+      return;
+    }
+    for (const v of voices) {
+      const opt = document.createElement('option');
+      opt.value = v.name;
+      const bits = [v.gender, v.culture].filter(Boolean).join(', ');
+      opt.textContent = bits ? `${v.name} — ${bits}` : v.name;
+      sel.appendChild(opt);
+    }
+    if (keep && voices.some(v => v.name === keep)) sel.value = keep;
+    status.textContent = `${voices.length} voice${voices.length === 1 ? '' : 's'} installed — pick one or keep the default.`;
+  } catch (e) {
+    status.textContent = 'Could not list the installed voices: ' + e.message;
+  }
+}
+
+function openTtsModal() {
+  const rate = $('tts-rate'), pitch = $('tts-pitch');
+  if (rate) { rate.value = '0'; $('tts-rate-val').textContent = '0'; }
+  if (pitch) { pitch.value = '0'; $('tts-pitch-val').textContent = '0'; }
+  ttsCharCount();
+  $('tts-modal').classList.remove('hidden');
+  $('tts-text').focus();
+  loadTtsVoices(); // refresh the voice list on every open
+}
+
+async function generateNarration(btn) {
+  if (btn.disabled) return;
+  const textEl = $('tts-text');
+  const clean = sanitizeTtsText(textEl.value);
+  if (!clean.text) {
+    toast('Type some text to narrate first', 'warn', 2600);
+    return;
+  }
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = 'Generating…';
+  setStatus('Synthesising narration…');
+  try {
+    const ud = await window.api.userData();
+    if (!ud) throw new Error('the app data folder is unavailable');
+    // forward slashes everywhere: main.js confines the output to userData/tts
+    const outPath = ud.replace(/\\/g, '/') + '/tts/tts-' + Date.now() + '.wav';
+    const sel = $('tts-voice');
+    const voice = (sel && sel.value) ? sel.value : undefined; // '' = default voice
+    const res = await window.api.ttsSpeak({
+      text: clean.text,
+      voice,
+      rate: clampRate(Number($('tts-rate').value)),
+      pitch: clampPitch(Number($('tts-pitch').value)),
+      outPath
+    });
+    for (const w of (clean.warnings || [])) toast(w, 'warn', 4200);
+    let [m] = await importMedia([res.outPath]);
+    if (!m) {
+      // already imported from an earlier run: find it by normalised path
+      const norm = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
+      m = state.project.media.find(x => norm(x.path) === norm(res.outPath));
+    }
+    if (!m) throw new Error('the generated narration could not be imported');
+    // placement mirrors the voiceover recording flow exactly: prefer a
+    // voice-role audio track, repurpose an unlocked audio track, else create
+    // one (so ducking/voice presets find it).
+    let at = state.project.tracks.find(t => t.kind === 'audio' && t.role === 'voice' && !t.locked);
+    if (!at) {
+      at = state.project.tracks.find(t => t.kind === 'audio' && !t.locked);
+      if (at) setTrackRole(at.id, 'voice');
+    }
+    if (!at) {
+      at = addTrack('audio');
+      setTrackRole(at.id, 'voice');
+    }
+    addClipToTrack(at.id, m.id, state.playhead);
+    renderMediaBin();
+    $('tts-modal').classList.add('hidden');
+    toast(`Narration added to ${at.name} at the playhead`, 'good');
+    for (const w of ((res && res.warnings) || [])) toast(w, 'warn', 4600);
+    setStatus(`Narration synthesised — added to ${at.name}`);
+  } catch (e) {
+    // never leave a phantom clip: the import+placement above only runs after
+    // a successful ttsSpeak, so a failure here means nothing touched the timeline.
+    toast('Narration failed: ' + e.message, 'bad');
+    setStatus('Narration failed');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function wireTts() {
+  $('btn-tts').addEventListener('click', openTtsModal);
+  $('tts-close').addEventListener('click', () => $('tts-modal').classList.add('hidden'));
+  $('tts-cancel').addEventListener('click', () => $('tts-modal').classList.add('hidden'));
+  $('tts-text').addEventListener('input', ttsCharCount);
+  const slider = (id, valId) => {
+    $(id).addEventListener('input', () => { $(valId).textContent = $(id).value; });
+  };
+  slider('tts-rate', 'tts-rate-val');
+  slider('tts-pitch', 'tts-pitch-val');
+  $('tts-generate').addEventListener('click', (e) => { generateNarration(e.currentTarget); });
 }
 
 // ---------- SFX library (Sprint 5, Audio Polish Kit) ----------
@@ -3705,6 +3844,7 @@ function wireKeys() {
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
       $('sfx-modal').classList.add('hidden');
+      $('tts-modal').classList.add('hidden');
       $('format-modal').classList.add('hidden');
       $('export-done').classList.add('hidden');
       $('ctxmenu').classList.add('hidden');
@@ -3853,6 +3993,7 @@ async function boot() {
   wireCard();
   wireTemplates();
   wireSfx();
+  wireTts();
   wireFormatModal();
   wireHelp();
   wireWelcome();
@@ -3902,7 +4043,7 @@ async function boot() {
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal
     };
   }
 }

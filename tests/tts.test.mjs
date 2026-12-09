@@ -272,3 +272,274 @@ test('real machine: SAPI voice enumeration + short synthesis round-trip (toleran
     try { fs.unlinkSync(out); } catch (e) { /* already gone */ }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 12B (task-29): renderer/js/ttspipeline.js <-> main.js mirror sync.
+// main.js is CommonJS and keeps an inline mirror of the Voice Kit pipeline in
+// its marked blocks (the CJS/asar constraint). Same extraction pattern as the
+// proxyCacheName behavioral pin in tests/proxy.test.mjs: slice the marked
+// block out of main.js, evaluate it, and compare outputs against the pure
+// ESM module on identical inputs. main.js also keeps the wavSampleRate
+// function and the pitch math (k = 2^(pitch/20), the asetrate chain) outside
+// the marked blocks - those are pinned by slicing the function body and by
+// evaluating the extracted formula/template literals from the source.
+// ---------------------------------------------------------------------------
+
+let P = null;
+try { P = await core('ttspipeline'); } catch { /* module not implemented yet */ }
+const syncOpts = { skip: !P ? 'renderer/js/ttspipeline.js not implemented yet' : false };
+
+const mainSrc = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+
+function extractMarkedBlock(startMarker, endMarker) {
+  const start = mainSrc.indexOf(startMarker);
+  const end = mainSrc.indexOf(endMarker);
+  assert.ok(start >= 0 && end > start, `main.js must carry the marked block "${startMarker}"`);
+  return mainSrc.slice(start, end);
+}
+
+// Evaluate a pure snippet (no electron/fs/Buffer references) and return the
+// named functions it defines.
+function evalMirror(snippet, names) {
+  // eslint-disable-next-line no-new-func - test-side extraction, same pattern as proxy.test.mjs
+  return new Function(`${snippet}\nreturn { ${names.join(', ')} };`)();
+}
+
+test('ttspipeline.js is zero-import pure ESM', syncOpts, () => {
+  const src = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'ttspipeline.js'), 'utf8');
+  assert.ok(!/^\s*import[\s{'"]/.test(src), 'ttspipeline.js must not import anything');
+  assert.ok(!/\brequire\s*\(/.test(src), 'ttspipeline.js must not require anything');
+  for (const fn of ['psQuote', 'buildVoicesScript', 'buildSpeakScript', 'buildSpeakCommand',
+    'parseVoicesOutput', 'parseSpeakMarker', 'wavSampleRate', 'pitchFactor', 'buildPitchChainArgs']) {
+    assert.equal(typeof P[fn], 'function', `ttspipeline.js must export ${fn}`);
+  }
+});
+
+test('mirror sync: psQuote + buildVoicesScript agree with main.js', syncOpts, () => {
+  const snippet = extractMarkedBlock(
+    '// >>> PowerShell TTS scripts',
+    '// <<< PowerShell TTS scripts <<<'
+  );
+  const M = evalMirror(snippet, ['psQuote', 'buildTtsVoicesScript', 'buildTtsSpeakScript', 'parseTtsSpeakMarker', 'parseTtsVoices']);
+  // the voices script is a fixed literal: byte-for-byte identical
+  assert.equal(P.buildVoicesScript(), M.buildTtsVoicesScript());
+  for (const v of ["it's", null, undefined, 42, '', "a'b'c", ' Microsoft Zira Desktop ', 0, false, {}]) {
+    assert.equal(P.psQuote(v), M.psQuote(v), `psQuote drift for ${String(v)}`);
+  }
+});
+
+test('mirror sync: buildSpeakScript agrees with main.js on sample payloads', syncOpts, () => {
+  const snippet = extractMarkedBlock(
+    '// >>> PowerShell TTS scripts',
+    '// <<< PowerShell TTS scripts <<<'
+  );
+  const M = evalMirror(snippet, ['buildTtsSpeakScript']);
+  const payloads = [
+    { outPath: 'C:\\Users\\Tester\\AppData\\Roaming\\NovaCut Studio\\tts\\tts-1700000000000.wav', text: "It's a *test* — 你好, 2*3*4 🎉", voice: 'Microsoft Zira Desktop', rate: 3 },
+    { outPath: 'C:/tmp/a.wav', text: 'plain words only', voice: null, rate: 0 },
+    { outPath: "C:\\tmp\\o'brien.wav", text: "quote's and 'doubling'", voice: "Bob's voice", rate: -10 },
+    { outPath: 'D:\\x\\y.wav', text: '', voice: '', rate: 10 },
+    { outPath: 'C:\\Users\\x\\tts\\t-2.wav', text: 'line with\ttabs', voice: '  Microsoft Hanhan Desktop  ', rate: -7 }
+  ];
+  for (const p of payloads) {
+    // main.js takes { text, voice, rate, outPath }; ttspipeline takes the same bag
+    const mine = M.buildTtsSpeakScript({ text: p.text, voice: p.voice, rate: p.rate, outPath: p.outPath });
+    const theirs = P.buildSpeakScript(p);
+    assert.equal(theirs, mine, `buildSpeakScript drift for ${JSON.stringify(p)}`);
+  }
+  // buildSpeakCommand wraps the script in the powershell argv house shape
+  const p0 = payloads[0];
+  assert.deepEqual(
+    P.buildSpeakCommand(p0),
+    ['-NoProfile', '-NonInteractive', '-Command', P.buildSpeakScript(p0)]
+  );
+});
+
+test('mirror sync: parseSpeakMarker agrees with main.js parseTtsSpeakMarker', syncOpts, () => {
+  const snippet = extractMarkedBlock(
+    '// >>> PowerShell TTS scripts',
+    '// <<< PowerShell TTS scripts <<<'
+  );
+  const M = evalMirror(snippet, ['parseTtsSpeakMarker']);
+  const markerLines = [
+    'NOVACUT_TTS {"usedVoice":"Microsoft Zira Desktop","fellBack":false}',
+    'NOVACUT_TTS {"usedVoice":"","fellBack":true}',
+    'NOVACUT_TTS {"usedVoice":"  X  ","fellBack":"yes"}',
+    'NOVACUT_TTS not-json',
+    'NOVACUT_TTS ',
+    'NOVACUT_TTS {"fellBack":true}',
+    'NOVACUT_TTS [1,2,3]',
+    'NOVACUT_TTS null'
+  ];
+  for (const line of markerLines) {
+    assert.equal(typeof line, 'string');
+    // every NOVACUT_TTS line yields the same object from both parsers
+    assert.deepEqual(P.parseSpeakMarker(line), M.parseTtsSpeakMarker(line), `marker drift: ${line}`);
+  }
+  // a line that is not a marker at all: the module says null, the main.js
+  // whole-stdout scan reports the neutral shape - both documented contracts
+  for (const line of ['garbage', '', 'NOVACUT_TTSX {"a":1}', '  NOVACUT_TTS {"a":1}']) {
+    assert.equal(P.parseSpeakMarker(line), null, `non-marker line must be null: ${line}`);
+    assert.deepEqual(M.parseTtsSpeakMarker(line), { usedVoice: null, fellBack: false });
+  }
+});
+
+test('mirror sync: parseVoicesOutput agrees with main.js parseTtsVoices', syncOpts, () => {
+  const snippet = extractMarkedBlock(
+    '// >>> PowerShell TTS scripts',
+    '// <<< PowerShell TTS scripts <<<'
+  );
+  const M = evalMirror(snippet, ['parseTtsVoices']);
+  const samples = [
+    '[{"name":"Microsoft Zira Desktop","gender":"Female","age":"Adult","culture":"en-US"},{"name":"Microsoft Hanhan Desktop","gender":"Male","age":"Adult","culture":"zh-TW"}]',
+    '{"name":"Solo Voice"}',
+    '[]',
+    '',
+    '   ',
+    '[{"name":" A "},{"name":"A"},{"name":""},{"name":"B","gender":""},{"gender":"Female"}]',
+    BOM + '[{"name":"BOM","culture":"en-US"}]',
+    '[{"name":"' + 'x'.repeat(200) + '"}]'
+  ];
+  for (const s of samples) {
+    assert.deepEqual(P.parseVoicesOutput(s), M.parseTtsVoices(s), `voices drift: ${s.slice(0, 60)}`);
+  }
+  // unparsable output: both throw with the identical message
+  let mine = null, theirs = null;
+  try { P.parseVoicesOutput('{oops'); } catch (e) { mine = e.message; }
+  try { M.parseTtsVoices('{oops'); } catch (e) { theirs = e.message; }
+  assert.equal(mine, theirs);
+  assert.ok(mine && mine.startsWith('tts:voices could not parse the voice list:'));
+});
+
+test('mirror sync: wavSampleRate agrees with main.js on synthetic headers', syncOpts, () => {
+  // slice the function out of main.js (it lives outside the marked blocks)
+  const fnStart = mainSrc.indexOf('function wavSampleRate(buf) {');
+  const fnEnd = mainSrc.indexOf('// Apply the pitch shift with the bundled FFmpeg');
+  assert.ok(fnStart >= 0 && fnEnd > fnStart, 'main.js must carry wavSampleRate');
+  // eslint-disable-next-line no-new-func - test-side extraction (proxy.test.mjs pattern)
+  const M = new Function('Buffer', `${mainSrc.slice(fnStart, fnEnd)}\nreturn wavSampleRate;`)(Buffer);
+
+  // synthetic PCM WAV header: RIFF/WAVE + optional pre-chunks + fmt + data
+  const wav = (sampleRate, preChunk) => {
+    const fmt = Buffer.alloc(8 + 16); // chunk header (id+size) + 16-byte fmt data
+    fmt.write('fmt ', 0, 'ascii');
+    fmt.writeUInt32LE(16, 4);
+    fmt.writeUInt16LE(1, 8);          // audioFormat = PCM
+    fmt.writeUInt16LE(1, 10);         // channels
+    fmt.writeUInt32LE(sampleRate, 12);
+    fmt.writeUInt32LE(sampleRate * 2, 16); // byteRate
+    fmt.writeUInt16LE(2, 20);         // blockAlign
+    fmt.writeUInt16LE(16, 22);        // bits
+    const chunks = [];
+    if (preChunk) chunks.push(preChunk);
+    chunks.push(fmt);
+    const data = Buffer.alloc(4 + 8);
+    data.write('data', 0, 'ascii');
+    data.writeUInt32LE(8, 4);
+    const body = Buffer.concat(chunks.concat([data]));
+    const head = Buffer.alloc(8 + body.length);
+    head.write('RIFF', 0, 'ascii');
+    head.writeUInt32LE(4 + body.length, 4);
+    head.write('WAVE', 8, 'ascii');
+    body.copy(head, 12);
+    return head;
+  };
+  // odd-sized pre-chunk exercises the word-alignment pad byte
+  const oddChunk = (() => {
+    // 'LIST' id + u32 size(5) + 5 data bytes + 1 pad byte = 14 bytes total,
+    // exercising the word-alignment pad in the chunk scan
+    const b = Buffer.alloc(4 + 4 + 5 + 1);
+    b.write('LIST', 0, 'ascii');
+    b.writeUInt32LE(5, 4);
+    b.write('abcde', 8, 'ascii');
+    return b;
+  })();
+  for (const sr of [22050, 44100, 48000, 8000, 1]) {
+    assert.equal(P.wavSampleRate(wav(sr)), sr);
+    assert.equal(M(wav(sr)), sr);
+    assert.equal(P.wavSampleRate(wav(sr, oddChunk)), sr, 'pad-byte scan drift');
+    assert.equal(M(wav(sr, oddChunk)), sr, 'main.js pad-byte scan');
+  }
+  // ArrayBuffer / TypedArray inputs work in the module (main.js is Buffer-only)
+  const h = wav(22050);
+  const ab = h.buffer.slice(h.byteOffset, h.byteOffset + h.byteLength);
+  assert.equal(P.wavSampleRate(ab), 22050);
+  assert.equal(P.wavSampleRate(new Uint8Array(ab)), 22050);
+  // malformed headers: null from both
+  const junk = [
+    Buffer.alloc(8),
+    Buffer.from('RIFF????WAVEfmt XXXXXXXXXXXXXXXXXX', 'ascii').slice(0, 20), // fmt size < 16 path handled below
+    (() => { const b = wav(22050); b.write('AVI ', 8, 'ascii'); return b; })(),
+    (() => { const b = wav(22050); b.writeUInt32LE(4, 16); return b; })(), // fmt chunk size < 16
+    (() => { const b = wav(22050); return b.slice(0, 24); })()             // fmt chunk overruns the buffer
+  ];
+  for (const b of junk) {
+    assert.equal(P.wavSampleRate(b), M(b), 'null-case drift');
+  }
+  assert.equal(P.wavSampleRate(null), null);
+  assert.equal(P.wavSampleRate('RIFFWAVE'), null);
+});
+
+test('mirror sync: pitchFactor + pitch chain args agree with main.js math', syncOpts, () => {
+  // main.js inlines k = 2^(pitch/20) and the asetrate chain inside
+  // applyTtsPitchShift; pin both by evaluating the EXTRACTED source.
+  const kM = /const k = (Math\.pow\(2, pitch \/ 20\));/.exec(mainSrc);
+  assert.ok(kM, 'main.js must carry the k = Math.pow(2, pitch / 20) formula');
+  // eslint-disable-next-line no-new-func - evaluates the formula lifted from main.js
+  const mkFactor = new Function('pitch', `return ${kM[1]};`);
+  const chainM = /`asetrate=\$\{Math\.round\(sr \* k\)\},aresample=\$\{sr\},atempo=\$\{\(1 \/ k\)\.toFixed\(6\)\}`/.exec(mainSrc);
+  assert.ok(chainM, 'main.js must carry the asetrate/aresample/atempo chain template');
+  // eslint-disable-next-line no-new-func - evaluates the template lifted from main.js
+  const mkChain = new Function('sr', 'k', `return ${chainM[0]};`);
+  for (const pitch of [0, 1, 2, 3, 5, 7, 10, -1, -5, -10, 42, -42]) {
+    assert.equal(P.pitchFactor(pitch), mkFactor(pitch), `pitchFactor drift at ${pitch}`);
+  }
+  assert.equal(P.pitchFactor(0), 1, 'pitch 0 must be an exact no-op multiplier');
+  for (const [sr, pitch] of [[22050, 5], [22050, -10], [44100, 0], [48000, 3], [8000, -3], [22050, 10]]) {
+    const k = P.pitchFactor(pitch);
+    const frags = P.buildPitchChainArgs(sr, k);
+    assert.ok(Array.isArray(frags) && frags.length === 3, 'chain must be 3 fragments');
+    assert.match(frags[0], /^asetrate=\d+$/);
+    assert.equal(frags[1], `aresample=${sr}`);
+    assert.match(frags[2], /^atempo=\d+\.\d{6}$/);
+    assert.equal(frags.join(','), mkChain(sr, k), `chain drift for sr=${sr} pitch=${pitch}`);
+  }
+  // junk sample rates / multipliers are refused, never emit a broken chain
+  assert.equal(P.buildPitchChainArgs(0, 1.4), null);
+  assert.equal(P.buildPitchChainArgs(-1, 1.4), null);
+  assert.equal(P.buildPitchChainArgs('x', 1.4), null);
+  assert.equal(P.buildPitchChainArgs(22050, 0), null);
+  assert.equal(P.buildPitchChainArgs(22050, NaN), null);
+});
+
+test('mirror sync: main.js sanitize/normalize mirror agrees with renderer/js/tts.js', opts, () => {
+  const snippet = extractMarkedBlock(
+    '// >>> Voice Kit text sanitize/normalize mirror (renderer/js/tts.js) >>>',
+    '// <<< Voice Kit text sanitize/normalize mirror <<<'
+  );
+  const M = evalMirror(snippet, ['TTS_DEFAULTS', 'TTS_MAX_CHARS', 'sanitizeTtsText', 'normalizeTtsOpts']);
+  assert.deepEqual(M.TTS_DEFAULTS, T.TTS_DEFAULTS);
+  assert.equal(M.TTS_MAX_CHARS, T.TTS_MAX_CHARS);
+  const texts = [
+    '', null, undefined, 42, {}, 'hello world', '*huge* deal', 'a *big* and *wider* scope',
+    'unclosed *word', '2*3*4', '**bold**', 'hello 🌍✨ world', '中文 日本語 한국어',
+    'a' + NUL + 'b' + LF + 'c' + TAB + 'd' + CR + 'e' + DEL + 'f',
+    '  a ' + TAB + LF + '  b  ', CR + LF, '***', '   ', 'x'.repeat(5001), '🎉'.repeat(5001),
+    "It's a test — 你好 🎉\twith\rtabs\nand *markup*"
+  ];
+  for (const t of texts) {
+    assert.deepEqual(M.sanitizeTtsText(t), T.sanitizeTtsText(t), `sanitize drift for ${String(t).slice(0, 40)}`);
+  }
+  const optBags = [
+    undefined, null, 'junk', [], {},
+    { rate: 0, pitch: 0, voice: null },
+    { rate: 3, pitch: -4, voice: 'Microsoft Zira Desktop' },
+    { rate: '2' }, { rate: 50 }, { pitch: -50 },
+    { rate: 'fast', pitch: {}, voice: 42 },
+    { voice: '  Microsoft Hanhan Desktop  ' }, { voice: 'Bob' + NUL }, { voice: '' },
+    { voice: 'v'.repeat(300) }
+  ];
+  for (const o of optBags) {
+    assert.deepEqual(M.normalizeTtsOpts(o), T.normalizeTtsOpts(o), `normalize drift for ${JSON.stringify(o)}`);
+  }
+});

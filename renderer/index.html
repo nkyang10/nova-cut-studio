@@ -232,6 +232,7 @@
         </div>
         <div class="transport-right">
           <button id="btn-sfx" class="tbtn" title="Browse the built-in sound-effect library">🔊 SFX</button>
+          <button id="btn-tts" class="tbtn" aria-label="Generate narration with text to speech" title="Generate narration from text (text-to-speech)">🗣 Narrate</button>
           <button id="btn-record" class="tbtn rec" title="Record a voiceover">🎙 Voice</button>
           <span class="vol-icon" aria-hidden="true">🔊</span>
           <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" aria-label="Master volume" title="Master volume">
@@ -749,6 +750,35 @@
     </div>
     <div class="modal-actions">
       <button id="sfx-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- Narration generator (Voice Kit) -->
+<div id="tts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Narration generator">
+  <div class="modal-box">
+    <div class="modal-title">🗣 Narrate <button id="tts-close" class="mini close" aria-label="Close narration dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <div class="export-hint tts-intro">Type or paste your script — Windows speaks it <b>offline</b> (System.Speech, nothing leaves your machine). The narration is saved to your app data folder and dropped on a <b>voice track at the playhead</b> (the track is created on demand). Prefer your own voice? Use 🎙 Voice to record the microphone instead.</div>
+      <label class="fld wide tts-field" for="tts-text">Script
+        <textarea id="tts-text" rows="6" spellcheck="false" placeholder="Welcome to the channel…"></textarea>
+        <span id="tts-count" class="tts-count">0 / 5000</span>
+      </label>
+      <label class="fld wide tts-field" for="tts-voice">Voice
+        <select id="tts-voice"></select>
+        <span id="tts-voice-status" class="export-hint tts-voice-status"></span>
+      </label>
+      <label class="fld wide tts-field" for="tts-rate">Rate <span id="tts-rate-val" class="tts-slider-val">0</span>
+        <input type="range" id="tts-rate" min="-10" max="10" step="1" value="0">
+      </label>
+      <label class="fld wide tts-field" for="tts-pitch">Pitch <span id="tts-pitch-val" class="tts-slider-val">0</span>
+        <input type="range" id="tts-pitch" min="-10" max="10" step="1" value="0">
+      </label>
+      <div class="export-hint">Rate −10…10 changes speaking speed (0 = voice default). Pitch −10…10 shifts the voice up or down via a local FFmpeg pass (0 = unchanged).</div>
+    </div>
+    <div class="modal-actions">
+      <button id="tts-cancel" class="tbtn">Cancel</button>
+      <button id="tts-generate" class="tbtn accent">Generate narration</button>
     </div>
   </div>
 </div>

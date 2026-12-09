@@ -104,7 +104,7 @@ S9 (keyframes) unblocks motion-heavy work elsewhere; S10/S11/S12 are independent
 | 9 | Keyframes & Motion Studio | ✅ done — engine (keyframes.js: interpolation + FFmpeg time-expression export, byte-identical regression, 40 tests) + GUI (Motion inspector, ◆ add-key-at-playhead, Ken Burns/Drift/Spin-in presets, timeline diamonds with click-to-seek, Ctrl+Shift+K, 44 tests); backlog: keyframe t-remapping on split (both halves currently share un-offset lists) |
 | 10 | Color Studio | ✅ done — engine (color.js: eq/colortemperature/lut3d verified vs FFmpeg 6.1.1, 5 procedural .cube looks, auto-color math, ctx.filter preview, 40 tests + golden byte-identity) + GUI (🎨 inspector: sliders, LUT chips, Reset, Compare toggle, ✨ Auto color via signalstats IPC — first-block-wins parser quirk handled); 9/9 wiring |
 | 11 | Transcript-Era Captions | ✅ done — engine (envelope word segmentation + whisper-JSON import + karaoke \kf ASS + WYSIWYG preview fill, 20 tests) + UI (⏱ auto-time per-cue/bulk with decoded-audio cache, global alignment, timing chips, word-timings import) + CLI transcript-import (72/72 CLI); backlog: dedicated file-dialog channel (currently reuses openProjectDialog) |
-| 12 | Voice Kit (TTS) → v1.3.0 | ⚪ planned |
+| 12 | Voice Kit (TTS) → v1.3.0 | 🟡 engine ✅ (task-28: SAPI registry voices + PS synthesis + FFmpeg pitch pass, machine-verified 2 voices, 9 tests, 442/442 gate); GUI+CLI in flight (task-29 → v1.3.0) |
 | 13 | Multicam & Sync | ⚪ planned |
 | 14 | Thumbnail & Cover Studio | ⚪ planned |
 | 15 | GPU & Performance | 🟡 encoder-detection engine ✅ (task-19: probe/rank/argv, 24 tests; local probe: NVENC+AMF encode OK, QSV compiled but device-less → runtime fallback required); export-dialog/CLI integration queued (S15-B) |

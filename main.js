@@ -447,6 +447,22 @@ handle('dialog:openProject', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
+// Word-timing import picker (S12-B backlog fix): the media dialog filters
+// .json out (MEDIA_EXTS), so ⬆ Word timings used to fall back to the generic
+// project picker. This handler is the same house pattern as dialog:openProject
+// (single file, JSON filter first, All Files escape hatch, path|null).
+handle('dialog:openWordTimings', async () => {
+  const r = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import Word Timings',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Word timings', extensions: ['json'] },
+      { name: 'All Files', extensions: ['*'] }
+    ]
+  });
+  return r.canceled ? null : r.filePaths[0];
+});
+
 handle('project:read', async (_e, p) => {
   try {
     return await fs.promises.readFile(p, 'utf8');

@@ -35,6 +35,7 @@ It also ships a **headless automation CLI** that drives the exact same project a
 - **Safe-zone guides** (`Ctrl+Shift+G`) for platform UI overlays, drawn in the preview and never exported.
 - **Auto-ducking** (music dips under your voiceover via a sidechain compressor) and optional **loudness normalisation to −14 LUFS** for social platforms.
 - **Audio polish kit** — **noise removal** strips hiss and hum from your audio, **voice presets** (Podcast / Punchy / ASMR) give your voice track a finished sound on export, and the built-in **🔊 SFX library** (whoosh, pop, ding, rise, click, swipe) synthesises transitions and stings locally with FFmpeg — one click renders the wav and drops it on an SFX track at the playhead.
+- **Voice Kit** — record narration from your microphone (**🎙 Voice**) or generate it from text with offline Windows text-to-speech (**🗣 Narrate**: installed-voice picker, rate and pitch sliders, 5000-character script counter); both land as clips on the voice track at the playhead, and the headless twin of the narrate dialog is the CLI's `tts` command.
 - **Batch export** — render the same edit at several sizes at once (e.g. YouTube + Shorts + square) with automatic blur-fill for aspect changes; every size becomes its own job in the background export queue.
 - **Background export queue** — pressing *Start export* closes the dialog and rendering continues in a compact **queue dock** (bottom-right): per-job progress, cancel a single job or the whole queue, *Show in folder* on finished files — and the editor stays fully usable while renders run.
 - **Thumbnail / frame export** (`Ctrl+Shift+E`) — save the current preview frame as a PNG/JPG cover.
@@ -106,7 +107,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - Editable **cue list** with per-cue start/end times and text
 - **"+ Cue"** adds a cue at the playhead, **⬆ Import** loads a subtitle file, **✂ Split** chops long cues into chunks
 - **✂ Punchy** breaks cues into short, punchy phrases (≤5 words, punctuation- and conjunction-aware, never splitting `*emphasis*` pairs) and re-times them across the original cue window
-- **⏱ Word-level timing** — **Time all cues** (or the ⏱ button on a single cue) estimates per-word timings from the audio underneath the captions (voiceover track first) using local signal analysis — no cloud ASR, nothing leaves your machine; **⬆ Word timings** imports a whisper-style `.json` file and snaps its words onto the cues in order
+- **⏱ Word-level timing** — **Time all cues** (or the ⏱ button on a single cue) estimates per-word timings from the audio underneath the captions (voiceover track first) using local signal analysis — no cloud ASR, nothing leaves your machine; **⬆ Word timings** imports a whisper-style `.json` file (the picker opens on `.json` by default) and snaps its words onto the cues in order
 - Word-timed cues render **karaoke**: words highlight in sync with speech in the preview and burn in as ASS `\kf` karaoke on export; each timed cue shows a ⏱ chip (word count + spoken range) with a ✕ to clear the layer
 - Type `*keyword*` inside a cue for **emphasis** — highlighted words in the preview and burned into the export
 - **⬇ Export** downloads the whole cue list as **.srt** or **.vtt** (format select beside the button) — cues are sorted by start time, times are clamped to valid ranges and `*emphasis*` markup is preserved
@@ -117,6 +118,15 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - Click the **🎙 Voice** button in the transport bar to **record directly from your microphone** — a timer shows elapsed recording time; click again to stop
 - The recording is saved automatically and **added as a clip on the voiceover track** (created on demand, so ducking can find it)
 - Requires microphone permission
+
+### Voice Kit & Narration
+- Click the **🗣 Narrate** button in the transport bar (right beside 🎙 Voice) to **generate narration from text** — Windows speaks your script **offline** with the built-in System.Speech engine (no cloud TTS, nothing leaves your machine)
+- The dialog offers a **script box** with a live character counter (5000-character cap), a **voice picker** listing every installed Windows voice (name, gender and culture, refreshed on every open), and **Rate** / **Pitch** sliders (−10…10 each, with readouts)
+- **Generate narration** saves the wav into your app data folder and drops it as a clip on a **voice track at the playhead** (the track is created on demand — exactly the placement 🎙 Voice recordings get); anything unusual (text truncation, an unavailable voice falling back to the default, a skipped pitch pass) is reported as a warning toast, and a failed run never leaves a phantom clip
+- **Pitch** is applied with a local FFmpeg pass (`asetrate → aresample → atempo`), so the narration keeps its original duration while the voice moves up or down
+- Three voices of narration, side by side in the transport bar: **🗣 Narrate** (text-to-speech), **🎙 Voice** (microphone recording, above) and **🔊 SFX** (synthesised sound effects, below)
+- Headless: `tts --text "..." --out narration.wav` synthesises the same way from the command line (see the Automation CLI section below)
+- Windows only: System.Speech ships with Windows — on other platforms the Narrate dialog and the `tts` CLI command report a clear error instead of failing silently
 
 ### SFX Library & Voice Polish
 - Click **🔊 SFX** in the transport bar to browse the built-in effects — **whoosh, pop, ding, rise, click and swipe**
@@ -306,7 +316,7 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 
 ## Automation CLI
 
-NovaCut Studio includes a headless **automation CLI** so AI agents and scripts can operate the full editor without the GUI — import media, build timelines, add transitions and subtitles, set the project format, analyse beats, plan beat-synced montages, add markers/brand/mix settings, render preview frames, and export (including multi-size batches) — using the exact same project and export engine as the GUI, so CLI output is identical to what the GUI produces. Subtitles, transitions, captions styles and creator settings are fully supported headlessly; only voice recording is GUI-only (it needs a microphone).
+NovaCut Studio includes a headless **automation CLI** so AI agents and scripts can operate the full editor without the GUI — import media, build timelines, add transitions and subtitles, set the project format, analyse beats, plan beat-synced montages, add markers/brand/mix settings, render preview frames, synthesise text-to-speech narration, and export (including multi-size batches) — using the exact same project and export engine as the GUI, so CLI output is identical to what the GUI produces. Subtitles, transitions, captions styles and creator settings are fully supported headlessly; only microphone recording is GUI-only (it needs a microphone) — text-to-speech narration works headlessly via `tts`.
 
 ```text
 # From source
@@ -334,6 +344,7 @@ Most useful commands:
 - `brand --project P --media logo.png --corner br --scale 0.14` — pin a watermark logo
 - `mix --project P --ducking true --loudnorm true --music 0.4` — finishing audio settings (also `--noise-remove true|false`, `--voice-preset podcast|punchy|asmr|none`)
 - `sfx --list` / `sfx --generate --id whoosh --out whoosh.wav` — browse or render the built-in sound effects headlessly (no project needed)
+- `tts --text "..." --out narration.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10]` — synthesise narration with Windows SAPI (no project needed; Windows only; the GUI's 🗣 Narrate, headless — pitch rides a local FFmpeg pass and keeps the duration; data `{out, voice, usedVoice, fellBack, rate, pitch, warnings}`)
 - `transcript-import --project P --file words.json` — snap caption words onto a whisper-style word-timing file (greedy in-order match, times are timeline seconds; data `{imported, cues, warnings}`)
 - `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"]` — render the final video (one file per target)
 - `frame --project P --at <sec> --out PNG` — render one preview frame headlessly for visual inspection

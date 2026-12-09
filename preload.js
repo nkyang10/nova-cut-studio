@@ -36,6 +36,8 @@ contextBridge.exposeInMainWorld('api', {
   mediaToken: () => ipcRenderer.invoke('media:token'),
   saveProjectDialog: (name) => ipcRenderer.invoke('dialog:saveProject', name),
   openProjectDialog: () => ipcRenderer.invoke('dialog:openProject'),
+  // Sprint 12B: dedicated word-timing picker (the media dialog filters .json out)
+  openWordTimings: () => ipcRenderer.invoke('dialog:openWordTimings'),
   readProject: (p) => ipcRenderer.invoke('project:read', p),
   writeProject: (p, data) => ipcRenderer.invoke('project:write', { p, data }),
   exportDialog: (name) => ipcRenderer.invoke('dialog:exportVideo', name),

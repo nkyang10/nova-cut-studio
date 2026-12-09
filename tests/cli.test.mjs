@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import nodePath from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { ROOT, CLI, MEDIA, FFMPEG, core } from './helpers.mjs';
+import { ROOT, CLI, MEDIA, FFMPEG, FFPROBE, core } from './helpers.mjs';
 
 const TMP = nodePath.join(ROOT, 'tests', '.tmp');
 fs.mkdirSync(TMP, { recursive: true });
@@ -1385,4 +1385,151 @@ test('help lists transcript-import and documents its contract', () => {
   const blob = JSON.stringify(r.json.data);
   assert.ok(blob.includes('transcript-import --project'), 'help must carry an example');
   assert.ok(blob.includes('--match'), 'help must document --match');
+});
+
+// ---------------------------------------------------------------------------
+// Voice Kit tts command - Sprint 12B, task-29. Headless twin of the GUI's
+// 🗣 Narrate button: Windows SAPI via powershell.exe (engine + script builders
+// from renderer/js/ttspipeline.js, text rules from renderer/js/tts.js). Flag
+// validation is strict (exit 2, the sfx convention); over-cap TEXT truncates
+// with a warning (the engine contract); powershell/ffmpeg failures are exit 3
+// and never leave a partial wav behind. The real-machine tests skip (with a
+// log) when powershell.exe / System.Speech is absent.
+// ---------------------------------------------------------------------------
+
+const probeDuration = (p) => {
+  const r = spawnSync(FFPROBE, ['-v', 'quiet', '-show_entries', 'format=duration', '-of', 'csv=p=0', p], { encoding: 'utf8' });
+  return Number(String(r.stdout || '').trim());
+};
+
+test('help lists tts and documents its contract', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('tts'), 'help must list tts');
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('tts --text'), 'help must carry a tts example');
+  for (const flag of ['--voice', '--rate', '--pitch', '--out']) {
+    assert.ok(blob.includes(flag), `help must mention ${flag}`);
+  }
+});
+
+test('tts validation failures are usage errors (exit 2)', () => {
+  const out = nodePath.join(TMP, 'tts-cli-bad.wav');
+  try { fs.unlinkSync(out); } catch { /* fresh */ }
+  // no flags at all / missing --text / missing --out
+  assert.equal(run(['tts']).code, 2);
+  assert.equal(run(['tts', '--text', 'hello world']).code, 2);
+  assert.equal(run(['tts', '--out', out]).code, 2);
+  // empty text is a missing value (need() contract)
+  assert.equal(run(['tts', '--text', '', '--out', out]).code, 2);
+  // non-wav output
+  assert.equal(run(['tts', '--text', 'hello', '--out', nodePath.join(TMP, 'tts-cli-bad.mp3')]).code, 2);
+  // rate/pitch must be integers within -10..10
+  for (const v of ['11', '-11', '100', 'fast', '2.5', '1e1', '0x5', '']) {
+    assert.equal(run(['tts', '--text', 'hello', '--out', out, '--rate', v]).code, 2, `--rate ${v} should exit 2`);
+    assert.equal(run(['tts', '--text', 'hello', '--out', out, '--pitch', v]).code, 2, `--pitch ${v} should exit 2`);
+  }
+  // bare flags without a value
+  assert.equal(run(['tts', '--text', 'hello', '--out', out, '--rate']).code, 2);
+  assert.equal(run(['tts', '--text', 'hello', '--out', out, '--pitch']).code, 2);
+  assert.equal(run(['tts', '--text', 'hello', '--out', out, '--voice']).code, 2);
+  // valid extremes pass validation (they may then synthesise for real; the
+  // usage contract is only about the exit-2 shapes above)
+  assert.ok(!fs.existsSync(out), 'no rejected call may synthesise a file');
+});
+
+test('tts synthesises a real wav with Windows SAPI (tolerant)', { timeout: 180000 }, (t) => {
+  if (process.platform !== 'win32') { t.skip('System.Speech is Windows-only'); return; }
+  const out = nodePath.join(TMP, 'tts-cli-narration.wav');
+  try { fs.unlinkSync(out); } catch { /* fresh */ }
+  try {
+    const r = run(['tts', '--text', "It's a real CLI narration test.", '--out', out, '--rate', '2']);
+    const err = (r.json && r.json.error) || '';
+    if (r.code !== 0) {
+      if (/System\.Speech|Could not load file or assembly|powershell/i.test(err + String(r.stderr || ''))) {
+        t.skip('System.Speech/powershell unavailable on this machine: ' + String(err).slice(-200));
+        return;
+      }
+      assert.fail('tts exit ' + r.code + ': ' + String(err).slice(-400));
+    }
+    const d = r.json.data;
+    assert.equal(d.out, out);
+    assert.equal(d.voice, null, 'no --voice given -> requested voice is null');
+    assert.equal(d.fellBack, false);
+    assert.equal(d.rate, 2);
+    assert.equal(d.pitch, 0);
+    assert.ok(Array.isArray(d.warnings));
+    assert.ok(d.warnings.length === 0, 'clean run must carry no warnings: ' + JSON.stringify(d.warnings));
+    assert.ok(fs.existsSync(out), 'the wav must exist');
+    assert.ok(fs.statSync(out).size > 1024, 'the wav must carry audio data');
+    const fd = fs.openSync(out, 'r');
+    let head;
+    try { head = Buffer.alloc(12); fs.readSync(fd, head, 0, 12, 0); } finally { fs.closeSync(fd); }
+    assert.equal(head.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(head.toString('ascii', 8, 12), 'WAVE');
+    console.log('[cli tts] real synthesis OK: ' + fs.statSync(out).size + ' bytes, used voice: ' + d.usedVoice);
+  } finally {
+    try { fs.unlinkSync(out); } catch { /* already gone */ }
+  }
+});
+
+test('tts --pitch 5 keeps duration through the ffmpeg post-pass (tolerant)', { timeout: 240000 }, (t) => {
+  if (process.platform !== 'win32') { t.skip('System.Speech is Windows-only'); return; }
+  const text = 'Duration preservation check for the pitch post-pass.';
+  const a = nodePath.join(TMP, 'tts-cli-dur0.wav');
+  const b = nodePath.join(TMP, 'tts-cli-dur5.wav');
+  try { fs.unlinkSync(a); } catch { /* fresh */ }
+  try { fs.unlinkSync(b); } catch { /* fresh */ }
+  try {
+    const r0 = run(['tts', '--text', text, '--out', a]);
+    const r5 = run(['tts', '--text', text, '--out', b, '--pitch', '5']);
+    const err = (r5.json && r5.json.error) || '';
+    if (r0.code !== 0 || r5.code !== 0) {
+      const blob = String(err) + String((r0.json && r0.json.error) || '') + String(r0.stderr || '') + String(r5.stderr || '');
+      if (/System\.Speech|Could not load file or assembly|powershell/i.test(blob)) {
+        t.skip('System.Speech/powershell unavailable on this machine');
+        return;
+      }
+      assert.fail('tts pitch run failed: ' + String(err).slice(-400));
+    }
+    assert.equal(r5.json.data.pitch, 5);
+    assert.ok(Array.isArray(r5.json.data.warnings) && r5.json.data.warnings.length === 0,
+      'a readable WAV header must never skip the pitch pass: ' + JSON.stringify(r5.json.data.warnings));
+    assert.ok(!fs.existsSync(b + '.part'), 'the .part temp file must be renamed away');
+    const d0 = probeDuration(a), d5 = probeDuration(b);
+    assert.ok(Number.isFinite(d0) && d0 > 0.5, 'unpitched wav duration: ' + d0);
+    assert.ok(Number.isFinite(d5) && d5 > 0.5, 'pitched wav duration: ' + d5);
+    // asetrate -> aresample -> atempo keeps the ORIGINAL duration: allow a
+    // generous 15% band (atempo rounding + encoder frame granularity)
+    assert.ok(Math.abs(d5 - d0) / d0 < 0.15, `pitch pass changed duration: ${d0} -> ${d5}`);
+    console.log('[cli tts] pitch post-pass OK: ' + d0 + 's -> ' + d5 + 's');
+  } finally {
+    try { fs.unlinkSync(a); } catch { /* already gone */ }
+    try { fs.unlinkSync(b); } catch { /* already gone */ }
+  }
+});
+
+test('tts reports an unavailable voice as a fallback warning (tolerant)', { timeout: 180000 }, (t) => {
+  if (process.platform !== 'win32') { t.skip('System.Speech is Windows-only'); return; }
+  const out = nodePath.join(TMP, 'tts-cli-fallback.wav');
+  try { fs.unlinkSync(out); } catch { /* fresh */ }
+  try {
+    const r = run(['tts', '--text', 'Fallback check.', '--out', out, '--voice', 'Definitely Not Installed']);
+    const err = (r.json && r.json.error) || '';
+    if (r.code !== 0) {
+      if (/System\.Speech|Could not load file or assembly|powershell/i.test(err + String(r.stderr || ''))) {
+        t.skip('System.Speech/powershell unavailable on this machine');
+        return;
+      }
+      assert.fail('tts exit ' + r.code + ': ' + String(err).slice(-400));
+    }
+    const d = r.json.data;
+    assert.equal(d.voice, 'Definitely Not Installed');
+    assert.equal(d.fellBack, true);
+    assert.ok(d.warnings.some(w => /not available/i.test(w)), JSON.stringify(d.warnings));
+    assert.ok(fs.existsSync(out) && fs.statSync(out).size > 1024);
+  } finally {
+    try { fs.unlinkSync(out); } catch { /* already gone */ }
+  }
 });

@@ -78,6 +78,19 @@ try {
   sfxLib = await import(pathToFileURL(CORE + 'sfx.js').href);
 } catch { /* optional module */ }
 
+// Voice Kit (Sprint 12B): renderer/js/tts.js carries the text rules (the
+// engine mirror in main.js) and renderer/js/ttspipeline.js the pure PowerShell
+// script builders/parsers + pitch math shared with the GUI engine. Both load
+// optionally like the engines above: `tts` then reports "tts module
+// unavailable" (exit 2) instead of taking down every other command.
+let ttsRulesLib = null, ttsPipeLib = null;
+try {
+  ttsRulesLib = await import(pathToFileURL(CORE + 'tts.js').href);
+} catch { /* optional module */ }
+try {
+  ttsPipeLib = await import(pathToFileURL(CORE + 'ttspipeline.js').href);
+} catch { /* optional module */ }
+
 // Shorts Factory engine (renderer/js/highlights.js, Sprint 7). Loaded
 // optionally like autocut/scenes: an older install may not ship it, and
 // `shorts` then reports "highlight module unavailable" (exit 2) instead of
@@ -135,7 +148,7 @@ const COMMANDS = [
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'transcript-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
-  'sfx', 'shorts', 'recipe'
+  'sfx', 'tts', 'shorts', 'recipe'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -554,6 +567,8 @@ function cmdHelp() {
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
       'node cli/cli.mjs mix --project project.ncproj --noise-remove true --voice-preset podcast',
       'node cli/cli.mjs sfx --generate --id whoosh --out whoosh.wav',
+      'node cli/cli.mjs tts --text "Welcome to the channel!" --out narration.wav',
+      'node cli/cli.mjs tts --text "Deep dive, please." --voice "Microsoft Zira Desktop" --rate 2 --pitch 5 --out intro.wav',
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"',
       'node cli/cli.mjs recipe --list',
       'node cli/cli.mjs recipe --check my-pack.ncrecipe',
@@ -568,6 +583,7 @@ function cmdHelp() {
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
+      'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
       'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
       'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip.'
@@ -2033,6 +2049,187 @@ async function cmdSfx(args, command) {
   throw new CliError('sfx needs --list or --generate --id <id> [--out <file.wav>] [--volume 0..1]');
 }
 
+// ---------- text-to-speech (tts) - Sprint 12B (Voice Kit) ----------
+// Headless twin of the GUI's 🗣 Narrate button: the engine is Windows SAPI
+// via powershell.exe (System.Speech is a Windows-only .NET Framework
+// assembly - no bundled binary, no network). The speak script, parsers and
+// pitch math come from renderer/js/ttspipeline.js (the pure ESM module
+// main.js mirrors inline); the text rules from renderer/js/tts.js. --out is
+// REQUIRED (determinism, like sfx --generate) and must be a .wav path.
+//
+// Conventions (documented in help): flag validation is strict (exit 2 - the
+// sfx convention), but over-cap TEXT is not a usage error: it truncates to
+// 5000 code points and reports a warning, exactly like the GUI and the
+// engine's sanitize step. PowerShell/ffmpeg failures are exit 3. A failed or
+// timed-out synthesis deletes the partial wav - no phantom files.
+function requireTts() {
+  if (!ttsPipeLib || typeof ttsPipeLib.buildSpeakCommand !== 'function'
+    || typeof ttsPipeLib.parseSpeakMarker !== 'function'
+    || typeof ttsPipeLib.wavSampleRate !== 'function'
+    || typeof ttsPipeLib.pitchFactor !== 'function'
+    || typeof ttsPipeLib.buildPitchChainArgs !== 'function') {
+    throw new CliError('tts module unavailable (renderer/js/ttspipeline.js)');
+  }
+  if (!ttsRulesLib || typeof ttsRulesLib.sanitizeTtsText !== 'function') {
+    throw new CliError('tts module unavailable (renderer/js/tts.js)');
+  }
+  return { pipe: ttsPipeLib, rules: ttsRulesLib };
+}
+
+// --rate/--pitch: integer -10..10 (SpeechSynthesizer.Rate's band; pitch is
+// the FFmpeg post-pass step). Absent = 0. Junk or out-of-range = exit 2.
+function ttsIntFlag(args, key) {
+  if (args[key] === undefined) return 0;
+  if (args[key] === true) throw new CliError(`--${key} needs a number within -10..10`);
+  const raw = String(args[key]).trim();
+  if (!/^[+-]?\d+$/.test(raw)) throw new CliError(`--${key} must be an integer within -10..10 (got ${args[key]})`);
+  const n = Number(raw);
+  if (!(n >= -10 && n <= 10)) throw new CliError(`--${key} must be within -10..10 (got ${args[key]})`);
+  return n;
+}
+
+// powershell.exe runner with a hard timeout + kill (mirrors main.js
+// runProcessTimeout: a wedged SAPI/PowerShell child must not hang forever).
+function runPsTimeout(argv, timeoutMs) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn('powershell.exe', argv, { windowsHide: true });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: String(err), timedOut: false });
+      return;
+    }
+    let stdout = '', stderr = '';
+    let settled = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill(); } catch (e) { /* already exited */ }
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { if (stderr.length < 8000) stderr += d; });
+    child.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: code == null ? -1 : code, stdout, stderr, timedOut });
+    });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: String(err), timedOut });
+    });
+  });
+}
+
+async function cmdTts(args, command) {
+  const { pipe, rules } = requireTts();
+  if (process.platform !== 'win32') {
+    throw new CliError('tts requires Windows (System.Speech is a Windows-only .NET assembly)');
+  }
+  const rawText = need(args, 'text', command);
+  const outPath = need(args, 'out', command);
+  if (extOf(outPath) !== '.wav') {
+    throw new CliError(`--out must be a .wav path for tts (got ${outPath})`);
+  }
+  const rate = ttsIntFlag(args, 'rate');
+  const pitch = ttsIntFlag(args, 'pitch');
+  let voice = null;
+  if (args.voice !== undefined) {
+    if (args.voice === true) throw new CliError('--voice needs a voice name (see the GUI voice picker for installed names)');
+    const v = String(args.voice).replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120);
+    if (v) voice = v;
+  }
+  // engine text rules (renderer/js/tts.js mirrors main.js): control chars ->
+  // spaces, asterisks dropped, whitespace collapsed, 5000-code-point cap.
+  // Over-cap text truncates WITH a warning (sfx convention: flags are strict,
+  // text content follows the engine contract); empty speakable text is exit 2.
+  const clean = rules.sanitizeTtsText(rawText);
+  const warnings = clean.warnings.slice();
+  if (!clean.text) throw new CliError('tts received no speakable text');
+  const dir = nodePath.dirname(outPath);
+  if (dir) fs.mkdirSync(dir, { recursive: true });
+  // Timeout policy mirrors main.js tts:speak: ~1.2 s per character, 15 s
+  // floor, 300 s hard cap (a 5000-char script at a very slow rate can brush
+  // the cap and get killed - known limit, same as the GUI).
+  const timeoutMs = Math.min(300000, Math.max(15000, Math.round(clean.text.length * 1200)));
+  const argv = pipe.buildSpeakCommand({ outPath, text: clean.text, voice, rate });
+  const { code, stdout, stderr, timedOut } = await runPsTimeout(argv, timeoutMs);
+  if (timedOut) {
+    try { fs.unlinkSync(outPath); } catch (e) { /* nothing to clean */ }
+    throw new CliError(`tts synthesis timed out after ${Math.round(timeoutMs / 1000)}s (killed)`, 3);
+  }
+  if (code !== 0) {
+    // a failed synthesis can leave an empty/partial WAV behind: remove it so
+    // no phantom voiceover file survives a failed run.
+    try { fs.unlinkSync(outPath); } catch (e) { /* nothing to clean */ }
+    const tail = String(stderr).trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+    throw new CliError(`tts synthesis failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+  }
+  if (!fs.existsSync(outPath)) {
+    throw new CliError(`powershell exited 0 but produced no output at ${outPath}`, 3);
+  }
+  // NOVACUT_TTS marker line out of stdout (BOM-tolerant, like main.js).
+  const text = String(stdout || '').replace(/^\uFEFF/, '');
+  let marker = null;
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('NOVACUT_TTS ')) continue;
+    marker = pipe.parseSpeakMarker(line) || { usedVoice: null, fellBack: false };
+    break;
+  }
+  if (!marker) marker = { usedVoice: null, fellBack: false };
+  if (marker.fellBack && voice) {
+    warnings.push(`voice "${voice}" was not available - spoke with the default voice`);
+  }
+  if (pitch !== 0) {
+    // FFmpeg post-pass (the .NET Framework synthesizer has no Pitch
+    // property): k = 2^(pitch/20); asetrate(sr*k) -> aresample(sr) ->
+    // atempo(1/k) keeps the original duration. Same chain + .part rename
+    // convention as main.js applyTtsPitchShift and the sfx renderer.
+    let head = null;
+    try {
+      const fd = fs.openSync(outPath, 'r');
+      try {
+        head = Buffer.alloc(256);
+        const bytes = fs.readSync(fd, head, 0, 256, 0);
+        if (bytes < head.length) head = head.slice(0, bytes);
+      } finally {
+        fs.closeSync(fd);
+      }
+    } catch (e) {
+      head = null;
+    }
+    const sr = pipe.wavSampleRate(head);
+    if (!sr || !Number.isFinite(sr) || sr <= 0) {
+      warnings.push('pitch not applied: could not read the WAV sample rate');
+    } else {
+      const k = pipe.pitchFactor(pitch);
+      const chain = pipe.buildPitchChainArgs(sr, k);
+      const tmp = outPath + '.part'; // house .part convention (gitignored)
+      const { code: fcode, stderr: fstderr } = await runFfmpeg(
+        ['-i', outPath, '-af', chain.join(','), '-c:a', 'pcm_s16le', '-f', 'wav', tmp],
+        0, command
+      );
+      if (fcode !== 0) {
+        try { fs.unlinkSync(tmp); } catch (e) { /* nothing to clean */ }
+        const tail = String(fstderr).trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+        throw new CliError(`ffmpeg tts pitch shift failed (exit ${fcode})${tail ? ': ' + tail : ''}`, 3);
+      }
+      fs.renameSync(tmp, outPath);
+    }
+  }
+  return {
+    out: outPath,
+    voice, // the voice that was REQUESTED (null = default)
+    usedVoice: marker.usedVoice, // the voice that actually spoke
+    fellBack: marker.fellBack,
+    rate,
+    pitch,
+    warnings
+  };
+}
+
 // ---------- automation recipes (recipe) - Sprint 16 ----------
 // Core engine: renderer/js/recipes.js (RECIPE_FORMAT, validateRecipe,
 // executeRecipe, BUILTIN_RECIPES, recipeSummary, recipeSchemaDoc), loaded
@@ -2378,6 +2575,7 @@ async function run(command, args) {
     case 'autocut': return cmdAutocut(args, command);
     case 'scenes': return cmdScenes(args, command);
     case 'sfx': return cmdSfx(args, command);
+    case 'tts': return cmdTts(args, command);
     case 'shorts': return cmdShorts(args, command);
     case 'recipe': return cmdRecipe(args, command);
     default: {
