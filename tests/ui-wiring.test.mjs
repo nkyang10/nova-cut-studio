@@ -88,6 +88,31 @@ test('the renderer never uses inline event handlers or eval (CSP-safe)', () => {
   assert.ok(!/new\s+Function\s*\(/.test(appJs + propsJs + timelineJs + previewJs), 'no new Function in renderer modules');
 });
 
+test('icon-only buttons in index.html carry an accessible name (a11y, S8)', () => {
+  // A button whose visible content is only symbols/emoji (no letters or digits)
+  // must expose aria-label or title, or screen readers announce nothing.
+  const btnRe = /<button\b([^>]*)>([\s\S]*?)<\/button>/g;
+  const missing = [];
+  let m;
+  while ((m = btnRe.exec(html))) {
+    const attrs = m[1];
+    const text = m[2].replace(/<[^>]*>/g, '').trim();
+    if (!text) continue; // no visible content to name
+    if (/[A-Za-z0-9]/.test(text)) continue; // readable words already
+    if (!/aria-label\s*=\s*"/.test(attrs) && !/\btitle\s*=\s*"/.test(attrs)) {
+      const id = (attrs.match(/id="([^"]+)"/) || [, '?'])[1];
+      missing.push(`#${id} (${text})`);
+    }
+  }
+  assert.deepEqual(missing, [], 'icon-only buttons without aria-label/title: ' + missing.join(', '));
+});
+
+test('stylesheet honours reduced motion and keyboard focus visibility (a11y, S8)', () => {
+  const css = read('renderer/css/style.css');
+  assert.match(css, /prefers-reduced-motion/, 'no prefers-reduced-motion media query');
+  assert.match(css, /:focus-visible/, 'no :focus-visible styling');
+});
+
 test('assets referenced by the UI are shipped in renderer/assets', () => {
   const refs = new Set();
   for (const m of html.matchAll(/(?:src|href)="((?:assets|\.\.\/assets)\/[^"]+)"/g)) refs.add(m[1]);

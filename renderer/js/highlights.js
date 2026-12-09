@@ -1,0 +1,626 @@
+// renderer/js/highlights.js - Shorts Factory engine: deterministic highlight
+// scoring + planning over data the app already produces (timeline clips, markers,
+// beat grid, scene changes, detected silences).
+//
+// Pure ESM: no DOM access, no node: imports, no dependencies - importable from the
+// renderer, the headless CLI (NOVACUT_CORE) and node --test alike. Inputs are never
+// mutated; every function is deterministic (sorted iterations, stable tie-breaks).
+//
+// Time bases (mirroring renderer/js/autocut.js + renderer/js/scenes.js):
+//   clip.start / clip.duration      -> TIMELINE seconds
+//   clip.inPoint                    -> SOURCE seconds into the media file
+//   clip.speed                      -> playback rate; used source duration = duration * speed
+//   used source range               -> [inPoint, inPoint + duration * speed]
+//   marker.time                     -> TIMELINE seconds
+//   beats (project.beats.times)     -> TIMELINE seconds (as the GUI beat grid uses them)
+//   scenesByMedia / silencesByMedia -> SOURCE seconds of the corresponding media file
+//
+// Signal shapes accepted by collectSignals / scoreSegments:
+//   project.tracks[].clips[]  video-track clips (audio tracks are ignored)
+//   project.markers[]         { id?, time, label? } - timeline seconds
+//   project.beats?.times      number[] - timeline seconds
+//   project.shortsScenes      optional scene cache { mediaId: [{ time, score }] } in
+//                             SOURCE seconds (same shape as scenes.js allSceneData());
+//                             overridable per call via opts.scenesByMedia
+//   opts.silencesByMedia      optional { mediaId: [{ start, end, duration }] } in
+//                             SOURCE seconds (same shape as the store's autoCut
+//                             silence cache); forwarded to scoreSegments/planShorts
+//
+// Design notes (interpretations of the Shorts Factory spec):
+//   - Candidate windows are confined to ONE video clip's timeline span (the clip
+//     covering the anchor), so every window maps cleanly back to clip sub-ranges.
+//   - padSec adds lead-in/out air around anchor-centred windows (marker / scene
+//     cluster): the window half-width is targetSec/2 + padSec, clamped to the clip
+//     span and capped at maxSec. Fallback windows use targetSec/2 (no anchor).
+//   - Overlapping candidates are merged into their union; the merged candidate keeps
+//     the HIGHEST score of the group (no re-scoring) and the union of reasons
+//     (best candidate's reasons first, exact duplicates dropped). A union wider
+//     than maxSec is shrunk around its centre.
+//   - snapToClips trims each segment end INWARD to the nearest clip boundary
+//     (start/end of any video clip); a trim is skipped when it would collapse the
+//     segment or leave it shorter than minSec.
+//   - Windows shorter than minSec are kept but penalised (shortPenalty), never
+//     dropped; heavy-silence overlap (>= silenceShareMin of the window) is
+//     penalised by silencePenalty.
+
+export const HIGHLIGHT_DEFAULTS = {
+  targetSec: 50,           // core window length around an anchor moment
+  minSec: 15,              // a window shorter than this is penalised (not dropped)
+  maxSec: 90,              // windows are never wider than this
+  padSec: 2,               // lead-in/out air added around anchor-centred windows
+  markerWeight: 10,        // base points for any marker inside the window
+  sceneDensityWeight: 1.5, // points per scene change inside the window
+  beatAlignWeight: 2,      // points per beat near the window start or centre
+  hookLabelWeights: { hook: 3, gold: 3, funny: 2, best: 2, wow: 2 }, // case-insensitive substring match on the marker label
+  // tuning extras:
+  clusterGapSec: 5,        // consecutive scene changes at most this far apart form a cluster
+  clusterMinChanges: 3,    // a run needs at least this many changes to become a cluster
+  beatAlignTolSec: 0.5,    // a beat within this distance of the start/centre counts as aligned
+  silencePenalty: 15,      // points subtracted when heavy silence covers the window
+  silenceShareMin: 0.35,   // fraction of the window that must be silence to trigger the penalty
+  shortPenalty: 8,         // points subtracted from windows shorter than minSec
+  fallbackMinClipSec: 60,  // clips at least this long produce evenly spaced fallback windows
+  count: 3                 // planShorts default number of shorts
+};
+
+const EPS = 1e-9;
+
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
+const num = (v, dflt) => (Number.isFinite(Number(v)) ? Number(v) : dflt);
+const fmt = (x) => String(r6(x));
+
+// "0:45" / "1:02:03" style, matching util.js fmtShort conventions (used by the
+// suggestedTitle "Highlight @ mm:ss" fallback).
+function mmss(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const ss = s % 60;
+  const p2 = (n) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${p2(m)}:${p2(ss)}` : `${m}:${p2(ss)}`;
+}
+
+// Mirrors scenes.js planSceneMarkers: scene changes this close to either end of a
+// clip's used source range are boundary artefacts, not shot changes.
+const EDGE_SEC = 0.05;
+
+// ---------- defensive normalisation (inputs are never mutated) ----------
+
+function normClip(clip, trackId) {
+  if (!clip || typeof clip !== 'object') return null;
+  if (clip.id === undefined || clip.id === null || clip.id === '') return null;
+  if (clip.mediaId === undefined || clip.mediaId === null || clip.mediaId === '') return null;
+  const startRaw = Number(clip.start);
+  const durationRaw = Number(clip.duration);
+  if (!Number.isFinite(startRaw) || !Number.isFinite(durationRaw) || !(durationRaw > 0)) return null;
+  const speedRaw = Number(clip.speed);
+  const speed = Number.isFinite(speedRaw) && speedRaw > 0 ? speedRaw : 1;
+  const inPointRaw = Number(clip.inPoint);
+  return {
+    id: clip.id,
+    trackId: trackId ?? '',
+    mediaId: clip.mediaId,
+    start: Math.max(0, startRaw),
+    duration: durationRaw,
+    inPoint: Number.isFinite(inPointRaw) ? Math.max(0, inPointRaw) : 0,
+    speed
+  };
+}
+
+function cleanMarkers(list) {
+  const out = [];
+  for (const m of Array.isArray(list) ? list : []) {
+    if (!m || typeof m !== 'object') continue;
+    const t = Number(m.time);
+    if (!Number.isFinite(t) || t < 0) continue;
+    out.push({
+      id: m.id !== undefined && m.id !== null ? m.id : null,
+      time: r6(t),
+      label: m.label === undefined || m.label === null ? '' : String(m.label)
+    });
+  }
+  out.sort((a, b) => (a.time - b.time) || String(a.id ?? '').localeCompare(String(b.id ?? '')));
+  return out;
+}
+
+function cleanBeats(list) {
+  const out = [];
+  for (const b of Array.isArray(list) ? list : []) {
+    const t = Number(b);
+    if (Number.isFinite(t)) out.push(r6(t));
+  }
+  out.sort((a, b) => a - b);
+  const dedup = []; // beat grids are strictly increasing in practice; drop exact repeats
+  for (const t of out) {
+    if (!dedup.length || t - dedup[dedup.length - 1] > EPS) dedup.push(t);
+  }
+  return dedup;
+}
+
+function cleanScenesByMedia(map) {
+  const out = {};
+  if (!map || typeof map !== 'object') return out;
+  for (const [mediaId, scenes] of Object.entries(map)) {
+    const clean = (Array.isArray(scenes) ? scenes : [])
+      .filter(s => s && Number.isFinite(Number(s.time)) && Number(s.time) >= 0)
+      .map(s => ({
+        time: r6(Number(s.time)),
+        // Number(null) is 0, so null/undefined must be excluded explicitly (scenes.js convention)
+        score: s.score !== null && s.score !== undefined && Number.isFinite(Number(s.score)) ? r6(Number(s.score)) : null
+      }))
+      .sort((a, b) => a.time - b.time);
+    if (clean.length) out[String(mediaId)] = clean;
+  }
+  return out;
+}
+
+function cleanSilencesByMedia(map) {
+  const out = {};
+  if (!map || typeof map !== 'object') return out;
+  for (const [mediaId, list] of Object.entries(map)) {
+    const clean = (Array.isArray(list) ? list : [])
+      .filter(s => s && Number.isFinite(Number(s.start)) && Number.isFinite(Number(s.end)) && Number(s.end) > Number(s.start))
+      .map(s => ({ start: r6(Number(s.start)), end: r6(Number(s.end)), duration: r6(Number(s.end) - Number(s.start)) }))
+      .sort((a, b) => a.start - b.start);
+    if (clean.length) out[String(mediaId)] = clean;
+  }
+  return out;
+}
+
+function normalizeOpts(opts) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const d = HIGHLIGHT_DEFAULTS;
+  const targetSec = Math.max(0.5, num(o.targetSec, d.targetSec));
+  const minSec = Math.max(0, num(o.minSec, d.minSec));
+  const maxSec = Math.max(minSec, num(o.maxSec, d.maxSec)); // maxSec < minSec is meaningless; lift maxSec
+  const hookLabelWeights = {};
+  const srcWeights = (o.hookLabelWeights && typeof o.hookLabelWeights === 'object') ? o.hookLabelWeights : d.hookLabelWeights;
+  for (const [k, v] of Object.entries(srcWeights)) {
+    const key = String(k).trim().toLowerCase();
+    const w = Number(v);
+    if (key && Number.isFinite(w) && w >= 0) hookLabelWeights[key] = w;
+  }
+  return {
+    targetSec, minSec, maxSec,
+    padSec: Math.max(0, num(o.padSec, d.padSec)),
+    hookLabelWeights,
+    markerWeight: Math.max(0, num(o.markerWeight, d.markerWeight)),
+    sceneDensityWeight: Math.max(0, num(o.sceneDensityWeight, d.sceneDensityWeight)),
+    beatAlignWeight: Math.max(0, num(o.beatAlignWeight, d.beatAlignWeight)),
+    clusterGapSec: Math.max(EPS, num(o.clusterGapSec, d.clusterGapSec)),
+    clusterMinChanges: Math.max(1, Math.floor(num(o.clusterMinChanges, d.clusterMinChanges))),
+    beatAlignTolSec: Math.max(0, num(o.beatAlignTolSec, d.beatAlignTolSec)),
+    silencePenalty: Math.max(0, num(o.silencePenalty, d.silencePenalty)),
+    silenceShareMin: Math.min(1, Math.max(0, num(o.silenceShareMin, d.silenceShareMin))),
+    shortPenalty: Math.max(0, num(o.shortPenalty, d.shortPenalty)),
+    fallbackMinClipSec: Math.max(0, num(o.fallbackMinClipSec, d.fallbackMinClipSec))
+  };
+}
+
+// ---------- geometry helpers ----------
+
+// The video clip a timeline position sits on: the LATEST clip starting at or
+// before t (ties: lowest id). Contiguous clips at an exact boundary belong to the
+// later one. null when no video clip covers t.
+function findCoveringClip(clips, t) {
+  let best = null;
+  for (const c of clips) {
+    if (c.start - EPS <= t && t <= c.start + c.duration + EPS) {
+      if (!best || c.start > best.start + EPS ||
+          (Math.abs(c.start - best.start) <= EPS && String(c.id).localeCompare(String(best.id)) < 0)) {
+        best = c;
+      }
+    }
+  }
+  return best;
+}
+
+// Scene-change times of a clip's media, mapped SOURCE -> TIMELINE seconds,
+// excluding the EDGE_SEC bands at the used-range boundaries (scenes.js rule).
+function clipSceneTimes(clip, scenesByMedia) {
+  const scenes = scenesByMedia?.[clip.mediaId];
+  if (!Array.isArray(scenes) || !scenes.length) return [];
+  const usedStart = clip.inPoint;
+  const usedEnd = clip.inPoint + clip.duration * clip.speed;
+  const out = [];
+  for (const s of scenes) {
+    const t = Number(s && s.time);
+    if (!Number.isFinite(t)) continue;
+    if (t <= usedStart + EDGE_SEC || t >= usedEnd - EDGE_SEC) continue;
+    out.push(clip.start + (t - clip.inPoint) / clip.speed);
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
+// Overlap seconds between timeline range [start, end] and the clip's media
+// silences (SOURCE seconds) mapped into timeline seconds.
+function silenceOverlapSec(clip, silences, start, end) {
+  let overlap = 0;
+  for (const s of silences) {
+    const ta = clip.start + (s.start - clip.inPoint) / clip.speed;
+    const tb = clip.start + (s.end - clip.inPoint) / clip.speed;
+    const lo = Math.max(start, ta);
+    const hi = Math.min(end, tb);
+    if (hi > lo) overlap += hi - lo;
+  }
+  return overlap;
+}
+
+// Window of half-width `half` around anchorT, clamped to [spanStart, spanEnd],
+// capped at maxSec and grown towards minSec - all pivoting on the anchor so the
+// anchor moment stays inside the window whenever the span allows it.
+function clampWindow(anchorT, half, spanStart, spanEnd, o) {
+  let lo = Math.max(spanStart, anchorT - half);
+  let hi = Math.min(spanEnd, anchorT + half);
+  if (hi - lo > o.maxSec + EPS) {
+    lo = Math.max(spanStart, anchorT - o.maxSec / 2);
+    hi = Math.min(spanEnd, anchorT + o.maxSec / 2);
+  }
+  if (hi - lo < o.minSec - EPS) {
+    const lo2 = Math.max(spanStart, anchorT - o.minSec / 2);
+    const hi2 = Math.min(spanEnd, anchorT + o.minSec / 2);
+    if (hi2 - lo2 > hi - lo + EPS) { lo = lo2; hi = hi2; }
+  }
+  return [r6(lo), r6(hi)];
+}
+
+// ---------- signal extraction ----------
+
+// Extract the scoring signals from a project-shaped object. Defensive: missing or
+// malformed pieces become empty signals; audio tracks are ignored; nothing in the
+// input is mutated. Returns fresh copies only.
+export function collectSignals(projectLike, opts = {}) {
+  const p = (projectLike && typeof projectLike === 'object') ? projectLike : {};
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const videoClips = [];
+  for (const track of Array.isArray(p.tracks) ? p.tracks : []) {
+    if (!track || typeof track !== 'object') continue;
+    if (track.kind === 'audio') continue; // audio tracks never host short candidates
+    for (const clip of Array.isArray(track.clips) ? track.clips : []) {
+      const c = normClip(clip, track.id);
+      if (c) videoClips.push(c);
+    }
+  }
+  videoClips.sort((a, b) => (a.start - b.start) || String(a.id).localeCompare(String(b.id)));
+  const scenesSource = (o.scenesByMedia && typeof o.scenesByMedia === 'object')
+    ? o.scenesByMedia
+    : (p.shortsScenes && typeof p.shortsScenes === 'object' ? p.shortsScenes : null);
+  return {
+    markers: cleanMarkers(p.markers),
+    beats: cleanBeats(p.beats && p.beats.times),
+    scenesByMedia: cleanScenesByMedia(scenesSource),
+    videoClips,
+    silencesByMedia: cleanSilencesByMedia(o.silencesByMedia)
+  };
+}
+
+// ---------- scoring ----------
+
+function scoreWindow(c, ctx) {
+  const { o, markers, beats, silencesByMedia } = ctx;
+  const { start, end } = c;
+  const dur = end - start;
+  let score = 0;
+  const reasons = [];
+
+  // markers inside the window (the anchor marker is always one of them)
+  for (const m of markers) {
+    if (m.time < start - EPS || m.time > end + EPS) continue;
+    const labelLower = m.label.toLowerCase();
+    let extra = 0;
+    const matched = [];
+    for (const [key, w] of Object.entries(o.hookLabelWeights)) {
+      if (key && labelLower.includes(key)) { extra += w; matched.push(`${key} +${fmt(w)}`); }
+    }
+    const total = o.markerWeight + extra;
+    score += total;
+    const labelPart = m.label ? ` "${m.label}"` : '';
+    const matchPart = matched.length ? ` (${matched.join(', ')})` : '';
+    reasons.push(`marker @ ${mmss(m.time)}${labelPart}${matchPart} +${fmt(total)}`);
+  }
+
+  // scene-change density inside the window
+  let sceneCount = 0;
+  for (const t of ctx.getSceneTimes(c.clip)) {
+    if (t >= start - EPS && t <= end + EPS) sceneCount++;
+  }
+  if (sceneCount > 0) {
+    score += o.sceneDensityWeight * sceneCount;
+    reasons.push(`scene density: ${sceneCount} change${sceneCount === 1 ? '' : 's'} +${fmt(o.sceneDensityWeight * sceneCount)}`);
+  }
+
+  // beat alignment: beats near the window start or centre count once each
+  const center = (start + end) / 2;
+  let beatCount = 0;
+  for (const b of beats) {
+    if (Math.abs(b - start) <= o.beatAlignTolSec + EPS || Math.abs(b - center) <= o.beatAlignTolSec + EPS) beatCount++;
+  }
+  if (beatCount > 0) {
+    score += o.beatAlignWeight * beatCount;
+    reasons.push(`beat align: ${beatCount} near start/center +${fmt(o.beatAlignWeight * beatCount)}`);
+  }
+
+  // penalty: heavy silence overlap
+  const silences = silencesByMedia ? silencesByMedia[c.clip.mediaId] : null;
+  if (Array.isArray(silences) && silences.length && dur > EPS) {
+    const share = silenceOverlapSec(c.clip, silences, start, end) / dur;
+    if (share >= o.silenceShareMin - EPS) {
+      score -= o.silencePenalty;
+      reasons.push(`heavy silence overlap ${Math.round(share * 100)}% -${fmt(o.silencePenalty)}`);
+    }
+  }
+
+  // penalty: shorter than minSec (kept, not dropped)
+  if (dur < o.minSec - EPS) {
+    score -= o.shortPenalty;
+    reasons.push(`shorter than minSec (${fmt(dur)}s < ${fmt(o.minSec)}s) -${fmt(o.shortPenalty)}`);
+  }
+
+  return { score: r6(score), reasons };
+}
+
+// Merge overlapping candidates: union span, highest score kept (no re-scoring),
+// reasons unioned (best candidate's reasons first, exact duplicates dropped).
+// Unions wider than maxSec shrink around their centre. Result sorted by score
+// desc with a stable tie-break by start.
+function mergeCandidates(list, o) {
+  const sorted = list.slice().sort((a, b) =>
+    (a.start - b.start) || (a.end - b.end) || (b.score - a.score));
+  const groups = [];
+  for (const c of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && c.start <= g.end + EPS) {
+      g.end = Math.max(g.end, c.end);
+      if (c.score > g.best.score) g.best = c; // strictly greater: ties keep the earlier (start-ordered) candidate
+      g.members.push(c);
+    } else {
+      groups.push({ start: c.start, end: c.end, best: c, members: [c] });
+    }
+  }
+  const out = [];
+  for (const g of groups) {
+    let { start, end } = g;
+    if (end - start > o.maxSec + EPS) {
+      const center = (start + end) / 2;
+      start = center - o.maxSec / 2;
+      end = center + o.maxSec / 2;
+    }
+    // reasons: best candidate first, then the rest in encounter order, deduped
+    const reasons = [];
+    const seen = new Set();
+    for (const r of g.best.reasons) {
+      if (!seen.has(r)) { seen.add(r); reasons.push(r); }
+    }
+    for (const m of g.members) {
+      if (m === g.best) continue;
+      for (const r of m.reasons) {
+        if (!seen.has(r)) { seen.add(r); reasons.push(r); }
+      }
+    }
+    out.push({
+      start: r6(start),
+      end: r6(end),
+      duration: r6(end - start),
+      score: g.best.score,
+      reasons,
+      anchor: g.best.anchor
+    });
+  }
+  out.sort((a, b) => (b.score - a.score) || (a.start - b.start));
+  return out;
+}
+
+// Score candidate segments over the given signals. Pure: inputs never mutated.
+// The first argument accepts a collectSignals result (videoClips key) or a bare
+// { clips, markers, beats, scenesByMedia, silencesByMedia? } object.
+//
+// Candidate windows:
+//   (a) around each marker (marker +/- (targetSec/2 + padSec), clamped to the
+//       covering clip's timeline span);
+//   (b) around dense scene-change clusters (runs of >= clusterMinChanges scene
+//       times with consecutive gaps <= clusterGapSec, mapped into timeline
+//       seconds), when scene data exists;
+//   (c) evenly spaced fallback windows over clips at least fallbackMinClipSec
+//       long - only when (a) and (b) yield nothing.
+//
+// Returns [{ start, end, duration, score, reasons: [string], anchor }] sorted by
+// score desc, ties broken by start asc. anchor is { type: 'marker', markerId,
+// time, label, clipId } | { type: 'scene', clipId, center, count } |
+// { type: 'window', clipId, index, count }.
+export function scoreSegments(signals, opts = {}) {
+  const o = normalizeOpts(opts);
+  const raw = (signals && typeof signals === 'object') ? signals : {};
+  // accepts both the collectSignals shape (videoClips) and a bare { clips, ... }
+  const clipSource = Array.isArray(raw.clips) ? raw.clips
+    : (Array.isArray(raw.videoClips) ? raw.videoClips : []);
+  const clips = clipSource
+    .map(c => normClip(c, c && c.trackId))
+    .filter(Boolean);
+  clips.sort((a, b) => (a.start - b.start) || String(a.id).localeCompare(String(b.id)));
+  const markers = cleanMarkers(raw.markers);
+  const beats = cleanBeats(raw.beats);
+  const scenesByMedia = cleanScenesByMedia(raw.scenesByMedia);
+  const silencesByMedia = cleanSilencesByMedia(raw.silencesByMedia);
+
+  const sceneTimesByClip = new Map();
+  const getSceneTimes = (clip) => {
+    if (!sceneTimesByClip.has(clip.id)) sceneTimesByClip.set(clip.id, clipSceneTimes(clip, scenesByMedia));
+    return sceneTimesByClip.get(clip.id);
+  };
+  const ctx = { o, markers, beats, silencesByMedia, getSceneTimes };
+
+  const candidates = [];
+  const half = o.targetSec / 2 + o.padSec;
+
+  // (a) marker windows
+  for (const m of markers) {
+    const clip = findCoveringClip(clips, m.time);
+    if (!clip) continue; // marker not on top of any video clip
+    const [start, end] = clampWindow(m.time, half, clip.start, clip.start + clip.duration, o);
+    candidates.push({
+      start, end, clip,
+      anchor: { type: 'marker', markerId: m.id, time: m.time, label: m.label, clipId: clip.id }
+    });
+  }
+
+  // (b) dense scene-change clusters
+  for (const clip of clips) {
+    const times = getSceneTimes(clip);
+    let i = 0;
+    while (i < times.length) {
+      let j = i;
+      while (j + 1 < times.length && times[j + 1] - times[j] <= o.clusterGapSec + EPS) j++;
+      const count = j - i + 1;
+      if (count >= o.clusterMinChanges) {
+        const center = (times[i] + times[j]) / 2;
+        const [start, end] = clampWindow(center, half, clip.start, clip.start + clip.duration, o);
+        candidates.push({
+          start, end, clip,
+          anchor: { type: 'scene', clipId: clip.id, center: r6(center), count }
+        });
+      }
+      i = j + 1;
+    }
+  }
+
+  // (c) evenly spaced fallback windows over long clips
+  if (!candidates.length) {
+    for (const clip of clips) {
+      if (clip.duration < o.fallbackMinClipSec - EPS) continue;
+      const k = Math.floor(clip.duration / o.targetSec);
+      if (k < 1) continue;
+      for (let idx = 0; idx < k; idx++) {
+        const center = clip.start + (clip.duration * (idx + 0.5)) / k;
+        const [start, end] = clampWindow(center, o.targetSec / 2, clip.start, clip.start + clip.duration, o);
+        candidates.push({
+          start, end, clip,
+          anchor: { type: 'window', clipId: clip.id, index: idx, count: k }
+        });
+      }
+    }
+  }
+
+  const scored = candidates.map(c => ({
+    start: c.start,
+    end: c.end,
+    duration: r6(c.end - c.start),
+    anchor: c.anchor,
+    ...scoreWindow(c, ctx)
+  }));
+  return mergeCandidates(scored, o);
+}
+
+// ---------- planning ----------
+
+// Trim a segment end INWARD to the nearest clip boundary (start/end of any video
+// clip). A trim is skipped when it would collapse the segment or leave it shorter
+// than minSec; a fully degenerate result keeps the original segment.
+function snapSegment(start, end, boundaries, minSec) {
+  let s = start;
+  let e = end;
+  let sb = null;
+  for (const b of boundaries) { if (b >= start - EPS) { sb = b; break; } }
+  if (sb !== null && sb < end - EPS && (end - sb) >= minSec - EPS) s = sb;
+  let eb = null;
+  for (const b of boundaries) { if (b <= end + EPS) eb = b; else break; }
+  if (eb !== null && eb > s + EPS && (eb - s) >= minSec - EPS) e = eb;
+  if (s >= e - EPS) return [start, end];
+  return [r6(s), r6(e)];
+}
+
+// Plan the top non-overlapping shorts for a project. Pure: inputs never mutated.
+//
+// Returns { shorts: [{ start, end, duration, score, reasons, suggestedTitle,
+//            clips: [{ clipId, mediaId, start, end, inPoint }] }], warnings: [] }
+//   - top opts.count (default 3) segments by score, greedily non-overlapping
+//     (scoreSegments already merges overlaps, so selection order is by score desc)
+//   - clips lists the timeline clips (sub-ranges of them) intersecting the short;
+//     start/end are TIMELINE seconds, inPoint the SOURCE seconds into the media:
+//       inPoint = clip.inPoint + (subStart - clip.start) * clip.speed
+//   - suggestedTitle: the marker label when the segment is marker-anchored (and
+//     the label is non-empty), else "Highlight @ mm:ss" of the segment start
+//   - opts.snapToClips !== false trims segment ends inward to clip boundaries
+export function planShorts(projectLike, rawOpts = {}) {
+  const opts = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
+  const o = normalizeOpts(opts);
+  const warnings = [];
+  const sig = collectSignals(projectLike, opts);
+  const { videoClips, markers } = sig;
+
+  if (!videoClips.length) warnings.push('no video clips found - nothing to plan');
+  let orphan = 0;
+  for (const m of markers) if (!findCoveringClip(videoClips, m.time)) orphan++;
+  if (orphan > 0) warnings.push(`${orphan} marker(s) ignored: not inside any video clip`);
+
+  const segments = scoreSegments(sig, opts);
+  if (!segments.length && videoClips.length) warnings.push('no highlight candidates - clips may be too short');
+
+  const count = Math.max(0, Math.floor(num(opts.count, HIGHLIGHT_DEFAULTS.count)));
+  const accepted = [];
+  for (const seg of segments) {
+    if (accepted.length >= count) break;
+    if (accepted.some(a => seg.start < a.end - EPS && seg.end > a.start + EPS)) continue;
+    accepted.push(seg);
+  }
+
+  if (opts.snapToClips !== false && accepted.length) {
+    const bounds = [];
+    for (const c of videoClips) bounds.push(c.start, c.start + c.duration);
+    bounds.sort((a, b) => a - b);
+    const dedup = [];
+    for (const b of bounds) { if (!dedup.length || b - dedup[dedup.length - 1] > EPS) dedup.push(b); }
+    for (let i = 0; i < accepted.length; i++) {
+      const seg = accepted[i];
+      const [ns, ne] = snapSegment(seg.start, seg.end, dedup, o.minSec);
+      if (ns !== seg.start || ne !== seg.end) {
+        accepted[i] = { ...seg, start: ns, end: ne, duration: r6(ne - ns) };
+      }
+    }
+  }
+
+  const shorts = accepted.map(seg => {
+    const clips = [];
+    for (const c of videoClips) {
+      const is = Math.max(seg.start, c.start);
+      const ie = Math.min(seg.end, c.start + c.duration);
+      if (ie - is > EPS) {
+        clips.push({
+          clipId: c.id,
+          mediaId: c.mediaId,
+          start: r6(is),
+          end: r6(ie),
+          inPoint: r6(c.inPoint + (is - c.start) * c.speed)
+        });
+      }
+    }
+    const label = (seg.anchor && seg.anchor.type === 'marker' && seg.anchor.label)
+      ? String(seg.anchor.label).trim() : '';
+    return {
+      start: r6(seg.start),
+      end: r6(seg.end),
+      duration: r6(seg.end - seg.start),
+      score: seg.score,
+      reasons: seg.reasons.slice(),
+      suggestedTitle: label || `Highlight @ ${mmss(seg.start)}`,
+      clips
+    };
+  });
+
+  return { shorts, warnings };
+}
+
+// ---------- summary ----------
+
+// { count, totalSec, avgScore } over a planShorts result.
+export function shortsSummary(plan) {
+  const shorts = (plan && Array.isArray(plan.shorts)) ? plan.shorts : [];
+  const count = shorts.length;
+  let totalSec = 0;
+  let scoreSum = 0;
+  for (const s of shorts) {
+    totalSec += Number(s.duration) || 0;
+    scoreSum += Number(s.score) || 0;
+  }
+  return { count, totalSec: r6(totalSec), avgScore: count ? r6(scoreSum / count) : 0 };
+}

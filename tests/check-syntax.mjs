@@ -6,12 +6,12 @@ import { spawnSync } from 'node:child_process';
 const ROOT = nodePath.resolve('.');
 const TMP = nodePath.join(ROOT, 'tests', '.tmp', 'syntax');
 fs.mkdirSync(TMP, { recursive: true });
-const files = [
-  'renderer/js/util.js', 'renderer/js/store.js', 'renderer/js/subtitles.js', 'renderer/js/exporter.js',
-  'renderer/js/preview.js', 'renderer/js/timeline.js', 'renderer/js/props.js', 'renderer/js/app.js',
-  'renderer/js/validate.js', 'renderer/js/presets.js', 'renderer/js/beat.js', 'renderer/js/montage.js',
-  'renderer/js/cards.js', 'cli/cli.mjs',
-];
+// Auto-discover every renderer module so new files are covered automatically.
+const files = fs.readdirSync(nodePath.join(ROOT, 'renderer', 'js'))
+  .filter(f => f.endsWith('.js'))
+  .sort()
+  .map(f => `renderer/js/${f}`);
+files.push('cli/cli.mjs');
 let bad = 0;
 for (const rel of files) {
   const src = nodePath.join(ROOT, rel);

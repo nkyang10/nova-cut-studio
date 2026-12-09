@@ -3,9 +3,12 @@
 import { state, clipEnd } from './store.js';
 import {
   escapeFilterPath, fontFor, TRANSITION_LIST, FIT_IDS,
-  TITLE_ANIM_IDS, clamp, normalizeColor
+  TITLE_ANIM_IDS, clamp, normalizeColor, hexToRgb
 } from './util.js';
-import { wrapSubText } from './subtitles.js';
+import {
+  wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns
+} from './subtitles.js';
+import { VOICE_PRESETS } from './validate.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -14,7 +17,8 @@ const DEFAULT_TITLE = {
 const COLOR_RE = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20})(@[0-9]*\.?[0-9]+)?$/;
 const DEFAULT_CAPTION = {
   size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false,
-  bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, font: 'rounded'
+  bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false,
+  font: 'rounded', highlightColor: '#FF5C93'
 };
 
 function num(v, fallback) {
@@ -76,7 +80,11 @@ function charsPerLine(width, size) {
 }
 
 export function captionText(cue, style = {}, width = 1920) {
-  const raw = String((cue && cue.text) == null ? '' : cue.text);
+  let raw = String((cue && cue.text) == null ? '' : cue.text);
+  // drawtext cannot express per-word colour: markup is stripped for the plain
+  // path (marked cues are burned via the ASS document instead, see
+  // buildAssSubtitleFile). Literal stray asterisks stay - they are real text.
+  if (raw.includes('*')) raw = stripEmphasis(raw);
   const text = style.uppercase ? raw.toUpperCase() : raw;
   return wrapSubText(text, charsPerLine(width, style.size));
 }
@@ -86,6 +94,146 @@ export function titleText(clip, width = 1920) {
   const raw = String(t.text == null ? '' : t.text);
   const text = t.uppercase ? raw.toUpperCase() : raw;
   return wrapSubText(text, charsPerLine(width, t.size));
+}
+
+// ---------- emphasis burn-in: one ASS document for marked-up cues ----------
+// Cues whose text carries *emphasis* markup are burned through a generated
+// ASS document: per-word {\c&HBBGGRR&} colour overrides around the keywords,
+// consumed by ffmpeg's ass= filter. The document travels through the same
+// textfile temp-file IPC as drawtext text (collectTexts -> prepareTexts ->
+// textFiles), so user text is never interpolated into a filter string. Cues
+// without markup keep the classic drawtext path untouched.
+export const ASS_TEXT_ID = 'ass:cues';
+
+// ASS colours are &HAABBGGRR (alpha byte: 00 opaque .. FF transparent).
+function p2hex(n) {
+  const v = Math.max(0, Math.min(255, Math.round(Number(n) || 0)));
+  return v.toString(16).padStart(2, '0').toUpperCase();
+}
+function assColor(hex, alpha = 0) {
+  const { r, g, b } = hexToRgb(hex); // hexToRgb normalises + falls back to white
+  const a = Math.round(clamp(Number(alpha) || 0, 0, 1) * 255);
+  return `&H${p2hex(a)}${p2hex(b)}${p2hex(g)}${p2hex(r)}`;
+}
+
+// ASS event times are H:MM:SS.cc (centiseconds); the cs carry is handled by
+// working on the whole value in centiseconds.
+function assTime(sec) {
+  let cs = Math.max(0, Math.round((Number(sec) || 0) * 100));
+  const h = Math.floor(cs / 360000); cs -= h * 360000;
+  const m = Math.floor(cs / 6000); cs -= m * 6000;
+  const s = Math.floor(cs / 100); cs -= s * 100;
+  const p2 = (n) => String(n).padStart(2, '0');
+  return `${h}:${p2(m)}:${p2(s)}.${p2(cs)}`;
+}
+
+// libass reads {...} as override tags, so user text may never contribute
+// braces; control characters (other than the \N hard breaks we add ourselves)
+// are stripped as well.
+function assTextSafe(t) {
+  return String(t == null ? '' : t)
+    .replace(/[{}]/g, '')
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+    .trim();
+}
+
+// One wrapped line -> ASS text with colour-override tags around the
+// emphasized words (and an explicit reset back to the cue colour after them).
+// wrapSubRuns tokens carry no whitespace, so tokens are joined with single
+// spaces here; the space stays inside a highlight span for phrases.
+// Override tags need BOTH ampersands: {\c&HBBGGRR&} (the Style-line colour
+// fields are plain &HAABBGGRR values without the trailing ampersand).
+function assDialogueText(tokens, primary, highlight) {
+  let out = '';
+  let inHl = false;
+  let first = true;
+  for (const tk of tokens) {
+    const t = assTextSafe(tk.text);
+    if (!t) continue;
+    if (!first) out += ' ';
+    first = false;
+    if (tk.emphasized) {
+      if (!inHl) { out += `{\\c${highlight}&}`; inHl = true; }
+      out += t;
+    } else {
+      if (inHl) { out += `{\\c${primary}&}`; inHl = false; }
+      out += t;
+    }
+  }
+  if (inHl) out += `{\\c${primary}&}`;
+  return out;
+}
+
+// Builds the ASS document for every cue of the project that carries emphasis
+// markup. Returns null when there is nothing to burn (style off / no marked
+// cues). Style mirrors DEFAULT_CAPTION like the drawtext path does.
+export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) {
+  const st = Object.assign({}, DEFAULT_CAPTION, (project && project.subtitleStyle) || {}, style || {});
+  if (st.on === false) return null;
+  const cues = ((project && project.subtitles) || []).filter(
+    c => c && typeof c.text === 'string' && c.text.length && hasEmphasis(c.text));
+  if (!cues.length) return null;
+  const Wn = Math.max(2, Math.round(num(W, 1920)));
+  const Hn = Math.max(2, Math.round(num(H, 1080)));
+  const size = Math.max(8, Math.round(num(st.size, 48)));
+  const primary = assColor(st.color);
+  const highlight = assColor(normalizeColor(st.highlightColor, '#FF5C93'));
+  const bottom = Math.max(0, Math.round(num(st.bottom, 60)));
+  const marginX = Math.round(Wn * 0.06);
+  const cpl = charsPerLine(Wn, size);
+  // drawtext mirrors: box=1 -> BorderStyle 3, outline borderw -> Outline
+  const borderStyle = st.bg ? 3 : 1;
+  const outline = st.bg
+    ? Math.max(4, Math.round(size * 0.3))
+    : (st.outline !== false ? Math.max(1, Math.round(size / 22)) : 0);
+  const outlineColor = (!st.bg && st.outline !== false) ? assColor('#000000', 0.4) : '&H00000000';
+  const backColor = assColor(st.bgColor, 1 - clamp(num(st.bgOpacity, 0.9), 0, 1));
+  const bold = st.bold ? -1 : 0;
+
+  const events = [];
+  for (const cue of cues) {
+    const start = Math.max(0, num(cue.start, 0));
+    const end = Math.max(start + 0.05, num(cue.end, start + 1));
+    const raw = String(cue.text);
+    const runs = parseEmphasis(st.uppercase ? raw.toUpperCase() : raw);
+    const text = wrapSubRuns(runs, cpl)
+      .map(line => assDialogueText(line, primary, highlight))
+      .filter(t => t.length)
+      .join('\\N');
+    if (!text) continue;
+    // Mirror the drawtext alpha envelope (linear in/out ramps) with \fad so
+    // marked cues fade like the preview does; pop/slideup keep their y offsets
+    // only on the drawtext path (plain cues), which libass cannot express here.
+    const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
+    let fad = '';
+    if (anim !== 'none') {
+      const dur = end - start;
+      const entrance = Math.min(0.5, Math.max(0.12, dur * 0.25));
+      const fadeOut = Math.min(entrance, dur / 2);
+      fad = `{\\fad(${Math.round(entrance * 1000)},${Math.round(fadeOut * 1000)})}`;
+    }
+    events.push(`Dialogue: 0,${assTime(start)},${assTime(end)},NovaCap,,0,0,0,,${fad}${text}`);
+  }
+  if (!events.length) return null;
+
+  return [
+    '[Script Info]',
+    '; Generated by NovaCut Studio - keyword-emphasis caption burn-in',
+    'ScriptType: v4.00+',
+    `PlayResX: ${Wn}`,
+    `PlayResY: ${Hn}`,
+    'WrapStyle: 0',
+    'ScaledBorderAndShadow: yes',
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    `Style: NovaCap,Arial,${size},${primary},&H000000FF,${outlineColor},${backColor},${bold},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginX},${marginX},${bottom},1`,
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    ...events,
+    ''
+  ].join('\r\n');
 }
 
 // every user-visible text that needs a textfile (apostrophe-safe rendering)
@@ -105,10 +253,15 @@ export function collectTexts(project) {
     }
   }
   if (st.on !== false) {
+    let hasMarked = false;
     for (const cue of project.subtitles || []) {
-      if (cue && typeof cue.text === 'string' && cue.text.length) {
-        out.push({ id: 's:' + cue.id, text: captionText(cue, st, W) });
-      }
+      if (!cue || typeof cue.text !== 'string' || !cue.text.length) continue;
+      if (hasEmphasis(cue.text)) { hasMarked = true; continue; } // ASS path, not drawtext
+      out.push({ id: 's:' + cue.id, text: captionText(cue, st, W) });
+    }
+    if (hasMarked) {
+      const doc = buildAssSubtitleFile(project, W, num(project.height, 1080), st);
+      if (doc) out.push({ id: ASS_TEXT_ID, text: doc });
     }
   }
   return out;
@@ -225,6 +378,42 @@ export function blurBackgroundFilters(W, H) {
   ];
 }
 
+// ---------- chroma key (per-clip green screen, Sprint 4) ----------
+// Validated view of clip.chroma for the filter graph, or null when the clip is
+// not keyed. The key colour must be a hex literal (ffmpeg chromakey takes
+// 0xRRGGBB); junk falls back to the default green with a warning so user text
+// can never reach the filter string. NOTE: video backgrounds are OUT of scope
+// for v1 - validate.js rejects bg.type 'video', and any unknown bg type is
+// ignored here (only 'color' and 'image' composite a background).
+function chromaSettings(clip, warnings) {
+  const ch = clip && clip.chroma;
+  if (!ch || typeof ch !== 'object' || !ch.on) return null;
+  const hexOf = (v) => {
+    let s = String(v == null ? '' : v).trim().toLowerCase();
+    if (/^#[0-9a-f]{8}$/.test(s)) s = s.slice(0, 7); // drop any alpha bytes
+    return /^#[0-9a-f]{6}$/.test(s) ? s : null;
+  };
+  const color = hexOf(ch.color);
+  if (!color) {
+    warnings.push(`Clip ${clip.id}: chroma key colour ${JSON.stringify(String(ch.color == null ? '' : ch.color).slice(0, 30))} is not #RRGGBB - using #00ff00`);
+  }
+  let bg = null;
+  const bgSrc = ch.bg && typeof ch.bg === 'object' ? ch.bg : null;
+  if (bgSrc && bgSrc.type === 'color') {
+    const c = hexOf(bgSrc.color);
+    if (c) bg = { type: 'color', color: c };
+    else warnings.push(`Clip ${clip.id}: chroma background colour ${JSON.stringify(String(bgSrc.color == null ? '' : bgSrc.color).slice(0, 30))} is not #RRGGBB - background skipped`);
+  } else if (bgSrc && bgSrc.type === 'image') {
+    bg = { type: 'image', mediaId: typeof bgSrc.mediaId === 'string' ? bgSrc.mediaId : null };
+  }
+  return {
+    color0x: '0x' + (color ? color.slice(1) : '00ff00'),
+    similarity: round3(clamp(num(ch.similarity, 0.3), 0, 1)),
+    blend: round3(clamp(num(ch.blend, 0.1), 0, 1)),
+    bg
+  };
+}
+
 // ---------- title overlays (animated, boxed, mirrored by the preview) ----------
 function animationExprs(anim, entrance, dur) {
   // returns { alpha, y } expression strings (or null). The y strings carry a
@@ -305,7 +494,18 @@ function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
   const bottom = Math.max(0, Math.round(num(st.bottom, 60)));
   const fontDir = opts.fontDir || '';
   const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
+  // Marked cues are covered by one ass= filter over the prepared ASS document
+  // (see buildAssSubtitleFile); without that file they degrade to plain
+  // drawtext with the markup stripped, so an export never silently loses them.
+  const assFile = textFiles && typeof textFiles[ASS_TEXT_ID] === 'string' && textFiles[ASS_TEXT_ID]
+    ? textFiles[ASS_TEXT_ID] : null;
+  let drewAss = false;
   cues.forEach((cue, i) => {
+    const marked = hasEmphasis(cue.text);
+    if (marked && assFile) { drewAss = true; return; }
+    if (marked) {
+      warnings.push(`Cue ${cue.id}: emphasis markup present but no ${ASS_TEXT_ID} text file available - drawing without emphasis`);
+    }
     const cStart = Math.max(0, num(cue.start, 0));
     const cEnd = Math.max(cStart + 0.05, num(cue.end, cStart + 1));
     const dur = cEnd - cStart;
@@ -340,9 +540,15 @@ function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
       parts.push(`alpha='${alpha}'`);
     }
     parts.push(`enable='between(t,${round3(cStart)},${round3(cEnd)})'`);
+    // Chain output labels are consumed in order by buildExportArgs, so the
+    // 'vout' name on the last drawn cue is cosmetic either way.
     const out = i === cues.length - 1 ? 'vout' : `vsub${i}`;
     chains.push({ filter: parts.join(':'), out });
   });
+  if (drewAss) {
+    // Event timing lives inside the ASS file; one filter covers every marked cue.
+    chains.push({ filter: `ass='${escapeFilterPath(assFile)}'`, out: 'vsubass' });
+  }
   return chains;
 }
 
@@ -363,6 +569,30 @@ function cornerPos(corner, W, H, bw, bh, margin) {
     default: return { x: right, y: bottom };
   }
 }
+
+// ---------- audio finishing kit (Sprint 5) ----------
+// Both chains are fixed, fully validated filter text - no project value is
+// ever interpolated into them (the mix flags only decide WHETHER they run).
+//
+// noiseRemove: afftdn runs PER AUDIO TRACK, right after each track's clips are
+// concatenated/padded (audioTrackOut) and before role bucketing/ducking. That
+// is the cleanest spot in the existing graph: every audio label exists exactly
+// once there, it covers music, voice AND sfx roles uniformly (including video
+// tracks' embedded audio, which the mix treats as music), and denoising before
+// the sidechain compressor keeps ducking from chasing the noise floor.
+//
+// voicePreset: one fixed chain on the COMBINED voice signal (voiceMix, i.e.
+// the single voice label or the amix of several), placed before ducking
+// analysis and the final mix so the sidechain hears the polished voice.
+export const NOISE_REMOVE_FILTER = 'afftdn=nf=-55:nr=12:tn=true';
+export const VOICE_PRESET_FILTERS = {
+  // warm broadcast voice: rumble cut, gentle compression, presence lift
+  podcast: 'highpass=f=80,acompressor=threshold=-18dB:ratio=3:attack=12:release=180:makeup=4,equalizer=f=3200:t=q:w=1.2:g=3',
+  // loud, bright, club-ready: firmer compression, exciter-style treble, gain
+  punchy: 'acompressor=threshold=-14dB:ratio=5:attack=5:release=110:makeup=5,treble=g=4:f=7000:width_type=h:w=5000,volume=1.25',
+  // soft and dark: harshness rolled off, whisper-friendly compression
+  asmr: 'lowpass=f=12000,acompressor=threshold=-24dB:ratio=2:attack=20:release=300:makeup=2'
+};
 
 // ---------- main graph builder ----------
 export function buildExportArgs(project, settings, outPath, opts = {}) {
@@ -422,6 +652,13 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       const srcDur = duration * (media.kind === 'image' ? 1 : speed);
       const fadeIn = Math.max(0, num(clip.fadeIn, 0));
       const fadeOut = Math.max(0, num(clip.fadeOut, 0));
+
+      // ---- chroma key (Sprint 4) ----
+      // Keying only happens inside the video chain (visible video track, real
+      // video media): stills and audio-only contexts are never keyed.
+      const videoChain = !audioOnly && track.kind === 'video' && media.hasVideo !== false;
+      const chroma = videoChain && media.kind !== 'image' ? chromaSettings(clip, warnings) : null;
+
       const idx = inputIndex++;
 
       if (media.kind === 'image') {
@@ -430,8 +667,30 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         args.push('-ss', num(clip.inPoint, 0).toFixed(3), '-t', srcDur.toFixed(3), '-i', media.path);
       }
 
+      // Background source for a keyed clip, claimed RIGHT AFTER the clip's own
+      // input so every input index stays sequential - multiple keyed clips can
+      // never corrupt each other's indices. An unusable image bg is resolved
+      // BEFORE any index is claimed, so it cannot shift later inputs either.
+      let bgIdx = -1;
+      let bgMedia = null;
+      if (chroma && chroma.bg) {
+        if (chroma.bg.type === 'color') {
+          bgIdx = inputIndex++;
+          args.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i',
+            `color=c=0x${chroma.bg.color.slice(1)}:s=${W}x${H}:r=${FPS}`);
+        } else {
+          bgMedia = chroma.bg.mediaId ? mediaFor(project, chroma.bg.mediaId) : null;
+          if (!bgMedia || bgMedia.kind !== 'image' || !bgMedia.path) {
+            warnings.push(`Clip ${clip.id}: chroma background image "${String(chroma.bg.mediaId == null ? '' : chroma.bg.mediaId).slice(0, 40)}" is unavailable - keying without a background`);
+          } else {
+            bgIdx = inputIndex++;
+            args.push('-loop', '1', '-t', duration.toFixed(3), '-i', bgMedia.path);
+          }
+        }
+      }
+
       // ---- video chain ----
-      if (!audioOnly && track.kind === 'video' && media.hasVideo !== false) {
+      if (videoChain) {
         const tf = clip.transform || {};
         const scale = Math.max(0.01, num(tf.scale, 1));
         const tx = num(tf.x, 0), ty = num(tf.y, 0);
@@ -455,11 +714,16 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
           chains.push(`[${idx}:v]${pre.join(',')},${geo.join(',')}[${geoLabel}]`);
         }
 
-        // post: rotation, title, opacity, fades, alpha + timebase normalisation.
+        // post: chroma key, rotation, title, opacity, fades, alpha + timebase
+        // normalisation. The chromakey runs after scale/fit (the geo chain above)
+        // and BEFORE the clip is composited with its background below, so the
+        // key sees the fitted frame exactly like the preview approximates it.
         // The title is burned in BEFORE the opacity/fade filters so it fades with
         // the clip exactly like the canvas preview does (WYSIWYG); it is still
-        // drawn after rotate, so it never rotates with the footage.
+        // drawn after rotate, so it never rotates with the footage - and after
+        // the key, so title pixels are never keyed away.
         const post = ['format=yuva444p'];
+        if (chroma) post.push(`chromakey=${chroma.color0x}:similarity=${chroma.similarity}:blend=${chroma.blend}`);
         if (rot) post.push(`rotate=${(rot * Math.PI / 180).toFixed(4)}:c=black@0`);
         const tFilter = titleFilter(clip, W, H, textFiles, warnings, { fontDir });
         if (tFilter) post.push(tFilter);
@@ -468,8 +732,29 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         if (fadeOut > 0) post.push(`fade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(3)}:d=${fadeOut}:alpha=1`);
         post.push('format=yuva420p');
         post.push('settb=AVTB');
-        chains.push(`[${geoLabel}]${post.join(',')}[vc${idx}]`);
-        vLabels.push({ label: `vc${idx}`, clip });
+        let vLabel = `vc${idx}`;
+        chains.push(`[${geoLabel}]${post.join(',')}[${vLabel}]`);
+        if (bgIdx >= 0) {
+          // Composite the keyed clip over its background for the clip's timeline
+          // duration. Both streams start at 0; shortest=1 caps the composite at
+          // the shorter stream (a keyed clip can end early when its source runs
+          // out - the track-level tpad then fills the gap like for any clip).
+          // The background image uses the clip's effective fit through the same
+          // fitGeometry helper as every other still; 'blur' is a foreground
+          // treatment, so a blur-fill clip gets a plain cover background.
+          const bgFit = fit === 'blur' ? 'cover' : fit;
+          const bgLabel = `cbg${bgIdx}`;
+          if (chroma.bg.type === 'color') {
+            chains.push(`[${bgIdx}:v]format=yuva420p,settb=AVTB[${bgLabel}]`);
+          } else {
+            const bgGeo = fitGeometry({ W, H, mw: bgMedia.width, mh: bgMedia.height, scale: 1, tx: 0, ty: 0, fit: bgFit });
+            chains.push(`[${bgIdx}:v]fps=${FPS},${bgGeo.join(',')},format=yuva420p,settb=AVTB[${bgLabel}]`);
+          }
+          const composite = `vck${idx}`;
+          chains.push(`[${vLabel}][${bgLabel}]overlay=x=0:y=0:format=auto:shortest=1[${composite}]`);
+          vLabel = composite;
+        }
+        vLabels.push({ label: vLabel, clip });
       }
 
       // ---- audio chain ----
@@ -631,6 +916,14 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       chains.push(`[${cur}]apad=pad_dur=${(total - curEnd).toFixed(3)}[${out}]`);
       cur = out;
     }
+    // Sprint 5: mix.noiseRemove denoises each track once, right here - see the
+    // NOISE_REMOVE_FILTER comment above for why per-track is the clean spot.
+    // Absent/false keys emit NOTHING extra (byte-identical regression).
+    if (mix.noiseRemove === true) {
+      const nrLabel = `nr${audioTrackOut.length}`;
+      chains.push(`[${cur}]${NOISE_REMOVE_FILTER}[${nrLabel}]`);
+      cur = nrLabel;
+    }
     audioTrackOut.push({ track, label: cur });
   }
 
@@ -697,6 +990,20 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       voiceMix = 'voicemix';
     }
 
+    // Sprint 5: mix.voicePreset runs a fixed finishing chain on the combined
+    // voice signal, BEFORE ducking analysis and the final mix. Only known
+    // preset ids engage; anything else is ignored with a warning (the
+    // validated chains live in VOICE_PRESET_FILTERS).
+    let voicePreset = null;
+    if (typeof mix.voicePreset === 'string' && mix.voicePreset !== 'none') {
+      if (VOICE_PRESETS.includes(mix.voicePreset)) voicePreset = mix.voicePreset;
+      else warnings.push(`Voice preset "${mix.voicePreset.slice(0, 30)}" is unknown - ignored`);
+    }
+    if (voiceMix && voicePreset) {
+      chains.push(`[${voiceMix}]${VOICE_PRESET_FILTERS[voicePreset]}[voiceproc]`);
+      voiceMix = 'voiceproc';
+    }
+
     const finalInputs = [];
     if (ducking && voiceMix && musicLabels.length) {
       // The voice signal feeds one sidechain compressor per music bed plus one
@@ -712,7 +1019,13 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       finalInputs.push('voiceSplit');
       finalInputs.push(...otherLabels);
     } else {
-      finalInputs.push(...musicLabels, ...voiceLabels, ...otherLabels);
+      finalInputs.push(...musicLabels);
+      // With a voice preset active, voiceMix carries the processed label;
+      // otherwise the original per-track voice labels feed the mix unchanged
+      // (byte-identical regression for projects without the Sprint 5 keys).
+      if (voicePreset && voiceMix) finalInputs.push(voiceMix);
+      else finalInputs.push(...voiceLabels);
+      finalInputs.push(...otherLabels);
     }
 
     let mixLabel;
@@ -784,66 +1097,176 @@ function timelineDurationFrom(project) {
   return end;
 }
 
-// ---------- run (GUI only) ----------
-let exporting = false;
-let fontDirCache = null;
+// ---------- run (GUI only): background export queue ----------
+// Serialization point: main.js `export:start` runs ONE ffmpeg job at a time -
+// a new export:start supersedes (kills) whatever is running - and
+// `export:progress` is a global broadcast without job ids. The queue therefore
+// serializes renders renderer-side: exactly one job is 'rendering' at any
+// moment, every other job waits as 'queued', and the rendering job's progress
+// listener is the only consumer of the broadcast (listeners are unsubscribed
+// when a job finishes, so stale ones can never mis-attribute progress).
+// This module stays DOM-free; app.js owns the queue dock UI.
 
-export function isExporting() { return exporting; }
+let fontDirCache = null;
 export function setFontDir(dir) { fontDirCache = typeof dir === 'string' ? dir : null; }
 export function getFontDir() { return fontDirCache; }
 
-export async function runExport(settings, outPath) {
+// job: { id, label, path, settings, status: queued|rendering|done|canceled|failed, pct, error, stderr? }
+const queueJobs = [];
+const queueListeners = new Set();
+const settleWaiters = new Map(); // jobId -> resolve fn (runExport compat wrapper)
+let queueSeq = 0;
+let pumping = false;
+
+function emitQueue(type, job) {
+  for (const cb of Array.from(queueListeners)) {
+    try { cb(type, job); } catch (e) { /* a broken listener must not stall the queue */ }
+  }
+}
+
+function findQueueJob(id) { return queueJobs.find(j => j.id === id) || null; }
+
+export function isExporting() {
+  return queueJobs.some(j => j.status === 'queued' || j.status === 'rendering');
+}
+
+export function getExportQueue() { return queueJobs.slice(); }
+
+export function onExportQueueChange(cb) {
+  if (typeof cb !== 'function') return () => {};
+  queueListeners.add(cb);
+  return () => queueListeners.delete(cb);
+}
+
+// specs: [{ label, path, settings }] - one queue job per output file, so a
+// multi-target batch export becomes one job per target size.
+export function enqueueExports(specs) {
+  const added = [];
+  for (const s of Array.isArray(specs) ? specs : []) {
+    if (!s || typeof s.path !== 'string' || !s.path || !s.settings) continue;
+    const job = {
+      id: 'eqj-' + (++queueSeq),
+      label: typeof s.label === 'string' && s.label ? s.label : s.path,
+      path: s.path,
+      settings: s.settings,
+      status: 'queued',
+      pct: 0,
+      error: null
+    };
+    queueJobs.push(job);
+    added.push(job);
+  }
+  if (added.length) {
+    emitQueue('add');
+    pumpQueue();
+  }
+  return added.map(j => j.id);
+}
+
+export function cancelExportJob(id) {
+  const job = findQueueJob(id);
+  if (!job) return;
+  if (job.status === 'queued') {
+    job.status = 'canceled';
+    emitQueue('settle', job);
+  } else if (job.status === 'rendering') {
+    // The cancel may land while the job is still preparing texts (ffmpeg not
+    // spawned yet - export:cancel would no-op), so flag it AND kill the proc
+    // if one is running. runJob checks the flag before spawning.
+    job.cancelRequested = true;
+    if (window.api && typeof window.api.cancelExport === 'function') window.api.cancelExport();
+  }
+}
+
+export function cancelAllExports() {
+  let killedActive = false;
+  for (const job of queueJobs) {
+    if (job.status === 'queued') { job.status = 'canceled'; emitQueue('settle', job); }
+    else if (job.status === 'rendering') { job.cancelRequested = true; killedActive = true; }
+  }
+  if (killedActive && window.api && typeof window.api.cancelExport === 'function') window.api.cancelExport();
+}
+
+// Drop finished jobs (done/canceled/failed); the dock's close button uses this.
+export function clearFinishedExports() {
+  const before = queueJobs.length;
+  for (let i = queueJobs.length - 1; i >= 0; i--) {
+    const s = queueJobs[i].status;
+    if (s === 'done' || s === 'canceled' || s === 'failed') queueJobs.splice(i, 1);
+  }
+  if (queueJobs.length !== before) emitQueue('clear');
+}
+
+async function pumpQueue() {
+  if (pumping) return;
+  pumping = true;
+  try {
+    for (;;) {
+      const job = queueJobs.find(j => j.status === 'queued');
+      if (!job) break;
+      job.status = 'rendering';
+      job.pct = 0;
+      emitQueue('add'); // structural event: a job started rendering
+      let result;
+      try {
+        result = await runJob(job);
+      } catch (err) {
+        result = { ok: false, error: String((err && err.message) || err) };
+      }
+      if (result.canceled) {
+        job.status = 'canceled';
+      } else if (result.ok) {
+        job.status = 'done';
+        job.pct = 100;
+      } else {
+        job.status = 'failed';
+        job.error = result.error || 'ffmpeg failed';
+        if (result.stderr) job.stderr = result.stderr;
+      }
+      emitQueue('settle', job);
+      const settle = settleWaiters.get(job.id);
+      if (settle) { settleWaiters.delete(job.id); settle(result); }
+    }
+  } finally {
+    pumping = false;
+  }
+}
+
+// One render pass: build the graph, stream progress into job.pct, run ffmpeg.
+// DOM-free - the pump reports state through emitQueue.
+async function runJob(job) {
   const texts = collectTexts(state.project);
   // texts go through files so apostrophes/newlines survive drawtext
   const prep = window.api && typeof window.api.prepareTexts === 'function'
     ? await window.api.prepareTexts(texts)
     : { dir: null, files: {} };
   const warnings = [];
-  const progEl = document.getElementById('export-progress');
-  const bar = document.getElementById('exp-bar');
-  const text = document.getElementById('exp-text');
-  exporting = true;
+  let offProgress = null;
   try {
-    const { args, total, filterScript } = buildExportArgs(state.project, settings, outPath, {
+    if (job.cancelRequested) return { ok: false, canceled: true }; // canceled while preparing
+    const { args, total, filterScript } = buildExportArgs(state.project, job.settings, job.path, {
       textFiles: prep.files || {},
       warnings,
       fontDir: fontDirCache || ''
     });
     for (const w of warnings) console.warn('[export]', w);
-    if (progEl) progEl.classList.remove('hidden');
-    if (bar) bar.style.width = '0%';
-    if (text) text.textContent = 'Starting encoder\u2026';
-
-    window.api.onExportProgress(({ seconds, total: tot }) => {
-      if (!Number.isFinite(seconds) || !Number.isFinite(tot) || tot <= 0) return;
-      const pct = clamp((seconds / tot) * 100, 0, 100);
-      if (bar) bar.style.width = pct.toFixed(1) + '%';
-      const fmtT = (s) => {
-        const m = Math.floor(s / 60), sec = Math.floor(s % 60);
-        return `${m}:${String(sec).padStart(2, '0')}`;
-      };
-      if (text) text.textContent = `Encoding\u2026 ${pct.toFixed(0)}%  (${fmtT(seconds)} / ${fmtT(tot)})`;
-      const st = document.getElementById('status-export');
-      if (st) {
-        st.classList.remove('hidden');
-        st.textContent = `Exporting: ${pct.toFixed(0)}%`;
-      }
-    });
-
+    if (job.cancelRequested) return { ok: false, canceled: true };
+    if (window.api && typeof window.api.onExportProgress === 'function') {
+      offProgress = window.api.onExportProgress(({ seconds, total: tot }) => {
+        if (job.status !== 'rendering') return;
+        if (!Number.isFinite(seconds) || !Number.isFinite(tot) || tot <= 0) return;
+        job.pct = clamp((seconds / tot) * 100, 0, 100);
+        emitQueue('progress', job);
+      });
+    }
     const result = await window.api.startExport(args, total, filterScript);
-
-    if (result.canceled) {
-      setStatus('Export canceled');
-      return { ok: false, canceled: true };
-    }
-    if (result.code === 0) {
-      setStatus(`Export complete: ${outPath}`);
-      return { ok: true };
-    }
-    setStatus('Export failed - see console for ffmpeg errors');
+    if (result.canceled) return { ok: false, canceled: true };
+    if (result.code === 0) return { ok: true };
     if (result.stderr) console.error('FFMPEG STDERR:', result.stderr);
     return { ok: false, error: result.error || `ffmpeg exit ${result.code}`, stderr: result.stderr };
   } finally {
+    // unsubscribe: a finished job must never receive (or emit) progress again
+    if (offProgress) { try { offProgress(); } catch (e) { /* ignore */ } }
     try {
       if (prep.dir && window.api && typeof window.api.cleanupTexts === 'function') {
         window.api.cleanupTexts(prep.dir);
@@ -851,14 +1274,20 @@ export async function runExport(settings, outPath) {
     } catch (err) {
       console.warn('[export] cleanupTexts failed', err);
     }
-    exporting = false;
-    if (progEl) progEl.classList.add('hidden');
-    const stEl = document.getElementById('status-export');
-    if (stEl) stEl.classList.add('hidden');
   }
 }
 
-function setStatus(msg) {
-  const el = document.getElementById('status-msg');
-  if (el) el.textContent = msg;
+// Compatibility wrapper (dev tools tools/e2e*.mjs, feat-test.mjs and the
+// window.__novacut debug hook): enqueue ONE job and await its result, keeping
+// the pre-queue { ok, canceled, error, stderr } contract.
+export async function runExport(settings, outPath) {
+  const [id] = enqueueExports([{ label: String(outPath || 'export'), path: outPath, settings }]);
+  if (!id) return { ok: false, error: 'runExport: no job enqueued' };
+  const job = findQueueJob(id);
+  if (job && job.status !== 'queued' && job.status !== 'rendering') {
+    if (job.status === 'done') return { ok: true };
+    if (job.status === 'canceled') return { ok: false, canceled: true };
+    return { ok: false, error: job.error, stderr: job.stderr };
+  }
+  return await new Promise((resolve) => { settleWaiters.set(id, resolve); });
 }

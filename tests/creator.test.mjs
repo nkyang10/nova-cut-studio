@@ -2,13 +2,15 @@
 // montage planning, markers, brand/mix settings, reframing and ripple edits.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { core, media, clip, track, project } from './helpers.mjs';
+import { core, media, clip, track, project, settings } from './helpers.mjs';
 
 const presets = await core('presets');
 const beat = await core('beat');
 const montage = await core('montage');
 const store = await core('store');
 const util = await core('util');
+const subs = await core('subtitles');
+const exp = await core('exporter');
 
 // ---------- presets ----------
 test('presets cover the vertical, square and widescreen formats creators post', () => {
@@ -309,4 +311,338 @@ test('util helpers used by the creator UI stay pure', () => {
   assert.equal(typeof util.TRANSITION_NAMES[util.TRANSITION_LIST[0]], 'string');
   // apostrophes become typographic quotes and % is escaped for drawtext
   assert.equal(util.escapeDrawtext("it's 100%"), 'it\u2019s 100\\%');
+});
+
+// ---------- Caption Pro: keyword emphasis ----------
+test('emphasis markup parses into runs and serializes back', () => {
+  const src = 'This is a *huge* deal for *creators*';
+  const runs = subs.parseEmphasis(src);
+  assert.equal(runs.map(r => r.text).join(''), src.replace(/\*/g, ''));
+  assert.deepEqual(runs.filter(r => r.emphasized).map(r => r.text), ['huge', 'creators']);
+  assert.equal(subs.serializeEmphasis(runs), src, 'round-trip');
+  // phrases work too, and the markup survives a new line in the same cue
+  const phrase = '*content creators* rock';
+  assert.deepEqual(subs.parseEmphasis(phrase).filter(r => r.emphasized).map(r => r.text), ['content creators']);
+  assert.equal(subs.serializeEmphasis(subs.parseEmphasis(phrase)), phrase);
+  const multi = 'a *b*\nline two *ok*';
+  assert.deepEqual(subs.parseEmphasis(multi).filter(r => r.emphasized).map(r => r.text), ['b', 'ok']);
+  assert.equal(subs.serializeEmphasis(subs.parseEmphasis(multi)), multi);
+  // punctuation next to the markup is fine
+  assert.deepEqual(subs.parseEmphasis('say *no!* now').filter(r => r.emphasized).map(r => r.text), ['no!']);
+  assert.equal(subs.hasEmphasis(src), true);
+  assert.equal(subs.hasEmphasis('plain text'), false);
+  assert.equal(subs.stripEmphasis(src), 'This is a huge deal for creators');
+});
+
+test('unbalanced or malformed emphasis markup renders literally', () => {
+  const literal = ['2*3*4', 'unclosed *word', 'a * b * c', '*', '**', '***', 'a *b*c* d', ''];
+  for (const src of literal) {
+    const runs = subs.parseEmphasis(src);
+    assert.ok(!runs.some(r => r.emphasized), `must not emphasize: ${JSON.stringify(src)}`);
+    assert.equal(subs.serializeEmphasis(runs), src, `round-trip: ${JSON.stringify(src)}`);
+    assert.equal(subs.hasEmphasis(src), false, src);
+  }
+  // literal stray asterisks survive stripping (they are real characters)
+  assert.equal(subs.stripEmphasis('2*3*4'), '2*3*4');
+  // parsing is total: weird inputs never throw and always give usable runs
+  for (const v of [null, undefined, 42, {}, [], '*', '***']) {
+    const runs = subs.parseEmphasis(v);
+    assert.ok(Array.isArray(runs), JSON.stringify(v));
+    assert.equal(typeof subs.serializeEmphasis(runs), 'string');
+  }
+  assert.equal(subs.serializeEmphasis(null), '');
+  assert.equal(subs.serializeEmphasis([{ text: 'x', emphasized: true }, null, 7]), '*x*');
+});
+
+test('emoji pass through emphasis parsing and wrapping untouched', () => {
+  const src = 'wow *so emoji* 🔥👩‍👩‍👧✨';
+  const runs = subs.parseEmphasis(src);
+  assert.equal(subs.serializeEmphasis(runs), src, 'round-trip keeps emoji');
+  assert.deepEqual(runs.filter(r => r.emphasized).map(r => r.text), ['so emoji']);
+  assert.ok(runs[runs.length - 1].text.includes('🔥'));
+  assert.ok(runs[runs.length - 1].text.includes('👩‍👩‍👧'), 'ZWJ sequence stays one word');
+  assert.equal(subs.stripEmphasis(src), 'wow so emoji 🔥👩‍👩‍👧✨');
+  // wrapping counts code points and never crashes on emoji words
+  const lines = subs.wrapSubRuns(runs, 10);
+  assert.ok(Array.isArray(lines) && lines.length >= 1);
+  const tokens = lines.flat();
+  assert.equal(tokens.map(t => t.text).join(' '), 'wow so emoji 🔥👩‍👩‍👧✨');
+  assert.deepEqual(tokens.filter(t => t.emphasized).map(t => t.text), ['so', 'emoji']);
+  const l2 = subs.wrapSubRuns(subs.parseEmphasis('a 👩‍👩‍👧 b *c*'), 6);
+  assert.ok(Array.isArray(l2) && l2.length >= 1);
+  for (const line of l2) for (const tk of line) assert.equal(typeof tk.text, 'string');
+});
+
+test('SRT / VTT / ASS import keeps emphasis markup in cue text', () => {
+  const srt = '1\n00:00:01,000 --> 00:00:03,000\nThis is a *huge* deal\n';
+  const srtCues = subs.parseSubtitles(srt, '.srt');
+  assert.equal(srtCues.length, 1);
+  assert.equal(srtCues[0].text, 'This is a *huge* deal');
+  const vtt = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.500\nfor *creators* ✨\n';
+  const vttCues = subs.parseSubtitles(vtt, '.vtt');
+  assert.equal(vttCues.length, 1);
+  assert.equal(vttCues[0].text, 'for *creators* ✨');
+  const ass = [
+    '[Script Info]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    'Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,a *bold* claim {\\i1}x{/i}'
+  ].join('\n');
+  const assCues = subs.parseSubtitles(ass, '.ass');
+  assert.equal(assCues.length, 1);
+  // override tags are stripped but the asterisk markup survives the import
+  assert.equal(assCues[0].text, 'a *bold* claim x');
+});
+
+test('punchy caption style exists and every style carries a highlight color', () => {
+  const punchy = presets.captionStyle('punchy');
+  assert.ok(punchy, 'captionStyle("punchy") resolves');
+  assert.equal(punchy.id, 'punchy');
+  assert.ok(presets.CAPTION_STYLE_IDS.includes('punchy'), 'validate accepts the style id');
+  assert.equal(punchy.patch.animation, 'pop');
+  assert.equal(punchy.patch.uppercase, true);
+  assert.equal(punchy.patch.bold, true);
+  assert.match(punchy.patch.highlightColor, /^#[0-9a-f]{6}$/i);
+  assert.ok(Array.isArray(punchy.swatch) && punchy.swatch.length >= 1);
+  for (const st of presets.CAPTION_STYLES) {
+    assert.match(st.patch.highlightColor || '', /^#[0-9a-f]{6}$/i, `style ${st.id} highlightColor`);
+  }
+});
+
+test('marked cues burn in through the ASS temp file, plain cues keep drawtext', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    {
+      subtitles: [
+        { id: 'sm', start: 0, end: 2, text: 'a *huge* deal' },
+        { id: 'sp', start: 2, end: 4, text: 'plain cue' }
+      ]
+    }
+  );
+  // collectTexts: the marked cue leaves a drawtext textfile behind and joins
+  // the ASS document; the plain cue is untouched.
+  const texts = exp.collectTexts(p);
+  assert.ok(texts.some(t => t.id === 's:sp'), 'plain cue keeps its textfile entry');
+  assert.ok(!texts.some(t => t.id === 's:sm'), 'marked cue gets no drawtext textfile');
+  const assEntry = texts.find(t => t.id === exp.ASS_TEXT_ID);
+  assert.ok(assEntry, 'an ASS document entry is collected');
+  assert.match(assEntry.text, /\[Script Info\]/);
+  assert.match(assEntry.text, /Dialogue: 0,0:00:00\.00,0:00:02\.00/, 'event timing from the cue');
+  assert.match(assEntry.text, /\{\\c&H[0-9A-F]{8}&\}/, 'per-word colour override tags');
+  assert.ok(!assEntry.text.includes('*huge*'), 'markup asterisks never reach the ASS text');
+  assert.ok(assEntry.text.includes('huge'), 'the emphasized word itself is present');
+
+  const r = exp.buildExportArgs(p, settings(), 'out.mp4', {
+    textFiles: { 's:sp': 'C:\\tmp\\s_sp.txt', [exp.ASS_TEXT_ID]: 'C:\\tmp\\ass_cues.txt' },
+    warnings: []
+  });
+  const g = r.filterScript;
+  assert.match(g, /ass='C\\:\/tmp\/ass_cues\.txt'/, 'ASS file consumed via the ass filter');
+  assert.match(g, /textfile='C\\:\/tmp\/s_sp\.txt'/, 'plain cue still uses its textfile');
+  assert.equal((g.match(/drawtext=/g) || []).length, 1, 'only the plain cue gets a drawtext');
+  assert.ok(!g.includes('s_sm'), 'the marked cue must not appear as a drawtext textfile');
+});
+
+test('marked cues degrade to plain drawtext with a warning when no ASS file exists', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    { subtitles: [{ id: 'sm', start: 0, end: 2, text: 'a *huge* deal' }] }
+  );
+  const r = exp.buildExportArgs(p, settings(), 'out.mp4', { warnings: [] });
+  const g = r.filterScript;
+  assert.ok(!g.includes('ass='), 'no ass filter without a text file');
+  assert.equal((g.match(/drawtext=/g) || []).length, 1, 'the marked cue is still drawn');
+  assert.ok(r.warnings.some(w => /emphasis/i.test(w)), 'warns about the missing ASS file');
+  assert.ok(!g.includes('*huge*'), 'stripped text leaks no markup into the graph');
+});
+
+test('the ASS builder sanitizes override-tag characters and mirrors the style', () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 2)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    {
+      subtitles: [{ id: 's1', start: 0.5, end: 2.25, text: 'a *b{\\pos(0,0)}c* d' }],
+      subtitleStyle: { on: true, size: 40, color: '#ffffff', bottom: 80, outline: true, bold: true, highlightColor: '#FF5C93' }
+    }
+  );
+  const doc = exp.buildAssSubtitleFile(p, 1920, 1080);
+  assert.ok(doc, 'a document is generated for the marked cue');
+  assert.ok(!/\{\\pos/.test(doc), 'user braces cannot inject override tags');
+  assert.ok(doc.includes('pos(0,0)'), 'the word text itself survives');
+  assert.match(doc, /Dialogue: 0,0:00:00\.50,0:00:02\.25/, 'centisecond event timing');
+  assert.match(doc, /NovaCap,Arial,40,/, 'style line mirrors size');
+  assert.match(doc, /,-1,0,0,0,/, 'bold style flag');
+  assert.match(doc, /Style: NovaCap,Arial,40,[^\r\n]*,2,115,115,80,1\r/, 'alignment 2 with the bottom margin');
+  // no marked cues -> nothing to burn
+  const plain = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 2)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    { subtitles: [{ id: 's1', start: 0, end: 2, text: 'nothing marked' }] }
+  );
+  assert.equal(exp.buildAssSubtitleFile(plain, 1920, 1080), null);
+  // style off -> nothing to burn
+  const off = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 2)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    { subtitles: [{ id: 's1', start: 0, end: 2, text: 'a *marked* cue' }], subtitleStyle: { on: false } }
+  );
+  assert.equal(exp.buildAssSubtitleFile(off, 1920, 1080), null);
+  assert.ok(!exp.collectTexts(off).some(t => t.id === exp.ASS_TEXT_ID));
+});
+
+// ---------- Caption Pro: punchy auto-split + SRT/VTT export ----------
+test('splitCuePunchy breaks cues into short punchy phrases within the limits', () => {
+  const src = 'this is a very long caption line that should be split in two halves';
+  const frags = subs.splitCuePunchy(src);
+  assert.ok(frags.length >= 2, `expected a split, got ${JSON.stringify(frags)}`);
+  for (const f of frags) {
+    assert.ok(f.length > 0 && f.trim() === f, `clean fragment: ${JSON.stringify(f)}`);
+    assert.ok(f.split(/\s+/).length <= 5, `≤5 words: ${JSON.stringify(f)}`);
+    assert.ok([...f].length <= 32, `≤32 chars: ${JSON.stringify(f)}`);
+  }
+  // nothing is lost or invented (whitespace-insensitive)
+  assert.equal(frags.join(' ').replace(/\s+/g, ''), src.replace(/\s+/g, ''));
+  // custom limits are honoured
+  const tight = subs.splitCuePunchy(src, { maxWords: 3, maxChars: 24 });
+  assert.ok(tight.length >= frags.length);
+  for (const f of tight) {
+    assert.ok(f.split(/\s+/).length <= 3, `≤3 words: ${JSON.stringify(f)}`);
+    assert.ok([...f].length <= 24, `≤24 chars: ${JSON.stringify(f)}`);
+  }
+});
+
+test('splitCuePunchy prefers punctuation and conjunction boundaries', () => {
+  // a sentence end closes a fragment even well inside the limits
+  assert.deepEqual(
+    subs.splitCuePunchy('Hello there. Great to see you again.'),
+    ['Hello there.', 'Great to see you again.']
+  );
+  // commas split clauses; the conjunction opens the last phrase
+  assert.deepEqual(
+    subs.splitCuePunchy('I packed my bags, caught the early train, and waved goodbye'),
+    ['I packed my bags,', 'caught the early train,', 'and waved goodbye']
+  );
+  // "and" opens a new fragment instead of trailing the previous one off
+  assert.deepEqual(
+    subs.splitCuePunchy('we worked really hard and we played all day'),
+    ['we worked really hard', 'and we played all day']
+  );
+  // a lone stub like "Mr." never splits off on its own period
+  assert.deepEqual(
+    subs.splitCuePunchy('Mr. Smith went home early yesterday morning'),
+    ['Mr. Smith went home early', 'yesterday morning']
+  );
+});
+
+test('splitCuePunchy never splits inside *emphasis* markup', () => {
+  const src = 'this is a *huge* deal that keeps on giving and giving';
+  const frags = subs.splitCuePunchy(src);
+  assert.ok(frags.length >= 2);
+  // exactly one fragment carries the emphasized span, markup intact
+  const holders = frags.filter(f => subs.hasEmphasis(f));
+  assert.equal(holders.length, 1, JSON.stringify(frags));
+  assert.ok(holders[0].includes('*huge*'));
+  // every fragment round-trips through the markup parser untouched
+  for (const f of frags) assert.equal(subs.serializeEmphasis(subs.parseEmphasis(f)), f);
+  assert.equal(frags.join(' ').replace(/\s+/g, ''), src.replace(/\s+/g, ''));
+  // a marked phrase longer than the limits stays whole in one fragment
+  const long = subs.splitCuePunchy('*content creators rock the world* and beyond');
+  assert.deepEqual(long, ['*content creators rock the world*', 'and beyond']);
+});
+
+test('splitCuePunchy keeps unbalanced markup literal and never crashes', () => {
+  const literal = 'unclosed *word and more words here to make it long enough to split';
+  const frags = subs.splitCuePunchy(literal);
+  assert.ok(frags.length >= 2);
+  for (const f of frags) {
+    assert.equal(subs.hasEmphasis(f), false, `literal markup must not emphasize: ${JSON.stringify(f)}`);
+    assert.equal(subs.serializeEmphasis(subs.parseEmphasis(f)), f);
+  }
+  assert.equal(frags.join(' ').replace(/\s+/g, ''), literal.replace(/\s+/g, ''));
+  // empty / whitespace-only / nullish input yields no fragments
+  assert.deepEqual(subs.splitCuePunchy(''), []);
+  assert.deepEqual(subs.splitCuePunchy('   \n\t '), []);
+  assert.deepEqual(subs.splitCuePunchy(null), []);
+  assert.deepEqual(subs.splitCuePunchy(undefined), []);
+  // parsing is total on weird values: always an array of non-empty strings
+  for (const v of [42, {}, [], '*', '***', '2*3*4', '\n\n\n', '*a']) {
+    const out = subs.splitCuePunchy(v);
+    assert.ok(Array.isArray(out), JSON.stringify(v));
+    for (const f of out) assert.ok(typeof f === 'string' && f.trim().length > 0, JSON.stringify(f));
+  }
+  // determinism: same input, same fragments, same order
+  const src = 'a *b* c d e f g h i j k l m n o p. q! r';
+  assert.deepEqual(subs.splitCuePunchy(src), subs.splitCuePunchy(src));
+});
+
+test('cuesToSrt and cuesToVtt emit exact standard formats', () => {
+  const fx = [
+    { id: 'a', start: 1, end: 3.5, text: 'This is a *huge* deal' },
+    { id: 'b', start: 0, end: 0.75, text: 'Hello there' }
+  ];
+  assert.equal(subs.cuesToSrt(fx), [
+    '1',
+    '00:00:00,000 --> 00:00:00,750',
+    'Hello there',
+    '',
+    '2',
+    '00:00:01,000 --> 00:00:03,500',
+    'This is a *huge* deal',
+    ''
+  ].join('\n'));
+  assert.equal(subs.cuesToVtt(fx), [
+    'WEBVTT',
+    '',
+    '00:00:00.000 --> 00:00:00.750',
+    'Hello there',
+    '',
+    '00:00:01.000 --> 00:00:03.500',
+    'This is a *huge* deal',
+    ''
+  ].join('\n'));
+});
+
+test('caption export sorts cues, clamps times and skips empties', () => {
+  const messy = [
+    { id: 'a', start: 4, end: 5, text: 'third' },
+    { id: 'b', start: -2, end: -1, text: 'negative' },
+    { id: 'c', start: 2, end: 2, text: '   ' }, // whitespace-only → skipped
+    { id: 'd', start: 4, end: 6, text: 'tie keeps order' },
+    { id: 'e', start: 1, end: 2, text: 'first' }
+  ];
+  const srt = subs.cuesToSrt(messy);
+  const times = srt.split('\n').filter(l => l.includes('-->'));
+  assert.deepEqual(times, [
+    '00:00:00,000 --> 00:00:00,050', // negative start clamps to 0, end follows
+    '00:00:01,000 --> 00:00:02,000',
+    '00:00:04,000 --> 00:00:05,000', // stable sort: input order kept on ties
+    '00:00:04,000 --> 00:00:06,000'
+  ]);
+  assert.equal((srt.match(/^\d+$/gm) || []).length, 4, 'numbering stays consecutive');
+  // inverted times still produce end > start
+  assert.match(subs.cuesToSrt([{ id: 'x', start: 3, end: 1, text: 'inverted' }]), /00:00:03,000 --> 00:00:03,050/);
+  // empty lists: SRT is empty, VTT keeps its header
+  assert.equal(subs.cuesToSrt([]), '');
+  assert.equal(subs.cuesToVtt([]), 'WEBVTT\n\n');
+  assert.equal(subs.cuesToSrt(null), '');
+  assert.equal(subs.cuesToVtt(undefined), 'WEBVTT\n\n');
+});
+
+test('caption export preserves emphasis markup and strips control chars', () => {
+  const cues = [
+    { id: 'a', start: 0, end: 2, text: 'a *huge* deal for *creators* ✨' },
+    { id: 'b', start: 2, end: 4, text: 'bad\x00chars\u0007here' }
+  ];
+  const srt = subs.cuesToSrt(cues);
+  assert.ok(srt.includes('a *huge* deal for *creators* ✨'), 'markup verbatim');
+  assert.ok(!/[\x00-\x08\x0B-\x1F\x7F]/.test(srt), 'no control chars leak out');
+  assert.ok(srt.includes('badcharshere'), 'control chars stripped');
+  const vtt = subs.cuesToVtt(cues);
+  assert.ok(vtt.startsWith('WEBVTT'));
+  assert.ok(vtt.includes('*huge*'));
+  assert.ok(!/[\x00-\x08\x0B-\x1F\x7F]/.test(vtt));
+  // explicit newlines stay inside the cue
+  const multi = subs.cuesToSrt([{ id: 'm', start: 0, end: 2, text: 'line one\nline two' }]);
+  assert.ok(multi.includes('line one\nline two'), 'newlines survive');
 });

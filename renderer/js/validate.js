@@ -19,10 +19,24 @@ export const SUBTITLE_STYLE_DEFAULTS = {
 export const BRAND_DEFAULTS = {
   on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9
 };
-export const MIX_DEFAULTS = { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1 };
+export const MIX_DEFAULTS = {
+  ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1,
+  // Sprint 5 (Audio Polish Kit): noise removal + voice finishing presets.
+  noiseRemove: false, voicePreset: null
+};
 export const TRACK_ROLES = ['music', 'voice', 'sfx'];
+// Fixed voice finishing chains in exporter.js (VOICE_PRESET_FILTERS); 'none'
+// on the CLI maps to null (no chain).
+export const VOICE_PRESETS = ['podcast', 'punchy', 'asmr'];
 export const BRAND_CORNERS = ['tl', 'tc', 'tr', 'ml', 'mr', 'bl', 'bc', 'br'];
 export const CAPTION_ANIMATIONS = ['none', 'fade', 'pop', 'slideup'];
+// Per-clip chroma key (green screen). bg.type 'video' is deliberately NOT a
+// valid background in v1 - video backgrounds are out of scope.
+export const CHROMA_BG_TYPES = ['none', 'color', 'image'];
+export const CHROMA_DEFAULTS = {
+  on: false, color: '#00ff00', similarity: 0.3, blend: 0.1,
+  bg: { type: 'none', color: '#000000', mediaId: null }
+};
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const MAX_DEPTH = 32;
@@ -163,6 +177,51 @@ export function reconcileClips(clips, minTransition = MIN_TRANSITION) {
     if (!changed) break;
   }
   return list;
+}
+
+// Repair one clip's chroma-key settings from untrusted input. Numbers are
+// clamped to 0..1, colours must normalise to a hex literal (normalizeColor),
+// unknown bg types drop to "none", and an image bg whose media left the library
+// is cleared (same repair-with-warning policy as the brand watermark). Always
+// returns a fresh object so nothing aliases CHROMA_DEFAULTS.
+function normalizeChromaColor(v, fallback, clipId, what, warn) {
+  const s = String(v == null ? '' : v).trim();
+  if (!s) return fallback;
+  const n = normalizeColor(s, '');
+  // 3/6-digit hex normalises; 8-digit keeps its alpha bytes we do not want;
+  // CSS names pass normalizeColor too but cannot reach the filter graph as a
+  // deterministic 0xRRGGBB value, so they fall back with a warning.
+  const hex = /^#[0-9a-f]{6}$/.test(n) ? n : /^#[0-9a-f]{8}$/.test(n) ? n.slice(0, 7) : '';
+  if (hex) return hex;
+  warn(`Clip ${clipId}: chroma ${what} "${s.slice(0, 24)}" is not a hex colour; using ${fallback}.`);
+  return fallback;
+}
+
+function normalizeChroma(raw, clipId, mediaById, warn) {
+  const d = CHROMA_DEFAULTS;
+  const src = isObj(raw) ? raw : {};
+  const out = {
+    on: typeof src.on === 'boolean' ? src.on : d.on,
+    color: normalizeChromaColor(src.color, d.color, clipId, 'key colour', warn),
+    similarity: clampNum(finiteOr(src.similarity, d.similarity, null, ''), 0, 1),
+    blend: clampNum(finiteOr(src.blend, d.blend, null, ''), 0, 1),
+    bg: { type: d.bg.type, color: d.bg.color, mediaId: null }
+  };
+  const bgSrc = isObj(src.bg) ? src.bg : {};
+  if (bgSrc.type !== undefined && bgSrc.type !== null) {
+    if (CHROMA_BG_TYPES.includes(bgSrc.type)) out.bg.type = bgSrc.type;
+    else warn(`Clip ${clipId}: chroma background type "${String(bgSrc.type).slice(0, 20)}" is unknown; using "none".`);
+  }
+  out.bg.color = normalizeChromaColor(bgSrc.color, d.bg.color, clipId, 'background colour', warn);
+  if (typeof bgSrc.mediaId === 'string' && bgSrc.mediaId.trim()) {
+    const mId = bgSrc.mediaId.trim();
+    if (mediaById && !mediaById.has(mId)) {
+      warn(`Clip ${clipId}: chroma background image "${mId.slice(0, 40)}" is not in the media library; background image cleared.`);
+    } else {
+      out.bg.mediaId = mId;
+    }
+  }
+  return out;
 }
 
 export function normalizeProject(input) {
@@ -379,6 +438,8 @@ export function normalizeProject(input) {
       if (typeof clip.muted !== 'boolean') clip.muted = false;
       clip.fadeIn = clampNum(finiteOr(clip.fadeIn, 0, null, ''), 0, clip.duration);
       clip.fadeOut = clampNum(finiteOr(clip.fadeOut, 0, null, ''), 0, clip.duration);
+      // ---- chroma key (per-clip green screen, Sprint 4) ----
+      clip.chroma = normalizeChroma(clip.chroma, clip.id, mediaById, warn);
       if (clip.transition === undefined) clip.transition = null;
       if (clip.transition !== null && clip.transition !== undefined) {
         if (!isObj(clip.transition)) {
@@ -514,6 +575,14 @@ export function normalizeProject(input) {
     mx.loudnorm = typeof mx.loudnorm === 'boolean' ? mx.loudnorm : false;
     mx.musicVolume = clampNum(finiteOr(mx.musicVolume, 1, null, ''), 0, 2);
     mx.voiceVolume = clampNum(finiteOr(mx.voiceVolume, 1, null, ''), 0, 2);
+    // Sprint 5: noise removal flag + voice preset (repair-with-warning).
+    mx.noiseRemove = typeof mx.noiseRemove === 'boolean' ? mx.noiseRemove : false;
+    if (mx.voicePreset === undefined || mx.voicePreset === null || mx.voicePreset === 'none') {
+      mx.voicePreset = null;
+    } else if (typeof mx.voicePreset !== 'string' || !VOICE_PRESETS.includes(mx.voicePreset)) {
+      warn(`Unknown voice preset "${String(mx.voicePreset).slice(0, 30)}"; using none.`);
+      mx.voicePreset = null;
+    }
   }
 
   // ---- beat analysis cache (music tempo for beat-synced cuts) ----

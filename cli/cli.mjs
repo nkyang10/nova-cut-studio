@@ -53,6 +53,40 @@ try {
   startupFailure(`failed to load NovaCut core modules from ${CORE}: ${(e && e.message) || e}`);
 }
 
+// Auto Cut engine (renderer/js/autocut.js). Loaded separately from the core set:
+// an older install may not ship it, and silence/autocut then report "module
+// unavailable" instead of taking down every other command at startup.
+let autocutLib = null;
+try {
+  autocutLib = await import(pathToFileURL(CORE + 'autocut.js').href);
+} catch { /* optional module */ }
+
+// Scene detection engine (renderer/js/scenes.js). Loaded separately like autocut:
+// an older install may not ship it, and `scenes` then reports "scene module
+// unavailable" (exit 2) instead of taking down every other command at startup.
+let scenesLib = null;
+try {
+  scenesLib = await import(pathToFileURL(CORE + 'scenes.js').href);
+} catch { /* optional module */ }
+
+// Sound-effect synthesis engine (renderer/js/sfx.js, Sprint 5). Loaded
+// optionally like autocut/scenes: an older install may not ship it, and `sfx`
+// then reports "sfx module unavailable" (exit 2) instead of taking down every
+// other command at startup.
+let sfxLib = null;
+try {
+  sfxLib = await import(pathToFileURL(CORE + 'sfx.js').href);
+} catch { /* optional module */ }
+
+// Shorts Factory engine (renderer/js/highlights.js, Sprint 7). Loaded
+// optionally like autocut/scenes: an older install may not ship it, and
+// `shorts` then reports "highlight module unavailable" (exit 2) instead of
+// taking down every other command at startup.
+let highlightsLib = null;
+try {
+  highlightsLib = await import(pathToFileURL(CORE + 'highlights.js').href);
+} catch { /* optional module */ }
+
 // OFL display fonts live beside the core modules (renderer/assets/fonts). ffmpeg
 // cannot read inside app.asar, so the packaged app copies them out; here we only
 // need to point drawtext at the real directory.
@@ -82,7 +116,8 @@ const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'export', 'frame',
-  'preset', 'marker', 'brand', 'mix', 'beats', 'montage'
+  'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
+  'sfx', 'shorts'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -160,6 +195,17 @@ function num(v, label) {
   const n = Number(v);
   if (!Number.isFinite(n)) throw new CliError(`invalid number for ${label}: ${v}`);
   return n;
+}
+
+// Chroma key colour flags accept #RRGGBB (or bare RRGGBB / #rgb); anything
+// else is a usage error (exit 2) - the model only ever stores #rrggbb.
+function chromaHex(raw, label) {
+  const s = String(raw == null ? '' : raw).trim();
+  const m6 = /^#?([0-9a-fA-F]{6})$/.exec(s);
+  if (m6) return '#' + m6[1].toLowerCase();
+  const m3 = /^#?([0-9a-fA-F]{3})$/.exec(s);
+  if (m3) return '#' + m3[1].toLowerCase().split('').map(c => c + c).join('');
+  throw new CliError(`invalid ${label} "${raw}" (expected #RRGGBB)`);
 }
 
 function parseBool(v, label) {
@@ -476,15 +522,26 @@ function cmdHelp() {
       'node cli/cli.mjs preset --project project.ncproj --name shorts',
       'node cli/cli.mjs beats --project project.ncproj --media music.mp3',
       'node cli/cli.mjs montage --project project.ncproj --shot 1.6 --beat --music music.mp3',
+      'node cli/cli.mjs silence --project project.ncproj --media clip1.mp4',
+      'node cli/cli.mjs scenes --project project.ncproj --media clip1.mp4',
+      'node cli/cli.mjs autocut --project project.ncproj --dry-run',
+      'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
       'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
+      'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
+      'node cli/cli.mjs mix --project project.ncproj --noise-remove true --voice-preset podcast',
+      'node cli/cli.mjs sfx --generate --id whoosh --out whoosh.wav',
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
       'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
-      'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).'
+      'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
+      'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip.',
+      'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
+      'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
+      'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).'
     ]
   };
 }
@@ -718,9 +775,52 @@ async function cmdProps(args, command) {
   if (args['title-on'] !== undefined) titlePatch.on = bool(args['title-on']);
   if (args['title-size'] !== undefined) titlePatch.size = num(args['title-size'], '--title-size');
   if (Object.keys(titlePatch).length) patch.push(['title', titlePatch]);
+  // ---- chroma key (Sprint 4): partial flags merge into clip.chroma ----
+  const chromaPatch = {};
+  if (args['chroma-on'] !== undefined) chromaPatch.on = bool(args['chroma-on']);
+  if (args['chroma-color'] !== undefined && args['chroma-color'] !== true) {
+    chromaPatch.color = chromaHex(args['chroma-color'], '--chroma-color');
+  }
+  if (args['chroma-similarity'] !== undefined && args['chroma-similarity'] !== true) {
+    const v = num(args['chroma-similarity'], '--chroma-similarity');
+    if (!(v >= 0 && v <= 1)) throw new CliError(`--chroma-similarity must be within 0..1 (got ${args['chroma-similarity']})`);
+    chromaPatch.similarity = v;
+  }
+  if (args['chroma-blend'] !== undefined && args['chroma-blend'] !== true) {
+    const v = num(args['chroma-blend'], '--chroma-blend');
+    if (!(v >= 0 && v <= 1)) throw new CliError(`--chroma-blend must be within 0..1 (got ${args['chroma-blend']})`);
+    chromaPatch.blend = v;
+  }
+  const bgPatch = {};
+  // The media reference is resolved INSIDE mutateProject (the project only
+  // exists under the lock); "none" clears the background immediately.
+  let bgMediaRef = null;
+  if (args['chroma-bg-media'] !== undefined && args['chroma-bg-media'] !== true) {
+    bgMediaRef = String(args['chroma-bg-media']);
+    if (bgMediaRef === 'none' || bgMediaRef === '') {
+      bgPatch.type = 'none';
+      bgPatch.mediaId = null;
+    }
+  }
+  if (args['chroma-bg-color'] !== undefined && args['chroma-bg-color'] !== true) {
+    bgPatch.type = 'color';
+    bgPatch.color = chromaHex(args['chroma-bg-color'], '--chroma-bg-color');
+  }
+  // Attach the bg sub-patch whenever EITHER bg flag was given (a bare
+  // --chroma-bg-media <file> resolves to type/mediaId inside the lock).
+  if (bgMediaRef !== null || Object.keys(bgPatch).length) chromaPatch.bg = bgPatch;
+  if (Object.keys(chromaPatch).length) patch.push(['chroma', chromaPatch]);
   if (!patch.length) throw new CliError('no clip properties given (see help for --speed, --volume, ...)');
   return mutateProject(args, command, () => {
     getClipOrThrow(clipId, command);
+    if (bgMediaRef !== null && bgMediaRef !== 'none' && bgMediaRef !== '') {
+      const media = resolveMedia(bgMediaRef, command);
+      if (media.kind !== 'image') {
+        throw new CliError(`chroma background must be an image (got ${media.kind}: ${media.name})`);
+      }
+      chromaPatch.bg.type = 'image';
+      chromaPatch.bg.mediaId = media.id;
+    }
     for (const [field, value] of patch) {
       if (!store.setClipProp(clipId, field, value)) throw new CliError(`store rejected ${field}=${JSON.stringify(value)} for clip ${clipId}`);
     }
@@ -728,7 +828,8 @@ async function cmdProps(args, command) {
     return {
       clipId,
       speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
-      fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, transform: clip.transform, title: clip.title
+      fadeIn: clip.fadeIn, fadeOut: clip.fadeOut, transform: clip.transform, title: clip.title,
+      chroma: clip.chroma || null
     };
   });
 }
@@ -1114,6 +1215,14 @@ function clamp01(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
 }
 
+// Sprint 5 voice preset ids. The canonical list is validate.js VOICE_PRESETS
+// (re-exported by store.js); the local fallback keeps an older core usable.
+function voicePresetIds() {
+  return (store && Array.isArray(store.VOICE_PRESETS) && store.VOICE_PRESETS.length)
+    ? store.VOICE_PRESETS
+    : ['podcast', 'punchy', 'asmr'];
+}
+
 async function cmdMix(args, command) {
   return mutateProject(args, command, async () => {
     const patch = {};
@@ -1123,7 +1232,24 @@ async function cmdMix(args, command) {
     // musicVolume/voiceVolume to 0..2), not just 0..1.
     if (args.music !== undefined && args.music !== true) patch.musicVolume = clamp01(num(args.music, '--music'), 0, 2);
     if (args.voice !== undefined && args.voice !== true) patch.voiceVolume = clamp01(num(args.voice, '--voice'), 0, 2);
-    if (!Object.keys(patch).length) throw new CliError('mix needs at least one of --ducking/--loudnorm/--music/--voice');
+    // Sprint 5 (Audio Polish Kit): noise removal + voice finishing presets.
+    if (args['noise-remove'] !== undefined) patch.noiseRemove = parseBool(args['noise-remove'], '--noise-remove');
+    if (args['voice-preset'] !== undefined) {
+      if (args['voice-preset'] === true) {
+        throw new CliError('--voice-preset needs a value (podcast|punchy|asmr|none)');
+      }
+      const vp = String(args['voice-preset']);
+      if (vp === 'none') {
+        patch.voicePreset = null; // clears the chain (validate.js maps none -> null)
+      } else if (!voicePresetIds().includes(vp)) {
+        throw new CliError(`invalid --voice-preset "${vp}" (expected ${voicePresetIds().join('|')}|none)`);
+      } else {
+        patch.voicePreset = vp;
+      }
+    }
+    if (!Object.keys(patch).length) {
+      throw new CliError('mix needs at least one of --ducking/--loudnorm/--music/--voice/--noise-remove/--voice-preset');
+    }
     store.setMix(patch);
     return { ...(store.state.project.mix || {}) };
   });
@@ -1220,6 +1346,563 @@ async function cmdMontage(args, command) {
   });
 }
 
+// ---------- auto-cut commands (silence / autocut) ----------
+// Core engine: renderer/js/autocut.js (AUTO_CUT_DEFAULTS, detectSilences,
+// planAutoCut, summarizePlan), loaded optionally at startup as autocutLib.
+
+function requireAutocut() {
+  if (!autocutLib || typeof autocutLib.detectSilences !== 'function'
+    || typeof autocutLib.planAutoCut !== 'function') {
+    throw new CliError('auto-cut module unavailable (renderer/js/autocut.js)');
+  }
+  return autocutLib;
+}
+
+// Effective auto-cut settings: the engine's frozen defaults overlaid with
+// validated CLI flags (--threshold-db, --min-silence, --pad, --max-cut).
+function autocutSettings(args) {
+  const lib = requireAutocut();
+  const defaults = lib.AUTO_CUT_DEFAULTS && typeof lib.AUTO_CUT_DEFAULTS === 'object' ? lib.AUTO_CUT_DEFAULTS : {};
+  const opts = { ...defaults };
+  const set = (key, flag, check) => {
+    if (args[flag] === undefined) return;
+    const v = num(args[flag], `--${flag}`);
+    check(v);
+    opts[key] = v;
+  };
+  set('thresholdDb', 'threshold-db', () => { /* any finite dB threshold is valid */ });
+  set('minSilenceSec', 'min-silence', v => {
+    if (!(v > 0)) throw new CliError(`--min-silence must be > 0 (got ${args['min-silence']})`);
+  });
+  set('padSec', 'pad', v => {
+    if (!(v >= 0)) throw new CliError(`--pad must be >= 0 (got ${args['pad']})`);
+  });
+  set('maxCutSec', 'max-cut', v => {
+    if (!(v > 0)) throw new CliError(`--max-cut must be > 0 (got ${args['max-cut']})`);
+  });
+  return opts;
+}
+
+// ffmpeg silencedetect over one media file. ffmpeg problems surface as exit 3
+// (external tool failure); an empty/garbled result is the same category.
+async function runSilenceDetect(media, opts) {
+  let result;
+  try {
+    result = await autocutLib.detectSilences({
+      ffmpegPath: FFMPEG,
+      mediaPath: media.path,
+      thresholdDb: opts.thresholdDb,
+      minSilenceSec: opts.minSilenceSec,
+      mediaDuration: Number.isFinite(media.duration) ? media.duration : undefined
+    });
+  } catch (e) {
+    if (e instanceof CliError) throw e;
+    throw new CliError(`silence detection failed for ${media.name}: ${(e && e.message) || e}`, 3);
+  }
+  if (!Array.isArray(result)) {
+    throw new CliError(`silence detection returned no results for ${media.name}`, 3);
+  }
+  return result;
+}
+
+async function cmdSilence(args, command) {
+  requireAutocut();
+  loadProject(args, command);
+  const media = resolveMedia(need(args, 'media', command), command);
+  if (!media.path) throw new CliError(`media "${media.name}" has no local file path`);
+  if (!fs.existsSync(media.path)) throw new CliError(`media file not found on disk: ${media.path}`);
+  const opts = autocutSettings(args);
+  const silences = await runSilenceDetect(media, opts);
+  return {
+    media: { id: media.id, name: media.name },
+    thresholdDb: opts.thresholdDb,
+    minSilenceSec: opts.minSilenceSec,
+    silences
+  };
+}
+
+// Apply a planAutoCut result to the loaded project.
+//
+// The engine emits ONE op per KEPT fragment (source order): a clip cut into N
+// fragments yields N ops sharing its clipId, and uncut clips get a single
+// identity op ("ops describes the full new geometry"). So the first op of a
+// clipId re-shapes the original clip, later ops become new clips (fresh id,
+// copied properties) placed contiguously after it, and identity ops are
+// skipped so untouched clips are not churned. Shifts move starts directly:
+// store.moveClip clamps start to media.duration, which is wrong for
+// ripple-left moves. After the geometry is applied, every touched track goes
+// through store.reconcileTrack - the same post-edit path cmdMontage uses.
+function applyAutoCutPlan(plan, warnings) {
+  const shiftByClip = new Map();
+  for (const s of Array.isArray(plan.shifts) ? plan.shifts : []) {
+    if (!s || s.clipId === undefined || s.clipId === null) continue;
+    const start = Number(s.start);
+    if (!Number.isFinite(start) || start < 0) {
+      throw new CliError(`auto-cut produced an invalid shift start ${s.start} for clip ${s.clipId}`);
+    }
+    shiftByClip.set(String(s.clipId), start);
+  }
+
+  const opsByClip = new Map();
+  for (const op of Array.isArray(plan.ops) ? plan.ops : []) {
+    if (!op || op.clipId === undefined || op.clipId === null) continue;
+    const key = String(op.clipId);
+    if (!opsByClip.has(key)) opsByClip.set(key, []);
+    opsByClip.get(key).push(op);
+  }
+
+  const touched = new Set();
+  let createdCount = 0;
+  for (const [clipId, ops] of opsByClip) {
+    const clip = store.getClip(clipId);
+    if (!clip) throw new CliError(`clip not found: ${clipId}`);
+    const track = store.findClipTrack(clipId);
+    if (!track) throw new CliError(`track not found for clip ${clipId}`);
+    touched.add(track);
+    const media = store.getMedia(clip.mediaId);
+    const speed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+    // A clip's transition is its OUTGOING transition: when the clip is split,
+    // it must end up on the LAST fragment (the one adjacent to the next clip),
+    // matching store.applyAutoCutPlan in the GUI.
+    const originalTransition = clip.transition || null;
+    let lastFrag = null;
+    let cursor = shiftByClip.has(clipId) ? shiftByClip.get(clipId) : clip.start;
+    let isFirst = true;
+    for (const op of ops) {
+      const inPoint = Number(op.inPoint);
+      const duration = Number(op.duration);
+      if (!Number.isFinite(inPoint) || inPoint < 0) {
+        throw new CliError(`auto-cut produced an invalid inPoint ${op.inPoint} for clip ${clipId}`);
+      }
+      if (!Number.isFinite(duration) || !(duration > 0)) {
+        throw new CliError(`auto-cut produced an invalid duration ${op.duration} for clip ${clipId}`);
+      }
+      // keep the fragment inside the media's remaining source (store invariant)
+      let dur = duration;
+      if (media && Number.isFinite(media.duration)) {
+        const maxSource = media.duration - inPoint;
+        if (maxSource <= 0) {
+          throw new CliError(`auto-cut inPoint ${inPoint}s is past the end of "${media.name}" (${media.duration}s)`);
+        }
+        if (dur * speed > maxSource + 1e-6) dur = Math.max(0, maxSource) / speed;
+      }
+      if (isFirst) {
+        isFirst = false;
+        const identity = Math.abs(cursor - clip.start) < 1e-6
+          && Math.abs(inPoint - clip.inPoint) < 1e-6
+          && Math.abs(dur - clip.duration) < 1e-6;
+        if (!identity) {
+          clip.start = cursor;
+          clip.inPoint = inPoint;
+          clip.duration = dur;
+        }
+        cursor += dur;
+        continue;
+      }
+      // later fragment: clone the clip's properties under a fresh id
+      const frag = JSON.parse(JSON.stringify(clip));
+      frag.id = util.uid();
+      frag.start = cursor;
+      frag.inPoint = inPoint;
+      frag.duration = dur;
+      frag.transition = null;
+      track.clips.push(frag);
+      lastFrag = frag;
+      createdCount++;
+      cursor += dur;
+    }
+    if (ops.length > 1) {
+      clip.transition = null;
+      if (lastFrag) lastFrag.transition = originalTransition;
+    }
+  }
+  // shifts for clips without ops (defensive; the engine only shifts listed clips)
+  for (const [clipId, start] of shiftByClip) {
+    if (opsByClip.has(clipId)) continue;
+    const clip = store.getClip(clipId);
+    if (!clip) throw new CliError(`clip not found: ${clipId}`);
+    clip.start = start;
+    const t = store.findClipTrack(clipId);
+    if (t) touched.add(t);
+  }
+  for (const t of touched) store.reconcileTrack(t);
+  if (createdCount && Array.isArray(warnings)) {
+    warnings.push(`auto-cut created ${createdCount} new clip(s) from cut fragments.`);
+  }
+}
+
+async function cmdAutocut(args, command) {
+  requireAutocut();
+  const dryRun = bool(args['dry-run']);
+  const opts = autocutSettings(args);
+  const trackSpec = args.track !== undefined && args.track !== true ? String(args.track) : null;
+
+  const planAndMaybeApply = async () => {
+    // --track filter: id, name, or kind ("video"/"audio"). store.getTrack only
+    // matches ids, so names are resolved here (the contract allows id-or-name).
+    let tracks = store.state.project.tracks;
+    if (trackSpec) {
+      const target = store.getTrack(trackSpec)
+        || store.state.project.tracks.find(t => t.name === trackSpec)
+        || (trackSpec === 'video' || trackSpec === 'audio'
+          ? store.state.project.tracks.find(t => t.kind === trackSpec)
+          : null);
+      if (!target) throw new CliError(`track not found: ${trackSpec}`);
+      if (target.locked) throw new CliError(`track "${target.name}" is locked`);
+      tracks = [target];
+    }
+
+    const warnings = [];
+    const clips = [];
+    for (const t of tracks) {
+      if (t.locked) {
+        if (t.clips.length) warnings.push(`Track "${t.name}" is locked; its clips were left untouched.`);
+        continue;
+      }
+      for (const c of store.clipsSorted(t)) {
+        const media = store.getMedia(c.mediaId);
+        if (!media || !media.path) continue; // no local file: cannot analyze
+        clips.push({
+          id: c.id, trackId: t.id, mediaId: c.mediaId,
+          start: c.start, duration: c.duration, speed: c.speed, inPoint: c.inPoint
+        });
+      }
+    }
+    if (!clips.length) {
+      throw new CliError(trackSpec
+        ? `no clips on track "${trackSpec}" reference media with a local file path`
+        : 'no clips reference media with a local file path; import media first');
+    }
+
+    // Detect silences once per media (images carry no audio: skip detection).
+    // Missing files warn and skip; their clips stay uncut.
+    const silencesByMedia = {};
+    for (const mediaId of new Set(clips.map(c => c.mediaId))) {
+      const media = store.getMedia(mediaId);
+      if (!media || media.kind === 'image') continue;
+      if (!media.path || !fs.existsSync(media.path)) {
+        warnings.push(`Media file missing on disk: ${media ? media.path : mediaId}; its clips were left uncut.`);
+        continue;
+      }
+      silencesByMedia[mediaId] = await runSilenceDetect(media, opts);
+    }
+
+    const durationBefore = store.timelineDuration();
+    const plan = autocutLib.planAutoCut({ clips, silencesByMedia }, opts);
+    if (!plan || !Array.isArray(plan.ops)) {
+      throw new CliError('auto-cut planning failed: planAutoCut returned no plan');
+    }
+    const summary = typeof autocutLib.summarizePlan === 'function'
+      ? autocutLib.summarizePlan(plan, { durationBefore })
+      : { cuts: plan.cutCount, removedSec: plan.removedSec, newDurationSec: null };
+    const cuts = Number(summary.cuts) || 0;
+    const removedSec = Number(summary.removedSec) || 0;
+    const afterBase = Number(summary.newDurationSec);
+    const durationAfter = Number.isFinite(afterBase) ? afterBase : Math.max(0, durationBefore - removedSec);
+    const round6 = (x) => Math.round(x * 1e6) / 1e6;
+
+    const data = {
+      dryRun,
+      cuts,
+      removedSec: round6(removedSec),
+      durationBefore: round6(durationBefore),
+      durationAfter: round6(durationAfter),
+      ops: plan.ops,
+      warnings: [
+        ...warnings,
+        ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+        ...(store.state.lastWarnings || [])
+      ]
+    };
+    if (dryRun) return data;
+
+    // Only errors the plan itself introduces block the save: a project that was
+    // already invalid stays as invalid as it was (repair-with-warning policy).
+    const errorsBefore = (store.validateProject(JSON.parse(store.serialize())).errors || []).slice();
+    applyAutoCutPlan(plan, data.warnings);
+    const errorsAfter = store.validateProject(JSON.parse(store.serialize())).errors || [];
+    const newErrors = errorsAfter.filter(e => !errorsBefore.includes(e));
+    if (newErrors.length) {
+      throw new CliError(`auto-cut left the project invalid: ${newErrors.join('; ')}`);
+    }
+    return data;
+  };
+
+  if (dryRun) {
+    loadProject(args, command);
+    return planAndMaybeApply();
+  }
+  return mutateProject(args, command, planAndMaybeApply);
+}
+
+// ---------- scene commands (scenes) ----------
+// Core engine: renderer/js/scenes.js (SCENE_DEFAULTS, parseSceneShowinfo,
+// detectScenes, planSceneMarkers), loaded optionally at startup as scenesLib.
+
+function requireScenes() {
+  if (!scenesLib || typeof scenesLib.detectScenes !== 'function'
+    || typeof scenesLib.parseSceneShowinfo !== 'function') {
+    throw new CliError('scene module unavailable (renderer/js/scenes.js)');
+  }
+  return scenesLib;
+}
+
+// Effective scene-detection threshold: SCENE_DEFAULTS.threshold overlaid with a
+// validated --threshold flag (0..1).
+function sceneThreshold(args) {
+  const lib = requireScenes();
+  const defaults = lib.SCENE_DEFAULTS && typeof lib.SCENE_DEFAULTS === 'object' ? lib.SCENE_DEFAULTS : {};
+  let threshold = Number.isFinite(Number(defaults.threshold)) ? Number(defaults.threshold) : 0.35;
+  if (args.threshold !== undefined) {
+    const t = num(args.threshold, '--threshold');
+    if (!(t >= 0 && t <= 1)) throw new CliError(`--threshold must be within 0..1 (got ${args.threshold})`);
+    threshold = t;
+  }
+  return threshold;
+}
+
+// Read-only scene detection over one media file (never writes the project).
+// ffmpeg problems surface as exit 3 (external tool failure); an empty/garbled
+// result is the same category.
+async function cmdScenes(args, command) {
+  requireScenes();
+  loadProject(args, command);
+  const media = resolveMedia(need(args, 'media', command), command);
+  if (!media.path) throw new CliError(`media "${media.name}" has no local file path`);
+  if (!fs.existsSync(media.path)) throw new CliError(`media file not found on disk: ${media.path}`);
+  const threshold = sceneThreshold(args);
+  let scenes;
+  try {
+    scenes = await scenesLib.detectScenes({
+      ffmpegPath: FFMPEG,
+      mediaPath: media.path,
+      threshold,
+      mediaDuration: Number.isFinite(media.duration) ? media.duration : undefined
+    });
+  } catch (e) {
+    if (e instanceof CliError) throw e;
+    throw new CliError(`scene detection failed for ${media.name}: ${(e && e.message) || e}`, 3);
+  }
+  if (!Array.isArray(scenes)) {
+    throw new CliError(`scene detection returned no results for ${media.name}`, 3);
+  }
+  return {
+    media: { id: media.id, name: media.name },
+    threshold,
+    scenes
+  };
+}
+
+// ---------- shorts (Shorts Factory planning) - Sprint 7 ----------
+// Core engine: renderer/js/highlights.js (HIGHLIGHT_DEFAULTS, collectSignals,
+// scoreSegments, planShorts, shortsSummary), loaded optionally at startup as
+// highlightsLib. Planning is read-only and deterministic: the command never
+// writes the project; --dry-run is accepted for symmetry with autocut and
+// suppresses the --out plan file.
+
+const SHORTS_FLAGS = new Set([
+  'project', 'count', 'target-sec', 'min-sec', 'max-sec',
+  'scenes', 'silences', 'dry-run', 'out', 'no-save'
+]);
+
+function requireHighlights() {
+  if (!highlightsLib || typeof highlightsLib.planShorts !== 'function'
+    || typeof highlightsLib.shortsSummary !== 'function') {
+    throw new CliError('highlight module unavailable (renderer/js/highlights.js)');
+  }
+  return highlightsLib;
+}
+
+// Validated shorts flags -> engine opts. Defaults come from HIGHLIGHT_DEFAULTS
+// when present, so an older engine's tuning still drives the CLI. Unknown
+// flags are a usage error (this command is strict; the generic parser only
+// collects --key value pairs).
+function shortsOptions(args, command) {
+  const unknown = Object.keys(args).filter(k => !SHORTS_FLAGS.has(k));
+  if (unknown.length) {
+    const expected = [...SHORTS_FLAGS].filter(k => k !== 'project').map(k => '--' + k).join(', ');
+    throw new CliError(`unknown flag${unknown.length === 1 ? '' : 's'} for shorts: ${unknown.map(k => '--' + k).join(', ')} (expected --project, ${expected})`);
+  }
+  const lib = requireHighlights();
+  const defaults = lib.HIGHLIGHT_DEFAULTS && typeof lib.HIGHLIGHT_DEFAULTS === 'object' ? lib.HIGHLIGHT_DEFAULTS : {};
+  const dflt = (key, fallback) => (Number.isFinite(Number(defaults[key])) ? Number(defaults[key]) : fallback);
+
+  let count = dflt('count', 3);
+  if (args.count !== undefined) {
+    const n = num(args.count, '--count');
+    if (!Number.isInteger(n)) throw new CliError(`--count must be a whole number (got ${args.count})`);
+    if (!(n >= 1 && n <= 64)) throw new CliError(`--count must be within 1..64 (got ${args.count})`);
+    count = n;
+  }
+  let targetSec = dflt('targetSec', 50);
+  if (args['target-sec'] !== undefined) {
+    targetSec = num(args['target-sec'], '--target-sec');
+    if (!(targetSec > 0)) throw new CliError(`--target-sec must be > 0 (got ${args['target-sec']})`);
+  }
+  let minSec = dflt('minSec', 15);
+  if (args['min-sec'] !== undefined) {
+    minSec = num(args['min-sec'], '--min-sec');
+    if (!(minSec >= 0)) throw new CliError(`--min-sec must be >= 0 (got ${args['min-sec']})`);
+  }
+  let maxSec = dflt('maxSec', 90);
+  if (args['max-sec'] !== undefined) {
+    maxSec = num(args['max-sec'], '--max-sec');
+    if (!(maxSec > 0)) throw new CliError(`--max-sec must be > 0 (got ${args['max-sec']})`);
+  }
+  if (args.out !== undefined && args.out !== true && extOf(String(args.out)) !== '.json') {
+    throw new CliError(`--out must be a .json path for shorts (got ${args.out})`);
+  }
+  return { count, targetSec, minSec, maxSec };
+}
+
+async function cmdShorts(args, command) {
+  requireHighlights();
+  const opts = shortsOptions(args, command);
+  const wantScenes = bool(args.scenes, 'scenes');
+  const wantSilences = bool(args.silences, 'silences');
+  const dryRun = bool(args['dry-run']);
+  loadProject(args, command); // read-only: the project file is never written
+  const p = store.state.project;
+  const warnings = [];
+
+  // media ids referenced by video-track clips (the signals highlights.js scores)
+  const mediaIds = new Set();
+  for (const t of Array.isArray(p.tracks) ? p.tracks : []) {
+    if (!t || t.kind === 'audio') continue;
+    for (const c of Array.isArray(t.clips) ? t.clips : []) {
+      if (c && c.mediaId !== undefined && c.mediaId !== null && c.mediaId !== '') mediaIds.add(String(c.mediaId));
+    }
+  }
+
+  // Scenes are OPTIONAL. The engine already falls back to the on-disk project
+  // cache (project.shortsScenes, the shape scenes.js allSceneData() produces)
+  // when opts.scenesByMedia is absent, so the default path reads that cache
+  // and stays ffmpeg-free. --scenes true re-detects per clip media via the
+  // scenes module and overrides the cache (like cmdScenes).
+  let scenesByMedia = null;
+  if (wantScenes) {
+    if (!scenesLib || typeof scenesLib.detectScenes !== 'function') {
+      throw new CliError('scene module unavailable (renderer/js/scenes.js) - required for --scenes true');
+    }
+    scenesByMedia = {};
+    for (const mediaId of mediaIds) {
+      const media = store.getMedia(mediaId);
+      if (!media || media.kind === 'image') continue; // photos carry no scene changes
+      if (!media.path || !fs.existsSync(media.path)) {
+        warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; scene data skipped for it.`);
+        continue;
+      }
+      try {
+        scenesByMedia[mediaId] = await scenesLib.detectScenes({
+          ffmpegPath: FFMPEG,
+          mediaPath: media.path,
+          mediaDuration: Number.isFinite(media.duration) ? media.duration : undefined
+        });
+      } catch (e) {
+        if (e instanceof CliError) throw e;
+        throw new CliError(`scene detection failed for ${media.name}: ${(e && e.message) || e}`, 3);
+      }
+    }
+  }
+
+  // Silences are OPTIONAL too (--silences true re-runs autocut detectSilences
+  // per unique clip media, like cmdAutocut; default false keeps the command
+  // fast and ffmpeg-free). Same warn-and-skip policy for missing files.
+  let silencesByMedia = null;
+  if (wantSilences) {
+    const acOpts = autocutSettings({}); // engine defaults, no CLI overrides here
+    silencesByMedia = {};
+    for (const mediaId of mediaIds) {
+      const media = store.getMedia(mediaId);
+      if (!media || media.kind === 'image') continue;
+      if (!media.path || !fs.existsSync(media.path)) {
+        warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; silence data skipped for it.`);
+        continue;
+      }
+      silencesByMedia[mediaId] = await runSilenceDetect(media, acOpts); // ffmpeg failures surface as exit 3
+    }
+  }
+
+  const planOpts = { count: opts.count, targetSec: opts.targetSec, minSec: opts.minSec, maxSec: opts.maxSec };
+  // Only pass the keys we actually filled: an empty scenesByMedia would shadow
+  // the project cache inside collectSignals (opts wins over project.shortsScenes).
+  if (scenesByMedia) planOpts.scenesByMedia = scenesByMedia;
+  if (silencesByMedia) planOpts.silencesByMedia = silencesByMedia;
+
+  const plan = highlightsLib.planShorts(p, planOpts);
+  const summary = highlightsLib.shortsSummary(plan);
+  const data = {
+    dryRun,
+    summary,
+    shorts: plan.shorts,
+    warnings: [
+      ...warnings,
+      ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+      ...(store.state.lastWarnings || [])
+    ]
+  };
+
+  // --out writes the plan JSON (atomic tmp+rename like every other write).
+  // --dry-run never writes anything, even with --out (read-only symmetry).
+  if (args.out !== undefined && args.out !== true && !dryRun) {
+    const outPath = String(args.out);
+    atomicWrite(outPath, JSON.stringify({ ...data, out: outPath }, null, 2));
+    data.out = outPath;
+  }
+  return data;
+}
+
+// ---------- sound effects (sfx) - Sprint 5 ----------
+// Core engine: renderer/js/sfx.js (SFX_PACK, listSfx, sfxById, isValidSfxId,
+// sfxGenerateArgs), loaded optionally at startup as sfxLib. Rendering needs no
+// project: --list is pure data, --generate writes one WAV via the bundled
+// ffmpeg. --out is REQUIRED for determinism (exit 2 otherwise).
+function requireSfx() {
+  if (!sfxLib || typeof sfxLib.listSfx !== 'function'
+    || typeof sfxLib.sfxGenerateArgs !== 'function' || typeof sfxLib.isValidSfxId !== 'function') {
+    throw new CliError('sfx module unavailable (renderer/js/sfx.js)');
+  }
+  return sfxLib;
+}
+
+async function cmdSfx(args, command) {
+  requireSfx();
+  const doGenerate = bool(args.generate);
+  const doList = bool(args.list);
+  if (doGenerate) {
+    const id = need(args, 'id', command);
+    // ids are matched exactly against the pack; anything else is a usage error
+    if (!sfxLib.isValidSfxId(id)) {
+      throw new CliError(`unknown sfx id "${id}" (expected ${sfxLib.listSfx().map(s => s.id).join('|')})`);
+    }
+    const outPath = need(args, 'out', command);
+    if (extOf(outPath) !== '.wav') {
+      throw new CliError(`--out must be a .wav path for sfx --generate (got ${outPath})`);
+    }
+    let volume;
+    if (args.volume !== undefined) {
+      if (args.volume === true) throw new CliError('--volume needs a number within 0..1');
+      volume = num(args.volume, '--volume');
+      if (!(volume >= 0 && volume <= 1)) throw new CliError(`--volume must be within 0..1 (got ${args.volume})`);
+    }
+    const entry = sfxLib.sfxById(id);
+    const argv = sfxLib.sfxGenerateArgs(id, { outPath, volume });
+    const dir = nodePath.dirname(outPath);
+    if (dir) fs.mkdirSync(dir, { recursive: true });
+    const { code, stderr } = await runFfmpeg(argv, entry.duration, command);
+    if (code !== 0) {
+      const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+      throw new CliError(`ffmpeg sfx render failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+    }
+    if (!fs.existsSync(outPath)) {
+      throw new CliError(`ffmpeg exited 0 but produced no output at ${outPath}`, 3);
+    }
+    return { id, out: outPath, seconds: entry.duration };
+  }
+  if (doList) return { sfx: sfxLib.listSfx() };
+  throw new CliError('sfx needs --list or --generate --id <id> [--out <file.wav>] [--volume 0..1]');
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -1246,6 +1929,11 @@ async function run(command, args) {
     case 'mix': return cmdMix(args, command);
     case 'beats': return cmdBeats(args, command);
     case 'montage': return cmdMontage(args, command);
+    case 'silence': return cmdSilence(args, command);
+    case 'autocut': return cmdAutocut(args, command);
+    case 'scenes': return cmdScenes(args, command);
+    case 'sfx': return cmdSfx(args, command);
+    case 'shorts': return cmdShorts(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

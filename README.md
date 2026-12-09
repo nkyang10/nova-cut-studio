@@ -11,7 +11,7 @@
 
 ![NovaCut Studio editor](docs/screenshot.png)
 
-NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, cute title cards, styled captions, a brand watermark, safe-zone guides, auto-ducking + loudness normalisation and batch export in every aspect ratio** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
+NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, one-click silence-removing Auto Cut, cute title cards, styled captions, a brand watermark, safe-zone guides, auto-ducking + loudness normalisation, batch export in every aspect ratio and a background export queue that keeps rendering while you keep editing** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
 
 It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, analyse beats, plan montages, render preview frames and export finished videos without opening a window.
 
@@ -23,12 +23,18 @@ It also ships a **headless automation CLI** that drives the exact same project a
 - **Format presets** for **YouTube (16:9)**, **Shorts & Reels (9:16)**, **IG Feed (1:1)**, **IG Portrait (4:5)** and **Quick HD**, plus custom width/height/fps. Switching format **re-scales your titles, captions and watermark margins** so nothing jumps off-screen.
 - **One-click reframing** — every clip has a *fit* mode: **whole frame** (letterbox), **fill** (cover-crop), **blur fill** (soft blurred background, the classic vertical-video look) or **stretch**. Change it per clip or for the whole selection.
 - **Beat-synced auto montage** — analyse your music (BPM + beat grid), pick the clips you want and NovaCut builds a cut-on-the-beat promo montage with transitions in one click (`Ctrl+M`).
+- **Auto Cut (silence removal)** — the talking-head time-saver: NovaCut detects silences and dead air in your video clips (`Ctrl+Shift+X`), previews them as dark stripes on the timeline, and trims them out with a ripple in one click. Threshold and min-silence length are tunable; everything runs locally.
+- **Scene cuts** (`Ctrl+Shift+D`) — shot-change intelligence: detect scene changes in your video clips (tunable threshold), see them as purple ticks on the clips and ruler, drop **📍 markers at every scene**, **✂ jump-cut** at scene changes, and get **B-roll candidates** for every long shot with a one-click drop onto a B-roll track. Everything runs locally.
+- **⚡ Shorts Factory** (`Ctrl+Shift+H`) — one long project → a week of Shorts: NovaCut scores your timeline for postable highlight moments (marker labels, scene-change clusters, beat alignment, dead-air penalties), proposes the best non-overlapping shorts with titles and scores, and **materialises each one as its own video track** in a single undo step — speed, volume, fit and transform carried over from your original edit. Scene-cut and Auto-Cut data sharpen the scores when available; headless twins live in the CLI (`shorts`).
 - **Title card generator** — pastel gradient cards with confetti, stickers and your own text; saved as a PNG and dropped on the timeline at the playhead (`Ctrl+T`).
-- **Styled captions** — six one-click styles (classic, bubble, bold, highlight, candy, clean), pop/fade/slide-in animation, sticker background, uppercase, size and position; **✂ Split** breaks long cues into short punchy ones.
+- **Templates & brand kit** (`Ctrl+Shift+B`) — one-click creator templates in six brand palettes: **branded intro**, **outro/subscribe card** with an @handle chip, **hook card** and a **styled lower third** that splits your footage and animates name + role over it. Live preview before you insert, and card templates drop at the playhead (or at the end, for outros).
+- **Styled captions** — seven one-click styles (classic, bubble, bold, punchy, highlight, candy, clean), pop/fade/slide-in animation, sticker background, uppercase, size and position; **✂ Split** chops long cues into chunks, **✂ Punchy** re-times them into short ≤5-word phrases and **⬇ Export** downloads the cue list as **.srt** or **.vtt** with `*keyword emphasis*` intact.
 - **Brand watermark** — pin a logo to any corner with size, margin and opacity, burned into the export.
 - **Safe-zone guides** (`Ctrl+Shift+G`) for platform UI overlays, drawn in the preview and never exported.
 - **Auto-ducking** (music dips under your voiceover via a sidechain compressor) and optional **loudness normalisation to −14 LUFS** for social platforms.
-- **Batch export** — render the same edit at several sizes at once (e.g. YouTube + Shorts + square) with automatic blur-fill for aspect changes.
+- **Audio polish kit** — **noise removal** strips hiss and hum from your audio, **voice presets** (Podcast / Punchy / ASMR) give your voice track a finished sound on export, and the built-in **🔊 SFX library** (whoosh, pop, ding, rise, click, swipe) synthesises transitions and stings locally with FFmpeg — one click renders the wav and drops it on an SFX track at the playhead.
+- **Batch export** — render the same edit at several sizes at once (e.g. YouTube + Shorts + square) with automatic blur-fill for aspect changes; every size becomes its own job in the background export queue.
+- **Background export queue** — pressing *Start export* closes the dialog and rendering continues in a compact **queue dock** (bottom-right): per-job progress, cancel a single job or the whole queue, *Show in folder* on finished files — and the editor stays fully usable while renders run.
 - **Thumbnail / frame export** (`Ctrl+Shift+E`) — save the current preview frame as a PNG/JPG cover.
 - **Markers** (`M`), **ripple delete**, **close gap**, **beat grid**, **waveforms**, **autosave + recent projects** and a **start screen** that remembers where you left off.
 
@@ -77,29 +83,42 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - **Position, scale, and rotation** for picture-in-picture and motion effects
 - **Title text overlays** with full styling control
 
+### Performance
+- **Proxy media** — while you edit, NovaCut lazily generates cached low-res proxies so large clips scrub and preview smoothly; exports always render from your original files
+- **Serial rendering, responsive UI** — FFmpeg renders one job at a time and the export queue simply holds the rest, so the editor never fights the encoder for the main thread
+
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
 - **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV use H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
 - **Creator sizes** — YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p, 4K, plus custom width × height
-- **Batch export** — tick extra sizes and NovaCut renders every one in a row, applying **blur-fill** automatically when the aspect ratio changes
+- **Batch export** — tick extra sizes and NovaCut queues every one as its own render job, applying **blur-fill** automatically when the aspect ratio changes
 - **Quality presets** (Low / Medium / High) applied to every format — H.264 CRF for MP4/MOV, VP9 CRF for WebM, and bitrate for MP3
 - **Frame rate options**: 24, 25, 30, 60 fps, or match source
 - **Finishing touches** in the export dialog: loudness normalisation (−14 LUFS), auto-ducking, and a per-export fit override
-- **Export progress bar** with **cancel** support — cancelling or a failed encode discards the partial file and never overwrites an existing output
-- **Confetti when it's done** 🎉 — plus a *Show in folder* button
+- **Background export queue** — renders run in a non-blocking **queue dock** with per-job progress bars; cancel one job or all of them, and keep editing while they render. Cancelling or a failed encode discards the partial file (`.part` atomic write) and never overwrites an existing output
+- **Confetti when it's done** 🎉 — plus a *Show in folder* button on every finished job
 
 ### Captions
 - Import **.srt, .vtt, .ass** subtitle files alongside your media — they appear in the **Captions tab** of the left panel
 - Editable **cue list** with per-cue start/end times and text
-- **"+ Cue"** adds a cue at the playhead, **⬆ Import** loads a subtitle file, **✂ Split** breaks long cues into short punchy ones
-- **One-click styles** (classic, bubble, bold, highlight, candy, clean) plus **pop / fade / slide-in animation**, sticker background colour and opacity, uppercase, outline, size and bottom margin
+- **"+ Cue"** adds a cue at the playhead, **⬆ Import** loads a subtitle file, **✂ Split** chops long cues into chunks
+- **✂ Punchy** breaks cues into short, punchy phrases (≤5 words, punctuation- and conjunction-aware, never splitting `*emphasis*` pairs) and re-times them across the original cue window
+- Type `*keyword*` inside a cue for **emphasis** — highlighted words in the preview and burned into the export
+- **⬇ Export** downloads the whole cue list as **.srt** or **.vtt** (format select beside the button) — cues are sorted by start time, times are clamped to valid ranges and `*emphasis*` markup is preserved
+- **One-click styles** (classic, bubble, bold, punchy, highlight, candy, clean) plus **pop / fade / slide-in animation**, sticker background colour and opacity, uppercase, outline, size and bottom margin
 - Captions **render live in the preview** and are **burned into the exported video** (with automatic word-wrap and typographic-safe text handling)
 
 ### Voiceover Recording
 - Click the **🎙 Voice** button in the transport bar to **record directly from your microphone** — a timer shows elapsed recording time; click again to stop
 - The recording is saved automatically and **added as a clip on the voiceover track** (created on demand, so ducking can find it)
 - Requires microphone permission
+
+### SFX Library & Voice Polish
+- Click **🔊 SFX** in the transport bar to browse the built-in effects — **whoosh, pop, ding, rise, click and swipe**
+- Every effect is **synthesised locally by FFmpeg** (no downloads, no network): **Generate** renders the wav and drops it as a clip on an **SFX track at the playhead** (the track is created on demand); generating again refreshes the sound and plants a fresh clip
+- **Noise removal** (Studio tab → 🎚 Sound) denoises every audio track with FFmpeg's `afftdn` on export
+- **Voice presets** shape your voice-role tracks on export: **Podcast** (warm, present, gently compressed), **Punchy** (bright, fast, loud — great for hooks) or **ASMR** (soft, close and calm)
 
 ---
 
@@ -150,6 +169,8 @@ Create your first promo in six steps:
 5. **Dress it up** — captions (style + animation), a brand watermark, markers and safe-zone guides.
 6. **Export** — `Ctrl+E`, tick extra sizes if you post in several places, and render.
 
+> 🌸 **First launch?** A five-step guided tour walks you through import → timeline → creator tools → export. Skip it anytime — and restart it whenever you like from **Shortcuts & tips** (`F1`).
+
 ---
 
 ## Keyboard Shortcuts
@@ -167,7 +188,11 @@ Create your first promo in six steps:
 | `Ctrl+Shift+E` | Save the current frame (thumbnail / cover) |
 | `Ctrl+K` | Split at playhead |
 | `Ctrl+M` | Auto montage |
+| `Ctrl+Shift+X` | Auto Cut (remove silences) |
+| `Ctrl+Shift+D` | Scene cuts (markers / jump-cuts / B-roll) |
+| `Ctrl+Shift+H` | ⚡ Shorts Factory (score highlights, create short tracks) |
 | `Ctrl+T` | Title card |
+| `Ctrl+Shift+B` | Templates (intro / outro / hook / lower third) |
 | `M` | Add a marker at the playhead |
 | `Ctrl+Shift+G` | Toggle safe-zone guides |
 | `Ctrl+/` or `F1` | Shortcut cheat-sheet |
@@ -202,6 +227,8 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 ### Clips
 - **Split at Playhead** — cut the clip at the current playhead position
 - **Merge with Next** — join this clip with the adjacent clip to its right
+- **Auto Cut silences…** — open the Auto Cut dialog (detect + trim dead air)
+- **Scene cuts…** — open the Scene cuts dialog (scene markers, jump-cuts at scene changes, B-roll suggestions)
 - **Duplicate** — create a copy of the clip
 - **Speed presets** — ×0.5, ×1, ×2, or ×4
 - **Add Fade In / Fade Out (1s)** — apply a one-second audio or video fade
@@ -252,8 +279,8 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 5. Tick **“Also export the other checked sizes”** and select extra sizes to render the same edit for several platforms in one go — aspect changes use **blur fill** automatically.
 6. Select a **frame rate**: 24, 25, 30, or 60 fps, or **match source** to your footage.
 7. Select a **quality preset** (Low / Medium / High / Custom).
-8. Optionally enable **loudness normalisation (−14 LUFS)** and **auto-ducking**, and force a **fit** mode for this render.
-9. Click **Start export** and watch the progress bar; you can cancel at any time.
+8. Optionally enable **loudness normalisation (−14 LUFS)** and **auto-ducking**, and force a **fit** mode for this render. Noise removal and voice presets are project-wide settings under **Studio → 🎚 Sound** and apply to every export.
+9. Click **Start export** — the dialog closes and rendering continues in the **background export queue** (bottom-right panel): each job shows its own progress, you can cancel a single job or the whole queue, and finished files get a **Show in folder** button. **Editing continues while renders run** — you can even queue more exports from the same dialog. When the queue drains, a confetti *Done* moment lists every finished file.
 
 > **Note:** Render time depends on project length, resolution, and your computer's performance. A 1080p project typically renders faster than a 4K project. For fastest results, use **High** or **Medium** quality and export at the resolution your audience needs.
 
@@ -293,10 +320,15 @@ Most useful commands:
 - `preset --project P --name shorts` — set the project format (or `--width/--height/--fps`, or `--list`)
 - `transition --project P --clip <id> --type <fade|wipeleft|...> [--duration]` — add a transition
 - `beats --project P --media music.mp3` — detect tempo + beat grid and cache it in the project
+- `scenes --project P --media take.mp4 [--threshold 0.35]` — detect scene/shot changes (source-second timestamps) so agents can plan cut points or B-roll placement
+- `silence --project P --media take.mp4` — list detected silences (source seconds)
+- `autocut --project P [--dry-run]` — ripple-trim every detected silence out of the timeline (the GUI's ✂ Auto Cut, headless)
+- `shorts --project P [--count 3] [--target-sec 50] [--min-sec 15] [--max-sec 90] [--scenes true] [--silences true] [--out plan.json]` — score the timeline for highlight moments and plan non-overlapping shorts (read-only; `--scenes/--silences` re-run ffmpeg detection per clip media, default false stays ffmpeg-free; the GUI's ⚡ Shorts Factory, headless)
 - `montage --project P --shot 1.5 --beat --music music.mp3` — build a beat-synced promo montage track
 - `marker --project P --add 3.5 --label hook` — add / rename / remove / clear timeline markers
 - `brand --project P --media logo.png --corner br --scale 0.14` — pin a watermark logo
-- `mix --project P --ducking true --loudnorm true --music 0.4` — finishing audio settings
+- `mix --project P --ducking true --loudnorm true --music 0.4` — finishing audio settings (also `--noise-remove true|false`, `--voice-preset podcast|punchy|asmr|none`)
+- `sfx --list` / `sfx --generate --id whoosh --out whoosh.wav` — browse or render the built-in sound effects headlessly (no project needed)
 - `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"]` — render the final video (one file per target)
 - `frame --project P --at <sec> --out PNG` — render one preview frame headlessly for visual inspection
 

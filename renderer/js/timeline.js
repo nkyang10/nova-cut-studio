@@ -6,9 +6,11 @@ import {
   setPlayhead, splitClipAt, reconcileTrack, pushHistory, setClipProp,
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
   addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION,
-  setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker
+  setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker,
+  getProxyPath
 } from './store.js';
 import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
+import { getSceneData, allSceneData, planSceneMarkers } from './scenes.js';
 
 const HEADER_W = 186;
 const RULER_H = 34;
@@ -97,6 +99,7 @@ const COLORS = {
   clipBorder: 'rgba(255,255,255,.9)',
   selBorder: '#FF3D7F',
   playhead: '#FF5C93',
+  sceneTick: 'rgba(142,102,214,.6)',
   transition: '#FFC94D',
   transitionStroke: '#E0A63A',
   gridLine: '#FFE9F2',
@@ -341,6 +344,39 @@ function ensureWaveform(media) {
     .catch(() => {});
 }
 
+// Proxy thumbs (Sprint 8A): video media that never got an import-time
+// thumbnail (app.js generateThumb failed, or the thumbs file was cleaned) get
+// one from their 480p proxy once the proxy exists - a much cheaper decode
+// than the original. The media:thumb IPC confines only outPath (userData), so
+// the proxy (which lives inside userData/proxies) is an accepted src; nothing
+// about the confinement or the src policy changes. Tried once per media;
+// skipped entirely until the proxy registry has a path for it.
+const proxyThumbTried = new Set();
+function ensureProxyThumb(media) {
+  if (!media || !media.hasVideo || media.kind === 'image') return;
+  if (media.thumbUrl || thumbFailed.has(media.id) || proxyThumbTried.has(media.id)) return;
+  if (!window.api || typeof window.api.thumb !== 'function' || typeof window.api.userData !== 'function') return;
+  const proxyPath = getProxyPath(media.id);
+  if (!proxyPath) return; // not ready yet; the draw loop retries on later frames
+  proxyThumbTried.add(media.id);
+  (async () => {
+    try {
+      const ud = String(await window.api.userData()).replace(/[\\/]+$/, '');
+      // sanitize like main.js media:waveform: the id may come from a crafted
+      // project file; only [A-Za-z0-9_-] ever reaches the filename
+      const safeId = String(media.id).replace(/[^A-Za-z0-9_-]+/g, '').slice(0, 80) || 'media';
+      const outPath = ud + '/thumbs/' + safeId + '-proxy.jpg';
+      const t = Math.min(1, (Number(media.duration) || 1) * 0.25);
+      const ok = await window.api.thumb(proxyPath, t, outPath);
+      if (ok) {
+        media.thumbUrl = '/__media/' + encodeURIComponent(outPath);
+        emit('media');
+        draw();
+      }
+    } catch (e) { /* thumbnails are optional */ }
+  })();
+}
+
 function drawClip(clip, track, ty, sl) {
   const x = timeToX(clip.start);
   const w = clip.duration * pxPerSec();
@@ -371,6 +407,7 @@ function drawClip(clip, track, ty, sl) {
   // thumbnails / waveforms
   if (media) {
     if (media.hasVideo && media.thumbUrl) ensureThumb(media, clip);
+    else if (media.hasVideo && media.kind !== 'image') ensureProxyThumb(media);
     if (media.kind === 'audio') ensureWaveform(media);
   }
   const thumb = media ? thumbImgs.get(media.id) : null;
@@ -422,6 +459,51 @@ function drawClip(clip, track, ty, sl) {
     ctx.globalAlpha = 1;
   }
   ctx.restore();
+
+  // Auto Cut: stripe the parts of this clip that hold detected silence,
+  // so the creator sees exactly what "Apply cuts" would remove.
+  const acSilences = state.autoCut && state.autoCut.byMedia ? state.autoCut.byMedia[clip.mediaId] : null;
+  if (acSilences && acSilences.length && media && media.kind !== 'image') {
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    ctx.fillStyle = 'rgba(24,12,38,.5)';
+    const speed = clip.speed || 1;
+    const inPoint = clip.inPoint || 0;
+    for (const s of acSilences) {
+      const t0 = clip.start + (s.start - inPoint) / speed;
+      const t1 = clip.start + (s.end - inPoint) / speed;
+      const x0 = timeToX(Math.max(t0, clip.start));
+      const x1 = timeToX(Math.min(t1, clip.start + clip.duration));
+      if (x1 - x0 > 0.5) ctx.fillRect(x0, y, x1 - x0, h);
+    }
+    ctx.restore();
+  }
+
+  // Scene cuts (S3): subtle vertical ticks where this clip changes shots, so the
+  // creator sees the scene map without opening the dialog. Source scene times are
+  // converted with the clip's inPoint/speed exactly like the Auto Cut stripes.
+  const clipScenes = media && media.kind !== 'image' ? getSceneData(clip.mediaId) : null;
+  if (clipScenes && clipScenes.length) {
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    ctx.strokeStyle = COLORS.sceneTick;
+    ctx.lineWidth = 1.5;
+    const speed = clip.speed || 1;
+    const inPoint = clip.inPoint || 0;
+    const clipEndT = clip.start + clip.duration;
+    for (const s of clipScenes) {
+      const t = clip.start + (s.time - inPoint) / speed;
+      if (t <= clip.start + 0.02 || t >= clipEndT - 0.02) continue; // at the very edge
+      const tx = timeToX(t);
+      ctx.beginPath();
+      ctx.moveTo(tx + 0.5, y + 3);
+      ctx.lineTo(tx + 0.5, y + h - 3);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // label chip
   ctx.save();
@@ -496,6 +578,21 @@ function drawTransition(a, b, ty) {
   ctx.restore();
 }
 
+// Timeline positions of every scene change inside video clips that have cached
+// scene data (scenes.js cache). Empty array when nothing is cached, so the ruler
+// stays pixel-identical to before until an analysis runs.
+function sceneRulerTicks() {
+  const data = allSceneData();
+  const ids = Object.keys(data);
+  if (!ids.length) return [];
+  const clips = [];
+  for (const t of state.project.tracks) {
+    if (t.kind !== 'video') continue;
+    for (const c of t.clips) clips.push(c);
+  }
+  return planSceneMarkers({ clips, scenesByMedia: data });
+}
+
 function drawRuler(sl, st) {
   ctx.fillStyle = COLORS.rulerBg;
   ctx.fillRect(0, st, canvas.width, RULER_H);
@@ -557,6 +654,23 @@ function drawRuler(sl, st) {
       ctx.fill();
       ctx.fillStyle = '#3E7BB8';
       ctx.fillText(marker.label.slice(0, 24), mx + 13, st + 14);
+    }
+    ctx.restore();
+  }
+
+  // scene-change ticks (S3): small purple marks under the ruler labels
+  const sceneTicks = sceneRulerTicks();
+  if (sceneTicks.length) {
+    ctx.save();
+    ctx.strokeStyle = COLORS.sceneTick;
+    ctx.lineWidth = 1.5;
+    for (const s of sceneTicks) {
+      const sx = timeToX(s.time);
+      if (sx < sl + HEADER_W - 4 || sx > sl + canvas.width) continue;
+      ctx.beginPath();
+      ctx.moveTo(sx + 0.5, st + RULER_H - 8);
+      ctx.lineTo(sx + 0.5, st + RULER_H - 1);
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -1192,6 +1306,11 @@ function showTimelineContextMenu(x, y, hit) {
     const clip = hit.clip;
     push('Split at Playhead', () => { splitClipAt(clip, state.playhead); }, { accel: 'Ctrl+K' });
     push('Merge with Next', () => tryMerge(clip));
+    push('Auto Cut silences…', () => emit('autocut-open'), { accel: 'Ctrl+Shift+X' });
+    const ctxMedia = getMedia(clip.mediaId);
+    if (!ctxMedia || ctxMedia.kind !== 'audio') {
+      push('Scene cuts…', () => emit('scenes-open'), { accel: 'Ctrl+Shift+D' });
+    }
     push('Duplicate', () => { const c = duplicateClip(clip.id); if (c) setStatus('Clip duplicated'); });
     sep();
     push('Fit mode', null, { labelOnly: true });

@@ -77,9 +77,14 @@ The CLI accepts the same commands and options in both forms. All project files a
 | `preset` | `--project P` `--name <youtube\|shorts\|square\|portrait\|landscape720>` **or** `[--width --height --fps]`; `--list` without `--project` | `{ preset, width, height, fps, aspect }`. Titles, captions and watermark margins are re-scaled to the new frame. `--list` returns `{ presets[], targets[] }`. |
 | `marker` | `--project P` `--add <sec> [--label text]` \| `--rename <id> [--label]` \| `--remove <id>` \| `--clear` | `{ added?, removed?, renamed?, markers: [{ id, time, label }], count }`. |
 | `brand` | `--project P` `[--on true\|false] [--media <nameOrId\|none>] [--corner br\|bl\|tr\|tl] [--scale 0..1] [--margin px] [--opacity 0..1]` | The stored `brand` object plus the resolved `media` name. `--media` must be an image; setting it turns the watermark on. |
-| `mix` | `--project P` `[--ducking true\|false] [--loudnorm true\|false] [--music 0..1] [--voice 0..1]` | The stored `mix` object. |
+| `mix` | `--project P` `[--ducking true\|false] [--loudnorm true\|false] [--music 0..1] [--voice 0..1]` `[--noise-remove true\|false] [--voice-preset podcast\|punchy\|asmr\|none]` | The stored `mix` object. `--noise-remove` adds FFmpeg `afftdn` denoising to every audio track; `--voice-preset` applies a fixed voice chain (podcast / punchy / asmr) before ducking. |
+| `sfx` | `--list` \| `--generate --id <whoosh\|pop\|ding\|rise\|click\|swipe> --out W.wav [--volume 0..1]` | `{ sfx: [...] }` or `{ id, out, seconds }`. Synthesizes a sound-effect WAV locally with FFmpeg lavfi (no downloads). `--out` is required for generation. |
 | `beats` | `--project P` `[--media <nameOrId>] [--max-seconds N]` | `{ media, bpm, beats, onsets, duration, sampleRate }`. Decodes the audio with FFmpeg and caches the grid in the project so `montage --beat` can use it. |
 | `montage` | `--project P` `[--media "a,b,c"]` `[--shot 2]` `[--transition fade]` `[--transition-duration 0.35]` `[--beat]` `[--music <nameOrId>]` `[--duration sec]` `[--track-name "Promo"]` | `{ track, trackId, shots, total, beatSynced, clips, music }`. Builds a new video track of shots (optionally cut exactly on the cached beat grid) and drops the music bed underneath. Without `--duration` the montage fills the music length, otherwise one pass over the clips. |
+| `silence` | `--project P` `--media <nameOrId>` `[--threshold-db N]` `[--min-silence S]` | `{ media: { id, name }, thresholdDb, minSilenceSec, silences: [{ start, end, duration }] }`. Read-only FFmpeg `silencedetect` analysis of one media file; times are source seconds. |
+| `autocut` | `--project P` `[--track <id\|name\|kind>]` `[--threshold-db N]` `[--min-silence S]` `[--pad S]` `[--max-cut S]` `[--dry-run]` `[--no-save]` | `{ dryRun, cuts, removedSec, durationBefore, durationAfter, ops[], warnings[] }`. The talking-head cleanup: detects silences in every clip's media (once per file), plans ripple trims — cut clips become contiguous fragments — and applies them unless `--dry-run`. Same engine and results as the GUI's ✂ Auto Cut dialog. |
+| `scenes` | `--project P` `--media <nameOrId>` `[--threshold 0..1]` | `{ media: { id, name }, threshold, scenes: [{ time, score }] }`. Read-only scene-change detection (FFmpeg `select='gt(scene,T)',showinfo`); `time` is source seconds, `score` is `null` on FFmpeg builds that don't expose scene scores. |
+| `shorts` | `--project P` `[--count 3]` `[--target-sec 50]` `[--min-sec 15]` `[--max-sec 90]` `[--scenes true\|false]` `[--silences true\|false]` `[--dry-run]` `[--out plan.json]` | `{ dryRun, summary: { count, totalSec, avgScore }, shorts: [{ start, end, duration, score, reasons[], suggestedTitle, clips[] }], warnings[] }`. Read-only highlight scoring (markers, scene density, beat alignment, silence penalties) planning non-overlapping Shorts. Fast + ffmpeg-free by default (uses the project scene cache); `--scenes/--silences true` re-run FFmpeg detection per clip media. `--out` writes the plan JSON (must end `.json`). |
 
 ---
 
@@ -176,6 +181,24 @@ node cli/cli.mjs mix    --project C:\edit\reel.ncproj --ducking true --loudnorm 
 
 # 4. One render for every platform
 node cli/cli.mjs export --project C:\edit\reel.ncproj --out C:\edit\reel.mp4 --targets "youtube,square" --quality high
+```
+
+### Talking-head cleanup (auto cut)
+
+```text
+# 1. See what the detector finds before touching the edit
+node cli/cli.mjs new     --out C:\edit\talk.ncproj
+node cli/cli.mjs import  --project C:\edit\talk.ncproj --files "C:\footage\take3.mp4"
+node cli/cli.mjs add     --project C:\edit\talk.ncproj --media take3.mp4 --at 0
+node cli/cli.mjs silence --project C:\edit\talk.ncproj --media take3.mp4 --threshold-db -35 --min-silence 0.6
+
+# 2. Preview the plan, then apply it (cuts become contiguous fragments, rippled left)
+node cli/cli.mjs autocut --project C:\edit\talk.ncproj --dry-run
+node cli/cli.mjs autocut --project C:\edit\talk.ncproj --min-silence 0.5 --pad 0.12
+
+# 3. Tighten the pace further with a beat-synced montage of the best takes
+node cli/cli.mjs beats   --project C:\edit\talk.ncproj --media music.mp3
+node cli/cli.mjs export  --project C:\edit\talk.ncproj --out C:\edit\talk.mp4 --targets "youtube,shorts"
 ```
 
 ---

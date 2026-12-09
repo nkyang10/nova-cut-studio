@@ -1,0 +1,56 @@
+# Changelog
+
+## v1.2.0 — the creator-workflow release (8 agile sprints)
+
+NovaCut Studio v1.2.0 turns the promo editor into a **daily driver for YouTubers and IG producers**: talking-head cleanup, pro captions, scene intelligence, green screen, sound polish, templates, auto-Shorts, proxies and a background export queue — all local, all scriptable, no subscriptions.
+
+### ✂ Sprint 1 + 1.5 — Talking-Head Turbo (Auto Cut)
+- Silence/dead-air detection via FFmpeg `silencedetect` with tunable threshold (−60…−20 dB) and min-silence length.
+- Detected silences preview as stripes on timeline clips; one click ripple-trims them (fragments stay contiguous, outgoing transitions preserved on the last fragment, single-step undo).
+- Trailing end-of-video dead air now trims too (S1.5 refinement).
+- Headless twins: CLI `silence` and `autocut --dry-run|--pad|--max-cut|--track` produce identical results.
+
+### 💬 Sprint 2 — Caption Pro
+- `*keyword*` emphasis markup in cues: live per-word highlight in the preview (measureText layout, emoji/ZWJ-safe) and burn-in via a generated ASS document (libass color overrides + fade envelopes) travelling through the existing textfile IPC — user text never touches a filter string.
+- New "punchy" caption style (7 styles total) + per-style highlight colors.
+- ✂ Punchy auto-split: breaks cues into ≤5-word/≤32-char phrases at punctuation/conjunction boundaries, never splitting emphasis pairs.
+- Caption export: download cues as `.srt` or `.vtt` with markup preserved.
+
+### 🎞 Sprint 3 — Scene & Shot Intelligence
+- Scene-change detection (`select='gt(scene,T)',showinfo`) — engine module, `media:scenes` IPC, CLI `scenes` command.
+- "Scene cuts…" dialog (`Ctrl+Shift+D`): per-clip scene lists in timeline time, 📍 add markers at scenes, ✂ jump-cut at scene changes (each split individually undoable), B-roll candidates for long static shots with one-click drop onto a dedicated track.
+- Purple scene ticks on clips + ruler.
+
+### 🟢 Sprint 4 — Chroma Key Studio
+- Per-clip green screen: `chromakey` with color/similarity/blend tuning and background replacement (solid color or image, fitted; video backgrounds planned later).
+- Multi-keyed-clip export compositing with collision-free input indexing; injection-safe color validation.
+- Live preview keying at 480p downsample (0.35 ms/frame benchmark, perf-guarded); inspector section in the clip props; CLI `props --chroma-*` flags.
+
+### 🔊 Sprint 5 — Audio Polish Kit
+- Noise removal (`afftdn`, per audio track, before ducking) and one-click voice presets: Podcast / Punchy / ASMR (fixed, validated chains applied before the sidechain).
+- 🗿 SFX library: whoosh, pop, ding, rise, click, swipe — synthesized locally with FFmpeg lavfi (seeded, deterministic), generated into userData and auto-placed on an SFX track.
+- CLI: `mix --noise-remove/--voice-preset`, `sfx --list|--generate`.
+
+### ✨ Sprint 6 — Template & Brand Kit
+- Template catalog: intro, outro/subscribe (with @handle chip), hook card, lower-third (two-phase overlay plan) — pure, deterministic plans with clamping and warnings.
+- ✨ Templates browser (`Ctrl+Shift+B`): live card preview, 6 brand palettes, insert at playhead or timeline end; lower-third splits the underlying clip and paints title phases — one undo step.
+
+### ⚡ Sprint 7 — Shorts Factory
+- Highlight scorer (`highlights.js`): marker weights (hook/gold/funny…), scene-change density, beat alignment, silence penalties → non-overlapping Short plans with speed-aware clip sub-ranges and suggested titles.
+- GUI "⚡ Shorts" dialog (`Ctrl+Shift+H`): score, review reasons, materialize one track per Short in a single history step.
+- CLI `shorts --count/--target-sec/--scenes/--silences/--out plan.json` — read-only, ffmpeg-free by default (uses caches), strict validation.
+
+### 🚀 Sprint 8 — Pro Performance & Polish
+- **Proxy workflow**: lazy 480p H.264 proxies (FNV-1a cache on src|size|mtime, atomic writes, render locks) drive preview + thumbnails; exports always use originals; registry is session-only so machine-local paths never leak into shared `.ncproj` files.
+- **Background export queue**: keep editing while renders run — per-job progress, cancel one/all, show-in-folder, one job per batch target; renderer-side serialization (main process untouched); fixes a progress-listener leak.
+- **First-run tour**: 5 spotlight steps, restartable from help, persisted in `userData/ui-prefs.json`.
+- **A11y pass**: aria-labels on every icon button, `role="dialog"` modals, focus-visible rings, `prefers-reduced-motion` support.
+- Cheat-sheet refresh; `project:read` ENOENT now returns empty (no first-run handler-error noise).
+
+### CLI surface (v1.2.0)
+27 commands: `help new status validate import add split trim move props transition delete subtitle-import subtitle-add subtitle-list export frame preset marker brand mix beats montage silence autocut scenes sfx shorts` — same JSON contract, exit codes and atomic saves as before; `NOVACUT_CORE/FFMPEG/FFPROBE/FONTS` overrides.
+
+### Quality gate
+- `npm test`: **275/275** across 12 suites (store, validate, exporter, chroma, cli, autocut, scenes, templates, highlights, sfx, creator, ui-wiring incl. a11y asserts).
+- `npm run check` + `tools/export-smoke.mjs`: all parse; 10/10 real exports render with 0 warnings.
+- Live-app CDP evidence: `tools/ui-flow.mjs` all flows passed (montage, title card, round-trip, real export); release smoke confirmed every new surface (modals, dock, tour, buttons) with zero page errors.

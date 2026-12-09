@@ -1,0 +1,872 @@
+{
+  "format": "novacut-project",
+  "version": 2,
+  "project": {
+    "name": "Untitled Project",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "preset": "youtube",
+    "tracks": [
+      {
+        "id": "mxflivcfke6aw8c",
+        "kind": "video",
+        "name": "Video 1",
+        "height": 64,
+        "muted": false,
+        "locked": false,
+        "visible": true,
+        "clips": [
+          {
+            "id": "mxfliwhz97l5b91",
+            "mediaId": "mxfliwhwlqs0qnw",
+            "start": 0,
+            "inPoint": 0,
+            "duration": 3,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0.25,
+            "fadeOut": 0.25,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": null
+          }
+        ]
+      },
+      {
+        "id": "mxflivhdjnryzmw",
+        "kind": "video",
+        "name": "Promo montage",
+        "height": 64,
+        "muted": false,
+        "locked": false,
+        "visible": true,
+        "clips": [
+          {
+            "id": "mxflivhiyjcfpjc",
+            "mediaId": "mxflivddi6dzitr",
+            "start": 0,
+            "inPoint": 4.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.35
+            }
+          },
+          {
+            "id": "mxflivhic0qy0jk",
+            "mediaId": "mxflivefza6g5o5",
+            "start": 1.15,
+            "inPoint": 3.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.35
+            }
+          },
+          {
+            "id": "mxflivhi97unf1z",
+            "mediaId": "mxflivfvmfk3er8",
+            "start": 2.3,
+            "inPoint": 0,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhi5ty076w",
+            "mediaId": "mxflivddi6dzitr",
+            "start": 3.45,
+            "inPoint": 4.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.35
+            }
+          },
+          {
+            "id": "mxflivhi7eiobul",
+            "mediaId": "mxflivefza6g5o5",
+            "start": 4.6,
+            "inPoint": 3.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhinczn1xt",
+            "mediaId": "mxflivfvmfk3er8",
+            "start": 5.75,
+            "inPoint": 0,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhip6goop5",
+            "mediaId": "mxflivddi6dzitr",
+            "start": 6.9,
+            "inPoint": 4.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhisi0gbbt",
+            "mediaId": "mxflivefza6g5o5",
+            "start": 8.05,
+            "inPoint": 3.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.35
+            }
+          },
+          {
+            "id": "mxflivhi04l8scz",
+            "mediaId": "mxflivfvmfk3er8",
+            "start": 9.2,
+            "inPoint": 0,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhielqw7o1",
+            "mediaId": "mxflivddi6dzitr",
+            "start": 10.35,
+            "inPoint": 4.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhirb5n5mr",
+            "mediaId": "mxflivefza6g5o5",
+            "start": 11.5,
+            "inPoint": 3.25,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhiaojz5jm",
+            "mediaId": "mxflivfvmfk3er8",
+            "start": 12.65,
+            "inPoint": 0,
+            "duration": 1.5,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": {
+              "type": "fade",
+              "duration": 0.34999999999999964
+            }
+          },
+          {
+            "id": "mxflivhirjhwoym",
+            "mediaId": "mxflivddi6dzitr",
+            "start": 13.8,
+            "inPoint": 4.377,
+            "duration": 1.247,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": null
+          }
+        ]
+      },
+      {
+        "id": "mxflivcf8aap36h",
+        "kind": "audio",
+        "name": "Music",
+        "role": "music",
+        "height": 48,
+        "muted": false,
+        "locked": false,
+        "visible": true,
+        "clips": [
+          {
+            "id": "mxflivhuec7ncjd",
+            "mediaId": "mxflivh25bvf4m2",
+            "start": 0,
+            "inPoint": 0,
+            "duration": 15.046531,
+            "speed": 1,
+            "volume": 1,
+            "opacity": 1,
+            "muted": false,
+            "fit": "contain",
+            "transform": {
+              "x": 0,
+              "y": 0,
+              "scale": 1,
+              "rotation": 0
+            },
+            "fadeIn": 0,
+            "fadeOut": 0,
+            "chroma": {
+              "on": false,
+              "color": "#00ff00",
+              "similarity": 0.3,
+              "blend": 0.1,
+              "bg": {
+                "type": "none",
+                "color": "#000000",
+                "mediaId": null
+              }
+            },
+            "title": {
+              "on": false,
+              "text": "",
+              "x": 960,
+              "y": 540,
+              "size": 64,
+              "color": "#ffffff",
+              "animation": "fade",
+              "bg": false,
+              "bgColor": "#FF8FC7",
+              "bgOpacity": 0.9,
+              "uppercase": false,
+              "font": "rounded"
+            },
+            "transition": null
+          }
+        ]
+      }
+    ],
+    "media": [
+      {
+        "id": "mxflivddi6dzitr",
+        "path": "C:\\Users\\MY\\Desktop\\Development\\video-editing-nova-cut-studio\\.agents\\worktrees\\dsh-97b0714a-50c8\\testmedia\\clip1.mp4",
+        "name": "clip1.mp4",
+        "kind": "video",
+        "duration": 10,
+        "width": 1280,
+        "height": 720,
+        "fps": 30,
+        "hasVideo": true,
+        "hasAudio": true,
+        "thumbUrl": "/__media/C%3A%5CUsers%5CMY%5CAppData%5CRoaming%5CNovaCut%20Studio%5Cthumbs%5Cmxflivddi6dzitr.jpg"
+      },
+      {
+        "id": "mxflivefza6g5o5",
+        "path": "C:\\Users\\MY\\Desktop\\Development\\video-editing-nova-cut-studio\\.agents\\worktrees\\dsh-97b0714a-50c8\\testmedia\\clip2.mp4",
+        "name": "clip2.mp4",
+        "kind": "video",
+        "duration": 8,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "hasVideo": true,
+        "hasAudio": true,
+        "thumbUrl": "/__media/C%3A%5CUsers%5CMY%5CAppData%5CRoaming%5CNovaCut%20Studio%5Cthumbs%5Cmxflivefza6g5o5.jpg"
+      },
+      {
+        "id": "mxflivfvmfk3er8",
+        "path": "C:\\Users\\MY\\Desktop\\Development\\video-editing-nova-cut-studio\\.agents\\worktrees\\dsh-97b0714a-50c8\\testmedia\\still.png",
+        "name": "still.png",
+        "kind": "image",
+        "duration": 5,
+        "width": 1920,
+        "height": 1080,
+        "fps": 30,
+        "hasVideo": true,
+        "hasAudio": false,
+        "thumbUrl": "/__media/C%3A%5CUsers%5CMY%5CAppData%5CRoaming%5CNovaCut%20Studio%5Cthumbs%5Cmxflivfvmfk3er8.jpg"
+      },
+      {
+        "id": "mxflivh25bvf4m2",
+        "path": "C:\\Users\\MY\\Desktop\\Development\\video-editing-nova-cut-studio\\.agents\\worktrees\\dsh-97b0714a-50c8\\testmedia\\music.mp3",
+        "name": "music.mp3",
+        "kind": "audio",
+        "duration": 15.046531,
+        "width": 0,
+        "height": 0,
+        "fps": 30,
+        "hasVideo": false,
+        "hasAudio": true,
+        "thumbUrl": null
+      },
+      {
+        "id": "mxfliwhwlqs0qnw",
+        "path": "C:\\Users\\MY\\AppData\\Roaming\\NovaCut Studio\\cards\\new-drop-card-1796788573654.png",
+        "name": "new-drop-card-1796788573654.png",
+        "kind": "image",
+        "duration": 5,
+        "width": 1080,
+        "height": 608,
+        "fps": 30,
+        "hasVideo": true,
+        "hasAudio": false,
+        "thumbUrl": "/__media/C%3A%5CUsers%5CMY%5CAppData%5CRoaming%5CNovaCut%20Studio%5Cthumbs%5Cmxfliwhwlqs0qnw.jpg"
+      }
+    ],
+    "subtitles": [],
+    "markers": [],
+    "brand": {
+      "on": false,
+      "mediaId": null,
+      "corner": "br",
+      "margin": 48,
+      "scale": 0.16,
+      "opacity": 0.9
+    },
+    "mix": {
+      "ducking": false,
+      "loudnorm": false,
+      "musicVolume": 1,
+      "voiceVolume": 1,
+      "noiseRemove": false,
+      "voicePreset": null
+    },
+    "beats": null,
+    "subtitleStyle": {
+      "on": true,
+      "size": 48,
+      "color": "#ffffff",
+      "bottom": 60,
+      "outline": true,
+      "bg": false,
+      "bgColor": "#FF8FC7",
+      "bgOpacity": 0.9,
+      "animation": "fade",
+      "uppercase": false,
+      "style": "classic"
+    }
+  }
+}

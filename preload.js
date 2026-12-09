@@ -31,6 +31,8 @@ contextBridge.exposeInMainWorld('api', {
   openMediaDialog: () => ipcRenderer.invoke('dialog:openMedia'),
   probe: (p) => ipcRenderer.invoke('media:probe', p),
   thumb: (src, time, outPath) => ipcRenderer.invoke('media:thumb', { src, time, outPath }),
+  // Sprint 8A: low-res preview proxy (cached in userData/proxies by source hash)
+  proxy: (src, mediaId) => ipcRenderer.invoke('media:proxy', { src, mediaId }),
   mediaToken: () => ipcRenderer.invoke('media:token'),
   saveProjectDialog: (name) => ipcRenderer.invoke('dialog:saveProject', name),
   openProjectDialog: () => ipcRenderer.invoke('dialog:openProject'),
@@ -50,6 +52,9 @@ contextBridge.exposeInMainWorld('api', {
   writeFrame: (p, data) => ipcRenderer.invoke('frame:write', { p, data }),
   saveCard: (data, name) => ipcRenderer.invoke('media:saveCard', { data, name }),
   waveform: (src, mediaId) => ipcRenderer.invoke('media:waveform', { src, mediaId }),
+  silences: (src, opts) => ipcRenderer.invoke('media:silences', { src, ...opts }),
+  scenes: (src, opts) => ipcRenderer.invoke('media:scenes', { src, ...opts }),
+  sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
   sessionGet: () => ipcRenderer.invoke('session:get'),
   sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),
   reveal: (p) => ipcRenderer.invoke('app:reveal', p),

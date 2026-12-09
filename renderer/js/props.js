@@ -57,6 +57,7 @@ export function initProps() {
     if (c) setTransition(c.id, { duration: Math.max(0.1, v) });
   });
 
+  bindChromaControls();
   renderProps();
 }
 
@@ -94,6 +95,253 @@ function bindRange(id, valId, key, fmt) {
   });
   el.addEventListener('change', () => { gesture = false; });
   el.addEventListener('blur', () => { gesture = false; });
+}
+
+// ---------- chroma key section (Sprint 4) ----------
+// index.html is owned by another workstream, so this section is created here
+// (same on-demand pattern as ensureMultiPanel) and inserted into #props-form
+// ahead of the transition section. Everything routes through
+// setClipProp(clipId, 'chroma', patch), whose merge semantics keep partial
+// patches (e.g. { on: true }) from clobbering sibling fields.
+const CHROMA_PRESETS = [
+  { label: 'Green', color: '#00ff00' },
+  { label: 'Blue', color: '#0000ff' },
+  { label: 'Magenta', color: '#ff00ff' }
+];
+let chromaSection = null;
+// Direct references to the runtime-created controls. The section is built with
+// document.createElement (index.html is owned by another workstream), so the
+// controls are NEVER looked up by id - holding the references keeps the static
+// ui-wiring id contract intact and avoids repeated getElementById calls.
+const chromaEls = {};
+
+function el(tag, className, text) {
+  const n = document.createElement(tag);
+  if (className) n.className = className;
+  if (text != null) n.textContent = text;
+  return n;
+}
+
+function ensureChromaSection() {
+  if (chromaSection) return chromaSection;
+  const form = $('props-form');
+  if (!form) return null;
+  const sec = el('div', 'prop-section hidden');
+  sec.id = 'sec-chroma';
+  sec.append(el('div', 'prop-head', 'Chroma key'));
+
+  // enable
+  const onRow = el('div', 'prop-row');
+  onRow.append(el('label', null, 'Key out color'));
+  const onBox = el('input');
+  onBox.type = 'checkbox';
+  onBox.id = 'prop-chroma-on';
+  onRow.append(onBox);
+  sec.append(onRow);
+  chromaEls.on = onBox;
+
+  // key colour: preset chips + custom picker
+  const colorRow = el('div', 'prop-row');
+  colorRow.append(el('label', null, 'Key colour'));
+  const chips = el('div', 'mini-toolbar');
+  chips.style.padding = '0';
+  chips.style.border = 'none';
+  chips.style.flex = '1';
+  for (const p of CHROMA_PRESETS) {
+    const b = el('button', 'mini pill', p.label);
+    b.type = 'button';
+    b.dataset.chromaPreset = p.color;
+    b.title = `Key out ${p.color}`;
+    chips.appendChild(b);
+  }
+  const custom = el('input');
+  custom.type = 'color';
+  custom.id = 'prop-chroma-color';
+  custom.value = '#00ff00';
+  custom.title = 'Custom key colour';
+  chips.appendChild(custom);
+  colorRow.append(chips);
+  sec.append(colorRow);
+  chromaEls.color = custom;
+  chromaEls.chips = chips;
+
+  // similarity / blend sliders with readouts
+  const sliderRow = (label, key, valKey) => {
+    const row = el('div', 'prop-row');
+    row.append(el('label', null, label));
+    const range = el('input');
+    range.type = 'range';
+    range.id = `prop-chroma-${key}`;
+    range.min = '0';
+    range.max = '1';
+    range.step = '0.01';
+    const val = el('span', 'prop-static');
+    val.id = `prop-chroma-${key}-val`;
+    row.append(range, val);
+    chromaEls[key] = range;
+    chromaEls[`${key}Val`] = val;
+    return row;
+  };
+  sec.append(sliderRow('Similarity', 'sim', 'simVal'));
+  sec.append(sliderRow('Blend', 'blend', 'blendVal'));
+
+  // background: none / color / image
+  const bgRow = el('div', 'prop-row');
+  bgRow.append(el('label', null, 'Background'));
+  const bgType = el('select');
+  bgType.id = 'prop-chroma-bg-type';
+  for (const [v, label] of [['none', 'None'], ['color', 'Solid color'], ['image', 'Image']]) {
+    const o = el('option', null, label);
+    o.value = v;
+    bgType.appendChild(o);
+  }
+  bgRow.append(bgType);
+  sec.append(bgRow);
+  chromaEls.bgType = bgType;
+
+  const bgColorRow = el('div', 'prop-row hidden');
+  bgColorRow.id = 'prop-chroma-bg-color-row';
+  bgColorRow.append(el('label', null, 'BG colour'));
+  const bgColor = el('input');
+  bgColor.type = 'color';
+  bgColor.id = 'prop-chroma-bg-color';
+  bgColor.value = '#000000';
+  bgColorRow.append(bgColor);
+  sec.append(bgColorRow);
+  chromaEls.bgColorRow = bgColorRow;
+  chromaEls.bgColor = bgColor;
+
+  const bgImageRow = el('div', 'prop-row wide hidden');
+  bgImageRow.id = 'prop-chroma-bg-image-row';
+  const bgImageWrap = el('div');
+  bgImageWrap.append(el('label', null, 'BG image (media library)'));
+  const list = el('div', 'mini-toolbar');
+  list.id = 'prop-chroma-bg-images';
+  list.style.padding = '4px 0 0 0';
+  list.style.border = 'none';
+  list.style.flexWrap = 'wrap';
+  list.style.maxHeight = '120px';
+  list.style.overflowY = 'auto';
+  bgImageWrap.append(list);
+  bgImageRow.append(bgImageWrap);
+  sec.append(bgImageRow);
+  chromaEls.bgImageRow = bgImageRow;
+  chromaEls.bgImages = list;
+
+  const hint = el('div', 'prop-row');
+  hint.append(el('span', 'prop-static', 'Video backgrounds are not supported yet.'));
+  sec.append(hint);
+
+  // insert ahead of the transition section when present
+  const trans = $('sec-transition');
+  if (trans && trans.parentNode === form) form.insertBefore(sec, trans);
+  else form.appendChild(sec);
+  chromaSection = sec;
+  return sec;
+}
+
+// Slider binding for chroma fields: same one-history-entry-per-gesture rule as
+// bindRange, but patches go through the merging setClipProp('chroma', ...) path.
+// Takes the elements directly (no id lookups - see chromaEls).
+function bindChromaRange(rangeEl, valEl, field, fmt) {
+  if (!rangeEl) return;
+  let gesture = false;
+  rangeEl.addEventListener('pointerdown', () => { gesture = false; });
+  rangeEl.addEventListener('keydown', () => { gesture = false; });
+  rangeEl.addEventListener('input', () => {
+    if (suppress) return;
+    const c = selectedClip();
+    if (!c) return;
+    const v = parseFloat(rangeEl.value);
+    if (!Number.isFinite(v)) return;
+    if (!gesture) { pushHistory(); gesture = true; }
+    if (valEl) valEl.textContent = fmt(v);
+    setClipProp(c.id, 'chroma', { [field]: v }, false);
+  });
+  rangeEl.addEventListener('change', () => { gesture = false; });
+  rangeEl.addEventListener('blur', () => { gesture = false; });
+}
+
+function bindChromaControls() {
+  const sec = ensureChromaSection();
+  if (!sec) return;
+  const patch = (p) => { const c = selectedClip(); if (c) setClipProp(c.id, 'chroma', p); };
+  chromaEls.on.addEventListener('change', e => {
+    if (suppress) return;
+    patch({ on: e.target.checked });
+  });
+  for (const chip of chromaEls.chips.querySelectorAll('[data-chroma-preset]')) {
+    chip.addEventListener('click', () => {
+      if (suppress) return;
+      patch({ color: chip.dataset.chromaPreset });
+    });
+  }
+  chromaEls.color.addEventListener('change', e => {
+    if (suppress) return;
+    patch({ color: e.target.value });
+  });
+  const pct = v => `${Math.round(v * 100)}%`;
+  bindChromaRange(chromaEls.sim, chromaEls.simVal, 'similarity', pct);
+  bindChromaRange(chromaEls.blend, chromaEls.blendVal, 'blend', pct);
+  chromaEls.bgType.addEventListener('change', e => {
+    if (suppress) return;
+    patch({ bg: { type: e.target.value } });
+  });
+  chromaEls.bgColor.addEventListener('change', e => {
+    if (suppress) return;
+    patch({ bg: { color: e.target.value } });
+  });
+}
+
+const isHex6 = (v) => /^#[0-9a-fA-F]{6}$/.test(String(v == null ? '' : v));
+
+// Populate the section for the selected clip (called under suppress = true).
+function renderChromaInputs(clip) {
+  const ch = (clip && clip.chroma && typeof clip.chroma === 'object') ? clip.chroma : {};
+  const bg = (ch.bg && typeof ch.bg === 'object') ? ch.bg : {};
+  chromaEls.on.checked = !!ch.on;
+  chromaEls.color.value = isHex6(ch.color) ? ch.color : '#00ff00';
+  const sim = Number.isFinite(Number(ch.similarity)) ? clampNum(Number(ch.similarity), 0, 1) : 0.3;
+  const blend = Number.isFinite(Number(ch.blend)) ? clampNum(Number(ch.blend), 0, 1) : 0.1;
+  chromaEls.sim.value = sim;
+  chromaEls.simVal.textContent = `${Math.round(sim * 100)}%`;
+  chromaEls.blend.value = blend;
+  chromaEls.blendVal.textContent = `${Math.round(blend * 100)}%`;
+  const type = ['none', 'color', 'image'].includes(bg.type) ? bg.type : 'none';
+  chromaEls.bgType.value = type;
+  chromaEls.bgColorRow.classList.toggle('hidden', type !== 'color');
+  chromaEls.bgColor.value = isHex6(bg.color) ? bg.color : '#000000';
+  chromaEls.bgImageRow.classList.toggle('hidden', type !== 'image');
+  if (type === 'image') renderChromaImagePicker(bg);
+}
+
+// Media-library image picker, rebuilt per render (the library can change).
+// Self-contained: no app.js/index.html hooks.
+function renderChromaImagePicker(bg) {
+  const wrap = chromaEls.bgImages;
+  if (!wrap) return;
+  wrap.textContent = '';
+  const images = (state.project.media || []).filter(m => m && m.kind === 'image');
+  if (!images.length) {
+    wrap.appendChild(el('span', 'prop-static', 'No images in the media library yet.'));
+    return;
+  }
+  for (const m of images) {
+    const b = el('button', 'mini pill', m.name || m.id);
+    b.type = 'button';
+    b.title = m.path || m.name || '';
+    if (bg.mediaId === m.id) {
+      b.style.background = '#FF5C93';
+      b.style.borderColor = '#FF5C93';
+      b.style.color = '#fff';
+    }
+    b.addEventListener('click', () => {
+      if (suppress) return;
+      const c = selectedClip();
+      if (c) setClipProp(c.id, 'chroma', { bg: { type: 'image', mediaId: m.id } });
+    });
+    wrap.appendChild(b);
+  }
 }
 
 // ---------- multi-selection helper panel (created on demand) ----------
@@ -226,6 +474,14 @@ function renderProps() {
     $('prop-title-bgcolor').value = /^#[0-9a-fA-F]{6}$/.test(title.bgColor || '') ? title.bgColor : '#ff8fc7';
     $('prop-title-upper').checked = !!title.uppercase;
 
+    // chroma key section: video clips only (stills cannot be keyed)
+    const chromaSec = ensureChromaSection();
+    if (chromaSec) {
+      const showChroma = !!(media && media.kind === 'video');
+      chromaSec.classList.toggle('hidden', !showChroma);
+      if (showChroma) renderChromaInputs(clip);
+    }
+
     // transition section: show if this clip has an outgoing transition
     const hasTrans = !!clip.transition;
     $('sec-transition').classList.toggle('hidden', !hasTrans);
@@ -239,6 +495,7 @@ function renderProps() {
     $('sec-video').classList.add('hidden');
     $('sec-audio').classList.add('hidden');
     $('sec-title').classList.add('hidden');
+    if (chromaSection) chromaSection.classList.add('hidden');
     $('sec-transition').classList.remove('hidden');
     if (transClip.transition) {
       $('prop-trans-type').value = transClip.transition.type;

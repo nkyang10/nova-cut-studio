@@ -99,30 +99,37 @@ export const EXPORT_TARGETS = [
 ];
 
 // Caption looks. `patch` is applied to project.subtitleStyle.
+// `highlightColor` tints *emphasis* markup in the cue text (see
+// subtitles.js parseEmphasis); it defaults to the pink app accent when a
+// style or project predates the field.
 export const CAPTION_STYLES = [
   {
     id: 'classic', label: 'Classic', swatch: ['#FFFFFF', '#4A3B52'],
-    patch: { size: 48, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.75, animation: 'fade', uppercase: false }
+    patch: { size: 48, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.75, animation: 'fade', uppercase: false, highlightColor: '#FF5C93' }
   },
   {
     id: 'bubble', label: 'Bubble', swatch: ['#FF8FC7', '#FFFFFF'],
-    patch: { size: 44, color: '#ffffff', outline: false, bg: true, bgColor: '#FF8FC7', bgOpacity: 0.92, animation: 'pop', uppercase: false }
+    patch: { size: 44, color: '#ffffff', outline: false, bg: true, bgColor: '#FF8FC7', bgOpacity: 0.92, animation: 'pop', uppercase: false, highlightColor: '#FFE9A8' }
   },
   {
     id: 'bold', label: 'Bold Pop', swatch: ['#FFE9A8', '#4A3B52'],
-    patch: { size: 58, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'pop', uppercase: true }
+    patch: { size: 58, color: '#ffffff', outline: true, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'pop', uppercase: true, highlightColor: '#FF5C93' }
+  },
+  {
+    id: 'punchy', label: 'Punchy', swatch: ['#FF5C93', '#FFFFFF'],
+    patch: { size: 60, color: '#ffffff', outline: true, bg: true, bgColor: '#4A3B52', bgOpacity: 0.92, animation: 'pop', uppercase: true, bold: true, highlightColor: '#FF5C93' }
   },
   {
     id: 'highlight', label: 'Highlight', swatch: ['#FFE9A8', '#4A3B52'],
-    patch: { size: 50, color: '#4A3B52', outline: false, bg: true, bgColor: '#FFE9A8', bgOpacity: 0.95, animation: 'slideup', uppercase: false }
+    patch: { size: 50, color: '#4A3B52', outline: false, bg: true, bgColor: '#FFE9A8', bgOpacity: 0.95, animation: 'slideup', uppercase: false, highlightColor: '#FF5C93' }
   },
   {
     id: 'candy', label: 'Candy', swatch: ['#FF5C93', '#FFFFFF'],
-    patch: { size: 52, color: '#ffffff', outline: true, bg: true, bgColor: '#FF5C93', bgOpacity: 0.85, animation: 'pop', uppercase: false }
+    patch: { size: 52, color: '#ffffff', outline: true, bg: true, bgColor: '#FF5C93', bgOpacity: 0.85, animation: 'pop', uppercase: false, highlightColor: '#FFE9A8' }
   },
   {
     id: 'clean', label: 'Clean', swatch: ['#FFFFFF', '#8A7B93'],
-    patch: { size: 46, color: '#ffffff', outline: false, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'fade', uppercase: false }
+    patch: { size: 46, color: '#ffffff', outline: false, bg: false, bgColor: '#4A3B52', bgOpacity: 0.7, animation: 'fade', uppercase: false, highlightColor: '#FF5C93' }
   }
 ];
 
@@ -140,6 +147,40 @@ export const CARD_STYLES = [
   { id: 'butter', label: 'Butter', from: '#FFF4D1', to: '#FFE9A8', ink: '#5A4A2E', accent: '#E0A63A' },
   { id: 'sky', label: 'Sky', from: '#DDEEFF', to: '#A9D4FF', ink: '#33465E', accent: '#3D8BE0' }
 ];
+
+// Brand kit: creator-friendly colour palettes (Sprint 6). Each palette mirrors
+// the CARD_STYLES shape (from/to gradient stops, accent, ink text colour) so
+// drawCard, template plans and the GUI can all consume the same objects.
+export const BRAND_PALETTES = [
+  { id: 'candy', name: 'Candy Pop', from: '#FFE1EF', to: '#FFB3D9', accent: '#FF5C93', ink: '#4A3B52' },
+  { id: 'mint', name: 'Fresh Mint', from: '#D7F7EE', to: '#9FE8D2', accent: '#2FA98A', ink: '#3F5B53' },
+  { id: 'sunset', name: 'Sunset Glow', from: '#FFE8D1', to: '#FFB59C', accent: '#FF7A59', ink: '#5A3A2E' },
+  { id: 'ocean', name: 'Ocean Breeze', from: '#DDEEFF', to: '#A9D4FF', accent: '#3D8BE0', ink: '#33465E' },
+  { id: 'grape', name: 'Grape Soda', from: '#E9DDFF', to: '#CDB4FF', accent: '#8B6BFF', ink: '#443A63' },
+  { id: 'midnight', name: 'Midnight Neon', from: '#2B2440', to: '#4A3B63', accent: '#FFD3E4', ink: '#FFFFFF' }
+];
+
+export const BRAND_PALETTE_IDS = BRAND_PALETTES.map(p => p.id);
+
+// Palette lookup. Unknown ids fall back to the first palette so a stale saved
+// project never renders without colours (same philosophy as styleFor in cards.js).
+export function paletteById(id) {
+  return BRAND_PALETTES.find(p => p.id === id) || BRAND_PALETTES[0];
+}
+
+// Font presets for titles and cards. `family` is the binary choice the export
+// path understands ('rounded' | 'ui', see titleFontFamily in exporter.js);
+// `canvas` is the CSS font stack used when drawing cards in the renderer.
+export const BRAND_FONT_PRESETS = [
+  { id: 'rounded', name: 'Rounded', family: 'rounded', weight: 700, canvas: "Fredoka, Nunito, 'Segoe UI', sans-serif", hint: 'Cute display face (bundled Fredoka)' },
+  { id: 'ui', name: 'Clean Sans', family: 'ui', weight: 700, canvas: "Nunito, 'Segoe UI', sans-serif", hint: 'Neutral sans for dense text' }
+];
+
+export const BRAND_FONT_IDS = BRAND_FONT_PRESETS.map(f => f.id);
+
+export function brandFontById(id) {
+  return BRAND_FONT_PRESETS.find(f => f.id === id) || BRAND_FONT_PRESETS[0];
+}
 
 // Ready-to-use card copy for promos.
 export const CARD_TEMPLATES = [

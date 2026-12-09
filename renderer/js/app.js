@@ -4,26 +4,43 @@ import {
   undo, redo, deserialize, timelineDuration, setPlayhead,
   splitAtPlayhead, deleteSelection, selectedClip, selectClip, clearSelection,
   addClipToTrack, compatible, getTrack, clipsSorted, setTransition, setClipProp,
-  findClipTrack, reconcileTrack, removeMedia, clipEnd, addMediaInfo, getClip,
+  findClipTrack, reconcileTrack, removeMedia, clipEnd, addMediaInfo, getClip, getClipAt,
   addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue,
   setSubtitleStyle, replaceSubtitleCues, applyCaptionStyle,
   setProjectPreset, setProjectFormat, setProjectName,
   addMarker, setBrand, setMix, setTrackRole, setClipFit,
-  setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips
+  setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
+  setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip
 } from './store.js';
-import { parseSubtitles, isSubtitleFile } from './subtitles.js';
-import { uid, clamp, fmtTC, fmtDur, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
+import { parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt } from './subtitles.js';
+import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
-  presetIdFor, aspectLabel, getPreset, captionStyle
+  BRAND_PALETTES,
+  presetIdFor, aspectLabel, getPreset, captionStyle, paletteById
 } from './presets.js';
 import { detectBeats } from './beat.js';
 import { planMontage, shotLengthForBpm } from './montage.js';
+import { planAutoCut, AUTO_CUT_DEFAULTS } from './autocut.js';
+import {
+  SCENE_DEFAULTS, planSceneMarkers, sceneCandidates, mapSourceRange,
+  setSceneData, getSceneData, clearSceneData, allSceneData
+} from './scenes.js';
+import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
 import { drawCard, cardFileName } from './cards.js';
+import {
+  TEMPLATE_CATALOG, templateById, buildTemplate,
+  defaultTemplateOpts, overlayPhaseBoundary
+} from './templates.js';
+import { listSfx } from './sfx.js';
 import * as preview from './preview.js';
 import { initTimeline, renderCtxMenu, serializeProject, redrawTimeline, zoomFit } from './timeline.js';
 import { initProps } from './props.js';
-import { runExport, isExporting, setFontDir } from './exporter.js';
+import {
+  runExport, isExporting, setFontDir,
+  enqueueExports, cancelExportJob, cancelAllExports, clearFinishedExports,
+  getExportQueue, onExportQueueChange
+} from './exporter.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -437,6 +454,57 @@ function splitLongCues() {
   toast(`Split into ${out.length} shorter cues`, 'good');
 }
 
+// ✂ Punchy: break every cue into short phrases (≤5 words / ≤32 chars, see
+// splitCuePunchy — emphasis markup stays intact) and re-time the fragments
+// across the original cue window, weighted by each fragment's word count.
+// One history step via replaceSubtitleCues(); the first fragment keeps the
+// original cue id, the rest get fresh ones (same pattern as splitLongCues).
+function splitCuesPunchy() {
+  const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
+  const out = [];
+  let splitCount = 0;
+  for (const cue of cues) {
+    const frags = splitCuePunchy(cue.text);
+    if (frags.length <= 1) { out.push(cue); continue; }
+    splitCount++;
+    const total = Math.max(0.6, cue.end - cue.start);
+    const weights = frags.map(f => Math.max(1, String(f).split(/\s+/).filter(Boolean).length));
+    const totalW = weights.reduce((a, b) => a + b, 0);
+    const bounds = [Math.round(cue.start * 100) / 100];
+    let acc = 0;
+    for (const w of weights) {
+      acc += w;
+      let b = Math.round((cue.start + total * (acc / totalW)) * 100) / 100;
+      // rounding must never invert or collapse the fragment boundaries
+      if (b <= bounds[bounds.length - 1]) b = Math.round((bounds[bounds.length - 1] + 0.01) * 100) / 100;
+      bounds.push(b);
+    }
+    frags.forEach((t, i) => {
+      out.push({ id: i === 0 ? cue.id : uid(), start: bounds[i], end: bounds[i + 1], text: t });
+    });
+  }
+  if (!splitCount) { toast('No captions need a punchy split', 'warn'); return; }
+  replaceSubtitleCues(out);
+  renderSubs();
+  toast(`Punchy split: ${splitCount} cue${splitCount === 1 ? '' : 's'} → ${out.length} short phrases`, 'good');
+}
+
+// ⬇ Export: download the whole cue list as .srt or .vtt (format chosen by the
+// select beside the button). cuesToSrt/cuesToVtt sort by start, clamp times
+// and strip control chars; *emphasis* markup is preserved verbatim.
+function exportCaptions() {
+  const cues = state.project.subtitles;
+  if (!cues.length) { toast('No captions to export yet', 'warn'); return; }
+  const fmtEl = $('sub-export-fmt');
+  const fmt = fmtEl && fmtEl.value === 'vtt' ? 'vtt' : 'srt';
+  const text = fmt === 'vtt' ? cuesToVtt(cues) : cuesToSrt(cues);
+  const name = (state.project.name || 'captions').replace(/[\\/:*?"<>|]+/g, '-') + '.' + fmt;
+  download(name, text);
+  const written = cues.filter(c => String(c.text || '').trim()).length;
+  toast(`Exported ${written} cue${written === 1 ? '' : 's'} as .${fmt.toUpperCase()}`, 'good');
+  setStatus(`Captions exported: ${name}`);
+}
+
 function wireSubsUI() {
   $('tab-media').addEventListener('click', () => switchTab('media'));
   $('tab-subs').addEventListener('click', () => switchTab('subs'));
@@ -448,6 +516,8 @@ function wireSubsUI() {
   });
   $('btn-subs-import').addEventListener('click', importSubtitles);
   $('btn-subs-split').addEventListener('click', splitLongCues);
+  $('btn-subs-punchy').addEventListener('click', splitCuesPunchy);
+  $('btn-subs-export').addEventListener('click', exportCaptions);
   $('sub-on').addEventListener('change', e => setSubtitleStyle({ on: e.target.checked }));
   $('sub-bg').addEventListener('change', e => setSubtitleStyle({ bg: e.target.checked }));
   $('sub-outline').addEventListener('change', e => setSubtitleStyle({ outline: e.target.checked }));
@@ -505,11 +575,30 @@ function renderStudio() {
   const mix = p.mix || {};
   $('mix-ducking').checked = !!mix.ducking;
   $('mix-loudnorm').checked = !!mix.loudnorm;
+  $('mix-noise').checked = !!mix.noiseRemove;
   $('mix-music').value = mix.musicVolume == null ? 1 : mix.musicVolume;
   $('mix-voice').value = mix.voiceVolume == null ? 1 : mix.voiceVolume;
+  $('mix-voice-preset').value = mix.voicePreset || 'none';
+  updatePresetHint();
 
   renderBeatsInfo();
   updateFormatChip();
+}
+
+// Sprint 5: one-line explainer under the voice-preset select, kept in sync
+// with the exporter's fixed chains (VOICE_PRESET_FILTERS in exporter.js).
+const VOICE_PRESET_HINTS = {
+  podcast: 'Podcast: warm low-mid body, gentle compression and a presence lift — speech that feels “in the room”.',
+  punchy: 'Punchy: fast compressor, treble sparkle and extra gain — hooks and intros that jump out.',
+  asmr: 'ASMR: soft low-pass and a slow, gentle compressor — whisper-quiet, close and calm.'
+};
+function updatePresetHint() {
+  const el = $('mix-preset-hint');
+  if (!el) return;
+  const v = state.project.mix ? state.project.mix.voicePreset : null;
+  el.textContent = v && VOICE_PRESET_HINTS[v]
+    ? VOICE_PRESET_HINTS[v]
+    : 'Presets shape your voice-role tracks on export. None leaves the voice untouched.';
 }
 
 function renderBrandPicker() {
@@ -647,6 +736,16 @@ function wireStudio() {
 
   $('mix-ducking').addEventListener('change', e => { setMix({ ducking: e.target.checked }); toast(e.target.checked ? 'Music will duck under voice' : 'Auto-duck off', 'info', 2200); });
   $('mix-loudnorm').addEventListener('change', e => setMix({ loudnorm: e.target.checked }));
+  $('mix-noise').addEventListener('change', e => {
+    setMix({ noiseRemove: e.target.checked });
+    toast(e.target.checked ? 'Noise removal on — hiss and hum get cleaned up' : 'Noise removal off', 'info', 2200);
+  });
+  $('mix-voice-preset').addEventListener('change', e => {
+    const v = e.target.value;
+    setMix({ voicePreset: v === 'none' ? null : v });
+    updatePresetHint();
+    if (v !== 'none') toast(`Voice preset: ${v} — applied to voice tracks on export`, 'info', 2600);
+  });
   const mixSlider = (id, key) => {
     const el = $(id);
     let gesture = false;
@@ -741,6 +840,88 @@ async function toggleRecord() {
   setStatus('Recording voiceover… press 🎙 again to stop');
 }
 
+// ---------- SFX library (Sprint 5, Audio Polish Kit) ----------
+// Effects are synthesised by main.js ('sfx:generate' mirrors renderer/js/sfx.js);
+// the generated wav lands in userData/sfx (the same confinement rule as the
+// voiceover recordings in userData/recordings) and is imported like any media.
+function openSfxModal() {
+  const host = $('sfx-list');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const e of listSfx()) {
+    const row = document.createElement('div');
+    row.className = 'sfx-row';
+    const info = document.createElement('div');
+    info.className = 'sfx-info';
+    const head = document.createElement('div');
+    head.className = 'sfx-head';
+    head.textContent = e.name;
+    const dur = document.createElement('span');
+    dur.className = 'sfx-dur';
+    // SFX are sub-2s: fmtDur's mm:ss would just read "00:00", so label in seconds
+    dur.textContent = Number.isFinite(e.duration)
+      ? (e.duration < 1 ? e.duration.toFixed(2) : e.duration.toFixed(1)) + 's'
+      : '';
+    head.appendChild(dur);
+    const desc = document.createElement('div');
+    desc.className = 'sfx-desc';
+    desc.textContent = e.description;
+    info.append(head, desc);
+    const btn = document.createElement('button');
+    btn.className = 'mini pill';
+    btn.textContent = 'Generate';
+    btn.title = `Synthesise ${e.name} and add it at the playhead`;
+    btn.addEventListener('click', () => generateSfx(e, btn));
+    row.append(info, btn);
+    host.appendChild(row);
+  }
+  $('sfx-modal').classList.remove('hidden');
+}
+
+async function generateSfx(entry, btn) {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = 'Generating…';
+  setStatus(`Synthesising ${entry.name}…`);
+  try {
+    const ud = await window.api.userData();
+    if (!ud) throw new Error('the app data folder is unavailable');
+    // stable per-effect name: re-generating overwrites the wav (-y in main.js)
+    // and re-plants a fresh clip, keeping the media bin tidy.
+    const outPath = ud + '\\sfx\\' + 'sfx-' + entry.id + '.wav';
+    const res = await window.api.sfxGenerate(entry.id, outPath);
+    let [m] = await importMedia([res.outPath]);
+    if (!m) {
+      // already imported from an earlier generate: find it by normalised path
+      const norm = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
+      m = state.project.media.find(x => norm(x.path) === norm(res.outPath));
+    }
+    if (!m) throw new Error('the generated file could not be imported');
+    let at = state.project.tracks.find(t => t.kind === 'audio' && t.role === 'sfx' && !t.locked);
+    if (!at) {
+      at = addTrack('audio');
+      setTrackRole(at.id, 'sfx');
+    }
+    addClipToTrack(at.id, m.id, state.playhead);
+    renderMediaBin();
+    toast(`${entry.name} added to ${at.name} at the playhead`, 'good');
+    setStatus(`${entry.name} synthesised — ${(res.seconds || entry.duration).toFixed(2)}s of audio`);
+  } catch (e) {
+    toast('SFX generation failed: ' + e.message, 'bad');
+    setStatus('SFX generation failed');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+function wireSfx() {
+  $('btn-sfx').addEventListener('click', openSfxModal);
+  $('sfx-close').addEventListener('click', () => $('sfx-modal').classList.add('hidden'));
+  $('sfx-done').addEventListener('click', () => $('sfx-modal').classList.add('hidden'));
+}
+
 // ---------- project files ----------
 async function readSession() {
   try {
@@ -807,6 +988,7 @@ async function openProjectPath(p) {
   try {
     const json = await window.api.readProject(p);
     deserialize(json);
+    clearSceneData(); // the scene cache is session-local to the old project's media
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -825,6 +1007,7 @@ async function openProjectPath(p) {
 function doNew(preset = null) {
   if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
   newProject(preset);
+  clearSceneData(); // a new project has no analyzed media yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -998,6 +1181,7 @@ async function openWelcome() {
 function closeWelcome() {
   state.welcomeOpen = false;
   $('welcome').classList.add('hidden');
+  maybeStartTour(); // first launch only - the prefs flag makes this a no-op after
 }
 
 function wireWelcome() {
@@ -1007,6 +1191,165 @@ function wireWelcome() {
   $('btn-logo').addEventListener('click', openWelcome);
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.welcomeOpen) closeWelcome();
+  });
+}
+
+// ---------- onboarding tour (S8) ----------
+// First-run guided tour: import -> timeline -> creator tools -> export -> fun.
+// Persistence: session:set only whitelists the recent/autosave keys (main.js
+// drops anything else), and localStorage is keyed by the per-launch
+// 127.0.0.1:<ephemeral-port> origin, so the flag lives in a tiny prefs JSON in
+// userData - the same pattern the autosave pointer uses (ud + '\\thumbs').
+const TOUR_STEPS = [
+  {
+    target: '#btn-import',
+    title: 'Import your media',
+    text: 'Videos, photos, music and subtitle files — drag & drop them onto the window or press <b>Ctrl+I</b>. Everything stays on your PC.'
+  },
+  {
+    target: '#timeline-panel',
+    title: 'Build your timeline',
+    text: 'Drag clips onto the tracks. <b>Overlap two clips</b> for a transition, press <b>R</b> for the razor tool and <b>Ctrl+K</b> to split at the playhead.'
+  },
+  {
+    target: '.right-tools',
+    title: 'Creator superpowers',
+    text: '<b>✂ Auto Cut</b> trims dead air, <b>🎞 Scene cuts</b> finds shot changes, <b>⚡ Shorts</b> scores your best moments, and <b>✨ Templates</b> + <b>🔊 SFX</b> polish the rest.'
+  },
+  {
+    target: '#btn-export',
+    title: 'Export everywhere',
+    text: '<b>Ctrl+E</b> opens the export dialog — pick one size or several, and NovaCut renders in the <b>background queue</b> while you keep editing.'
+  },
+  {
+    target: null,
+    title: 'Have fun! 🎉',
+    text: 'That’s the whole flow. Press <b>F1</b> anytime for the full shortcut cheat-sheet — this tour can be restarted from there.'
+  }
+];
+let tourOpen = false;
+let tourStep = 0;
+let tourFlagChecked = false;
+
+let uiPrefsPath = null;
+async function getUiPrefsPath() {
+  if (!uiPrefsPath) {
+    const ud = await window.api.userData();
+    uiPrefsPath = ud + '\\ui-prefs.json';
+  }
+  return uiPrefsPath;
+}
+
+async function readUiPrefs() {
+  try {
+    return JSON.parse(await window.api.readProject(await getUiPrefsPath())) || {};
+  } catch (e) {
+    return {}; // first run / unreadable file: treat as empty prefs
+  }
+}
+
+async function writeUiPrefs(patch) {
+  try {
+    const cur = await readUiPrefs();
+    await window.api.writeProject(await getUiPrefsPath(), JSON.stringify({ ...cur, ...patch }));
+  } catch (e) { /* the tour must never break the app */ }
+}
+
+async function maybeStartTour() {
+  if (tourFlagChecked || tourOpen) return;
+  tourFlagChecked = true;
+  try {
+    const prefs = await readUiPrefs();
+    if (prefs.tourDone === true) return;
+    startTour();
+  } catch (e) { /* never block editing on the tour flag */ }
+}
+
+function startTour() {
+  const t = $('tour');
+  if (!t) return;
+  tourOpen = true;
+  tourStep = 0;
+  t.classList.remove('hidden');
+  renderTourStep();
+}
+
+function endTour(markDone) {
+  tourOpen = false;
+  const t = $('tour');
+  if (t) {
+    t.classList.add('hidden');
+    t.classList.remove('dim');
+  }
+  if (markDone) writeUiPrefs({ tourDone: true });
+}
+
+function renderTourStep() {
+  const step = TOUR_STEPS[tourStep];
+  if (!step) { endTour(true); return; }
+  $('tour-step').textContent = `Step ${tourStep + 1} of ${TOUR_STEPS.length}`;
+  $('tour-title').textContent = step.title;
+  $('tour-text').innerHTML = step.text; // static strings defined above
+  const dots = $('tour-dots');
+  dots.innerHTML = '';
+  TOUR_STEPS.forEach((_, i) => {
+    const d = document.createElement('i');
+    if (i === tourStep) d.className = 'on';
+    dots.appendChild(d);
+  });
+  $('tour-back').disabled = tourStep === 0;
+  $('tour-next').textContent = tourStep === TOUR_STEPS.length - 1 ? 'Let’s go!' : 'Next';
+  positionTour(step);
+}
+
+function positionTour(step) {
+  const spot = $('tour-spot');
+  const card = $('tour-card');
+  const root = $('tour');
+  if (!spot || !card || !root) return;
+  const target = step.target ? document.querySelector(step.target) : null;
+  if (!target) {
+    // centered card, gentle dim, no spotlight
+    spot.classList.add('hidden');
+    root.classList.add('dim');
+    card.classList.add('tour-centered');
+    return;
+  }
+  root.classList.remove('dim');
+  card.classList.remove('tour-centered');
+  const r = target.getBoundingClientRect();
+  const pad = 8;
+  spot.classList.remove('hidden');
+  spot.style.left = Math.max(0, r.left - pad) + 'px';
+  spot.style.top = Math.max(0, r.top - pad) + 'px';
+  spot.style.width = (r.width + pad * 2) + 'px';
+  spot.style.height = (r.height + pad * 2) + 'px';
+  // card placement: below the target when it fits, otherwise above; clamped
+  const cw = 360;
+  const ch = card.offsetHeight || 200;
+  const x = clamp(r.left + r.width / 2 - cw / 2, 12, Math.max(12, window.innerWidth - cw - 12));
+  let y = r.bottom + pad + 14;
+  if (y + ch > window.innerHeight - 12) y = Math.max(12, r.top - pad - 14 - ch);
+  card.style.left = x + 'px';
+  card.style.top = y + 'px';
+}
+
+function wireTour() {
+  $('tour-skip').addEventListener('click', () => endTour(true));
+  $('tour-back').addEventListener('click', () => {
+    if (tourStep > 0) { tourStep--; renderTourStep(); }
+  });
+  $('tour-next').addEventListener('click', () => {
+    if (tourStep >= TOUR_STEPS.length - 1) {
+      endTour(true);
+      toast('You’re ready — happy editing! 🌸', 'good', 3600);
+    } else {
+      tourStep++;
+      renderTourStep();
+    }
+  });
+  window.addEventListener('resize', () => {
+    if (tourOpen) positionTour(TOUR_STEPS[tourStep]);
   });
 }
 
@@ -1074,6 +1417,9 @@ function wireToolbar() {
   $('btn-export').addEventListener('click', () => openExportModal(false));
   $('btn-montage').addEventListener('click', openMontage);
   $('btn-montage2').addEventListener('click', openMontage);
+  $('btn-templates').addEventListener('click', openTemplates);
+  $('btn-autocut').addEventListener('click', openAutoCut);
+  $('btn-scenecuts').addEventListener('click', openSceneCuts);
   $('btn-titlecard').addEventListener('click', openCardModal);
   $('btn-card2').addEventListener('click', openCardModal);
   $('btn-help').addEventListener('click', openHelp);
@@ -1222,7 +1568,8 @@ function setResolutionSelect() {
 }
 
 function openExportModal(fromStudio = false) {
-  if (isExporting()) { toast('An export is already running', 'warn'); return; }
+  // No isExporting() guard any more: the background queue accepts more jobs
+  // while renders are running - that is the whole point of Sprint 8B.
   if (timelineDuration() <= 0) { toast('The timeline is empty — add clips first', 'warn'); return; }
   if (fromStudio) switchTab('project');
   renderExportTargets();
@@ -1324,36 +1671,185 @@ function exportJobs(outPath) {
   return jobs;
 }
 
-async function startExport() {
-  if (isExporting()) { toast('An export is already running', 'warn'); return; }
+function baseName(p) {
+  const s = String(p || '');
+  const slash = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+  return slash >= 0 ? s.slice(slash + 1) : s;
+}
+
+// Queue entry point: every render (primary + batch targets) becomes one queue
+// job; the dialog closes and editing continues while they render.
+function startExport() {
   const outPath = $('exp-output').dataset.path;
   if (!outPath) { toast('Choose an output file first', 'warn'); return; }
   const jobs = exportJobs(outPath);
   closeExportModal();
-  const queueEl = $('exp-queue');
-  if (queueEl) {
-    queueEl.classList.toggle('hidden', jobs.length < 2);
-    queueEl.textContent = jobs.length > 1 ? `Queued: ${jobs.length} renders (${jobs.map(j => j.settings.width + '×' + j.settings.height).join(', ')})` : '';
-  }
-  const done = [];
-  for (let i = 0; i < jobs.length; i++) {
-    const job = jobs[i];
-    if (jobs.length > 1) {
-      setStatus(`Exporting ${i + 1}/${jobs.length} — ${job.settings.width}×${job.settings.height}`);
-      const text = $('exp-text');
-      if (text) text.textContent = `Render ${i + 1} of ${jobs.length}…`;
+  const specs = jobs.map((j) => ({
+    label: j.label || baseName(j.path),
+    path: j.path,
+    settings: j.settings
+  }));
+  enqueueExports(specs);
+  showExportDock();
+  setStatus(specs.length > 1
+    ? `Queued ${specs.length} exports — keep editing, they render in the background`
+    : 'Export queued — keep editing while it renders');
+  toast(specs.length > 1
+    ? `${specs.length} exports queued 📦 — watch the queue panel`
+    : 'Export queued 📦 — keep editing while it renders', 'info', 3200);
+}
+
+// ---------- background export queue dock (UI) ----------
+// exporter.js owns the queue model (serialized renders); this layer renders it.
+let queueDrainPending = []; // finished paths since the last drain celebration
+
+function showExportDock() {
+  const dock = $('export-queue');
+  if (dock) dock.classList.remove('hidden');
+}
+
+function hideExportStatusBar() {
+  const st = $('status-export');
+  if (st) st.classList.add('hidden');
+}
+
+const EQ_STATE_TEXT = {
+  queued: 'Queued', rendering: 'Rendering…', done: 'Done ✓',
+  canceled: 'Canceled', failed: 'Failed'
+};
+
+function renderExportQueue(jobs) {
+  const list = $('eq-list');
+  if (!list) return;
+  list.innerHTML = '';
+  const active = jobs.filter(j => j.status === 'queued' || j.status === 'rendering');
+  for (const job of jobs) {
+    const row = document.createElement('div');
+    row.className = 'eq-row ' + job.status;
+    row.dataset.job = job.id;
+
+    const info = document.createElement('div');
+    info.className = 'eq-info';
+    const name = document.createElement('span');
+    name.className = 'eq-name';
+    name.textContent = job.label;
+    name.title = job.path;
+    const meta = document.createElement('span');
+    meta.className = 'eq-meta';
+    const s = job.settings || {};
+    meta.textContent = s.format
+      ? `${s.width}×${s.height} · ${String(s.format).toUpperCase()}`
+      : `${s.width}×${s.height}`;
+    info.append(name, meta);
+
+    const state = document.createElement('span');
+    state.className = 'eq-state';
+    state.textContent = job.status === 'rendering'
+      ? `Rendering… ${Math.round(job.pct)}%`
+      : (EQ_STATE_TEXT[job.status] || job.status);
+    if (job.status === 'failed' && job.error) state.title = String(job.error);
+
+    row.append(info, state);
+
+    if (job.status === 'rendering' || job.status === 'queued') {
+      const bar = document.createElement('div');
+      bar.className = 'eq-bar';
+      const fill = document.createElement('div');
+      fill.className = 'eq-bar-fill';
+      fill.style.width = (job.status === 'rendering' ? job.pct : 0).toFixed(1) + '%';
+      bar.appendChild(fill);
+      row.appendChild(bar);
     }
-    const r = await runExport(job.settings, job.path);
-    if (r.canceled) { toast('Export canceled', 'warn'); return; }
-    if (!r.ok) {
-      toast('Export failed — check the console for ffmpeg details', 'bad', 7000);
-      return;
+
+    const actions = document.createElement('div');
+    actions.className = 'eq-actions';
+    if (job.status === 'done') {
+      const reveal = document.createElement('button');
+      reveal.className = 'mini pill';
+      reveal.textContent = '📁 Show';
+      reveal.setAttribute('aria-label', `Show ${job.label} in folder`);
+      reveal.title = 'Show in folder';
+      reveal.addEventListener('click', async () => {
+        if (window.api && window.api.reveal) await window.api.reveal(job.path);
+      });
+      actions.appendChild(reveal);
+    } else if (job.status === 'queued' || job.status === 'rendering') {
+      const cancel = document.createElement('button');
+      cancel.className = 'mini';
+      cancel.textContent = '✕';
+      cancel.setAttribute('aria-label', `Cancel export ${job.label}`);
+      cancel.title = 'Cancel this export';
+      cancel.addEventListener('click', () => cancelExportJob(job.id));
+      actions.appendChild(cancel);
     }
-    done.push(job.path);
+    row.appendChild(actions);
+    list.appendChild(row);
   }
-  showExportDone(done);
-  setStatus(`Export complete: ${done[0]}`);
-  rememberProject();
+  const count = $('eq-count');
+  if (count) {
+    count.textContent = active.length
+      ? `${active.length} rendering · ${jobs.length - active.length} waiting`
+      : `${jobs.length} job${jobs.length === 1 ? '' : 's'} finished`;
+  }
+  const cancelAll = $('eq-cancel-all');
+  if (cancelAll) cancelAll.disabled = !active.length;
+}
+
+// High-frequency progress events update the active row in place (no re-render).
+function updateQueueProgressUI(job) {
+  if (!job) return;
+  const dock = $('export-queue');
+  if (!dock || dock.classList.contains('hidden')) return;
+  const row = dock.querySelector('.eq-row[data-job="' + job.id + '"]');
+  if (!row) return;
+  const fill = row.querySelector('.eq-bar-fill');
+  const state = row.querySelector('.eq-state');
+  if (fill) fill.style.width = job.pct.toFixed(1) + '%';
+  if (state && job.status === 'rendering') state.textContent = `Rendering… ${Math.round(job.pct)}%`;
+  const st = $('status-export');
+  if (st && job.status === 'rendering') {
+    st.classList.remove('hidden');
+    st.textContent = `Exporting ${job.label}: ${Math.round(job.pct)}%`;
+  }
+}
+
+function handleExportQueueEvent(type, job) {
+  if (type === 'progress') { updateQueueProgressUI(job); return; }
+  const dock = $('export-queue');
+  if (!dock) return;
+
+  if (type === 'settle' && job) {
+    if (job.status === 'done') {
+      queueDrainPending.push(job.path);
+      toast(`Export complete — ${job.label}`, 'good', 4200);
+    } else if (job.status === 'failed') {
+      toast(`Export failed — ${job.label}: ${job.error || 'check the console for ffmpeg details'}`, 'bad', 6500);
+    } else if (job.status === 'canceled') {
+      toast(`Export canceled — ${job.label}`, 'warn');
+    }
+  }
+
+  const jobs = getExportQueue();
+  if (!jobs.length) {
+    dock.classList.add('hidden');
+    hideExportStatusBar();
+    return;
+  }
+  showExportDock();
+  renderExportQueue(jobs);
+
+  const active = jobs.filter(j => j.status === 'queued' || j.status === 'rendering');
+  if (!active.length) {
+    // The queue drained: celebrate what finished (confetti modal, like the
+    // classic single-export flow) and bookkeep the session.
+    if (queueDrainPending.length) {
+      showExportDone(queueDrainPending.slice());
+      queueDrainPending = [];
+      rememberProject();
+      setStatus('Export complete');
+    }
+    hideExportStatusBar();
+  }
 }
 
 function showExportDone(paths) {
@@ -1374,8 +1870,17 @@ function showExportDone(paths) {
   toast('Export complete 🎉', 'good', 4000);
 }
 
+function prefersReducedMotion() {
+  try {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  } catch (e) { return false; }
+}
+
 function confetti(host) {
-  if (!host) return;
+  // a11y: users who asked for reduced motion get the celebration without the
+  // falling-paper animation (CSS hides .confetti too; cards.js canvas confetti
+  // is static artwork and stays).
+  if (!host || prefersReducedMotion()) return;
   for (let i = 0; i < 26; i++) {
     const s = document.createElement('i');
     s.className = 'confetti';
@@ -1414,12 +1919,19 @@ function wireExport() {
   $('exp-cancel').addEventListener('click', closeExportModal);
   $('exp-close').addEventListener('click', closeExportModal);
   $('exp-go').addEventListener('click', startExport);
-  $('exp-stop').addEventListener('click', async () => { await window.api.cancelExport(); });
   $('exp-done-close').addEventListener('click', () => $('export-done').classList.add('hidden'));
   $('exp-done-reveal').addEventListener('click', async () => {
     const p = $('export-done').dataset.path;
     if (p && window.api.reveal) await window.api.reveal(p);
   });
+  // background export queue dock
+  $('eq-cancel-all').addEventListener('click', () => cancelAllExports());
+  $('eq-close').addEventListener('click', () => {
+    clearFinishedExports();
+    const dock = $('export-queue');
+    if (dock && !getExportQueue().length) dock.classList.add('hidden');
+  });
+  onExportQueueChange(handleExportQueueEvent);
 }
 
 // ---------- save frame / thumbnail ----------
@@ -1636,6 +2148,672 @@ function buildMontage() {
   setStatus('Promo montage built');
 }
 
+// ---------- auto cut (silence / dead-air removal) ----------
+let acRunId = 0;
+let acDebounce = null;
+
+function autoCutTargets() {
+  const out = [];
+  for (const t of state.project.tracks) {
+    if (t.kind !== 'video') continue;
+    for (const c of t.clips) {
+      const m = getMedia(c.mediaId);
+      if (m && m.path && m.kind !== 'image') out.push({ clip: c, media: m });
+    }
+  }
+  return out;
+}
+
+function autoCutOpts() {
+  return {
+    thresholdDb: parseFloat($('ac-threshold').value),
+    minSilenceSec: parseFloat($('ac-min').value),
+    padSec: state.autoCut.padSec,
+    maxCutSec: state.autoCut.maxCutSec,
+    minClipSec: AUTO_CUT_DEFAULTS.minClipSec
+  };
+}
+
+function currentAutoCutPlan() {
+  const targets = autoCutTargets();
+  if (!targets.length) return null;
+  const byMedia = {};
+  for (const { media } of targets) {
+    const sil = state.autoCut.byMedia[media.id];
+    if (sil && sil.length) byMedia[media.id] = sil;
+  }
+  if (!Object.keys(byMedia).length) return null;
+  const clips = targets.map(({ clip }) => ({
+    id: clip.id,
+    trackId: (findClipTrack(clip.id) || {}).id || null,
+    mediaId: clip.mediaId,
+    start: clip.start,
+    duration: clip.duration,
+    speed: clip.speed || 1,
+    inPoint: clip.inPoint || 0
+  }));
+  return planAutoCut({ clips, silencesByMedia: byMedia }, autoCutOpts());
+}
+
+async function runAutoCutAnalysis() {
+  const runId = ++acRunId;
+  const statusEl = $('ac-status');
+  const goBtn = $('ac-go');
+  if (!window.api || typeof window.api.silences !== 'function') {
+    statusEl.textContent = 'Auto Cut analysis is unavailable in this build.';
+    goBtn.disabled = true;
+    return;
+  }
+  const targets = autoCutTargets();
+  if (!targets.length) {
+    statusEl.textContent = 'No video clips on the timeline yet — add some first.';
+    goBtn.disabled = true;
+    return;
+  }
+  const uniq = [...new Map(targets.map(t => [t.media.id, t.media])).values()];
+  const opts = autoCutOpts();
+  setAutoCutOpts(opts);
+  statusEl.textContent = `Analyzing ${uniq.length} source${uniq.length === 1 ? '' : 's'}…`;
+  goBtn.disabled = true;
+  let done = 0;
+  for (const m of uniq) {
+    if (runId !== acRunId) return; // superseded by a newer analysis run
+    try {
+      const res = await window.api.silences(m.path, {
+        thresholdDb: opts.thresholdDb,
+        minSilenceSec: opts.minSilenceSec,
+        mediaDuration: Number.isFinite(m.duration) ? m.duration : undefined
+      });
+      if (runId !== acRunId) return;
+      setAutoCutSilences(m.id, (res && res.silences) || []);
+    } catch (e) {
+      if (runId !== acRunId) return;
+      setAutoCutSilences(m.id, []);
+      toast(`Could not analyze "${m.name}": ${e.message}`, 'warn');
+    }
+    done++;
+    if (runId === acRunId) statusEl.textContent = `Analyzing… (${done}/${uniq.length})`;
+  }
+  if (runId !== acRunId) return;
+  updateAutoCutSummary();
+}
+
+function updateAutoCutSummary() {
+  const summary = $('ac-summary');
+  const statusEl = $('ac-status');
+  const goBtn = $('ac-go');
+  if (!summary) return;
+  summary.textContent = '';
+  const plan = currentAutoCutPlan();
+  if (!plan || !plan.cutCount) {
+    statusEl.textContent = 'No cuttable silences found at these settings.';
+    goBtn.disabled = true;
+    return;
+  }
+  const before = timelineDuration();
+  const after = Math.max(0, before - plan.removedSec);
+  statusEl.textContent = `Found ${plan.cutCount} silence${plan.cutCount === 1 ? '' : 's'} to cut.`;
+  goBtn.disabled = false;
+  const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
+  summary.append(
+    bold(`${plan.cutCount} cut${plan.cutCount === 1 ? '' : 's'}`),
+    document.createTextNode(` · removes ${fmtDur(plan.removedSec)} · `),
+    bold(fmtDur(before)), document.createTextNode(' → '), bold(fmtDur(after))
+  );
+  for (const w of plan.warnings || []) {
+    const line = document.createElement('div');
+    line.textContent = '⚠ ' + w;
+    summary.appendChild(line);
+  }
+}
+
+function openAutoCut() {
+  if (!state.project) return;
+  $('ac-threshold').value = String(state.autoCut.thresholdDb);
+  $('ac-min').value = String(state.autoCut.minSilenceSec);
+  $('ac-threshold-val').textContent = `${state.autoCut.thresholdDb} dB`;
+  $('ac-min-val').textContent = `${Number(state.autoCut.minSilenceSec).toFixed(1)}s`;
+  $('ac-summary').textContent = '';
+  $('autocut-modal').classList.remove('hidden');
+  runAutoCutAnalysis();
+}
+
+function applyAutoCut() {
+  const plan = currentAutoCutPlan();
+  if (!plan || !plan.cutCount) { toast('Nothing to cut at these settings', 'warn'); return; }
+  const applied = applyAutoCutPlan(plan);
+  $('autocut-modal').classList.add('hidden');
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(`Auto Cut done — ${plan.cutCount} cuts, ${fmtDur(plan.removedSec)} removed`, 'good', 4200);
+  setStatus(`Auto Cut: ${applied} clip${applied === 1 ? '' : 's'} trimmed`);
+}
+
+function wireAutoCut() {
+  $('btn-autocut').addEventListener('click', openAutoCut);
+  $('ac-close').addEventListener('click', () => $('autocut-modal').classList.add('hidden'));
+  $('ac-cancel').addEventListener('click', () => $('autocut-modal').classList.add('hidden'));
+  $('ac-go').addEventListener('click', applyAutoCut);
+  const rerun = () => {
+    $('ac-threshold-val').textContent = `${$('ac-threshold').value} dB`;
+    $('ac-min-val').textContent = `${parseFloat($('ac-min').value).toFixed(1)}s`;
+    clearTimeout(acDebounce);
+    acDebounce = setTimeout(runAutoCutAnalysis, 450);
+  };
+  $('ac-threshold').addEventListener('input', rerun);
+  $('ac-min').addEventListener('input', rerun);
+  // timeline.js context menu opens the dialog through the store event bus
+  on('autocut-open', openAutoCut);
+}
+
+// ---------- scene cuts (shot-change intelligence) ----------
+// Modeled on Auto Cut: analyze every unique video source on the timeline,
+// cache the scene changes in the scenes.js session cache (timeline.js stripes
+// the clips from it), then offer markers / jump-cuts / B-roll drops.
+let scRunId = 0;
+let scDebounce = null;
+let scLastThreshold = SCENE_DEFAULTS.threshold;
+let scMinGapSec = 8;
+
+function sceneCutVideoClips() {
+  // video clips with their media, in track order; images and audio are skipped
+  const out = [];
+  for (const t of state.project.tracks) {
+    if (t.kind !== 'video') continue;
+    for (const c of t.clips) {
+      const m = getMedia(c.mediaId);
+      if (m && m.kind !== 'image') out.push({ clip: c, media: m });
+    }
+  }
+  return out;
+}
+
+function sceneCutClipsPayload(targets) {
+  return targets.map(({ clip }) => ({
+    id: clip.id, mediaId: clip.mediaId,
+    start: clip.start, duration: clip.duration,
+    speed: clip.speed || 1, inPoint: clip.inPoint || 0
+  }));
+}
+
+function sceneCutScenesByMedia(targets) {
+  const byMedia = {};
+  for (const { media } of targets) {
+    const sc = getSceneData(media.id);
+    if (sc && sc.length) byMedia[media.id] = sc;
+  }
+  return byMedia;
+}
+
+async function runSceneAnalysis() {
+  const runId = ++scRunId;
+  const statusEl = $('sc-status');
+  if (!window.api || typeof window.api.scenes !== 'function') {
+    statusEl.textContent = 'Scene detection is unavailable in this build.';
+    return;
+  }
+  const targets = sceneCutVideoClips();
+  if (!targets.length) {
+    statusEl.textContent = 'No video clips on the timeline yet — add some first.';
+    renderSceneCuts();
+    return;
+  }
+  const threshold = clamp(parseFloat($('sc-threshold').value), 0.1, 0.9);
+  scLastThreshold = threshold;
+  const uniq = [...new Map(targets.map(t => [t.media.id, t.media])).values()];
+  statusEl.textContent = `Analyzing ${uniq.length} source${uniq.length === 1 ? '' : 's'}…`;
+  let total = 0, done = 0, failed = 0;
+  for (const m of uniq) {
+    if (runId !== scRunId) return; // superseded by a newer analysis run
+    try {
+      const res = await window.api.scenes(m.path, {
+        threshold,
+        mediaDuration: Number.isFinite(m.duration) ? m.duration : undefined
+      });
+      if (runId !== scRunId) return;
+      const scenes = (res && res.scenes) || [];
+      setSceneData(m.id, scenes);
+      total += scenes.length;
+    } catch (e) {
+      if (runId !== scRunId) return;
+      setSceneData(m.id, []);
+      failed++;
+      toast(`Could not analyze "${m.name}": ${e.message}`, 'warn');
+    }
+    done++;
+    if (runId === scRunId) statusEl.textContent = `Analyzing… (${done}/${uniq.length})`;
+  }
+  if (runId !== scRunId) return;
+  renderSceneCuts();
+  if (total) {
+    statusEl.textContent = `Found ${total} scene change${total === 1 ? '' : 's'}${failed ? ` — ${failed} source${failed === 1 ? '' : 's'} could not be analyzed` : ''}. Ticks are drawn on the timeline.`;
+  } else {
+    statusEl.textContent = failed
+      ? 'Scene detection failed for every source.'
+      : 'No scene changes at this threshold — try a lower value (0.1–0.3) to catch subtler shot changes.';
+  }
+}
+
+function renderSceneCuts() {
+  const listEl = $('sc-list');
+  const brollEl = $('sc-broll');
+  const hintEl = $('sc-broll-hint');
+  const markersBtn = $('sc-markers');
+  const jumpBtn = $('sc-jumpcut');
+  if (!listEl || !brollEl) return;
+  listEl.textContent = '';
+  brollEl.textContent = '';
+  const targets = sceneCutVideoClips();
+  const byMedia = sceneCutScenesByMedia(targets);
+  const fps = state.project.fps;
+  let totalScenes = 0;
+
+  // per-clip scene list — planSceneMarkers does the source -> timeline conversion
+  const markers = planSceneMarkers({ clips: sceneCutClipsPayload(targets), scenesByMedia: byMedia });
+  for (const { clip, media } of targets) {
+    const mine = markers.filter(m => m.clipId === clip.id);
+    totalScenes += mine.length;
+    const row = document.createElement('div');
+    row.className = 'sc-clip-row';
+    const head = document.createElement('div');
+    head.className = 'sc-clip-head';
+    const name = document.createElement('span');
+    name.textContent = `🎞 ${media.name}`;
+    const count = document.createElement('span');
+    count.className = 'sc-count';
+    count.textContent = `${mine.length} scene${mine.length === 1 ? '' : 's'}`;
+    head.append(name, count);
+    const times = document.createElement('div');
+    times.className = 'sc-times';
+    times.textContent = mine.length
+      ? mine.map(m => fmtTC(m.time, fps)).join(' · ')
+      : 'no scene changes inside this clip';
+    row.append(head, times);
+    listEl.appendChild(row);
+  }
+  if (!targets.length) {
+    const row = document.createElement('div');
+    row.className = 'sc-times';
+    row.textContent = 'Add video clips to the timeline, then analyze.';
+    listEl.appendChild(row);
+  }
+  markersBtn.disabled = !totalScenes;
+  jumpBtn.disabled = !totalScenes;
+
+  // B-roll candidates: long shots per analyzed source, mapped onto the timeline
+  // through the first clip of that media that still covers the shot.
+  for (const [mediaId, scenes] of Object.entries(byMedia)) {
+    const media = getMedia(mediaId);
+    if (!media) continue;
+    const cands = sceneCandidates(scenes, {
+      minGapSec: scMinGapSec,
+      mediaDuration: Number(media.duration) > 0 ? Number(media.duration) : undefined
+    });
+    for (const c of cands) {
+      let tl = null;
+      for (const { clip, media: m2 } of targets) {
+        if (m2.id !== mediaId) continue;
+        tl = mapSourceRange(clip, c.from, c.to);
+        if (tl) break;
+      }
+      if (!tl) continue; // the clip covering this shot was trimmed away
+      const row = document.createElement('div');
+      row.className = 'sc-broll-row';
+      const info = document.createElement('div');
+      info.className = 'sc-broll-info';
+      const line1 = document.createElement('span');
+      line1.textContent = `${media.name} · shot ${fmtDur(c.from)} → ${fmtDur(c.to)} (${fmtDur(c.duration)})`;
+      const line2 = document.createElement('span');
+      line2.className = 'sc-broll-sub';
+      line2.textContent = `timeline start ${fmtTC(tl.from, fps)}`;
+      info.append(line1, line2);
+      const btn = document.createElement('button');
+      btn.className = 'mini pill';
+      btn.textContent = 'Drop B-roll';
+      btn.addEventListener('click', () => dropBroll(tl));
+      row.append(info, btn);
+      brollEl.appendChild(row);
+    }
+  }
+  if (hintEl) hintEl.classList.toggle('hidden', brollEl.childNodes.length > 0);
+}
+
+function populateSceneMediaPicker() {
+  const sel = $('sc-media');
+  if (!sel) return;
+  const prev = sel.value;
+  sel.textContent = '';
+  const items = state.project.media.filter(m => m.kind !== 'audio');
+  for (const m of items) {
+    const opt = document.createElement('option');
+    opt.value = m.id;
+    opt.textContent = m.kind === 'image' ? `${m.name} (photo)` : m.name;
+    sel.appendChild(opt);
+  }
+  if (prev && items.some(m => m.id === prev)) sel.value = prev;
+  else if (items.length) sel.value = items[0].id;
+}
+
+function dropBroll(tlRange) {
+  const mediaId = $('sc-media').value;
+  const media = getMedia(mediaId);
+  if (!media) { toast('Pick a B-roll video or photo first', 'warn'); return; }
+  // first unlocked, clip-free video track; otherwise a fresh "B-roll" track
+  // (buildMontage pattern) so the drop never transitions with the main edit
+  let track = state.project.tracks.find(t => t.kind === 'video' && !t.locked && !t.clips.length);
+  if (!track) {
+    track = addTrack('video');
+    track.name = 'B-roll';
+    emit('change');
+  }
+  const clip = addClipToTrack(track.id, mediaId, tlRange.from);
+  if (!clip) { toast('Could not add the B-roll clip', 'bad'); return; }
+  // cover the candidate shot when the B-roll runs longer than it
+  const cap = Number(media.duration) > 0 ? Number(media.duration) : clip.duration;
+  const want = Math.min(tlRange.duration, cap);
+  if (want >= 0.1 && want < clip.duration - 0.01) {
+    clip.duration = want;
+    reconcileTrack(track);
+    emit('change');
+  }
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(`B-roll "${media.name}" dropped at ${fmtTC(tlRange.from, state.project.fps)} ✨`, 'good', 3800);
+  setStatus(`B-roll dropped on "${track.name}"`);
+}
+
+function addSceneMarkers() {
+  const targets = sceneCutVideoClips();
+  const byMedia = sceneCutScenesByMedia(targets);
+  const markers = planSceneMarkers({ clips: sceneCutClipsPayload(targets), scenesByMedia: byMedia });
+  if (!markers.length) { toast('No scene markers to add — analyze first', 'warn'); return; }
+  for (const m of markers) addMarker(m.time, 'scene');
+  toast(`${markers.length} scene marker${markers.length === 1 ? '' : 's'} added 📍`, 'good');
+  setStatus(`Added ${markers.length} scene marker${markers.length === 1 ? '' : 's'}`);
+}
+
+function jumpCutScenes() {
+  const targets = sceneCutVideoClips();
+  const byMedia = sceneCutScenesByMedia(targets);
+  let cuts = 0, skipped = 0;
+  for (const { clip, media } of targets) {
+    const scenes = byMedia[media.id];
+    if (!scenes) continue;
+    const track = findClipTrack(clip.id);
+    if (track && track.locked) { skipped++; continue; }
+    // Collect this clip's scene times BEFORE splitting: splitClipAt replaces the
+    // clip with two halves (new ids), so walk rightwards through the returned
+    // right half instead of re-finding clips by id.
+    const times = planSceneMarkers({
+      clips: [{
+        id: clip.id, mediaId: clip.mediaId,
+        start: clip.start, duration: clip.duration,
+        speed: clip.speed || 1, inPoint: clip.inPoint || 0
+      }],
+      scenesByMedia: byMedia
+    }).map(m => m.time);
+    let cur = clip;
+    for (const t of times) {
+      const next = splitClipAt(cur, t);
+      if (next) cuts++;
+      else skipped++; // too close to an edge of the remaining piece
+    }
+  }
+  if (!cuts) {
+    toast(skipped
+      ? 'Scene changes sit too close to clip edges to cut'
+      : 'No scene changes to cut — analyze first', 'warn');
+    return;
+  }
+  $('scenecut-modal').classList.add('hidden'); // structure changed; reopen to re-analyze
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(`Jump-cut done — ${cuts} cut${cuts === 1 ? '' : 's'} at scene changes ✂`, 'good', 4200);
+  setStatus(`Jump-cut: ${cuts} scene cut${cuts === 1 ? '' : 's'}${skipped ? `, ${skipped} skipped near edges` : ''}`);
+}
+
+function openSceneCuts() {
+  if (!state.project) return;
+  $('sc-threshold').value = String(scLastThreshold);
+  $('sc-threshold-val').textContent = String(scLastThreshold);
+  $('sc-min').value = String(scMinGapSec);
+  $('sc-min-val').textContent = `${scMinGapSec}s`;
+  populateSceneMediaPicker();
+  $('scenecut-modal').classList.remove('hidden');
+  renderSceneCuts();   // show whatever is already cached right away
+  runSceneAnalysis();  // …then refresh it, like Auto Cut does on open
+}
+
+function wireSceneCuts() {
+  $('btn-scenecuts').addEventListener('click', openSceneCuts);
+  $('sc-close').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
+  $('sc-done').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
+  $('sc-markers').addEventListener('click', addSceneMarkers);
+  $('sc-jumpcut').addEventListener('click', jumpCutScenes);
+  const rerun = () => {
+    $('sc-threshold-val').textContent = $('sc-threshold').value;
+    clearTimeout(scDebounce);
+    scDebounce = setTimeout(runSceneAnalysis, 450);
+  };
+  $('sc-threshold').addEventListener('input', rerun);
+  $('sc-min').addEventListener('input', () => {
+    scMinGapSec = parseFloat($('sc-min').value) || 8;
+    $('sc-min-val').textContent = `${scMinGapSec}s`;
+    renderSceneCuts(); // candidate list only — no re-analysis needed
+  });
+  // timeline.js context menu opens the dialog through the store event bus
+  on('scenes-open', openSceneCuts);
+}
+
+// ---------- ⚡ Shorts Factory (Sprint 7) ----------
+// The GUI half of highlights.js / the CLI `shorts` command: score the current
+// edit for postable moments (marker weights, scene-change clusters, beat
+// alignment, silence penalties), then materialise each proposed short as its
+// own video track. Planning is fully synchronous - scene data comes from the
+// scenes.js session cache (populated by Scene cuts), silences from
+// state.autoCut.byMedia (populated by Auto Cut) - so no ffmpeg is needed.
+let shCount = 3;
+let shTargetSec = 50;
+let shLastPlan = null;
+
+function shortsOpts() {
+  return {
+    count: shCount,
+    targetSec: shTargetSec,
+    minSec: HIGHLIGHT_DEFAULTS.minSec,
+    maxSec: HIGHLIGHT_DEFAULTS.maxSec,
+    scenesByMedia: allSceneData(),      // {} until Scene cuts has analyzed
+    silencesByMedia: state.autoCut.byMedia // {} until Auto Cut has analyzed
+  };
+}
+
+function renderShortsList(plan) {
+  const listEl = $('sh-list');
+  if (!listEl) return;
+  listEl.textContent = '';
+  const fps = state.project ? state.project.fps : 30;
+  if (!plan.shorts.length) {
+    const row = document.createElement('div');
+    row.className = 'sc-times';
+    row.textContent = 'No highlight candidates yet — add clips, drop a few markers (M) or run Scene cuts for denser scoring.';
+    listEl.appendChild(row);
+    return;
+  }
+  for (const s of plan.shorts) {
+    const row = document.createElement('div');
+    row.className = 'sh-row';
+    const head = document.createElement('div');
+    head.className = 'sh-head';
+    const title = document.createElement('span');
+    title.textContent = `⚡ ${s.suggestedTitle}`;
+    const meta = document.createElement('span');
+    meta.className = 'sh-meta';
+    meta.textContent = `${fmtDur(s.duration)} · score ${Math.round(s.score)}`;
+    head.append(title, meta);
+    const chips = document.createElement('div');
+    chips.className = 'sh-chips';
+    const timeChip = document.createElement('span');
+    timeChip.className = 'sh-chip';
+    timeChip.textContent = `${fmtTC(s.start, fps)} → ${fmtTC(s.end, fps)}`;
+    chips.appendChild(timeChip);
+    const clipChip = document.createElement('span');
+    clipChip.className = 'sh-chip';
+    const n = Array.isArray(s.clips) ? s.clips.length : 0;
+    clipChip.textContent = `${n} clip${n === 1 ? '' : 's'}`;
+    chips.appendChild(clipChip);
+    for (const r of (Array.isArray(s.reasons) ? s.reasons : []).slice(0, 4)) {
+      const c = document.createElement('span');
+      c.className = 'sh-chip reason';
+      c.textContent = r;
+      chips.appendChild(c);
+    }
+    row.append(head, chips);
+    listEl.appendChild(row);
+  }
+}
+
+function runShortsAnalysis() {
+  const statusEl = $('sh-status');
+  const summaryEl = $('sh-summary');
+  const warnEl = $('sh-warnings');
+  const goBtn = $('sh-go');
+  if (!$('sh-list')) return;
+  summaryEl.textContent = '';
+  warnEl.textContent = '';
+  shLastPlan = null;
+  goBtn.disabled = true;
+  if (!state.project) { statusEl.textContent = 'Open a project first.'; renderShortsList({ shorts: [] }); return; }
+  // planShorts is pure and synchronous: inputs are never mutated, no ffmpeg
+  const plan = planShorts(state.project, shortsOpts());
+  shLastPlan = plan;
+  const summary = shortsSummary(plan);
+  renderShortsList(plan);
+  if (!summary.count) {
+    statusEl.textContent = 'No highlight candidates — the clips may be too short. Try a smaller target length, or add markers (M) on your favourite moments.';
+    return;
+  }
+  statusEl.textContent = `Found ${summary.count} short${summary.count === 1 ? '' : 's'} — ${fmtDur(summary.totalSec)} of highlight ready to post.`;
+  goBtn.disabled = false;
+  const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
+  summaryEl.append(
+    bold(`${summary.count} short${summary.count === 1 ? '' : 's'}`),
+    document.createTextNode(` · ${fmtDur(summary.totalSec)} total · avg score ${summary.avgScore.toFixed(1)}`)
+  );
+  for (const w of plan.warnings || []) {
+    const line = document.createElement('div');
+    line.textContent = '⚠ ' + w;
+    warnEl.appendChild(line);
+  }
+}
+
+// Materialise the plan: one new video track per short, named after its
+// suggested title, clips placed contiguously from 0 (first clip at 0, start +=
+// duration). Each sub-range copies speed/volume/opacity/muted/fit/transform
+// from its source clip so the short looks like the original edit; titles stay
+// fresh/off. ONE history step for the whole run (applyMontage pattern):
+// pushHistory once, then build tracks/clips directly - addTrack/addClipToTrack
+// would each push their own entry.
+function createShortTracks() {
+  const plan = shLastPlan;
+  if (!plan || !plan.shorts.length) { toast('Nothing to create — analyze first', 'warn'); return; }
+  // Pre-flight: every sub-range needs its media. Missing media skips the
+  // sub-range with a warning; a short with no usable clip is dropped so we
+  // never create an empty track.
+  const warnings = [];
+  const prepared = [];
+  for (const short of plan.shorts) {
+    const items = [];
+    for (const sub of Array.isArray(short.clips) ? short.clips : []) {
+      const media = getMedia(sub.mediaId);
+      if (!media) {
+        warnings.push(`"${short.suggestedTitle}": skipped a clip — its media is no longer in the library.`);
+        continue;
+      }
+      const dur = Number(sub.end) - Number(sub.start);
+      if (!(dur > 0)) continue;
+      const src = getClip(sub.clipId);
+      const speed = src && Number.isFinite(src.speed) && src.speed > 0 ? src.speed : 1;
+      // keep the fragment inside the media's remaining source (store invariant)
+      let d = dur;
+      const maxDur = (Number(media.duration) - Number(sub.inPoint)) / speed;
+      if (Number.isFinite(maxDur) && maxDur > 0 && d > maxDur) d = maxDur;
+      items.push({ media, sub, src, dur: Math.max(0.1, d), speed });
+    }
+    if (items.length) prepared.push({ short, items });
+  }
+  if (!prepared.length) {
+    toast('Could not create any shorts — the source media is missing', 'bad', 4200);
+    return;
+  }
+  pushHistory();
+  const createdClips = [];
+  let insertAt = 1; // addTrack splices video tracks at index 1; keep plan order
+  for (const { short, items } of prepared) {
+    const track = {
+      id: uid(), kind: 'video',
+      name: String(short.suggestedTitle || 'Short').slice(0, 120),
+      height: 64, muted: false, locked: false, visible: true, clips: []
+    };
+    state.project.tracks.splice(Math.min(insertAt, state.project.tracks.length), 0, track);
+    insertAt++;
+    let cursor = 0; // first clip at 0, subsequent clips contiguous
+    for (const { media, sub, src, dur, speed } of items) {
+      const clip = makeClip(media, cursor, Math.max(0, Number(sub.inPoint) || 0));
+      clip.duration = dur; // timeline seconds; the speed-aware source range is clamped above
+      clip.speed = speed;
+      if (src) {
+        clip.volume = Number.isFinite(src.volume) ? src.volume : 1;
+        clip.opacity = Number.isFinite(src.opacity) ? src.opacity : 1;
+        clip.muted = !!src.muted;
+        clip.fit = src.fit || 'contain';
+        clip.transform = { ...(src.transform || { x: 0, y: 0, scale: 1, rotation: 0 }) };
+      }
+      track.clips.push(clip);
+      createdClips.push(clip);
+      cursor += dur;
+    }
+    reconcileTrack(track);
+  }
+  clearSelection();
+  for (const c of createdClips) state.selection.add(c.id);
+  emit('change'); emit('selection');
+  $('shorts-modal').classList.add('hidden'); // structure changed; reopen to re-analyze
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(`⚡ ${prepared.length} short${prepared.length === 1 ? '' : 's'} created`, 'good', 4200);
+  setStatus(`Shorts Factory: ${prepared.length} short track${prepared.length === 1 ? '' : 's'} created (${createdClips.length} clips)`);
+  for (const w of warnings) toast(w, 'warn', 5200);
+}
+
+function openShorts() {
+  if (!state.project) return;
+  $('sh-count').value = String(shCount);
+  $('sh-count-val').textContent = String(shCount);
+  $('sh-target').value = String(shTargetSec);
+  $('sh-target-val').textContent = `${shTargetSec}s`;
+  $('shorts-modal').classList.remove('hidden');
+  runShortsAnalysis(); // auto-run on open, like Auto Cut / Scene cuts
+}
+
+function wireShorts() {
+  $('btn-shorts').addEventListener('click', openShorts);
+  $('sh-close').addEventListener('click', () => $('shorts-modal').classList.add('hidden'));
+  $('sh-cancel').addEventListener('click', () => $('shorts-modal').classList.add('hidden'));
+  $('sh-analyze').addEventListener('click', runShortsAnalysis);
+  $('sh-go').addEventListener('click', createShortTracks);
+  // planning is synchronous and cheap: re-run immediately, no debounce
+  $('sh-count').addEventListener('input', () => {
+    shCount = parseInt($('sh-count').value, 10) || 3;
+    $('sh-count-val').textContent = String(shCount);
+    runShortsAnalysis();
+  });
+  $('sh-target').addEventListener('input', () => {
+    shTargetSec = parseInt($('sh-target').value, 10) || 50;
+    $('sh-target-val').textContent = `${shTargetSec}s`;
+    runShortsAnalysis();
+  });
+}
+
 // ---------- title card ----------
 let cardStyleId = CARD_STYLES[0].id;
 let cardPreviewTimer = null;
@@ -1781,6 +2959,285 @@ function wireCard() {
   });
 }
 
+// ---------- templates & brand kit (Sprint 6) ----------
+// The Templates modal is the GUI half of templates.js: pick a template, tune
+// the copy + brand palette, watch a live preview, then insert. Card-kind
+// templates reuse the exact title-card pipeline (drawCard -> saveCard ->
+// importMedia -> insertCard); the lower third splits the clip under the
+// playhead and patches clip.title per phase (the engine's documented glue).
+let tplId = TEMPLATE_CATALOG[0].id;
+let tplPaletteId = BRAND_PALETTES[0].id;
+let tplPreviewTimer = null;
+
+function tplCurrent() {
+  return templateById(tplId) || TEMPLATE_CATALOG[0];
+}
+
+// Form -> engine opts. The project frame size keeps cards on-brand with the
+// preview (same cardDims() the title-card modal uses).
+function tplOpts() {
+  const t = tplCurrent();
+  const dims = cardDims();
+  const opts = {
+    text: $('tpl-title').value,
+    duration: parseFloat($('tpl-duration').value),
+    width: dims.width,
+    height: dims.height,
+    palette: tplPaletteId
+  };
+  // outro turns the handle field into its @chip; every other template uses
+  // the subtitle field (lower third reads it as the "role").
+  if (t.id === 'outro') opts.handle = $('tpl-handle').value;
+  else opts.subtitle = $('tpl-subtitle').value;
+  return opts;
+}
+
+function renderTplList() {
+  const host = $('tpl-list');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const t of TEMPLATE_CATALOG) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tpl-item' + (tplId === t.id ? ' active' : '');
+    const head = document.createElement('span');
+    head.className = 'tpl-item-head';
+    const name = document.createElement('b');
+    name.textContent = t.name;
+    const kind = document.createElement('span');
+    kind.className = 'tpl-kind';
+    kind.textContent = t.kind === 'card' ? 'card' : 'on clip';
+    head.append(name, kind);
+    const desc = document.createElement('span');
+    desc.className = 'tpl-item-desc';
+    desc.textContent = t.description;
+    b.append(head, desc);
+    b.addEventListener('click', () => {
+      if (tplId === t.id) return;
+      tplId = t.id;
+      applyTplDefaults();
+      renderTplList();
+    });
+    host.appendChild(b);
+  }
+}
+
+function renderTplPalettes() {
+  const host = $('tpl-palettes');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const p of BRAND_PALETTES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (tplPaletteId === p.id ? ' active' : '');
+    const sw = document.createElement('span');
+    sw.className = 'style-swatch';
+    for (const c of [p.from, p.to, p.accent]) {
+      const i = document.createElement('i');
+      i.style.background = c;
+      sw.appendChild(i);
+    }
+    const label = document.createElement('span');
+    label.textContent = p.name;
+    b.append(sw, label);
+    b.addEventListener('click', () => {
+      tplPaletteId = p.id;
+      renderTplPalettes();
+      renderTplPreview();
+    });
+    host.appendChild(b);
+  }
+}
+
+// Refill the form from the selected template's defaults and refresh preview.
+function applyTplDefaults() {
+  const t = tplCurrent();
+  const o = defaultTemplateOpts(t.id) || { text: '', subtitle: '', handle: '', duration: 3 };
+  $('tpl-title').value = o.text;
+  $('tpl-subtitle').value = o.subtitle;
+  $('tpl-handle').value = o.handle;
+  $('tpl-duration').value = String(o.duration);
+  $('tpl-duration-val').textContent = `${Number(o.duration).toFixed(1)}s`;
+  $('tpl-subtitle-label').textContent = t.id === 'lowerthird' ? 'Role' : 'Subtitle';
+  $('tpl-subtitle-row').classList.toggle('hidden', t.id === 'hook');
+  $('tpl-handle-row').classList.toggle('hidden', t.id !== 'outro');
+  renderTplPreview();
+}
+
+function scheduleTplPreview() {
+  if (tplPreviewTimer) clearTimeout(tplPreviewTimer);
+  tplPreviewTimer = setTimeout(renderTplPreview, 150);
+}
+
+function renderTplWarnings(plan) {
+  const el = $('tpl-warnings');
+  if (!el) return;
+  el.innerHTML = '';
+  if (!plan) return;
+  const head = document.createElement('div');
+  const b = document.createElement('b');
+  b.textContent = tplCurrent().name;
+  head.append(b, document.createTextNode(
+    ` — ${plan.clips.length} clip${plan.clips.length === 1 ? '' : 's'}, ${fmtDur(plan.total)} total`));
+  el.appendChild(head);
+  for (const w of plan.warnings) {
+    const line = document.createElement('div');
+    line.textContent = '💡 ' + w;
+    el.appendChild(line);
+  }
+}
+
+function renderTplPreview() {
+  const t = tplCurrent();
+  const plan = buildTemplate(t.id, tplOpts());
+  renderTplWarnings(plan);
+  const cv = $('tpl-preview');
+  const box = $('tpl-overlay-preview');
+  if (!cv || !box) return;
+  if (t.kind === 'card' && plan.clips.length) {
+    // real card render, same mechanism as the title-card preview
+    box.classList.add('hidden');
+    cv.classList.remove('hidden');
+    const p = state.project;
+    const ratio = p.width / p.height;
+    const boxPx = 240;
+    const w = ratio >= 1 ? boxPx : Math.round(boxPx * ratio);
+    const h = ratio >= 1 ? Math.round(boxPx / ratio) : boxPx;
+    cv.width = w;
+    cv.height = h;
+    const dataUrl = drawCard(plan.clips[0].cardOpts);
+    const img = new Image();
+    img.onload = () => {
+      const ctx = cv.getContext('2d');
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(img, 0, 0, cv.width, cv.height);
+    };
+    img.src = dataUrl;
+  } else {
+    // overlay template: a palette-styled mock-up box (cheap, no canvas)
+    cv.classList.add('hidden');
+    box.classList.remove('hidden');
+    const pal = paletteById(tplPaletteId);
+    box.style.background = `linear-gradient(135deg, ${pal.from}, ${pal.to})`;
+    const bar = box.querySelector('.tpl-lt-bar');
+    if (bar) {
+      bar.style.background = pal.accent;
+      const phase2 = plan.clips[1];
+      bar.textContent = phase2 && phase2.titlePatch ? phase2.titlePatch.text : '';
+    }
+  }
+}
+
+// The clip the lower third should style: footage under the playhead, video
+// tracks first (that is where B-roll and main footage live).
+function clipAtPlayhead() {
+  const tracks = state.project.tracks;
+  for (const pass of [t => t.kind === 'video' && !t.locked, t => !t.locked]) {
+    for (const track of tracks) {
+      if (!pass(track)) continue;
+      const clip = getClipAt(track, state.playhead);
+      if (clip) return clip;
+    }
+  }
+  return null;
+}
+
+// Documented overlay glue: split the underlying clip at the phase boundary,
+// then Object.assign(clip.title, titlePatch) so each phase owns its own clip
+// (exactly the patch shape store.applyMontage already applies).
+function applyOverlayPlan(plan, clip) {
+  const boundary = overlayPhaseBoundary(plan);
+  let second = null;
+  let note = '';
+  if (boundary != null) {
+    const end = clipEnd(clip);
+    if (boundary > clip.start + 0.05 && boundary < end - 0.05) {
+      second = splitClipAt(clip, boundary);
+      if (second) {
+        // splitClipAt replaced the original clip with two halves on the track;
+        // re-fetch the first half (it still covers the playhead) so the patch
+        // lands on the object that is actually in the project.
+        const track = findClipTrack(second.id);
+        const first = track ? getClipAt(track, state.playhead) : null;
+        if (first) Object.assign(first.title, plan.clips[0].titlePatch);
+      }
+    }
+    if (!second) note = 'the clip is too short for the full two-phase lower third — only the name phase was applied';
+  }
+  if (!second) {
+    // no split happened: one history step covers the title patch
+    pushHistory();
+    Object.assign(clip.title, plan.clips[0].titlePatch);
+    emit('change');
+  } else {
+    Object.assign(second.title, plan.clips[1].titlePatch);
+  }
+  if (note) toast(note, 'warn', 5200);
+  toast('Lower third added ✨', 'good');
+  setStatus(`Lower third applied at ${fmtTC(state.playhead, state.project.fps)}`);
+  refreshPreviewEmpty();
+}
+
+async function insertTemplate() {
+  const t = tplCurrent();
+  const plan = buildTemplate(t.id, tplOpts());
+  renderTplWarnings(plan);
+  if (!plan || !plan.clips.length) { toast('This template could not be planned', 'bad'); return; }
+  if (t.kind === 'card') {
+    const clipPlan = plan.clips[0];
+    try {
+      const dataUrl = drawCard(clipPlan.cardOpts);
+      const p = await window.api.saveCard(dataUrl, cardFileName(clipPlan.cardOpts.title));
+      const [media] = await importMedia([p]);
+      renderMediaBin();
+      if (!media) throw new Error('could not import the card');
+      const at = $('tpl-at-end').checked ? timelineDuration() : state.playhead;
+      const clip = insertCard(media.id, at, clipPlan.duration, { fadeIn: 0.25, fadeOut: 0.25 });
+      if (!clip) {
+        toast('Card added to the media bin (no free video track)', 'warn', 4200);
+      } else {
+        toast(`${t.name} added to the timeline ✨`, 'good');
+        setStatus(`${t.name} inserted at ${fmtTC(at, state.project.fps)}`);
+        refreshPreviewEmpty();
+      }
+      $('templates-modal').classList.add('hidden');
+    } catch (e) {
+      toast('Could not create the card: ' + e.message, 'bad', 5000);
+    }
+    return;
+  }
+  // overlay template: needs footage under the playhead to style
+  const clip = clipAtPlayhead();
+  if (!clip) {
+    toast('Put the playhead on a video clip first — the lower third styles the footage underneath it', 'warn', 4600);
+    return;
+  }
+  applyOverlayPlan(plan, clip);
+  $('templates-modal').classList.add('hidden');
+}
+
+function openTemplates() {
+  if (!templateById(tplId)) tplId = TEMPLATE_CATALOG[0].id;
+  renderTplList();
+  renderTplPalettes();
+  applyTplDefaults();
+  $('templates-modal').classList.remove('hidden');
+}
+
+function wireTemplates() {
+  $('btn-templates').addEventListener('click', openTemplates);
+  $('tpl-close').addEventListener('click', () => $('templates-modal').classList.add('hidden'));
+  $('tpl-cancel').addEventListener('click', () => $('templates-modal').classList.add('hidden'));
+  $('tpl-insert').addEventListener('click', insertTemplate);
+  $('tpl-title').addEventListener('input', scheduleTplPreview);
+  $('tpl-subtitle').addEventListener('input', scheduleTplPreview);
+  $('tpl-handle').addEventListener('input', scheduleTplPreview);
+  $('tpl-duration').addEventListener('input', () => {
+    $('tpl-duration-val').textContent = `${(parseFloat($('tpl-duration').value) || 0).toFixed(1)}s`;
+    scheduleTplPreview();
+  });
+}
+
 // ---------- format picker ----------
 function openFormatModal() {
   const host = $('format-grid');
@@ -1847,9 +3304,16 @@ function openHelp() {
     ]],
     ['Creator tools', [
       ['Title card generator', 'Ctrl + T'],
+      ['Templates — intro / outro / hook / lower third', 'Ctrl + Shift + B'],
       ['Auto montage', 'Ctrl + M'],
+      ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
+      ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
+      ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
       ['Save frame / thumbnail', 'Ctrl + Shift + E'],
       ['Safe-zone guides', 'Ctrl + Shift + G'],
+      ['Punchy caption split / .srt / .vtt export', 'Captions tab'],
+      ['SFX library — whoosh, pop, ding & co.', '🔊 SFX in the transport bar'],
+      ['Noise removal + voice presets', 'Studio tab → 🎚 Sound'],
       ['Export', 'Ctrl + E'],
       ['Shortcuts & tips', 'F1']
     ]],
@@ -1857,7 +3321,8 @@ function openHelp() {
       ['New project', 'Ctrl + N'],
       ['Open project', 'Ctrl + O'],
       ['Save / save as', 'Ctrl + S / Ctrl + Shift + S'],
-      ['Start screen', 'Click the logo']
+      ['Start screen', 'Click the logo or Ctrl + Shift + W'],
+      ['Background export queue', '📦 panel bottom-right while renders run']
     ]]
   ];
   host.innerHTML = '';
@@ -1888,6 +3353,18 @@ function openHelp() {
   text.innerHTML = '<b>Creator tip:</b> keep captions inside the safe zone, set the format first (9:16 for Reels/Shorts), and use <b>Fit → Blur fill</b> when landscape clips meet a vertical frame.';
   tip.append(img, text);
   host.appendChild(tip);
+  // restart the first-run guided tour from here (S8)
+  const tourBtn = document.createElement('button');
+  tourBtn.className = 'tbtn';
+  tourBtn.style.gridColumn = '1 / -1';
+  tourBtn.style.justifySelf = 'start';
+  tourBtn.textContent = '🌸 Restart the guided tour';
+  tourBtn.setAttribute('aria-label', 'Restart the guided tour');
+  tourBtn.addEventListener('click', () => {
+    $('help-modal').classList.add('hidden');
+    startTour();
+  });
+  host.appendChild(tourBtn);
   $('help-modal').classList.remove('hidden');
 }
 
@@ -1904,10 +3381,16 @@ function isTyping(e) {
 function wireKeys() {
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (tourOpen) { endTour(true); return; } // Esc skips the tour (counts as done)
       $('help-modal').classList.add('hidden');
       $('export-modal').classList.add('hidden');
       $('montage-modal').classList.add('hidden');
+      $('autocut-modal').classList.add('hidden');
+      $('scenecut-modal').classList.add('hidden');
+      $('shorts-modal').classList.add('hidden');
       $('card-modal').classList.add('hidden');
+      $('templates-modal').classList.add('hidden');
+      $('sfx-modal').classList.add('hidden');
       $('format-modal').classList.add('hidden');
       $('export-done').classList.add('hidden');
       $('ctxmenu').classList.add('hidden');
@@ -1929,7 +3412,11 @@ function wireKeys() {
       if (key === 'k') { e.preventDefault(); if (splitAtPlayhead().length) setStatus('Split at playhead'); return; }
       if (key === 'n') { e.preventDefault(); doNew(); return; }
       if (key === 'm') { e.preventDefault(); openMontage(); return; }
+      if (key === 'x' && e.shiftKey) { e.preventDefault(); openAutoCut(); return; }
+      if (key === 'd' && e.shiftKey) { e.preventDefault(); openSceneCuts(); return; }
+      if (key === 'h' && e.shiftKey) { e.preventDefault(); openShorts(); return; }
       if (key === 't') { e.preventDefault(); openCardModal(); return; }
+      if (key === 'b' && e.shiftKey) { e.preventDefault(); openTemplates(); return; }
       if (key === 'g' && e.shiftKey) { e.preventDefault(); $('btn-safe').click(); return; }
       if (key === 'a') {
         e.preventDefault();
@@ -2043,10 +3530,16 @@ async function boot() {
   wireStudio();
   wireExport();
   wireMontage();
+  wireAutoCut();
+  wireSceneCuts();
+  wireShorts();
   wireCard();
+  wireTemplates();
+  wireSfx();
   wireFormatModal();
   wireHelp();
   wireWelcome();
+  wireTour();
   wireKeys();
   wireMenus();
   wireTime();
@@ -2087,11 +3580,12 @@ async function boot() {
       deleteSelection, setPlayhead, timelineDuration, serialize: serializeProject, deserialize,
       selectClip, clearSelection, getMedia, getTrack, findClipTrack, clipsSorted, getClip,
       setTransition, setClipProp, reconcileTrack, preview, runExport, isExporting,
+      enqueueExports, getExportQueue, cancelExportJob, cancelAllExports, clearFinishedExports,
       renderMediaBin, renderStudio, renderSubs, switchTab,
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts
     };
   }
 }

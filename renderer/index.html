@@ -17,7 +17,7 @@
     </button>
 
     <div class="tb-group project-group">
-      <input id="project-name" class="proj-name" value="Untitled Project" spellcheck="false" title="Click to rename this project">
+      <input id="project-name" class="proj-name" value="Untitled Project" spellcheck="false" aria-label="Project name" title="Click to rename this project">
       <span id="dirty-dot" class="dirty-dot hidden" title="Unsaved changes"></span>
     </div>
 
@@ -45,10 +45,14 @@
     <div class="tb-spacer"></div>
 
     <div class="tb-group right-tools">
+      <button id="btn-autocut" class="tbtn cute" title="Auto Cut — trim silences &amp; dead air (Ctrl+Shift+X)">✂ Auto Cut</button>
+      <button id="btn-scenecuts" class="tbtn cute" title="Scene cuts — shot-change markers, jump-cuts &amp; B-roll suggestions (Ctrl+Shift+D)">🎞 Scene cuts</button>
+      <button id="btn-shorts" class="tbtn cute" title="⚡ Shorts Factory — score your best moments into postable shorts (Ctrl+Shift+H)">⚡ Shorts</button>
       <button id="btn-montage" class="tbtn cute" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
+      <button id="btn-templates" class="tbtn cute" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
       <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
-      <button id="btn-safe" class="tbtn icon" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
-      <button id="btn-help" class="tbtn icon" title="Shortcuts &amp; tips (F1)">?</button>
+      <button id="btn-safe" class="tbtn icon" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
+      <button id="btn-help" class="tbtn icon" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
       <button id="btn-format" class="format-chip" title="Change the video format / aspect ratio">16:9 · YouTube</button>
       <button id="btn-export" class="tbtn export" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
@@ -86,6 +90,12 @@
           <button id="btn-subs-add" class="mini pill" title="Add a cue at the playhead">＋ Cue</button>
           <button id="btn-subs-import" class="mini pill" title="Import .srt / .vtt / .ass">⬆ Import</button>
           <button id="btn-subs-split" class="mini pill" title="Split long cues into short ones">✂ Split</button>
+          <button id="btn-subs-punchy" class="mini pill" title="Break cues into short punchy phrases (≤5 words)">✂ Punchy</button>
+          <button id="btn-subs-export" class="mini pill" title="Download all cues as .srt or .vtt">⬇ Export</button>
+          <select id="sub-export-fmt" class="toolbar-select" aria-label="Caption export format" title="Export format">
+            <option value="srt">SRT</option>
+            <option value="vtt">VTT</option>
+          </select>
         </div>
         <div id="sub-styles" class="style-row"></div>
         <div id="subs-style">
@@ -155,10 +165,20 @@
           <div class="card-head">🎚 Sound</div>
           <label class="chk"><input type="checkbox" id="mix-ducking"> Auto-duck music under voice</label>
           <label class="chk"><input type="checkbox" id="mix-loudnorm"> Loudness normalise (−14 LUFS)</label>
+          <label class="chk"><input type="checkbox" id="mix-noise"> Noise removal (hiss &amp; hum)</label>
           <div class="row-split">
             <label class="fld">Music <input type="range" id="mix-music" min="0" max="2" step="0.01" value="1"></label>
             <label class="fld">Voice <input type="range" id="mix-voice" min="0" max="2" step="0.01" value="1"></label>
           </div>
+          <label class="fld wide">Voice preset
+            <select id="mix-voice-preset">
+              <option value="none" selected>None</option>
+              <option value="podcast">Podcast</option>
+              <option value="punchy">Punchy</option>
+              <option value="asmr">ASMR</option>
+            </select>
+          </label>
+          <div id="mix-preset-hint" class="mix-hint"></div>
         </div>
 
         <div class="card">
@@ -196,12 +216,12 @@
       </div>
       <div id="transport">
         <div class="transport-left">
-          <button id="tp-start" class="tbtn round" title="Go to start (Home)">⏮</button>
-          <button id="tp-back" class="tbtn round" title="Step back one frame (←)">◀◀</button>
-          <button id="tp-play" class="tbtn play" title="Play / pause (Space)">▶</button>
-          <button id="tp-fwd" class="tbtn round" title="Step forward one frame (→)">▶▶</button>
-          <button id="tp-end" class="tbtn round" title="Go to end (End)">⏭</button>
-          <button id="tp-loop" class="tbtn round" title="Loop playback">🔁</button>
+          <button id="tp-start" class="tbtn round" aria-label="Go to start (Home)" title="Go to start (Home)">⏮</button>
+          <button id="tp-back" class="tbtn round" aria-label="Step back one frame (Left arrow)" title="Step back one frame (←)">◀◀</button>
+          <button id="tp-play" class="tbtn play" aria-label="Play or pause (Space)" title="Play / pause (Space)">▶</button>
+          <button id="tp-fwd" class="tbtn round" aria-label="Step forward one frame (Right arrow)" title="Step forward one frame (→)">▶▶</button>
+          <button id="tp-end" class="tbtn round" aria-label="Go to end (End)" title="Go to end (End)">⏭</button>
+          <button id="tp-loop" class="tbtn round" aria-label="Loop playback" title="Loop playback">🔁</button>
         </div>
         <div class="transport-center">
           <span id="time-current">00:00:00:00</span>
@@ -209,10 +229,11 @@
           <span id="time-total">00:00:00:00</span>
         </div>
         <div class="transport-right">
+          <button id="btn-sfx" class="tbtn" title="Browse the built-in sound-effect library">🔊 SFX</button>
           <button id="btn-record" class="tbtn rec" title="Record a voiceover">🎙 Voice</button>
-          <span class="vol-icon">🔊</span>
-          <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" title="Master volume">
-          <select id="zoom-select" title="Timeline zoom">
+          <span class="vol-icon" aria-hidden="true">🔊</span>
+          <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" aria-label="Master volume" title="Master volume">
+          <select id="zoom-select" aria-label="Timeline zoom" title="Timeline zoom">
             <option value="0.5">50%</option>
             <option value="1" selected>100%</option>
             <option value="2">200%</option>
@@ -327,9 +348,9 @@
       <button id="btn-close-gap" class="mini pill" title="Close the nearest gap on this track">⇤ Close gap</button>
       <label class="chk"><input type="checkbox" id="chk-beats"> Beat grid</label>
       <button id="tl-fit" class="mini pill" title="Zoom to fit (Ctrl+0)">Fit</button>
-      <button id="tl-zoom-out" class="mini" title="Zoom out">－</button>
-      <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" title="Zoom">
-      <button id="tl-zoom-in" class="mini" title="Zoom in">＋</button>
+      <button id="tl-zoom-out" class="mini" aria-label="Zoom timeline out" title="Zoom out">－</button>
+      <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" aria-label="Timeline zoom level" title="Zoom">
+      <button id="tl-zoom-in" class="mini" aria-label="Zoom timeline in" title="Zoom in">＋</button>
     </div>
     <div id="timeline-scroll">
       <canvas id="timeline-canvas"></canvas>
@@ -350,9 +371,9 @@
 </div>
 
 <!-- ======= START SCREEN ======= -->
-<div id="welcome" class="overlay">
+<div id="welcome" class="overlay" role="dialog" aria-modal="true" aria-label="NovaCut start screen">
   <div class="welcome-card">
-    <button id="welcome-close" class="mini close" title="Close (Esc)">✕</button>
+    <button id="welcome-close" class="mini close" aria-label="Close start screen (Esc)" title="Close (Esc)">✕</button>
     <div class="welcome-hero">
       <img class="hero-art" src="assets/mascot-hero.png" alt="NovaCut mascot">
       <div class="hero-copy">
@@ -384,17 +405,17 @@
 </div>
 
 <!-- ======= SHORTCUTS / TIPS ======= -->
-<div id="help-modal" class="modal hidden">
+<div id="help-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Shortcuts and tips">
   <div class="modal-box wide">
-    <div class="modal-title">Shortcuts &amp; tips <button id="help-close" class="mini close">✕</button></div>
+    <div class="modal-title">Shortcuts &amp; tips <button id="help-close" class="mini close" aria-label="Close shortcuts and tips" title="Close (Esc)">✕</button></div>
     <div class="modal-body" id="help-body"></div>
   </div>
 </div>
 
 <!-- ======= EXPORT ======= -->
-<div id="export-modal" class="modal hidden">
+<div id="export-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Export your video">
   <div class="modal-box wide">
-    <div class="modal-title">Export your video <button id="exp-close" class="mini close">✕</button></div>
+    <div class="modal-title">Export your video <button id="exp-close" class="mini close" aria-label="Close export dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body export-body">
       <div class="export-left">
         <div class="export-targets-head">Where is it going?</div>
@@ -468,23 +489,19 @@
   </div>
 </div>
 
-<!-- export progress -->
-<div id="export-progress" class="modal hidden">
-  <div class="modal-box">
-    <div class="modal-title">Exporting…</div>
-    <div class="modal-body">
-      <div id="exp-bar-wrap"><div id="exp-bar"></div></div>
-      <div id="exp-text">Preparing…</div>
-      <div id="exp-queue" class="exp-queue hidden"></div>
-    </div>
-    <div class="modal-actions">
-      <button id="exp-stop" class="tbtn danger">Cancel export</button>
-    </div>
+<!-- background export queue dock (S8): renders continue while you keep editing -->
+<div id="export-queue" class="export-queue-dock hidden" role="region" aria-label="Export queue">
+  <div class="eq-head">
+    <span class="eq-title">📦 Export queue</span>
+    <span id="eq-count" class="eq-count"></span>
+    <button id="eq-cancel-all" class="mini pill" aria-label="Cancel all queued exports" title="Cancel every queued export">Cancel all</button>
+    <button id="eq-close" class="mini" aria-label="Close export queue panel" title="Clear finished jobs and close">✕</button>
   </div>
+  <div id="eq-list" class="eq-list"></div>
 </div>
 
 <!-- export success -->
-<div id="export-done" class="modal hidden">
+<div id="export-done" class="modal hidden" role="dialog" aria-modal="true" aria-label="Export complete">
   <div class="modal-box">
     <div class="modal-title">Export complete 🎉</div>
     <div class="modal-body export-done-body">
@@ -500,9 +517,9 @@
 </div>
 
 <!-- auto montage -->
-<div id="montage-modal" class="modal hidden">
+<div id="montage-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Auto montage">
   <div class="modal-box wide">
-    <div class="modal-title">Auto montage 🎬 <button id="mg-close" class="mini close">✕</button></div>
+    <div class="modal-title">Auto montage 🎬 <button id="mg-close" class="mini close" aria-label="Close auto montage dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body montage-body">
       <div class="montage-left">
         <div class="export-targets-head">Clips to include</div>
@@ -547,10 +564,107 @@
   </div>
 </div>
 
-<!-- title card generator -->
-<div id="card-modal" class="modal hidden">
+<!-- auto cut: silence / dead-air removal -->
+<div id="autocut-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Auto Cut">
   <div class="modal-box wide">
-    <div class="modal-title">Title card ✨ <button id="cd-close" class="mini close">✕</button></div>
+    <div class="modal-title">Auto Cut ✂ <button id="ac-close" class="mini close" aria-label="Close Auto Cut dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <p class="mg-hint">Detects silences and dead air in your video clips and trims them out with a ripple — the talking-head time-saver. Everything runs locally on your machine.</p>
+      <div class="prop-row"><label> Silence threshold</label>
+        <input type="range" id="ac-threshold" min="-60" max="-20" step="1" value="-35">
+        <span id="ac-threshold-val" class="unit wide">-35 dB</span>
+      </div>
+      <div class="prop-row"><label> Min silence length</label>
+        <input type="range" id="ac-min" min="0.2" max="3" step="0.1" value="0.6">
+        <span id="ac-min-val" class="unit wide">0.6s</span>
+      </div>
+      <div id="ac-status" class="export-summary">Analyzing media…</div>
+      <div id="ac-summary" class="export-summary"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="ac-cancel" class="tbtn">Cancel</button>
+      <button id="ac-go" class="tbtn accent big" disabled>Apply cuts</button>
+    </div>
+  </div>
+</div>
+
+<!-- scene cuts: shot-change intelligence -->
+<div id="scenecut-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Scene cuts">
+  <div class="modal-box wide">
+    <div class="modal-title">Scene cuts 🎬 <button id="sc-close" class="mini close" aria-label="Close scene cuts dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body scene-body">
+      <div class="scene-left">
+        <div class="export-targets-head">Detected scenes</div>
+        <div class="prop-row"><label> Scene threshold</label>
+          <input type="range" id="sc-threshold" min="0.1" max="0.9" step="0.05" value="0.35">
+          <span id="sc-threshold-val" class="unit wide">0.35</span>
+        </div>
+        <div id="sc-status" class="export-summary">Analyzing media…</div>
+        <div id="sc-list" class="mg-list"></div>
+      </div>
+      <div class="scene-right">
+        <div class="export-targets-head">Cut it</div>
+        <div class="sc-actions">
+          <button id="sc-markers" class="tbtn" disabled>📍 Add markers at scenes</button>
+          <button id="sc-jumpcut" class="tbtn" disabled>✂ Jump-cut at scene changes</button>
+        </div>
+        <div class="export-targets-head">B-roll candidates</div>
+        <div class="prop-row"><label> Min shot length</label>
+          <input type="range" id="sc-min" min="2" max="30" step="1" value="8">
+          <span id="sc-min-val" class="unit wide">8s</span>
+        </div>
+        <div class="prop-row"><label> B-roll media</label>
+          <select id="sc-media"></select>
+        </div>
+        <div id="sc-broll" class="mg-list"></div>
+        <div id="sc-broll-hint" class="export-hint hidden">Long shots (≥ min length) appear here — pick a video or photo above and drop it over the shot.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="sc-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- shorts factory: score your best moments -->
+<div id="shorts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Shorts Factory">
+  <div class="modal-box wide">
+    <div class="modal-title">⚡ Shorts Factory <button id="sh-close" class="mini close" aria-label="Close Shorts Factory dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body sh-body">
+      <div class="sh-left">
+        <div class="export-targets-head">Proposed shorts</div>
+        <div class="prop-row"><label> Number of shorts</label>
+          <input type="range" id="sh-count" min="1" max="10" step="1" value="3">
+          <span id="sh-count-val" class="unit wide">3</span>
+        </div>
+        <div class="prop-row"><label> Target length</label>
+          <input type="range" id="sh-target" min="15" max="90" step="1" value="50">
+          <span id="sh-target-val" class="unit wide">50s</span>
+        </div>
+        <div id="sh-status" class="export-summary">Scoring your best moments…</div>
+        <div id="sh-list" class="mg-list"></div>
+      </div>
+      <div class="sh-right">
+        <div class="export-targets-head">Turn it into shorts</div>
+        <p class="sh-hint">Each proposed short becomes its own video track with the highlight materialised as clips — speed, volume, fit and transform are carried over from your original edit so the short looks like your edit. Run <b>Scene cuts</b> and <b>Auto Cut</b> first for richer scoring (both optional).</p>
+        <div id="sh-summary" class="export-summary"></div>
+        <div id="sh-warnings" class="export-summary"></div>
+        <div class="sh-actions">
+          <button id="sh-analyze" class="tbtn">🔍 Re-analyze</button>
+          <button id="sh-go" class="tbtn accent big" disabled>⚡ Create short track(s)</button>
+        </div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="sh-cancel" class="tbtn">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- title card generator -->
+<div id="card-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Title card generator">
+  <div class="modal-box wide">
+    <div class="modal-title">Title card ✨ <button id="cd-close" class="mini close" aria-label="Close title card dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body card-body">
       <div class="card-left">
         <label class="fld wide">Template
@@ -579,16 +693,91 @@
   </div>
 </div>
 
-<!-- format picker -->
-<div id="format-modal" class="modal hidden">
+<!-- templates & brand kit -->
+<div id="templates-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Templates and brand kit">
   <div class="modal-box wide">
-    <div class="modal-title">Video format <button id="fmt-close" class="mini close">✕</button></div>
+    <div class="modal-title">Templates ✨ <button id="tpl-close" class="mini close" aria-label="Close templates dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body tpl-body">
+      <div class="tpl-left">
+        <div class="export-targets-head">Pick a template</div>
+        <div id="tpl-list" class="tpl-list"></div>
+      </div>
+      <div class="tpl-right">
+        <div class="export-targets-head">Make it yours</div>
+        <label class="fld wide">Title
+          <input type="text" id="tpl-title" maxlength="60" placeholder="Welcome to my channel">
+        </label>
+        <label class="fld wide" id="tpl-subtitle-row"><span id="tpl-subtitle-label">Subtitle</span>
+          <input type="text" id="tpl-subtitle" maxlength="90" placeholder="tips &amp; tricks">
+        </label>
+        <label class="fld wide hidden" id="tpl-handle-row">Your @handle
+          <input type="text" id="tpl-handle" maxlength="40" placeholder="yourhandle">
+        </label>
+        <div class="fld wide">Brand palette
+          <div id="tpl-palettes" class="style-row"></div>
+        </div>
+        <div class="prop-row"><label>Duration</label>
+          <input type="range" id="tpl-duration" min="0.5" max="15" step="0.5" value="3">
+          <span id="tpl-duration-val" class="unit">3.0s</span>
+        </div>
+        <label class="chk"><input type="checkbox" id="tpl-at-end"> Insert at the end of the timeline (great for outros)</label>
+        <div class="card-right tpl-preview-wrap">
+          <canvas id="tpl-preview" width="216" height="384"></canvas>
+          <div id="tpl-overlay-preview" class="tpl-overlay-preview hidden">
+            <div class="tpl-lt-bar">Your name · Your role</div>
+          </div>
+        </div>
+        <div id="tpl-warnings" class="export-summary"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="tpl-cancel" class="tbtn">Cancel</button>
+      <button id="tpl-insert" class="tbtn accent big">Insert template</button>
+    </div>
+  </div>
+</div>
+
+<!-- SFX library -->
+<div id="sfx-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="SFX library">
+  <div class="modal-box">
+    <div class="modal-title">🔊 SFX library <button id="sfx-close" class="mini close" aria-label="Close SFX library dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <div class="export-hint sfx-intro">Built-in effects synthesised locally by FFmpeg — nothing to download. <b>Generate</b> renders a wav and drops it on an SFX track at the playhead (the track is created on demand).</div>
+      <div id="sfx-list" class="sfx-list"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="sfx-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- format picker -->
+<div id="format-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Video format">
+  <div class="modal-box wide">
+    <div class="modal-title">Video format <button id="fmt-close" class="mini close" aria-label="Close video format dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
       <div id="format-grid" class="preset-cards"></div>
       <div class="export-hint">Changing the format re-frames the preview and export. Clips keep their positions; use each clip's <b>Fit</b> mode to choose how footage fills the new frame.</div>
     </div>
     <div class="modal-actions">
       <button id="fmt-cancel" class="tbtn">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= FIRST-RUN GUIDED TOUR (S8) ======= -->
+<div id="tour" class="tour hidden" role="dialog" aria-modal="true" aria-label="Getting started tour">
+  <div id="tour-spot" class="tour-spot hidden" aria-hidden="true"></div>
+  <div id="tour-card" class="tour-card">
+    <div id="tour-step" class="tour-step">Step 1 of 5</div>
+    <div id="tour-title" class="tour-title"></div>
+    <div id="tour-text" class="tour-text"></div>
+    <div id="tour-dots" class="tour-dots" aria-hidden="true"></div>
+    <div class="tour-actions">
+      <button id="tour-skip" class="mini pill" aria-label="Skip the guided tour">Skip</button>
+      <span class="tb-spacer"></span>
+      <button id="tour-back" class="mini pill" aria-label="Previous tour step">Back</button>
+      <button id="tour-next" class="tbtn accent" aria-label="Next tour step">Next</button>
     </div>
   </div>
 </div>

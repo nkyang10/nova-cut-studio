@@ -1,10 +1,10 @@
 // store.js - central project state, mutations, undo/redo
 import { uid, clamp, TRANSITION_LIST, FIT_IDS } from './util.js';
 import { getPreset, presetIdFor } from './presets.js';
-import { normalizeProject, reconcileClips, MIN_TRANSITION } from './validate.js';
+import { normalizeProject, reconcileClips, MIN_TRANSITION, CHROMA_DEFAULTS, CHROMA_BG_TYPES, VOICE_PRESETS } from './validate.js';
 
 export { MIN_TRANSITION };
-export { normalizeProject, validateProject } from './validate.js';
+export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
 
 const listeners = {};
 export function on(evt, fn) { (listeners[evt] ||= []).push(fn); }
@@ -28,6 +28,13 @@ export const state = {
   beatSource: null,           // media id the beat grid came from
   showBeats: false,           // beat grid overlay on the timeline
   safeZones: false,           // platform safe-zone guides in the preview
+  autoCut: {                  // session-only silence analysis cache for Auto Cut
+    byMedia: {},              // mediaId -> [{start, end, duration}] in source seconds
+    thresholdDb: -35,
+    minSilenceSec: 0.6,
+    padSec: 0.1,
+    maxCutSec: 10
+  },
   welcomeOpen: true,          // start screen visibility
   lastAutosave: 0
 };
@@ -49,7 +56,7 @@ export function newProject(preset = null) {
     subtitles: [],
     markers: [],
     brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
-    mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1 },
+    mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
     beats: null,
     subtitleStyle: {
       on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
@@ -65,6 +72,7 @@ export function newProject(preset = null) {
   state.lastWarnings = [];
   state.beats = null;
   state.beatSource = null;
+  clearProxies(); // session-only proxy registry never crosses projects
   history.length = 0; future.length = 0;
   historyBytes = 0; futureBytes = 0;
   emit('change'); emit('selection'); emit('playhead'); emit('preset');
@@ -183,6 +191,104 @@ export function addMediaInfo(info) {
   emit('media');
   return m;
 }
+
+// ---------- proxy media registry (Sprint 8A, session-only) ----------
+// Low-res 480p proxies live in userData/proxies (main.js 'media:proxy'); the
+// preview/thumbs decode them while the export always uses the originals.
+//
+// The registry is a session Map, deliberately NOT a media field: validate.js
+// keeps unknown media keys through normalizeProject, so a media.proxyPath
+// would be serialized into saved .ncproj files and leak machine-local paths
+// into shared projects. Proxy paths are dropped on newProject/deserialize/
+// removeMedia; the cache files themselves persist in userData and are reused
+// across sessions via the source hash below.
+//
+// proxyCacheName() is the reference implementation of the cache-file naming;
+// main.js carries a CJS mirror (it cannot import renderer ESM) that
+// tests/proxy.test.mjs pins against this export on live vectors.
+const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const FNV_MASK = 0xffffffffffffffffn;
+function fnv1a64(str) {
+  let h = FNV_OFFSET_BASIS;
+  for (let i = 0; i < str.length; i++) {
+    h ^= BigInt(str.charCodeAt(i));
+    h = (h * FNV_PRIME) & FNV_MASK;
+  }
+  return h;
+}
+// Deterministic cache file name: FNV-1a 64 over "src|size|mtimeMs" (separators
+// normalized so C:\a\b and C:/a/b share one entry; a missing stat falls back
+// to -1 placeholders). Same untouched source -> same name; different sources
+// (or a changed file) -> different names.
+export function proxyCacheName(src, stat) {
+  const p = String(src == null ? '' : src).replace(/\\/g, '/');
+  const size = stat && Number.isFinite(Number(stat.size)) ? Number(stat.size) : -1;
+  const mtime = stat && Number.isFinite(Number(stat.mtimeMs)) ? Number(stat.mtimeMs) : -1;
+  return fnv1a64(`${p}|${size}|${mtime}`).toString(16).padStart(16, '0') + '.mp4';
+}
+
+const proxyPaths = new Map();    // mediaId -> proxy file path (session-only)
+const proxyInflight = new Map(); // mediaId -> in-flight Promise<string|null>
+
+export function getProxyPath(mediaId) {
+  return (mediaId && proxyPaths.get(mediaId)) || null;
+}
+export function setProxyPath(mediaId, p) {
+  if (!mediaId || typeof p !== 'string' || !p) return false;
+  proxyPaths.set(mediaId, p);
+  return true;
+}
+export function clearProxies() {
+  proxyPaths.clear();
+}
+
+// Resolve the proxy path for a video media item, generating it on first use.
+// Concurrent calls for one mediaId share a single in-flight IPC request.
+// Resolves to the proxy path, or null when unavailable (audio/image media,
+// no window.api, IPC failure) - callers degrade to the original file
+// silently. An in-flight render that settles after clearProxies() may re-add
+// its (stale) entry; harmless because the media id is gone from the project.
+export function ensureProxy(media) {
+  if (!media || typeof media.id !== 'string' || !media.id) return Promise.resolve(null);
+  if (!media.hasVideo || media.kind === 'image') return Promise.resolve(null);
+  if (typeof media.path !== 'string' || !media.path) return Promise.resolve(null);
+  const known = proxyPaths.get(media.id);
+  if (known) return Promise.resolve(known);
+  const pending = proxyInflight.get(media.id);
+  if (pending) return pending;
+  if (typeof window === 'undefined' || !window.api || typeof window.api.proxy !== 'function') {
+    return Promise.resolve(null);
+  }
+  const job = (async () => {
+    try {
+      const res = await window.api.proxy(media.path, media.id);
+      const outPath = res && typeof res.outPath === 'string' && res.outPath ? res.outPath : null;
+      if (outPath) proxyPaths.set(media.id, outPath);
+      return outPath;
+    } catch (e) {
+      return null; // preview/thumbs keep using the original; no toast by design
+    } finally {
+      proxyInflight.delete(media.id);
+    }
+  })();
+  proxyInflight.set(media.id, job);
+  return job;
+}
+
+// Fresh chroma-key default for a clip (deep enough that merging a patch can
+// never mutate the shared CHROMA_DEFAULTS object).
+function chromaDefaults() {
+  return { ...CHROMA_DEFAULTS, bg: { ...CHROMA_DEFAULTS.bg } };
+}
+// Detached copy of a clip's chroma for split/duplicate paths: the bg object is
+// nested, so a shallow {...clip} would share it between the copies.
+function chromaCopy(chroma) {
+  return chroma && typeof chroma === 'object'
+    ? { ...chroma, bg: { ...(chroma.bg || {}) } }
+    : null;
+}
+
 export function makeClip(media, start, inPoint = 0) {
   const maxDur = Math.max(0.1, media.duration - inPoint);
   return {
@@ -194,6 +300,7 @@ export function makeClip(media, start, inPoint = 0) {
     fit: 'contain',
     transform: { x: 0, y: 0, scale: 1, rotation: 0 },
     fadeIn: 0, fadeOut: 0,
+    chroma: chromaDefaults(),
     title: {
       on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
       animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded'
@@ -381,6 +488,34 @@ export function setClipProp(clipId, key, value, commit = true) {
       }
       value = clean;
     }
+  } else if (key === 'chroma') {
+    // Partial patches merge (see the mutation branch below): sanitise like the
+    // title patch so a cleared slider (NaN) never reaches the model, clamp the
+    // 0..1 knobs, and keep bg.type inside the known set.
+    if (value && typeof value === 'object' && !Array.isArray(value)) {
+      const clean = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'similarity' || k === 'blend') {
+          const n = Number(v);
+          if (Number.isFinite(n)) clean[k] = clamp(n, 0, 1);
+        } else if (k === 'on') {
+          clean[k] = !!v;
+        } else if (k === 'bg') {
+          if (v && typeof v === 'object' && !Array.isArray(v)) {
+            const bgClean = {};
+            for (const [bk, bv] of Object.entries(v)) {
+              if (bk === 'type') bgClean.type = CHROMA_BG_TYPES.includes(bv) ? bv : 'none';
+              else if (bk === 'mediaId') bgClean.mediaId = typeof bv === 'string' && bv.trim() ? bv.trim() : null;
+              else bgClean[bk] = bv;
+            }
+            clean.bg = bgClean;
+          }
+        } else {
+          clean[k] = v;
+        }
+      }
+      value = clean;
+    }
   }
 
   if (key === 'duration') return setClipDuration(clipId, value);
@@ -393,6 +528,24 @@ export function setClipProp(clipId, key, value, commit = true) {
   } else if (key === 'title') {
     if (!clip.title) clip.title = { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' };
     Object.assign(clip.title, value);
+  } else if (key === 'chroma') {
+    // Merge semantics like the title patch, one level deeper: top-level keys
+    // assign, bg merges into the existing bg object. A patch of
+    // { chroma: { on: true } } therefore keeps colour/similarity/blend/bg.
+    if (!clip.chroma || typeof clip.chroma !== 'object' || Array.isArray(clip.chroma)) {
+      clip.chroma = chromaDefaults();
+    }
+    if (!clip.chroma.bg || typeof clip.chroma.bg !== 'object' || Array.isArray(clip.chroma.bg)) {
+      clip.chroma.bg = { ...CHROMA_DEFAULTS.bg };
+    }
+    const patch = (value && typeof value === 'object' && !Array.isArray(value)) ? value : {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (k === 'bg' && v && typeof v === 'object' && !Array.isArray(v)) {
+        clip.chroma.bg = Object.assign({}, clip.chroma.bg, v);
+      } else {
+        clip.chroma[k] = v;
+      }
+    }
   } else if (key === 'start') {
     // R11/M-02: the Properties "Start" field must clamp and reconcile like a drag
     const media = getMedia(clip.mediaId);
@@ -436,6 +589,11 @@ export function splitClipAt(clip, t) {
     transform: { ...clip.transform }, title: { ...clip.title },
     transition: null
   };
+  // chroma carries over to both halves (detached so the bg is not shared)
+  const chromaA = chromaCopy(clip.chroma);
+  const chromaB = chromaCopy(clip.chroma);
+  if (chromaA) a.chroma = chromaA;
+  if (chromaB) b.chroma = chromaB;
   a.duration = t - clip.start;
   a.transition = null;
   const idx = track.clips.indexOf(clip);
@@ -513,6 +671,8 @@ export function duplicateClip(clipId) {
     title: { ...clip.title },
     transition: null
   };
+  const copyChroma = chromaCopy(clip.chroma);
+  if (copyChroma) copy.chroma = copyChroma;
   track.clips.push(copy);
   reconcileTrack(track);
   selectClip(copy.id);
@@ -588,6 +748,7 @@ export function removeMedia(mediaId) {
     reconcileTrack(t);
   }
   state.project.media = state.project.media.filter(m => m.id !== mediaId);
+  proxyPaths.delete(mediaId); // session-only registry follows the library
   state.selection.clear();
   state.selectedTransition = null;
   emit('change'); emit('media');
@@ -701,6 +862,7 @@ export function deserialize(json) {
   state.playhead = 0;
   state.beats = null;
   state.beatSource = null;
+  clearProxies(); // session-only proxy registry never crosses projects
   history.length = 0; future.length = 0;
   historyBytes = 0; futureBytes = 0;
   state.dirty = false;
@@ -837,7 +999,20 @@ export function setMix(patch, commit = true) {
   if (!patch || typeof patch !== 'object') return false;
   if (commit) pushHistory();
   const mix = state.project.mix || (state.project.mix = {});
-  Object.assign(mix, patch);
+  // Sprint 5 keys go through the same validated contract normalizeProject
+  // enforces (validate.js MIX_DEFAULTS / VOICE_PRESETS): noiseRemove is a
+  // boolean, voicePreset is a known preset id or null ('none' clears it).
+  for (const [key, value] of Object.entries(patch)) {
+    if (key === 'noiseRemove') {
+      mix.noiseRemove = !!value;
+    } else if (key === 'voicePreset') {
+      mix.voicePreset = (value == null || value === 'none')
+        ? null
+        : (VOICE_PRESETS.includes(value) ? value : null);
+    } else {
+      mix[key] = value;
+    }
+  }
   if (commit) emit('change');
   return true;
 }
@@ -1020,4 +1195,118 @@ export function insertCard(mediaId, at = state.playhead, duration = 3, opts = {}
   state.selection.add(clip.id);
   emit('change'); emit('selection');
   return clip;
+}
+
+// ---------- auto cut (silence removal) ----------
+// The silence cache lives on state (session-only, like beats): timeline.js reads
+// state.autoCut.byMedia to stripe detected silences on clips.
+export function setAutoCutSilences(mediaId, silences) {
+  if (!mediaId) return;
+  state.autoCut.byMedia[mediaId] = Array.isArray(silences) ? silences : [];
+  emit('change');
+}
+
+export function clearAutoCutSilences() {
+  state.autoCut.byMedia = {};
+  emit('change');
+}
+
+export function setAutoCutOpts(patch = {}) {
+  const a = state.autoCut;
+  if (Number.isFinite(patch.thresholdDb)) a.thresholdDb = clamp(patch.thresholdDb, -60, -20);
+  if (Number.isFinite(patch.minSilenceSec)) a.minSilenceSec = clamp(patch.minSilenceSec, 0.2, 3);
+  if (Number.isFinite(patch.padSec)) a.padSec = clamp(patch.padSec, 0, 1);
+  if (Number.isFinite(patch.maxCutSec)) a.maxCutSec = clamp(patch.maxCutSec, 1, 60);
+  emit('change');
+}
+
+// Apply a plan produced by autocut.js planAutoCut(). Contract recap:
+//  - ops: one entry per KEPT fragment, source order within a clip; a clip with
+//    N cuts yields N+1 ops sharing its clipId (identity op when unchanged).
+//  - shifts: new absolute timeline start for clips that begin after a cut.
+// Application: each source clip is rebuilt as a run of contiguous fragment
+// clips (first fragment keeps the original clip id and its outgoing transition;
+// inner cut boundaries are hard cuts). One undo step.
+export function applyAutoCutPlan(plan) {
+  if (!plan || !Array.isArray(plan.ops) || !Array.isArray(plan.shifts)) return 0;
+  const EPS = 1e-6;
+  const opsByClip = new Map();
+  for (const op of plan.ops) {
+    if (!op || op.clipId == null) continue;
+    const entry = {
+      inPoint: Math.max(0, Number(op.inPoint) || 0),
+      duration: Math.max(0.05, Number(op.duration) || 0)
+    };
+    const list = opsByClip.get(op.clipId);
+    if (list) list.push(entry); else opsByClip.set(op.clipId, [entry]);
+  }
+  const shiftByClip = new Map();
+  for (const sh of plan.shifts) {
+    if (sh && sh.clipId != null && Number.isFinite(Number(sh.start))) {
+      shiftByClip.set(sh.clipId, Math.max(0, Number(sh.start)));
+    }
+  }
+  // Nothing to do? Don't even push a history entry.
+  const isIdentity = (frags, clip) => !!(frags && frags.length === 1
+    && Math.abs(frags[0].inPoint - (Number(clip.inPoint) || 0)) < EPS
+    && Math.abs(frags[0].duration - (Number(clip.duration) || 0)) < EPS);
+  const needsWork = state.project.tracks.some(track => clipsSorted(track).some(c => {
+    if (shiftByClip.has(c.id)) return true;
+    const frags = opsByClip.get(c.id);
+    return !!frags && frags.length !== 0 && !isIdentity(frags, c);
+  }));
+  if (!needsWork) return 0;
+  pushHistory();
+  let applied = 0;
+  for (const track of state.project.tracks) {
+    const oldClips = clipsSorted(track);
+    if (!oldClips.some(c => opsByClip.has(c.id) || shiftByClip.has(c.id))) continue;
+    const newClips = [];
+    for (const clip of oldClips) {
+      const frags = opsByClip.get(clip.id);
+      const shifted = shiftByClip.has(clip.id);
+      const identity = isIdentity(frags, clip);
+      if (!frags || !frags.length || identity) {
+        // unchanged (or unplanned) clip: only the ripple shift may apply
+        if (shifted) { clip.start = shiftByClip.get(clip.id); applied++; }
+        newClips.push(clip);
+        continue;
+      }
+      applied++;
+      let cursor = shifted ? shiftByClip.get(clip.id) : clip.start;
+      for (let i = 0; i < frags.length; i++) {
+        const f = frags[i];
+        let c = clip;
+        if (i > 0) {
+          const fragChroma = chromaCopy(clip.chroma);
+          c = {
+            id: uid(), mediaId: clip.mediaId, start: 0, inPoint: 0, duration: 1,
+            speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
+            fit: clip.fit || 'contain',
+            transform: { ...(clip.transform || { x: 0, y: 0, scale: 1, rotation: 0 }) },
+            fadeIn: clip.fadeIn || 0, fadeOut: clip.fadeOut || 0,
+            title: clip.title ? { ...clip.title } : {
+              on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
+              animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded'
+            },
+            ...(fragChroma ? { chroma: fragChroma } : {}),
+            transition: null
+          };
+        }
+        c.start = cursor;
+        c.inPoint = f.inPoint;
+        c.duration = f.duration;
+        // the outgoing transition survives on the last fragment only; inner
+        // cut boundaries are hard cuts
+        c.transition = (i === frags.length - 1) ? (clip.transition || null) : null;
+        newClips.push(c);
+        cursor += f.duration;
+      }
+    }
+    track.clips = newClips;
+    reconcileTrack(track);
+  }
+  state.selection.clear();
+  emit('change');
+  return applied;
 }

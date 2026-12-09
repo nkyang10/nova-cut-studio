@@ -131,6 +131,93 @@ test('project-controlled colors cannot inject filter options', opts, () => {
   assert.ok(!g2.includes('win.ini'));
 });
 
+// ---------------------------------------------------------------------------
+// Audio finishing kit (Sprint 5, task-12): mix.noiseRemove -> afftdn per audio
+// track; mix.voicePreset -> fixed validated chain on the combined voice signal
+// (before ducking analysis and the final mix). Projects WITHOUT the new keys
+// must build byte-identical args (the chroma golden graph depends on it too).
+// ---------------------------------------------------------------------------
+
+// Two audio-role tracks (music + voice) and no video track: exactly two
+// per-track audio labels, so afftdn counts are easy to pin.
+const audioKitProject = (mix) => project(
+  [
+    track('mus', 'audio', [clip('mu', 'm3', 0, 3)]),
+    track('voi', 'audio', [clip('v', 'm3', 0, 2)], { role: 'voice' })
+  ],
+  [M3],
+  { mix }
+);
+const LEGACY_MIX = { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1 };
+
+test('noiseRemove adds one afftdn per audio track and nothing else', opts, () => {
+  const base = graph(audioKitProject(LEGACY_MIX));
+  assert.ok(!base.graph.includes('afftdn'), 'legacy mix must not denoise');
+  const nr = graph(audioKitProject({ ...LEGACY_MIX, noiseRemove: true }));
+  assert.equal((nr.graph.match(/afftdn=/g) || []).length, 2, 'one afftdn per audio track');
+  assert.match(nr.graph, /afftdn=nf=-55:nr=12:tn=true/);
+  // the denoised label, not the raw track label, feeds the final mix
+  assertNoDoubleConsumedLabel(nr.graph);
+});
+
+test('voice presets inject their finishing chain on the voice signal', opts, () => {
+  const mk = (preset) => graph(audioKitProject({ ...LEGACY_MIX, voicePreset: preset }));
+  const podcast = mk('podcast');
+  assert.match(podcast.graph, /highpass=f=80/);
+  assert.match(podcast.graph, /acompressor=threshold=-18dB:ratio=3/);
+  assert.match(podcast.graph, /equalizer=f=3200/);
+  const punchy = mk('punchy');
+  assert.match(punchy.graph, /acompressor=threshold=-14dB:ratio=5/);
+  assert.match(punchy.graph, /treble=g=4:f=7000/);
+  assert.match(punchy.graph, /volume=1\.25/);
+  const asmr = mk('asmr');
+  assert.match(asmr.graph, /lowpass=f=12000/);
+  assert.match(asmr.graph, /acompressor=threshold=-24dB:ratio=2/);
+  for (const g of [podcast, punchy, asmr]) {
+    // the processed voice feeds the final mix exactly once
+    assert.ok((g.graph.match(/voiceproc/g) || []).length >= 2, 'voiceproc label expected');
+    assertNoDoubleConsumedLabel(g.graph);
+  }
+  // no preset -> no chain
+  assert.ok(!graph(audioKitProject(LEGACY_MIX)).graph.includes('acompressor'));
+});
+
+test('voice preset survives ducking: the sidechain hears the processed voice', opts, () => {
+  const p = project(
+    [
+      track('vt', 'video', [clip('a', 'm1', 0, 3)]),
+      track('voice', 'audio', [clip('v', 'm3', 0.5, 2)], { role: 'voice' })
+    ],
+    [M1, M3],
+    { mix: { ducking: true, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: true, voicePreset: 'podcast' } }
+  );
+  const g = graph(p).graph;
+  assert.match(g, /voiceproc/);
+  assert.match(g, /sidechaincompress/);
+  assert.match(g, /afftdn=/);
+  // voiceproc is consumed exactly once (by the asplit), no double-consumption
+  assertNoDoubleConsumedLabel(g);
+});
+
+test('projects without the new mix keys build byte-identical audio args', opts, () => {
+  const legacyDucking = { ducking: true, loudnorm: true, musicVolume: 0.8, voiceVolume: 1.2 };
+  const a = E.buildExportArgs(audioKitProject(legacyDucking), settings(), 'out.mp4', { warnings: [] });
+  const b = E.buildExportArgs(
+    audioKitProject({ ...legacyDucking, noiseRemove: false, voicePreset: null }),
+    settings(), 'out.mp4', { warnings: [] });
+  assert.deepEqual(a.args, b.args, 'explicit defaults must not change the args');
+  assert.equal(a.filterScript, b.filterScript);
+  assert.ok(!a.filterScript.includes('afftdn'));
+  assert.ok(!/acompressor=|treble=|equalizer=f=3200|lowpass=f=12000|highpass=f=80/.test(a.filterScript),
+    'no finishing chain may leak into a legacy graph');
+  // an unknown/injection-shaped preset is ignored with a warning, never injected
+  const bad = E.buildExportArgs(
+    audioKitProject({ ...legacyDucking, voicePreset: "podcast,afade=t=out:st=0:d=1" }),
+    settings(), 'out.mp4', { warnings: [] });
+  assert.equal(bad.filterScript, a.filterScript);
+  assert.ok(bad.warnings.length >= 1, 'unknown voice preset must warn');
+});
+
 test('ducking with a single music bed splits the voice instead of reusing its label', opts, () => {
   // The video track's clip carries audio, so it is the only "music" bed; the
   // dedicated voice track is the ducking sidechain source. Exactly one music

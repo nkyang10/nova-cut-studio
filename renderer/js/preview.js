@@ -1,11 +1,11 @@
 // preview.js - canvas playback compositor (WYSIWYG with the exporter)
-import { state, on, emit, getMedia, clipEnd, timelineDuration, setPlayhead } from './store.js';
-import { clamp, rgba, FIT_IDS, TITLE_ANIM_IDS, fontFor } from './util.js';
+import { state, on, emit, getMedia, clipEnd, timelineDuration, setPlayhead, getProxyPath, ensureProxy } from './store.js';
+import { clamp, rgba, normalizeColor, hexToRgb, FIT_IDS, TITLE_ANIM_IDS, fontFor } from './util.js';
 // The exporter owns the geometry/font decisions; the preview must resolve
 // through the same helpers or WYSIWYG drifts (fitRect = clamped placement).
 import { fitRect, captionFontFamily, titleFontFamily } from './exporter.js';
 import { safeZonesFor } from './presets.js';
-import { wrapSubText } from './subtitles.js';
+import { wrapSubText, parseEmphasis, hasEmphasis, wrapSubRuns } from './subtitles.js';
 
 const canvas = document.getElementById('preview-canvas');
 const ctx = canvas.getContext('2d');
@@ -35,15 +35,34 @@ function loadMediaToken() {
 }
 loadMediaToken();
 
-function mediaUrl(m) {
-  const base = '/__media/' + encodeURIComponent(m.path);
+function urlForPath(p) {
+  const base = '/__media/' + encodeURIComponent(p);
   return mediaToken ? base + '?t=' + encodeURIComponent(mediaToken) : base;
 }
+function mediaUrl(m) {
+  return urlForPath(m.path);
+}
+
+// Sprint 8A (proxy media): video elements may decode a 480p proxy instead of
+// the original file. The proxy registry lives in store.js (session-only);
+// this module only chooses element sources - the export pipeline never sees
+// a proxy path (exporter.js keeps using media.path).
 
 // Recover from media pipeline failures instead of leaving a black frame.
 function handleMediaError(el, media) {
   const err = el.error;
   if (!err) return;
+  // Sprint 8A: a proxy source that fails to load (stale/deleted cache file)
+  // falls back to the original once; the generic handling below covers the
+  // original too.
+  if (el.dataset && el.dataset.proxySrc && !el.dataset.proxyFallback && media) {
+    el.dataset.proxyFallback = '1';
+    delete el.dataset.proxySrc;
+    try {
+      el.src = mediaUrl(media);
+    } catch (e) { /* fall through to the generic retry */ }
+    return;
+  }
   const message = String(err.message || '');
   if (err.code === 3 && /AUDIO_RENDERER/i.test(message) && !audioBlocked) {
     audioBlocked = true;
@@ -92,7 +111,26 @@ function getEl(media) {
     el.addEventListener('error', () => handleMediaError(el, media));
   }
   const assignSrc = () => {
-    if (!el.src) el.src = mediaUrl(media);
+    if (el.src) return;
+    // Sprint 8A: play video media from its 480p proxy when one is already
+    // known; the original stays the fallback. ensureProxy() is kicked off on
+    // the FIRST preview of the clip (element creation happens on the first
+    // frame the clip is active - playing or seeked - so heavy footage starts
+    // decoding from the original immediately and swaps to the proxy as soon
+    // as it renders; the render loop re-seeks on the following frames).
+    const wantsProxy = el.tagName === 'VIDEO' && media.hasVideo && media.kind !== 'image';
+    const proxyPath = wantsProxy ? getProxyPath(media.id) : null;
+    el.src = proxyPath ? urlForPath(proxyPath) : mediaUrl(media);
+    if (proxyPath) el.dataset.proxySrc = proxyPath;
+    if (wantsProxy && !proxyPath) {
+      ensureProxy(media).then((p) => {
+        // only swap the still-cached element, never a regenerated one
+        if (p && els.get(media.id) === el && el.dataset.proxySrc !== p && !el.dataset.proxyFallback) {
+          el.dataset.proxySrc = p;
+          try { el.src = urlForPath(p); } catch (e) { /* keep the original */ }
+        }
+      });
+    }
   };
   if (mediaTokenReady) assignSrc();
   else loadMediaToken().then(assignSrc);
@@ -277,6 +315,10 @@ function render(t) {
       if (clip.fadeIn > 0) alpha *= clamp((t - clip.start) / clip.fadeIn, 0, 1);
       if (clip.fadeOut > 0) alpha *= clamp((clipEnd(clip) - t) / clip.fadeOut, 0, 1);
       if (alpha <= 0.003) continue;
+      // Chroma key: the clip's background (if any) is painted first, inside the
+      // same bottom-up order, so keyed footage lands on top of it exactly like
+      // the export's per-clip overlay does.
+      paintChromaBackground(clip, alpha);
       paintClip(clip, media, t, alpha, wipe);
       // The export burns drawtext into the clip's own chain before the
       // track-level xfade, so a title belongs to its clip: it composites
@@ -331,6 +373,137 @@ function applyWipeClip(wipe, W, H) {
     wipeRect(wipe.type, wipe.p, W, H);
     ctx.clip();
   }
+}
+
+// ---------- chroma key preview (Sprint 4) ----------
+// The export runs ffmpeg's chromakey at full resolution; the preview
+// approximates it here with downsampled offscreen-canvas pixel keying.
+// Approach (a) from the sprint brief: key on a shared buffer capped at
+// CHROMA_KEY_MAX px on the longest side (1/4 of a 1920px-wide preview), scale
+// the keyed frame back up for the destination draw. Benchmarked (pixel-loop
+// benchmark, tests/.tmp/chroma-bench.mjs): 0.38ms/frame at 480x270 vs a
+// 16.7ms frame budget (1.1ms at 960x540, 4.2ms at full 1920x1080), so the
+// quarter-res buffer keeps playback smooth with huge headroom.
+// Perf guard: when the previous keying pass exceeded CHROMA_BUDGET_MS the next
+// frame is drawn UNKEYED (the guard halves the remembered cost so keying
+// retries on the following frame instead of starving forever).
+// Known approximations (documented, export stays the reference):
+//  - keying runs on the source frame, not the fitted W x H frame; for
+//    contain/cover/stretch this is visually identical (fit is a pure scale/
+//    crop of the same pixels) and for 'blur' only the foreground is keyed.
+//  - the background is painted at the clip's transition/fade alpha, while the
+//    export keeps the background opaque under clip opacity/fades.
+//  - wipe transitions clip the keyed footage but not the background.
+const CHROMA_KEY_MAX = 480;    // longest side of the keying buffer
+const CHROMA_BUDGET_MS = 10;   // skip keying when the last pass cost more
+let chromaCanvas = null;
+let chromaCtx = null;
+let chromaLastMs = 0;
+
+function chromaBuffer(w, h) {
+  if (!chromaCanvas) {
+    chromaCanvas = document.createElement('canvas');
+    // willReadFrequently: we getImageData every keyed frame
+    chromaCtx = chromaCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (!chromaCtx) return null;
+  if (chromaCanvas.width !== w || chromaCanvas.height !== h) {
+    chromaCanvas.width = w;
+    chromaCanvas.height = h;
+  }
+  return chromaCtx;
+}
+
+// Validated view of clip.chroma for the preview, or null when not keyed.
+// hexToRgb normalises + falls back to white, so junk can never crash the loop.
+function chromaSpecOf(clip) {
+  const ch = clip && clip.chroma;
+  if (!ch || typeof ch !== 'object' || !ch.on) return null;
+  const { r, g, b } = hexToRgb(ch.color);
+  const sim = Number.isFinite(Number(ch.similarity)) ? clamp(Number(ch.similarity), 0, 1) : 0.3;
+  const blend = Number.isFinite(Number(ch.blend)) ? clamp(Number(ch.blend), 0, 1) : 0.1;
+  return { r, g, b, similarity: sim, blend };
+}
+
+// ffmpeg-chromakey-flavoured alpha on a raw RGBA buffer: hard key within
+// `similarity` (Chebyshev channel distance), soft ramp across `blend`, never
+// brightening a pixel's existing alpha.
+function keyPixels(data, spec) {
+  const { r: kr, g: kg, b: kb, similarity, blend } = spec;
+  const sd = similarity * 255;
+  const bd = Math.max(1, blend * 255);
+  const ramp = sd + bd;
+  for (let i = 0; i < data.length; i += 4) {
+    const dr = Math.abs(data[i] - kr);
+    const dg = Math.abs(data[i + 1] - kg);
+    const db = Math.abs(data[i + 2] - kb);
+    const d = dr > dg ? (dr > db ? dr : db) : (dg > db ? dg : db);
+    if (d <= sd) {
+      data[i + 3] = 0;
+    } else if (d < ramp) {
+      const a = data[i + 3];
+      const na = Math.round(a * (1 - (d - sd) / bd));
+      if (na < a) data[i + 3] = na;
+    }
+  }
+}
+
+// Key one video frame into the shared buffer. Returns the keyed canvas, or
+// null when keying was skipped (perf guard) or failed (draw the raw frame).
+function keyClipFrame(el, vw, vh, spec) {
+  if (chromaLastMs > CHROMA_BUDGET_MS) {
+    chromaLastMs *= 0.5; // back off, but keep retrying on later frames
+    return null;
+  }
+  const kScale = Math.min(1, CHROMA_KEY_MAX / Math.max(vw, vh, 1));
+  const kw = Math.max(2, Math.round(vw * kScale));
+  const kh = Math.max(2, Math.round(vh * kScale));
+  const cctx = chromaBuffer(kw, kh);
+  if (!cctx) return null;
+  const t0 = performance.now();
+  try {
+    cctx.clearRect(0, 0, kw, kh);
+    cctx.drawImage(el, 0, 0, kw, kh);
+    const img = cctx.getImageData(0, 0, kw, kh);
+    keyPixels(img.data, spec);
+    cctx.putImageData(img, 0, 0);
+  } catch (e) {
+    chromaLastMs = CHROMA_BUDGET_MS + 1; // not drawable yet / tainted: back off
+    return null;
+  }
+  chromaLastMs = performance.now() - t0;
+  return chromaCanvas;
+}
+
+// Paint a keyed clip's background (solid color / image from the library) full
+// frame, just under the clip. Mirrors the export's per-clip background input;
+// image backgrounds use the clip's fit through the shared fitRect helper
+// ('blur' is a foreground treatment, so it degrades to cover here).
+function paintChromaBackground(clip, alpha) {
+  const ch = clip && clip.chroma;
+  if (!ch || typeof ch !== 'object' || !ch.on || !ch.bg || typeof ch.bg !== 'object') return;
+  const W = canvas.width, H = canvas.height;
+  ctx.save();
+  ctx.globalAlpha = clamp(alpha, 0, 1);
+  try {
+    if (ch.bg.type === 'color') {
+      ctx.fillStyle = normalizeColor(ch.bg.color, '#000000');
+      ctx.fillRect(0, 0, W, H);
+    } else if (ch.bg.type === 'image' && ch.bg.mediaId) {
+      const media = getMedia(ch.bg.mediaId);
+      if (media && media.kind === 'image') {
+        const el = getEl(media);
+        if (el.complete) {
+          const iw = el.naturalWidth || media.width || 16;
+          const ih = el.naturalHeight || media.height || 9;
+          const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
+          const g = fitRect({ W, H, mw: iw, mh: ih, fit: fit === 'blur' ? 'cover' : fit, scale: 1, tx: 0, ty: 0 });
+          ctx.drawImage(el, g.x, g.y, g.dw, g.dh);
+        }
+      }
+    }
+  } catch (e) { /* not drawable yet */ }
+  ctx.restore();
 }
 
 // Draw one clip with the same fit rules the exporter uses.
@@ -397,8 +570,17 @@ function paintClip(clip, media, t, alpha, wipe) {
   if (wipe && !wipe.slideOut && (wipe.type === 'slideleft' || wipe.type === 'slideright')) {
     ctx.translate((wipe.type === 'slideleft' ? (1 - wipe.p) : -(1 - wipe.p)) * W * 0.5, 0);
   }
+  // Chroma key: swap the raw frame for the keyed buffer when the clip is keyed
+  // (stills are never keyed - the export skips them too). keyClipFrame returns
+  // null on the perf guard / failure, which simply draws the raw frame.
+  let drawSrc = el;
+  const spec = media.kind !== 'image' ? chromaSpecOf(clip) : null;
+  if (spec) {
+    const keyed = keyClipFrame(el, vw, vh, spec);
+    if (keyed) drawSrc = keyed;
+  }
   try {
-    ctx.drawImage(el, g.x - px, g.y - py, g.dw, g.dh);
+    ctx.drawImage(drawSrc, g.x - px, g.y - py, g.dw, g.dh);
   } catch (e) { /* not drawable yet */ }
   ctx.restore();
 }
@@ -477,6 +659,56 @@ function drawTextBlock(opts) {
   ctx.restore();
 }
 
+// Word-by-word caption layout for *emphasis* markup. Each line is an array of
+// word tokens { text, emphasized } (from subtitles.js wrapSubRuns); tokens are
+// measured with ctx.measureText and centred exactly like drawTextBlock, but
+// emphasized words paint in the style's highlight colour while normal words
+// keep the cue colour - the canvas mirror of the exporter's ASS {\c} overrides.
+// Emoji are ordinary glyphs here: measureText/fillText handle them and the
+// wrap counts code points, so nothing can crash the layout.
+function drawCaptionRuns(lines, opts) {
+  const { x, y, size, color, highlight, family, weight, bg, bgColor, bgOpacity, outline } = opts;
+  const lh = size * 1.22;
+  ctx.save();
+  ctx.font = fontString(size, family, weight);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  const spaceW = ctx.measureText(' ').width;
+  const widths = lines.map(line => {
+    let total = 0;
+    for (const tk of line) total += ctx.measureText(tk.text).width;
+    return total + spaceW * Math.max(0, line.length - 1);
+  });
+  // background sticker (same padding as drawTextBlock)
+  if (bg) {
+    let maxW = 0;
+    for (const w of widths) maxW = Math.max(maxW, w);
+    const padX = size * 0.42, padY = size * 0.28;
+    const bx = x - maxW / 2 - padX;
+    const by = y - (lines.length * lh) / 2 - padY;
+    ctx.fillStyle = rgba(bgColor || '#FF8FC7', bgOpacity == null ? 0.9 : bgOpacity);
+    roundedRect(bx, by, maxW + padX * 2, lines.length * lh + padY * 2, Math.min(size * 0.5, 26));
+    ctx.fill();
+  }
+  lines.forEach((line, i) => {
+    const ly = y + (i - (lines.length - 1) / 2) * lh;
+    let pen = x - widths[i] / 2;
+    for (const tk of line) {
+      const w = ctx.measureText(tk.text).width;
+      if (outline) {
+        ctx.lineWidth = Math.max(2, size / 16);
+        ctx.strokeStyle = 'rgba(0,0,0,.55)';
+        ctx.lineJoin = 'round';
+        ctx.strokeText(tk.text, pen, ly);
+      }
+      ctx.fillStyle = tk.emphasized ? highlight : color;
+      ctx.fillText(tk.text, pen, ly);
+      pen += w + spaceW;
+    }
+  });
+  ctx.restore();
+}
+
 // Draws one clip's title as part of that clip (called from the bottom-first
 // track loop): the export burns drawtext into the clip chain, so the title
 // sits above its own clip, below upper tracks, and fades with the clip's
@@ -527,6 +759,7 @@ function drawSubtitles(t) {
   const bottom = Math.max(0, Math.round(Number.isFinite(bn) ? bn : 60));
   const family = captionFontFamily(st);
   const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
+  const highlight = normalizeColor(st.highlightColor, '#FF5C93');
   for (const cue of p.subtitles) {
     if (t < cue.start || t >= cue.end) continue;
     const dur = Math.max(0.05, cue.end - cue.start);
@@ -540,28 +773,53 @@ function drawSubtitles(t) {
     let dy = 0;
     if (anim === 'slideup') dy = 48 * Math.max(0, 1 - prog);
     else if (anim === 'pop') dy = 26 * Math.pow(Math.max(0, 1 - prog), 2);
-    // Anchor the block's BOTTOM at H - bottom like the exporter's
-    // baseY = h-bottom-text_h, so 2-3 line captions sit where the export
-    // puts them (the old middle anchor floated multi-line text upward).
-    const raw = st.uppercase ? String(cue.text).toUpperCase() : String(cue.text);
-    const lines = wrapSubText(raw, charsPerLine(canvas.width, size)).split('\n');
-    const y = canvas.height - bottom - (lines.length * size * 1.22) / 2 + dy;
+    const upper = !!st.uppercase;
+    const raw = upper ? String(cue.text).toUpperCase() : String(cue.text);
+    const face = textFace(raw, family);
+    const cpl = charsPerLine(canvas.width, size);
     ctx.globalAlpha = clamp(alpha, 0, 1);
-    drawTextBlock({
-      text: cue.text,
-      lines,
-      x: canvas.width / 2,
-      y,
-      size,
-      color: st.color || '#ffffff',
-      family: textFace(raw, family),
-      weight: 700,
-      uppercase: !!st.uppercase,
-      bg: !!st.bg,
-      bgColor: st.bgColor,
-      bgOpacity: st.bgOpacity,
-      outline: st.outline !== false
-    });
+    if (hasEmphasis(raw)) {
+      // Word-by-word layout: emphasized words keep the style's highlight
+      // colour, normal words keep the cue colour (WYSIWYG with the ASS
+      // burn-in the exporter produces for marked cues).
+      const lines = wrapSubRuns(parseEmphasis(raw), cpl);
+      // Anchor the block's BOTTOM at H - bottom like the exporter's
+      // baseY = h-bottom-text_h, so 2-3 line captions sit where the export
+      // puts them (the old middle anchor floated multi-line text upward).
+      const y = canvas.height - bottom - (lines.length * size * 1.22) / 2 + dy;
+      drawCaptionRuns(lines, {
+        x: canvas.width / 2,
+        y,
+        size,
+        color: st.color || '#ffffff',
+        highlight,
+        family: face,
+        weight: 700,
+        bg: !!st.bg,
+        bgColor: st.bgColor,
+        bgOpacity: st.bgOpacity,
+        outline: st.outline !== false
+      });
+    } else {
+      // Plain cue: the classic whole-line block path, unchanged.
+      const lines = wrapSubText(raw, cpl).split('\n');
+      const y = canvas.height - bottom - (lines.length * size * 1.22) / 2 + dy;
+      drawTextBlock({
+        text: cue.text,
+        lines,
+        x: canvas.width / 2,
+        y,
+        size,
+        color: st.color || '#ffffff',
+        family: face,
+        weight: 700,
+        uppercase: upper,
+        bg: !!st.bg,
+        bgColor: st.bgColor,
+        bgOpacity: st.bgOpacity,
+        outline: st.outline !== false
+      });
+    }
     ctx.globalAlpha = 1;
   }
 }

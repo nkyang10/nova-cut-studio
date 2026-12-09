@@ -129,3 +129,94 @@ test('split preserves total duration and contiguous source range', () => {
   assert.equal(b.duration, 6);
   assert.equal(b.inPoint, 4);
 });
+
+test('applyAutoCutPlan trims clips, ripple-shifts the track and undoes in one step', () => {
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 6, 4, { inPoint: 0 })]);
+  // plan: remove 2s of silence from A (inPoint 0→2, duration 6→4), shift B left by 2s
+  const applied = S.applyAutoCutPlan({
+    ops: [{ clipId: 'A', inPoint: 2, duration: 4 }],
+    shifts: [{ clipId: 'B', start: 4 }]
+  });
+  assert.equal(applied, 2); // A trimmed + B ripple-shifted
+  const a = S.getClip('A'), b = S.getClip('B');
+  assert.equal(a.inPoint, 2);
+  assert.equal(a.duration, 4);
+  assert.equal(b.start, 4);
+  assert.deepEqual(violations(state.project), []);
+  assert.equal(S.undo(), true);
+  assert.equal(S.getClip('A').inPoint, 0);
+  assert.equal(S.getClip('A').duration, 6);
+  assert.equal(S.getClip('B').start, 6);
+  assert.equal(S.redo(), true);
+  assert.equal(S.getClip('B').start, 4);
+});
+
+test('applyAutoCutPlan ignores malformed plans and unknown clip ids', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  assert.equal(S.applyAutoCutPlan(null), 0);
+  assert.equal(S.applyAutoCutPlan({ ops: 'nope', shifts: [] }), 0);
+  assert.equal(S.applyAutoCutPlan({ ops: [{ clipId: 'ghost', inPoint: 1, duration: 1 }], shifts: [] }), 0);
+  assert.equal(S.getClip('A').inPoint, 0);
+});
+
+test('applyAutoCutPlan splits a twice-cut clip into contiguous fragments and ripples the track', () => {
+  seed([clip('A', 'm1', 0, 10, { inPoint: 0 }), clip('B', 'm2', 10, 5, { inPoint: 0 })]);
+  // engine plan for silences at source [2,4] and [6,8] of m1 (speed 1):
+  // A keeps fragments [0,2] [4,6] [8,10]; B shifts left by the 4 removed seconds.
+  const plan = {
+    ops: [
+      { clipId: 'A', inPoint: 0, duration: 2 },
+      { clipId: 'A', inPoint: 4, duration: 2 },
+      { clipId: 'A', inPoint: 8, duration: 2 },
+      { clipId: 'B', inPoint: 0, duration: 5 } // identity op
+    ],
+    shifts: [{ clipId: 'B', start: 6 }],
+    removedSec: 4, cutCount: 2, warnings: []
+  };
+  const applied = S.applyAutoCutPlan(plan);
+  assert.equal(applied, 2); // A rebuilt + B shifted
+  const clips = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.equal(clips.length, 4);
+  assert.deepEqual(clips.map(c => [c.start, c.duration, c.inPoint]), [
+    [0, 2, 0], [2, 2, 4], [4, 2, 8], [6, 5, 0]
+  ]);
+  // the original clip id survives as the first fragment
+  assert.equal(clips[0].id, 'A');
+  assert.ok(clips[1].id && clips[1].id !== 'A');
+  assert.deepEqual(violations(state.project), []);
+  // one undo restores the whole edit
+  assert.equal(S.undo(), true);
+  const back = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.equal(back.length, 2);
+  assert.equal(back[0].duration, 10);
+  assert.equal(back[1].start, 10);
+});
+
+test('applyAutoCutPlan leaves identity-only plans untouched', () => {
+  seed([clip('A', 'm1', 0, 5), clip('B', 'm2', 5, 5)]);
+  const before = JSON.stringify(state.project);
+  const applied = S.applyAutoCutPlan({
+    ops: [
+      { clipId: 'A', inPoint: 0, duration: 5 },
+      { clipId: 'B', inPoint: 0, duration: 5 }
+    ],
+    shifts: [], removedSec: 0, cutCount: 0, warnings: []
+  });
+  assert.equal(applied, 0);
+  assert.equal(JSON.stringify(state.project), before);
+});
+
+test('auto cut cache and options setters behave', () => {
+  S.newProject();
+  S.setAutoCutSilences('m1', [{ start: 1, end: 2, duration: 1 }]);
+  assert.deepEqual(state.autoCut.byMedia.m1, [{ start: 1, end: 2, duration: 1 }]);
+  S.setAutoCutSilences('m2', 'garbage');
+  assert.deepEqual(state.autoCut.byMedia.m2, []);
+  S.setAutoCutOpts({ thresholdDb: -999, minSilenceSec: 99, padSec: -1, maxCutSec: 1e9 });
+  assert.equal(state.autoCut.thresholdDb, -60);
+  assert.equal(state.autoCut.minSilenceSec, 3);
+  assert.equal(state.autoCut.padSec, 0);
+  assert.equal(state.autoCut.maxCutSec, 60);
+  S.clearAutoCutSilences();
+  assert.deepEqual(state.autoCut.byMedia, {});
+});

@@ -447,7 +447,18 @@ handle('dialog:openProject', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-handle('project:read', async (_e, p) => fs.promises.readFile(p, 'utf8'));
+handle('project:read', async (_e, p) => {
+  try {
+    return await fs.promises.readFile(p, 'utf8');
+  } catch (e) {
+    // ENOENT -> empty string: callers (ui-prefs, recovery, project open, subtitle
+    // import) all treat a failed read as "nothing there"; returning '' keeps
+    // first-run flows (e.g. ui-prefs.json before the tour flag exists) from
+    // logging a handler error. Other failures still reject.
+    if (e && e.code === 'ENOENT') return '';
+    throw e;
+  }
+});
 handle('project:write', async (_e, { p, data }) => {
   // autosave/session files live in directories the app may not have created yet
   await fs.promises.mkdir(path.dirname(path.resolve(String(p))), { recursive: true });
@@ -787,6 +798,279 @@ handle('media:waveform', async (_e, { src, mediaId }) => {
   const args = ['-v', 'error', '-i', src, '-filter_complex', '[0:a]showwavespic=s=1200x160:colors=#ffffff[v]', '-map', '[v]', '-frames:v', '1', '-y', outPath];
   const { code } = await runProcess(ffmpegPath, args);
   return code === 0 ? outPath : null;
+});
+
+// Auto-cut silence detection (S1-A). Minimal silencedetect-stderr parser kept in
+// sync with renderer/js/autocut.js parseSilenceDetect; duplicated here because
+// main.js is CommonJS and never loads renderer modules (packaged builds keep
+// renderer/js inside app.asar, where ESM dynamic import is unreliable).
+function parseSilenceDetect(text, opts = {}) {
+  const out = [];
+  let pendingStart = null;
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const startM = line.match(/silence_start:\s*(-?\d+(?:\.\d+)?)/);
+    const endM = line.match(/silence_end:\s*(-?\d+(?:\.\d+)?)/);
+    if (startM) {
+      const s = parseFloat(startM[1]);
+      if (Number.isFinite(s)) pendingStart = s;
+    }
+    if (endM) {
+      const e = parseFloat(endM[1]);
+      if (pendingStart !== null && Number.isFinite(e) && e > pendingStart) {
+        out.push({ start: pendingStart, end: e, duration: e - pendingStart });
+      }
+      pendingStart = null;
+    }
+  }
+  // A trailing silence (no matching silence_end) is closed at the media duration
+  // when known — mirrors renderer/js/autocut.js parseSilenceDetect.
+  const mediaDuration = Number.isFinite(Number(opts.mediaDuration)) ? Number(opts.mediaDuration) : null;
+  if (pendingStart !== null && mediaDuration !== null && mediaDuration > pendingStart) {
+    out.push({ start: pendingStart, end: mediaDuration, duration: mediaDuration - pendingStart });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+handle('media:silences', async (_e, { src, thresholdDb, minSilenceSec, mediaDuration }) => {
+  if (typeof src !== 'string' || !src || !path.isAbsolute(src)) {
+    throw new Error('media:silences requires an absolute local media path');
+  }
+  const db = Number.isFinite(Number(thresholdDb)) ? Number(thresholdDb) : -35;
+  const min = Number.isFinite(Number(minSilenceSec)) ? Number(minSilenceSec) : 0.5;
+  const args = ['-hide_banner', '-i', src, '-af', `silencedetect=noise=${db}dB:d=${min}`, '-f', 'null', '-'];
+  const { code, stderr } = await runProcess(ffmpegPath, args);
+  if (code !== 0) throw new Error('silencedetect failed: ' + String(stderr).slice(-400));
+  return { silences: parseSilenceDetect(stderr, { mediaDuration }) };
+});
+
+// Scene-change detection (S3-A). Minimal showinfo-stderr parser kept in sync with
+// renderer/js/scenes.js parseSceneShowinfo; duplicated here because main.js is
+// CommonJS and never loads renderer modules (packaged builds keep renderer/js
+// inside app.asar, where ESM dynamic import is unreliable).
+function parseSceneShowinfo(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const timeM = line.match(/pts_time:\s*(-?\d+(?:\.\d+)?)/);
+    if (!timeM) continue;
+    const time = parseFloat(timeM[1]);
+    if (!Number.isFinite(time)) continue;
+    // Newer builds attach the select filter's scene score to the frame metadata;
+    // absent on many builds (e.g. FFmpeg 6.1) -> null, which is normal.
+    const scoreM = line.match(/(?:lavfi\.(?:scene|scd)\.score|scene_score):\s*(-?\d+(?:\.\d+)?)/);
+    const scoreRaw = scoreM ? parseFloat(scoreM[1]) : NaN;
+    out.push({ time, score: Number.isFinite(scoreRaw) ? scoreRaw : null });
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out;
+}
+
+handle('media:scenes', async (_e, { src, threshold, mediaDuration }) => {
+  if (typeof src !== 'string' || !src || !path.isAbsolute(src)) {
+    throw new Error('media:scenes requires an absolute local media path');
+  }
+  // mediaDuration is informational only (scene detection has no trailing case).
+  let th = Number.isFinite(Number(threshold)) ? Number(threshold) : 0.35;
+  th = Math.min(1, Math.max(0, th));
+  // The comma inside gt(scene,T) must be backslash-escaped in the filtergraph.
+  const args = ['-hide_banner', '-i', src, '-vf', `select='gt(scene\\,${th})',showinfo`, '-f', 'null', '-'];
+  const { code, stderr } = await runProcess(ffmpegPath, args);
+  if (code !== 0) throw new Error('scene detection failed: ' + String(stderr).slice(-400));
+  return { scenes: parseSceneShowinfo(stderr) };
+});
+
+// ---------- proxy media (Sprint 8A): low-res preview proxies ----------
+// Heavy/4K footage is previewed (and thumbnailed when the import-time thumb
+// never landed) from a 480p H.264 proxy rendered into userData/proxies; the
+// export always uses the ORIGINAL files - proxies are preview-only.
+// Cache file name = FNV-1a 64 over "normalized-src|size|mtimeMs".
+// >>> proxyCacheName mirror (renderer/js/store.js) >>>
+const FNV_OFFSET_BASIS = 0xcbf29ce484222325n;
+const FNV_PRIME = 0x100000001b3n;
+const FNV_MASK = 0xffffffffffffffffn;
+function fnv1a64(str) {
+  let h = FNV_OFFSET_BASIS;
+  for (let i = 0; i < str.length; i++) {
+    h ^= BigInt(str.charCodeAt(i));
+    h = (h * FNV_PRIME) & FNV_MASK;
+  }
+  return h;
+}
+function proxyCacheName(src, stat) {
+  const p = String(src == null ? '' : src).replace(/\\/g, '/');
+  const size = stat && Number.isFinite(Number(stat.size)) ? Number(stat.size) : -1;
+  const mtime = stat && Number.isFinite(Number(stat.mtimeMs)) ? Number(stat.mtimeMs) : -1;
+  return fnv1a64(`${p}|${size}|${mtime}`).toString(16).padStart(16, '0') + '.mp4';
+}
+// <<< proxyCacheName mirror <<<
+// The same duplication policy as the silencedetect/showinfo/SFX mirrors above:
+// main.js is CommonJS and never loads renderer ESM modules; the mirror is
+// pinned behaviourally by tests/proxy.test.mjs (it extracts the marked block
+// and compares against the store.js export on live vectors).
+
+// In-flight renders keyed by output path: two media items sharing one source
+// file (or two windows racing) must not fight over the same <hash>.part file.
+const proxyRenders = new Map();
+
+handle('media:proxy', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const src = typeof p.src === 'string' ? p.src : '';
+  // same absolute-local-path policy as media:silences / media:scenes
+  if (!src || !path.isAbsolute(src)) {
+    throw new Error('media:proxy requires an absolute local media path');
+  }
+  // mediaId is only a caller-correlation hint: the cache key is the source
+  // content hash, so no renderer-supplied string ever reaches the filesystem.
+  // (An optional outPath override was left out of v1 on purpose - the cache
+  // is the only destination, which keeps confinement trivial.)
+  const dir = path.join(app.getPath('userData'), 'proxies');
+  fs.mkdirSync(dir, { recursive: true });
+  let st = null;
+  try { st = fs.statSync(src); } catch (e) { /* name falls back to -1 fields */ }
+  const outPath = path.join(dir, proxyCacheName(src, st));
+  const cacheHit = () => {
+    try { const s = fs.statSync(outPath); return s.isFile() && s.size > 0; } catch (e) { return false; }
+  };
+  if (cacheHit()) return { outPath, cached: true, seconds: 0 };
+
+  const pending = proxyRenders.get(outPath);
+  if (pending) {
+    // wait for the in-flight render of the same cache file, then reuse it
+    try { await pending; } catch (e) { /* it failed: render again below */ }
+    if (cacheHit()) return { outPath, cached: true, seconds: 0 };
+  }
+
+  const t0 = Date.now();
+  const job = (async () => {
+    // Keep the source frame rate when it is cheap to probe (one ffprobe
+    // spawn, same parse as probeMedia); anything unusable falls back to 30.
+    let fps = 30;
+    try {
+      const probe = await runProcess(ffprobePath, ['-v', 'quiet', '-print_format', 'json', '-show_streams', src]);
+      if (probe.code === 0) {
+        const info = JSON.parse(probe.stdout);
+        const v = (Array.isArray(info.streams) ? info.streams : []).find(s => s.codec_type === 'video');
+        if (v && typeof v.avg_frame_rate === 'string' && v.avg_frame_rate.includes('/')) {
+          const [n, d] = v.avg_frame_rate.split('/').map(Number);
+          if (d > 0 && n > 0 && Number.isFinite(n / d) && n / d > 0 && n / d <= 240) fps = n / d;
+        }
+      }
+    } catch (e) { /* default 30 */ }
+    const partPath = outPath + '.part';
+    // '-f mp4' is mandatory: the .part extension is not a known muxer name
+    // (the same reason export:start forces the format before the part path).
+    // '-nostats' keeps runProcess' stderr buffer small on long transcodes.
+    const args = ['-hide_banner', '-nostats', '-y', '-i', src,
+      '-vf', 'scale=-2:480',
+      '-r', String(Math.round(fps * 1000) / 1000),
+      '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '28',
+      '-an', '-movflags', '+faststart',
+      '-f', 'mp4', partPath];
+    const { code, stderr } = await runProcess(ffmpegPath, args);
+    if (code !== 0) {
+      try { fs.unlinkSync(partPath); } catch (e) {}
+      throw new Error('proxy render failed: ' + String(stderr).slice(-400));
+    }
+    try {
+      fs.renameSync(partPath, outPath); // atomic finalize (export:start pattern)
+    } catch (err) {
+      try { fs.unlinkSync(partPath); } catch (e) {}
+      throw new Error('failed to finalize proxy: ' + String((err && err.message) || err));
+    }
+    return { outPath, cached: false, seconds: Math.max(0, (Date.now() - t0) / 1000) };
+  })();
+  proxyRenders.set(outPath, job);
+  try {
+    return await job;
+  } finally {
+    if (proxyRenders.get(outPath) === job) proxyRenders.delete(outPath);
+  }
+});
+
+// ---------- SFX synthesis (Sprint 5, Audio Polish Kit) ----------
+// The synth specs MIRROR renderer/js/sfx.js (default build(): volume 1, pitch
+// 1). main.js is CommonJS and never loads renderer ESM modules (packaged
+// builds keep renderer/js inside app.asar, where ESM dynamic import is
+// unreliable) - the same duplication policy as the silencedetect/showinfo
+// parsers above. tests/sfx.test.mjs pins this mirror against the ESM module,
+// so the two can never drift silently. Keep ids, lavfi inputs and filter
+// chains in sync with renderer/js/sfx.js.
+const SFX_SPECS = {
+  whoosh: {
+    duration: 1.0,
+    inputs: [
+      'anoisesrc=color=pink:duration=0.8:amplitude=1:seed=11',
+      'anoisesrc=color=pink:duration=0.8:amplitude=1:seed=29'
+    ],
+    filter: `[0:a]highpass=f=120,lowpass=f=520[nl];[1:a]highpass=f=1400,lowpass=f=4200[nh];[nl][nh]acrossfade=d=0.6:c1=tri:c2=tri,volume=eval=frame:volume='min(1,t/0.22)*exp(-1.7*t)',volume=3,afade=t=out:st=0.9:d=0.1,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]`
+  },
+  pop: {
+    duration: 0.25,
+    inputs: [
+      `aevalsrc='0.85*sin(2*PI*((500/9)*(1-exp(-9*t))+120*t))*exp(-12*t)':d=0.25:s=44100`
+    ],
+    filter: '[0:a]aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]'
+  },
+  ding: {
+    duration: 1.4,
+    inputs: [
+      `aevalsrc='0.6*sin(2*PI*880*t)':d=1.4:s=44100`,
+      `aevalsrc='0.35*sin(2*PI*1318.5*t)':d=1.4:s=44100`
+    ],
+    filter: `[0:a]volume=eval=frame:volume='exp(-3.2*t)'[d0];[1:a]volume=eval=frame:volume='0.85*exp(-4.4*t)'[d1];[d0][d1]amix=inputs=2:normalize=0:duration=longest,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]`
+  },
+  rise: {
+    duration: 1.2,
+    inputs: [
+      `aevalsrc='0.75*sin(2*PI*((180/1.6)*(exp(1.6*t)-1)))*min(1,t/0.3)*exp(-0.3*t)':d=1.2:s=44100`
+    ],
+    filter: '[0:a]afade=t=out:st=1.05:d=0.15,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]'
+  },
+  click: {
+    duration: 0.25,
+    inputs: [
+      'anoisesrc=color=white:duration=0.25:amplitude=1:seed=42'
+    ],
+    filter: `[0:a]highpass=f=1200,lowpass=f=9000,volume=eval=frame:volume='0.8*exp(-26*t)',afade=t=out:st=0.18:d=0.07,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]`
+  },
+  swipe: {
+    duration: 0.45,
+    inputs: [
+      'anoisesrc=color=pink:duration=0.35:amplitude=1:seed=17',
+      'anoisesrc=color=pink:duration=0.35:amplitude=1:seed=53'
+    ],
+    filter: `[0:a]highpass=f=200,lowpass=f=900[nl];[1:a]highpass=f=1800,lowpass=f=5200[nh];[nl][nh]acrossfade=d=0.25:c1=tri:c2=tri,volume=eval=frame:volume='min(1,t/0.07)*exp(-4.5*t)',volume=3,afade=t=out:st=0.38:d=0.07,aformat=sample_fmts=fltp:channel_layouts=stereo,aresample=48000[sfxout]`
+  }
+};
+
+handle('sfx:generate', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const id = p.id;
+  // tiny inline validation, same policy as the silences/scenes handlers:
+  // exact match against the mirrored pack keys, nothing else is ever trusted.
+  if (typeof id !== 'string' || !Object.prototype.hasOwnProperty.call(SFX_SPECS, id)) {
+    throw new Error(`unknown sfx id: ${String(id == null ? '' : id).slice(0, 40)}`);
+  }
+  const outPath = typeof p.outPath === 'string' ? p.outPath.trim() : '';
+  if (!outPath) throw new Error('sfx:generate requires an output path');
+  // confinement like media:thumb / record:save / media:saveCard: generated
+  // media may only land inside the app's userData tree.
+  const userData = path.resolve(app.getPath('userData'));
+  const outResolved = path.resolve(outPath);
+  if (!isInsideDir(userData, outResolved)) {
+    throw new Error('sfx output must live inside the app userData directory');
+  }
+  if (path.extname(outResolved).toLowerCase() !== '.wav') {
+    throw new Error('sfx output must be a .wav file');
+  }
+  const spec = SFX_SPECS[id];
+  fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+  const args = ['-hide_banner'];
+  for (const input of spec.inputs) args.push('-f', 'lavfi', '-i', input);
+  args.push('-filter_complex', spec.filter, '-map', '[sfxout]', '-c:a', 'pcm_s16le', '-y', outResolved);
+  const { code, stderr } = await runProcess(ffmpegPath, args);
+  if (code !== 0) throw new Error('sfx render failed: ' + String(stderr).slice(-400));
+  return { outPath: outResolved, seconds: spec.duration };
 });
 
 // ---------- session: recent projects + crash recovery pointer ----------
