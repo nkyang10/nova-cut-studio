@@ -125,7 +125,10 @@ import {
   PHONE_PREVIEW_WIDTH, PHONE_LEGIBLE_MIN_PX, COVER_EXPORT_TARGET_BYTES,
   // Sprint 41 (task-80 item 3): the plan-cover registry normalizers + the
   // plan-name cap (the modal input mirrors it).
-  COVER_PLAN_NAME_MAX, normalizeCoverPlanId
+  COVER_PLAN_NAME_MAX, normalizeCoverPlanId,
+  // Sprint 48 (task-86 item 1): the cap decision (the save button mirrors
+  // it) + the cap constant (the section's count chip mirrors it).
+  COVER_PLAN_LIMIT, coverPlanSaveVerdict
 } from './covers.js';
 // Sprint 32B (task-68): the Shorts Factory v2 GUI rides the S32-A engine
 // (score breakdown ledger, reframeCropX bias geometry, coverSource/titleText
@@ -2253,8 +2256,17 @@ async function openProjectPath(p) {
 // Returns true when the new project was created, false when the unsaved-changes
 // confirm was declined (Sprint 20A: loadSampleProject needs to know - the
 // other callers ignore the return value, as before).
+// Sprint 48 (task-86 item 2): the SAMPLE-RELOAD flow answers the same question
+// in-app (the house modal - the S41/S47 lesson: native dialogs block under
+// automation) BEFORE calling here and sets sampleReloadConsent; this function
+// consumes that one-shot flag, suppressing the native dialog for the single
+// sample-reload call. Every other caller keeps the native dialog.
+let sampleReloadConsent = false; // S48: one-shot in-app consent for doNew
+
 function doNew(preset = null) {
-  if (state.dirty && !confirm(t('proj.unsaved'))) return false;
+  const viaSample = sampleReloadConsent;
+  sampleReloadConsent = false; // one-shot: THIS call consumes it either way
+  if (state.dirty && !viaSample && !confirm(t('proj.unsaved'))) return false;
   newProject(preset);
   clearSceneData(); // a new project has no analyzed media yet
   clearWordAudioCache(); // a new project has no decoded audio yet
@@ -2295,12 +2307,30 @@ function doNew(preset = null) {
 // doNew/saveCard/importMedia/insertCard flow runs exactly once and no second
 // confirm() can ever open. The flag clears in finally, so a later deliberate
 // call still loads fresh.
+//
+// S48 (task-86 item 2): the SEQUENTIAL-reload half of the same lesson. The
+// guard above coalesced CONCURRENT re-entry; a SECOND, deliberate reload on a
+// DIRTY project still reached doNew's native dialog (by design then - a
+// modal nobody answers under automation, and a human double-answer corrupted
+// the project). The question now rides an in-app house modal
+// (openSampleReloadConfirm below): cancel leaves the project untouched, ok
+// arms sampleReloadConsent so doNew does not ask a second time. The guard,
+// the in-flight promise and the finally-clear all stand.
 let sampleLoadInFlight = null;
 async function loadSampleProject() {
   if (sampleLoadInFlight) return sampleLoadInFlight;
+  // S48 (task-86 item 2): a DIRTY project asks IN-APP before anything is
+  // touched (the native dialog is gone from this path - the S41/S47 lesson).
+  // Cancel resolves false and returns; ok arms the one-shot consent flag so
+  // doNew does not ask a second time.
+  if (state.dirty && !(await openSampleReloadConfirm())) return;
+  // The await above opened a re-entry window (a second caller can join the
+  // same pending decision) - the coalescing guard still stands.
+  if (sampleLoadInFlight) return sampleLoadInFlight;
+  sampleReloadConsent = true;
   sampleLoadInFlight = (async () => {
     try {
-      if (!doNew(getPreset('shorts'))) return; // declined unsaved-changes confirm
+      if (!doNew(getPreset('shorts'))) return; // S48: the consent flag rides here - the dialog already asked
       const dims = cardDims();
       const card1Title = t('sample.card1.title');
       const card2Title = t('sample.card2.title');
@@ -2344,7 +2374,122 @@ async function loadSampleProject() {
     return await sampleLoadInFlight;
   } finally {
     sampleLoadInFlight = null;
+    sampleReloadConsent = false; // belt-and-braces: the flag is one-shot
   }
+}
+
+// ---------- Sprint 48 (task-86 item 2): the sample-reload in-app dialog ----------
+// The S41 guard coalesced CONCURRENT sample loads; a SEQUENTIAL reload on a
+// DIRTY project still hit doNew's native dialog. The S41/S47 lesson stands:
+// native dialogs block under automation - this question rides a runtime-built
+// house modal (the S47 #ovd-confirm-modal pattern: role=dialog + aria-modal,
+// S19-B focus adoption via the boot() build order, Esc cancels via the root
+// keydown + the wireKeys sweep close, cancel takes the opening focus). The
+// decision resolves ONCE per open: ok = discard & load, cancel/Esc/✕ = leave
+// the project untouched. A second loadSampleProject call while the dialog is
+// pending JOINS the same decision (the S41 coalescing stance) - it never
+// stacks.
+let sampleConfirmDlg = null;     // { root, title, text, okBtn, cancelBtn, closeBtn }
+let sampleConfirmPromise = null; // the pending decision (true = load, false = cancel)
+let sampleConfirmSettle = null;  // (ok: boolean) => void - the one settle per open
+
+function buildSampleConfirmDialog() {
+  const root = document.createElement('div');
+  root.id = 'sample-confirm-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box sample-confirm-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'sample-confirm-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'sample-confirm-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  // body: the discard explanation - every line re-read from the catalog on
+  // open (the BULK_ORG_COPY pattern; a locale switch is picked up next time)
+  const body = document.createElement('div');
+  body.className = 'modal-body sample-confirm-body';
+  const text = document.createElement('div');
+  text.className = 'sample-confirm-text';
+  body.append(text);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'sample-confirm-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-autofocus', ''); // safe default: cancel takes focus
+  const okBtn = document.createElement('button');
+  okBtn.id = 'sample-confirm-ok';
+  okBtn.className = 'tbtn accent big';
+  okBtn.type = 'button';
+  actions.append(cancelBtn, okBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  sampleConfirmDlg = { root, title, text, okBtn, cancelBtn, closeBtn };
+
+  closeBtn.addEventListener('click', () => { if (sampleConfirmSettle) sampleConfirmSettle(false); });
+  cancelBtn.addEventListener('click', () => { if (sampleConfirmSettle) sampleConfirmSettle(false); });
+  okBtn.addEventListener('click', () => { if (sampleConfirmSettle) sampleConfirmSettle(true); });
+  // Esc cancels THIS dialog (the welcome overlay / covers modal behind stays
+  // open): stopPropagation keeps the key out of the wireKeys close-everything
+  // sweep (the S47 ovd-confirm precedent). Enter on the focused ok button
+  // confirms via the native button activation.
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (sampleConfirmSettle) sampleConfirmSettle(false); }
+  });
+}
+
+function wireSampleConfirm() {
+  buildSampleConfirmDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+}
+
+// Returns Promise<boolean>: true = the user chose "discard & load sample",
+// false = cancel (the project stays untouched). Idempotent while pending -
+// concurrent callers join the SAME decision (the S41 coalescing stance), so
+// the dialog never stacks and the load runs exactly once.
+function openSampleReloadConfirm() {
+  if (sampleConfirmPromise) return sampleConfirmPromise;
+  if (!sampleConfirmDlg) return Promise.resolve(false); // dialog unavailable: refuse safely
+  const d = sampleConfirmDlg;
+  // re-read the catalog on every open: a locale switch is picked up next time
+  const title = t('sample.confirm.title');
+  d.title.textContent = title;
+  d.root.setAttribute('aria-label', title);
+  d.closeBtn.setAttribute('aria-label', t('sample.confirm.close.aria'));
+  d.closeBtn.title = t('sample.confirm.close.aria');
+  d.text.textContent = t('sample.confirm.text');
+  d.cancelBtn.textContent = t('sample.confirm.cancel');
+  d.okBtn.textContent = t('sample.confirm.ok');
+  d.root.classList.remove('hidden');
+  sampleConfirmPromise = new Promise((resolve) => {
+    sampleConfirmSettle = (ok) => {
+      sampleConfirmSettle = null;
+      sampleConfirmPromise = null;
+      d.root.classList.add('hidden');
+      resolve(ok);
+    };
+  });
+  return sampleConfirmPromise;
+}
+
+// The wireKeys sweep close (belt-and-braces; the root keydown normally
+// intercepts Esc first): a sweep close counts as CANCEL (the safe default).
+function closeSampleConfirm() {
+  if (sampleConfirmSettle) sampleConfirmSettle(false);
 }
 
 function updateTitle() {
@@ -9489,7 +9634,7 @@ async function saveCurrentCover() {
 // The Shorts dialog resolves the SAME registry at export time (coverSource
 // 'plan' - see generateShortCoverData), which is where the S32-B fallback
 // warning goes away for known plans.
-let cvPlanSection = null;    // { root, input, list } once built
+let cvPlanSection = null;    // { root, input, list, saveBtn, capHint } once built
 let cvPlanNameDraft = '';    // keeps the typed name across re-renders (locale switch)
 
 function renderCvPlanSection() {
@@ -9501,6 +9646,12 @@ function renderCvPlanSection() {
   const head = document.createElement('div');
   head.className = 'export-targets-head';
   head.textContent = t('covers.plan.head');
+  // Sprint 48 (task-86 item 1): the cap is no longer silent - a live count
+  // chip under the heading shows registry usage against COVER_PLAN_LIMIT.
+  const ids = listCoverPlanIds();
+  const count = document.createElement('div');
+  count.className = 'cv-plan-count';
+  count.textContent = t('covers.plan.count', { n: ids.length, max: COVER_PLAN_LIMIT });
   const label = document.createElement('label');
   label.className = 'fld wide';
   const span = document.createElement('span');
@@ -9511,7 +9662,7 @@ function renderCvPlanSection() {
   input.placeholder = t('covers.plan.name.ph');
   input.setAttribute('aria-label', t('covers.plan.name'));
   input.value = cvPlanNameDraft;
-  input.addEventListener('input', () => { cvPlanNameDraft = input.value; });
+  input.addEventListener('input', () => { cvPlanNameDraft = input.value; updateCvPlanSaveState(); });
   label.append(span, input);
   const actions = document.createElement('div');
   actions.className = 'cv-frame-actions';
@@ -9521,9 +9672,15 @@ function renderCvPlanSection() {
   saveBtn.textContent = t('covers.plan.save');
   saveBtn.addEventListener('click', saveCvPlanFromUi);
   actions.appendChild(saveBtn);
+  // Sprint 48 (task-86 item 1): the cap explanation - visible exactly when a
+  // NEW name cannot be added (the registry is full). Typing an EXISTING name
+  // hides it again: that save overwrites, and the cap never blocks a replace.
+  const capHint = document.createElement('div');
+  capHint.className = 'export-hint cv-plan-cap';
+  capHint.setAttribute('role', 'status');
+  capHint.textContent = t('covers.plan.cap.hint', { max: COVER_PLAN_LIMIT });
   const list = document.createElement('div');
   list.className = 'cv-variants'; // the A/B-set row layout doubles as the plan chip row
-  const ids = listCoverPlanIds();
   if (!ids.length) {
     const empty = document.createElement('div');
     empty.className = 'export-hint';
@@ -9551,9 +9708,21 @@ function renderCvPlanSection() {
     item.append(loadBtn, rmBtn);
     list.appendChild(item);
   }
-  root.append(head, label, actions, list);
+  root.append(head, count, label, actions, capHint, list);
   host.appendChild(root);
-  cvPlanSection = { root, input, list };
+  cvPlanSection = { root, input, list, saveBtn, capHint };
+  updateCvPlanSaveState(); // mirror the verdict into the button + hint (S48)
+}
+
+// Sprint 48 (task-86 item 1): mirror coverPlanSaveVerdict into the save
+// button + the cap hint. Runs on every input event and after every re-render
+// (save/remove/locale switch), so the disabled state + the explanation track
+// the typed name live.
+function updateCvPlanSaveState() {
+  if (!cvPlanSection) return;
+  const verdict = coverPlanSaveVerdict(cvPlanSection.input.value, listCoverPlanIds());
+  cvPlanSection.saveBtn.disabled = verdict === 'cap';
+  cvPlanSection.capHint.classList.toggle('hidden', verdict !== 'cap');
 }
 
 function saveCvPlanFromUi() {
@@ -9561,6 +9730,13 @@ function saveCvPlanFromUi() {
   const raw = input ? String(input.value) : '';
   const name = normalizeCoverPlanId(raw);
   if (!name) { toast(t('covers.plan.noname'), 'warn'); return; }
+  // Sprint 48 (task-86 item 1): the cap re-check rides BEFORE the write -
+  // the button is disabled at cap, but the verdict also guards the non-button
+  // routes. An EXISTING name overwrites (verdict 'overwrite') even at cap.
+  if (coverPlanSaveVerdict(name, listCoverPlanIds()) === 'cap') {
+    toast(t('covers.plan.cap.toast'), 'warn', 5200);
+    return;
+  }
   // false = identical re-write (the store no-op policy): the plan is in the
   // registry in this exact form already - from the user's view it saved.
   saveCoverPlan(name, cvOpts());
@@ -13260,6 +13436,8 @@ function openHelp() {
       // Multicam modal - ⚡ Audio-switch plan, 🎯 Drift correction)
       [t('help.row.multicam.auto'), t('help.row.multicam.auto.keys')],
       [t('help.row.covers'), t('help.row.covers.keys')],
+      // Sprint 48 (task-86): the plan registry cap UX (count chip + explain)
+      [t('help.row.coverplans'), t('help.row.coverplans.keys')],
       // Sprint 23B: context previews live inside the Covers modal
       [t('help.row.ctxpreview'), t('help.row.ctxpreview.keys')],
       [t('help.row.review'), t('help.row.review.keys')],
@@ -13323,6 +13501,8 @@ function openHelp() {
       [t('help.row.open'), 'Ctrl + O'],
       [t('help.row.save'), 'Ctrl + S / Ctrl + Shift + S'],
       [t('help.row.startscreen'), t('help.row.startscreen.keys')],
+      // Sprint 48 (task-86): the sample-reload in-app dialog on dirty projects
+      [t('help.row.sample2'), t('help.row.sample2.keys')],
       [t('help.row.queue'), t('help.row.queue.keys')]
     ]]
   ];
@@ -14660,6 +14840,10 @@ function wireKeys() {
       // confirm dialog. (Its own root keydown normally intercepts Esc first -
       // this line is the belt-and-braces sweep close.)
       if (ovdConfirmDlg && !ovdConfirmDlg.root.classList.contains('hidden')) closeOvdConfirm();
+      // Sprint 48 (task-86): same for the runtime-built sample-reload dialog
+      // (a sweep close counts as CANCEL - the safe default; its own root
+      // keydown normally intercepts Esc first).
+      if (sampleConfirmDlg && !sampleConfirmDlg.root.classList.contains('hidden')) closeSampleConfirm();
       // task-58: same for the runtime-built batch relink dialog (close is a
       // no-op mid-apply - cancel-safe by contract).
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
@@ -15006,6 +15190,9 @@ async function boot() {
   // Sprint 47 (task-85): same adoption for the runtime-built destructive-
   // replace confirm dialog.
   wireOvdConfirm();
+  // Sprint 48 (task-86): same adoption for the runtime-built sample-reload
+  // confirm dialog.
+  wireSampleConfirm();
   // task-58: same adoption for the runtime-built batch relink dialog.
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
@@ -15084,6 +15271,9 @@ async function boot() {
       // Sprint 47 (task-85): the destructive in-place replace - the entry
       // point + the confirm dialog's open/close for automation parity
       trReplaceDestructive, openOvdConfirm, closeOvdConfirm,
+      // Sprint 48 (task-86): the sample-reload in-app decision (open/close for
+      // automation parity) + the cover-plan cap verdict (pure helper)
+      openSampleReloadConfirm, closeSampleConfirm, coverPlanSaveVerdict,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
       // Sprint 24B (Repurposing GUI): plan + control inspection and the two

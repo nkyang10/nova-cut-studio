@@ -2219,7 +2219,20 @@ export const CATALOGS = {
     'shorts.motion.unavailable': 'Motion analysis is unavailable in this build',
     'shorts.motion.note': 'Auto rides the deterministic column-energy analysis as the crop-window DEFAULT — click a bias chip to override it any time. The analysis is a coarse "where does the picture change" signal, not subject tracking.',
     // item 3 (shorts side): the plan-cover registry resolved the S32-B note
-    'shorts.cover.plan.resolved': 'Saved Cover Studio plans resolve at export — the sidecar cover renders the plan; an unknown plan id still falls back to a frame.'
+    'shorts.cover.plan.resolved': 'Saved Cover Studio plans resolve at export — the sidecar cover renders the plan; an unknown plan id still falls back to a frame.',
+    // Sprint 48 (task-86): cover-plan cap UX + the sample-reload in-app dialog
+    'covers.plan.count': 'Saved plans: {n} of {max}',
+    'covers.plan.cap.hint': 'The plan registry is full ({max} plans). Save with an existing plan name to replace it, or remove a plan to free a slot.',
+    'covers.plan.cap.toast': 'Plan registry full — save with an existing name to replace it, or remove a plan first',
+    'sample.confirm.title': 'Discard unsaved changes?',
+    'sample.confirm.text': 'Loading the sample project replaces the current project — your unsaved changes will be discarded.',
+    'sample.confirm.ok': '🎁 Discard & load sample',
+    'sample.confirm.cancel': 'Cancel',
+    'sample.confirm.close.aria': 'Close',
+    'help.row.coverplans': 'Cover plan registry — save/load named covers (cap 64)',
+    'help.row.coverplans.keys': '💾 Cover plans — Cover Studio left column',
+    'help.row.sample2': 'Reloading the sample over unsaved work asks in-app first',
+    'help.row.sample2.keys': '🎁 Start screen → Load sample project'
   },
 
   'zh-CN': {
@@ -4393,7 +4406,20 @@ export const CATALOGS = {
     'shorts.motion.unavailable': '当前版本不支持运动分析',
     'shorts.motion.note': '「自动」以确定性列能量分析作为裁剪窗口的默认值 — 随时点击偏好芯片即可覆盖。该分析是「画面变化位置」的粗略信号，并非主体追踪。',
     // 第 3 项（短视频侧）：封面方案注册表已解决 S32-B 的说明文字
-    'shorts.cover.plan.resolved': '已保存的封面方案会在导出时解析 — 边车封面将渲染该方案；未知的方案 id 仍会回退为帧画面。'
+    'shorts.cover.plan.resolved': '已保存的封面方案会在导出时解析 — 边车封面将渲染该方案；未知的方案 id 仍会回退为帧画面。',
+    // Sprint 48 (task-86)：封面方案上限 UX + 示例重载应用内对话框
+    'covers.plan.count': '已保存方案：{n} / {max}',
+    'covers.plan.cap.hint': '方案注册表已满（{max} 个）。用已有方案名称保存即可覆盖，或删除一个方案腾出位置。',
+    'covers.plan.cap.toast': '方案注册表已满 — 用已有名称保存可覆盖，或先删除一个方案',
+    'sample.confirm.title': '放弃未保存的更改？',
+    'sample.confirm.text': '载入示例项目会替换当前项目，未保存的更改将被丢弃。',
+    'sample.confirm.ok': '🎁 放弃并载入示例',
+    'sample.confirm.cancel': '取消',
+    'sample.confirm.close.aria': '关闭',
+    'help.row.coverplans': '封面方案注册表 — 保存/载入命名封面（上限 64 个）',
+    'help.row.coverplans.keys': '💾 封面方案 — 封面工作室左栏',
+    'help.row.sample2': '有未保存更改时重载示例 — 会先在应用内询问',
+    'help.row.sample2.keys': '🎁 开始屏幕 → 载入示例项目'
   }
 };
 

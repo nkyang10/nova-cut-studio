@@ -1338,3 +1338,24 @@ test('S47: the result carries the documented shape', () => {
   assert.equal(r.placedTrackId, 't0');
   assert.deepEqual(r.fragmentIds, [r.fragmentIds[0]], 'one fresh tail fragment');
 });
+
+// =====================================================================
+// Sprint 48 (task-86 item 1): the cap stance - store.js stays cap-free.
+// The 64-cap is a GUI + load-time stance (the Cover Studio verdict
+// coverPlanSaveVerdict disables + explains at cap; validate.js trims
+// overlong registries on load), so the write API keeps the S41 no-op
+// policy untouched: it never rejects on count.
+// =====================================================================
+
+test('S48 coverPlans: the store never caps - 65 distinct plans all write (the GUI is the cap surface)', () => {
+  S.newProject();
+  const ids = Array.from({ length: 65 }, (_, i) => `plan-${String(i).padStart(2, '0')}`);
+  for (const id of ids) assert.equal(S.saveCoverPlan(id, { headline: id }), true);
+  assert.equal(S.listCoverPlanIds().length, 65, 'the store write path is cap-free by contract');
+  // the overwrite escape at cap: replacing an existing id is ONE history step
+  assert.equal(S.saveCoverPlan(ids[0], { headline: 'replaced' }), true);
+  assert.equal(S.listCoverPlanIds().length, 65);
+  assert.equal(S.undo(), true);
+  assert.equal(state.project.coverPlans[ids[0]].headline, ids[0],
+    'one undo step restores the pre-overwrite record');
+});

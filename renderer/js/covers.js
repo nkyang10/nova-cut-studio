@@ -1435,3 +1435,30 @@ export function normalizeCoverPlanId(raw) {
     .trim()
     .slice(0, COVER_PLAN_NAME_MAX);
 }
+
+// =====================================================================
+// Sprint 48 (task-86 item 1): COVER-PLANS CAP DECISION - the verdict the
+// Cover Studio "Save as plan" button mirrors. The S41 registry caps at
+// COVER_PLAN_LIMIT entries (validate.js LIMITS.coverPlans trims overlong
+// registries on load), but the cap was SILENT: a 65th distinct plan saved in
+// session only surfaced as a trimmed load much later. The GUI now surfaces
+// it (count chip + disable + explain at cap; overwriting an EXISTING name
+// always stays allowed - the cap counts entries, not saves). The store write
+// API stays cap-free by contract (the S41 no-op policy is untouched; the
+// data-side stance remains the validate.js load trim). Pure + total: junk
+// registries read as empty, the id side rides normalizeCoverPlanId.
+// =====================================================================
+
+// coverPlanSaveVerdict(planId, existingIds) -> 'noname' | 'overwrite' | 'cap' | 'save'
+//   noname    - the normalized id is blank (the modal's own toast fires)
+//   overwrite - the id already exists: saving REPLACES it, the cap never blocks
+//   cap       - the registry is at COVER_PLAN_LIMIT: a NEW name cannot be added
+//   save      - room for a new entry
+export function coverPlanSaveVerdict(planId, existingIds) {
+  const name = normalizeCoverPlanId(planId);
+  if (!name) return 'noname';
+  const ids = Array.isArray(existingIds) ? existingIds : [];
+  if (ids.includes(name)) return 'overwrite';
+  if (ids.length >= COVER_PLAN_LIMIT) return 'cap';
+  return 'save';
+}

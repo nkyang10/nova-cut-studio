@@ -2197,3 +2197,117 @@ test('S47: the new key family resolves in both catalogs (natural zh, not transli
   assert.match(css, /\.ovd-confirm-mode/);
   assert.match(css, /\.ovd-destr/);
 });
+
+// =====================================================================
+// Sprint 48 (task-86) - COVER-PLANS CAP UX + SAMPLE-RELOAD ERGONOMICS
+// (backlog #4+#5). The silent 64-cap gets a visible verdict (count chip +
+// disable + explain; overwriting an existing name always stays allowed) and
+// the sequential dirty sample reload rides an in-app house modal instead of
+// doNew's native dialog (the S41/S47 lesson: native dialogs block under
+// automation). Same hermetic static-assert pattern: read the shipped files,
+// pin the contracts. Nothing launches Electron.
+// =====================================================================
+
+test('S48 item 1: the cap verdict is a pure covers.js helper; the store stays cap-free', () => {
+  assert.match(coversJs41, /export function coverPlanSaveVerdict\(planId, existingIds\)/);
+  // the store write API keeps the S41 no-op policy - no cap rejection rides
+  // there (validate.js trims overlong registries on load; the GUI is the cap
+  // surface). store.js must stay free of the cap constant.
+  assert.ok(!/COVER_PLAN_LIMIT/.test(storeJs41),
+    'store.js stays cap-free (the cap is a GUI + load-time stance)');
+  // app.js imports the verdict + the cap constant
+  assert.match(appJs, /COVER_PLAN_LIMIT, coverPlanSaveVerdict/);
+});
+
+test('S48 item 1: the Cover Studio section surfaces the cap (count chip + disable + explain)', () => {
+  const m = appJs.match(/function renderCvPlanSection\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'renderCvPlanSection not found');
+  const body = m[1];
+  // the live count chip mirrors the cap
+  assert.match(body, /t\('covers\.plan\.count', \{ n: ids\.length, max: COVER_PLAN_LIMIT \}\)/);
+  // the verdict mirror: every input event + every re-render re-reads it
+  assert.match(body, /input\.addEventListener\('input', \(\) => \{ cvPlanNameDraft = input\.value; updateCvPlanSaveState\(\); \}\)/);
+  assert.match(body, /cvPlanSection = \{ root, input, list, saveBtn, capHint \}/);
+  assert.match(appJs, /function updateCvPlanSaveState\(\) \{/);
+  const upd = appJs.match(/function updateCvPlanSaveState\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(upd, 'updateCvPlanSaveState not found');
+  assert.match(upd[1], /coverPlanSaveVerdict\(cvPlanSection\.input\.value, listCoverPlanIds\(\)\)/);
+  assert.match(upd[1], /cvPlanSection\.saveBtn\.disabled = verdict === 'cap'/);
+  assert.match(upd[1], /cvPlanSection\.capHint\.classList\.toggle\('hidden', verdict !== 'cap'\)/);
+  // the cap explanation element rides the section (role=status, .export-hint ink)
+  assert.match(body, /capHint\.className = 'export-hint cv-plan-cap'/);
+  assert.match(body, /capHint\.setAttribute\('role', 'status'\)/);
+  // the save handler re-checks the verdict BEFORE the write (defense in depth)
+  const save = appJs.match(/function saveCvPlanFromUi\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(save, 'saveCvPlanFromUi not found');
+  assert.match(save[1], /if \(coverPlanSaveVerdict\(name, listCoverPlanIds\(\)\) === 'cap'\)/);
+  assert.match(save[1], /toast\(t\('covers\.plan\.cap\.toast'\), 'warn', 5200\)/);
+  assert.ok(save[1].indexOf('coverPlanSaveVerdict') < save[1].indexOf('saveCoverPlan(name, cvOpts())'),
+    'the cap re-check rides before the store write');
+});
+
+test('S48 item 2: the sequential sample reload asks IN-APP - no native dialog on the path', () => {
+  const m = appJs.match(/async function loadSampleProject\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'loadSampleProject not found');
+  const fn = m[1];
+  // the S41/S47 lesson: no native dialog anywhere on the sample path
+  assert.ok(!/\bconfirm\s*\(/.test(fn), 'the sample-reload path must not use the native dialog');
+  // the S41 guard survives: first statement + coalescing after the await window
+  assert.match(fn, /^\s*\n\s*if \(sampleLoadInFlight\) return sampleLoadInFlight;/);
+  assert.match(fn, /if \(state\.dirty && !\(await openSampleReloadConfirm\(\)\)\) return;/);
+  assert.match(fn, /if \(sampleLoadInFlight\) return sampleLoadInFlight;\s*\n\s*sampleReloadConsent = true;/,
+    'the coalescing guard re-runs after the await (the re-entry window)');
+  assert.match(fn, /sampleReloadConsent = false; \/\/ belt-and-braces/, 'the one-shot flag clears in finally too');
+  // doNew keeps the native dialog for EVERY other caller, gated one-shot
+  const dn = appJs.match(/function doNew\(preset = null\) \{([\s\S]*?)\n\}/);
+  assert.ok(dn, 'doNew not found');
+  assert.match(dn[1], /const viaSample = sampleReloadConsent;/);
+  assert.match(dn[1], /sampleReloadConsent = false; \/\/ one-shot/, 'the flag is consumed by every call');
+  assert.match(dn[1], /if \(state\.dirty && !viaSample && !confirm\(t\('proj\.unsaved'\)\)\) return false;/);
+});
+
+test('S48 item 2: the dialog is a runtime-built house modal (S19-B adoption + Esc + sweep)', () => {
+  const b = appJs.match(/function buildSampleConfirmDialog\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(b, 'buildSampleConfirmDialog not found');
+  assert.match(b[1], /root\.id = 'sample-confirm-modal'/);
+  assert.match(b[1], /root\.setAttribute\('role', 'dialog'\);\s*\n\s*root\.setAttribute\('aria-modal', 'true'\);/);
+  assert.match(b[1], /cancelBtn\.setAttribute\('data-autofocus', ''\)/, 'cancel takes the opening focus');
+  assert.ok(!/\bconfirm\s*\(/.test(b[1]), 'the dialog build never rides the native dialog');
+  // built BEFORE wireModalFocus() in boot() - S19-B adoption
+  assert.match(appJs, /wireSampleConfirm\(\);/);
+  // the wireKeys sweep closes it through the module reference (cancel semantics)
+  assert.match(appJs, /if \(sampleConfirmDlg && !sampleConfirmDlg\.root\.classList\.contains\('hidden'\)\) closeSampleConfirm\(\);/);
+  // the pending decision coalesces: a second open joins the same promise
+  const open = appJs.match(/function openSampleReloadConfirm\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(open, 'openSampleReloadConfirm not found');
+  assert.match(open[1], /if \(sampleConfirmPromise\) return sampleConfirmPromise;/);
+  assert.match(open[1], /t\('sample\.confirm\.title'\)/, 'the catalog is re-read on every open');
+  // the dev hook exposes the decision + the verdict for automation parity
+  assert.match(appJs, /openSampleReloadConfirm, closeSampleConfirm, coverPlanSaveVerdict,/);
+});
+
+test('S48: the new key family resolves in both catalogs (natural zh, not transliteration)', () => {
+  const keys = [
+    'covers.plan.count', 'covers.plan.cap.hint', 'covers.plan.cap.toast',
+    'sample.confirm.title', 'sample.confirm.text', 'sample.confirm.ok',
+    'sample.confirm.cancel', 'sample.confirm.close.aria',
+    'help.row.coverplans', 'help.row.coverplans.keys',
+    'help.row.sample2', 'help.row.sample2.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S48 keys missing from the catalogs');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['sample.confirm.ok'], I18N.CATALOGS.en['sample.confirm.ok']);
+  assert.notEqual(I18N.CATALOGS['zh-CN']['covers.plan.cap.hint'], I18N.CATALOGS.en['covers.plan.cap.hint']);
+  // the help rows are wired into the help dialog
+  assert.match(appJs, /t\('help\.row\.coverplans'\), t\('help\.row\.coverplans\.keys'\)/);
+  assert.match(appJs, /t\('help\.row\.sample2'\), t\('help\.row\.sample2\.keys'\)/);
+  // the CSS block is namespaced .cv-plan-* / .sample-confirm-* and shipped
+  assert.match(css, /\.cv-plan-count/);
+  assert.match(css, /\.sample-confirm-box/);
+});

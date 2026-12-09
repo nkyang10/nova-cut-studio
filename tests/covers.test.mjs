@@ -1207,3 +1207,34 @@ test('S41 normalizeCoverPlanId: trim + collapse + cap, never throws', () => {
   assert.equal(covers.COVER_PLAN_NAME_MAX, 60);
   assert.ok(covers.COVER_PLAN_LIMIT > 0);
 });
+
+// =====================================================================
+// Sprint 48 (task-86 item 1): coverPlanSaveVerdict - the pure cap decision
+// the Cover Studio save button mirrors (disable + explain at cap; an
+// EXISTING name always overwrites). Hermetic, no DOM.
+// =====================================================================
+
+test('S48 coverPlanSaveVerdict: save / overwrite / cap / noname', () => {
+  const full = Array.from({ length: covers.COVER_PLAN_LIMIT }, (_, i) => `plan-${i}`);
+  // room for a new entry
+  assert.equal(covers.coverPlanSaveVerdict('fresh', []), 'save');
+  assert.equal(covers.coverPlanSaveVerdict('fresh', ['other']), 'save');
+  assert.equal(covers.coverPlanSaveVerdict('fresh', Array.from({ length: covers.COVER_PLAN_LIMIT - 1 }, (_, i) => `p${i}`)), 'save',
+    'one slot short of the cap still saves');
+  // an EXISTING name always overwrites - the cap never blocks a replace
+  assert.equal(covers.coverPlanSaveVerdict('plan-0', full), 'overwrite');
+  assert.equal(covers.coverPlanSaveVerdict('plan-63', full), 'overwrite');
+  // at cap, a NEW name cannot be added
+  assert.equal(covers.coverPlanSaveVerdict('fresh', full), 'cap');
+  // the id side rides normalizeCoverPlanId (trim/collapse/cap)
+  assert.equal(covers.coverPlanSaveVerdict('  plan-0  ', full), 'overwrite');
+  assert.equal(covers.coverPlanSaveVerdict('   ', full), 'noname');
+  assert.equal(covers.coverPlanSaveVerdict(null, full), 'noname');
+  assert.equal(covers.coverPlanSaveVerdict(undefined, []), 'noname');
+  // junk registries read as empty (the verdict never throws)
+  assert.equal(covers.coverPlanSaveVerdict('fresh', null), 'save');
+  assert.equal(covers.coverPlanSaveVerdict('fresh', 'plan-0'), 'save');
+  assert.equal(covers.coverPlanSaveVerdict('fresh', undefined), 'save');
+  // the cap rides the single-source constant
+  assert.equal(covers.coverPlanSaveVerdict('fresh', Array.from({ length: covers.COVER_PLAN_LIMIT }, (_, i) => `p${i}`)), 'cap');
+});
