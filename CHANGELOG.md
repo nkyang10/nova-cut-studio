@@ -1,5 +1,44 @@
 # Changelog
 
+## v2.2.0 — the friction-kill release (sprints 29–35, phase 4)
+
+NovaCut Studio v2.2.0 removes the workflow taxes a real editing day accumulates: reviewable auto-cuts with protected pauses, one-action bilingual subtitle deliverables, transparent Shorts scoring with cover/title baked in, podcast angle-switching that proposes itself, whole-week bundles in one click, sponsor blocks and upload metadata on tap — plus a table-stakes audit that made the basics simply work. Features, UI and flow only: no subscriptions were sold to build any of it.
+
+### ✂ Sprint 29 — Auto Cut Review Flow
+- The Auto Cut dialog is now a two-pane review flow: every detected cut is a list item you accept or reject (select all/none, click-to-jump), with the applied plan re-derived from accepted silences — rejecting is fully reversible.
+- 🛡 Protect this pause: mark a ±0.5s region at the playhead; protected zones paint on the timeline (teal stripes) and no plan ever cuts them (precedence over max-cut).
+- Sensitivity presets (talking-head / vlog / podcast) with correct slider precedence; CLI twin: `autocut --presets/--list`.
+
+### 📐 Sprint 30 — CJK/Bilingual Subtitle Pipeline
+- Kinsoku-aware line-breaking (no mid-word breaks; closing punctuation never starts a line, opening never ends one) with cited platform calibration: YouTube SRT 42/20, Reels burned 32/16, generic fallback.
+- Profile picker + live line-break preview (preview == export), profiled SRT wiring with warning toasts, SRT/VTT round-trip validation, system CJK font fallback (nothing bundled).
+
+### 📦 Sprint 31 — Publish Pack
+- One dialog → the whole weekly bundle: 4K/1080p masters, 9:16/1:1 blur-fit verticals, SRT/VTT/burned subs — ordered, collision-safe names, `weeklyBundle`/`socialPack` presets plus your own (persisted, cap 8).
+- Video jobs queue through the existing export queue; subs deliver as instant downloads; burned subs ship as a queue render — zero exporter changes.
+
+### ⚡ Sprint 32 — Shorts Factory v2
+- "🔍 Why this score": every short shows its 7-component breakdown ledger (markers, scene density, beats, penalties) with proportional bars — the black box is open.
+- Reframe bias chips (left/center/right) with a live crop-window schematic; per-short cover picker (frame-at-time / card / plan) exporting a `.cover.png` sidecar, and on-screen titles baked through the frozen exporter path.
+
+### 🎙 Sprint 33 — Podcast Multicam Auto-Switch
+- "⚡ Auto-switch plan": audio-energy analysis with a hysteresis state machine (no flutter) proposes the angle plan into the existing ruler-tick overlay — a proposal you edit, never auto-applied.
+- "🎯 Correct drift": correlation-based offset refinement per angle with confidence display and a one-step bulk apply.
+
+### 🤝 Sprint 34 — Sponsor Kit + Upload Metadata + ASR Helper
+- One-click sponsor block at the playhead: disclaimer card + brand-safe lower-third + loudness/voice preset, recorded with a 🤝 marker.
+- Chapters & description skeleton export from markers + transcript (CLI `chapters` + GUI download, markdown/text).
+- 🎙 Prepare audio for ASR: 48k mono wav (CLI `audio-for-asr` + GUI button) with next-step guidance — the honest local answer to caption acquisition without bundling a model.
+
+### 🧹 Sprint 35 — Table-Stakes Audit (measure → fix → document)
+- Import absorbs mixed frame rates/VFR/10-bit (fps snapped to nominal + one warning toast per batch); undo depth raised (48→96 MB cap, 60/60 on 1h+ fixtures) with a visible autosave indicator and failure feedback.
+- Remappable shortcuts (record-by-press editor, conflict detection, reset); export queue survives restart (jobs restored as "Interrupted", never auto-resumed); auto-proxies for big projects (≥24 clips or any 4K, toggleable).
+- Thumbnail A/B pack helpers (1280×720 spec, 2 MB budget walk, phone-scale legibility preview); `normalizeColor` made pass-1-idempotent.
+
+### Quality gate
+- `npm test`: **1098/1098** across 31 suites; `tools/export-smoke.mjs` 10/10, 0 warnings; `tools/perf-probe.mjs` pass.
+- Live-app CDP smoke: all phase-4 surfaces open (incl. the publish-pack timeline guard verified on a real project), the Shorts frame-grab mechanism empirically verified (hidden-media token URL → canvas → PNG, video + image), zero page errors.
+
 ## v2.1.0 — the text-based editing release (sprints 21–27, phase 3)
 
 NovaCut Studio v2.1.0 makes talking-head and podcast editing a writing exercise: edit the transcript, the video follows. One-click filler cleanup in English and Chinese, one-action Shorts repurposing with batch export, platform-context cover previews, a deeper agent channel, 96% localized UI, batch relinking and a project health report — all local, all scriptable, no subscription.
