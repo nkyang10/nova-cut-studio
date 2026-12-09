@@ -19,18 +19,24 @@ import {
   getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
   ensureProxy, shouldAutoProxy, // Sprint 35 (task-71 item 7): auto-proxy pass
   addProtectedPause, removeProtectedPause, protectedPausesFor, // Sprint 29B (task-64): Auto Cut Review Flow
-  setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
+  setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain, // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
+  saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
-// cuesToSrtProfiled (the plain generator stays golden-pinned in subtitles.js
-// tests; the VTT path keeps cuesToVtt).
+// cuesToSrtProfiled. S41 (task-80 item 4): cuesToVtt dropped too - the ⬇
+// Export (.vtt) path + the publish-pack subsVtt target now ride the S41
+// cuesToVttProfiled twin. Both plain generators stay golden-pinned in
+// subtitles.js tests (creator.test.mjs).
 import {
-  parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToVtt,
+  parseSubtitles, isSubtitleFile, splitCuePunchy,
   attachWords, clearWords, hasWordTimings, sanitizeWordTimings,
   // Sprint 30B (task-66): the S30-A profile engine - cuesToSrtProfiled drives
   // the ⬇ Export (.srt) path; the registry/lookup/breaking helpers drive the
   // Captions-tab profile picker + the live line-break preview.
   cuesToSrtProfiled, SUBTITLE_PROFILES, SUBTITLE_PROFILE_IDS,
+  // Sprint 41 (task-80 item 4): the profiled VTT twin - the ⬇ Export (.vtt)
+  // path + the publish-pack subsVtt target ride it.
+  cuesToVttProfiled,
   profileById, profileMaxLineChars, breakCjkLine, hasCjk
 } from './subtitles.js';
 import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } from './wordtiming.js';
@@ -111,7 +117,10 @@ import {
   // phone-scale legibility preview (covers.js appends, still pure).
   coverExportSpec, buildCoverExportPack, coverPackFileName,
   coverDataUrlBytes, nextCoverExportQuality, phonePreviewMetrics,
-  PHONE_PREVIEW_WIDTH, PHONE_LEGIBLE_MIN_PX, COVER_EXPORT_TARGET_BYTES
+  PHONE_PREVIEW_WIDTH, PHONE_LEGIBLE_MIN_PX, COVER_EXPORT_TARGET_BYTES,
+  // Sprint 41 (task-80 item 3): the plan-cover registry normalizers + the
+  // plan-name cap (the modal input mirrors it).
+  COVER_PLAN_NAME_MAX, normalizeCoverPlanId
 } from './covers.js';
 // Sprint 32B (task-68): the Shorts Factory v2 GUI rides the S32-A engine
 // (score breakdown ledger, reframeCropX bias geometry, coverSource/titleText
@@ -119,7 +128,11 @@ import {
 // (BREAKDOWN_COMPONENT_KEYS, breakdownComponents).
 import {
   planShorts, shortsSummary, HIGHLIGHT_DEFAULTS,
-  reframeCropX, REFRAME_BIAS_IDS, COVER_SOURCE_TYPES, breakdownComponents
+  reframeCropX, REFRAME_BIAS_IDS, COVER_SOURCE_TYPES, breakdownComponents,
+  // Sprint 41 (task-80 item 5): the deterministic column-energy motion
+  // analysis engine (frames -> per-column energy -> centroid -> bias hint).
+  columnEnergyFromGrayFrames, centroidFromColumnEnergy, motionBiasFromCentroid,
+  MOTION_ANALYSIS_DEFAULTS
 } from './highlights.js';
 // Sprint 24B (task-53): the shipped Repurposing Pipeline 2.0 engine (S24-A,
 // commit 935f6be - buildShortExportPlan/planShortsBatch) + the pure GUI
@@ -1501,18 +1514,23 @@ async function importWordTimings() {
 // S30-B (task-66): the SRT path rides cuesToSrtProfiled - every cue line is
 // re-wrapped at the selected profile's per-script limit (breakCjkLine, kinsoku
 // enforced) and engine warnings (unknown profile id) land on the array we
-// surface as a toast. VTT keeps the plain cuesToVtt: the S30-A engine ships no
-// profiled VTT variant (subtitles.js is out of this sprint's write scope) and
-// VTT players reflow lines client-side, so there is no per-platform spec to
-// apply. Burned-in caption wrapping already routes through project.subtitleProfile
-// inside exporter.js - the Captions-tab profile hint explains that to the user.
+// surface as a toast.
+// S41 (task-80 item 4): the VTT path rides cuesToVttProfiled - the S30-A-era
+// "VTT players reflow lines client-side" stance is superseded: the deliverable
+// spec is a per-platform subtitle FILE, and a platform that specifies line
+// limits gets them whether the player reflows or not. Same warnings channel
+// (unknown profile id -> toast), same profile as the SRT path. Burned-in
+// caption wrapping already routes through project.subtitleProfile inside
+// exporter.js - the Captions-tab profile hint explains that to the user.
 function exportCaptions() {
   const cues = state.project.subtitles;
   if (!cues.length) { toast(t('subs.export.none'), 'warn'); return; }
   const fmtEl = $('sub-export-fmt');
   const fmt = fmtEl && fmtEl.value === 'vtt' ? 'vtt' : 'srt';
   const warnings = [];
-  const text = fmt === 'vtt' ? cuesToVtt(cues) : cuesToSrtProfiled(cues, state.project.subtitleProfile, warnings);
+  const text = fmt === 'vtt'
+    ? cuesToVttProfiled(cues, state.project.subtitleProfile, warnings)
+    : cuesToSrtProfiled(cues, state.project.subtitleProfile, warnings);
   const name = (state.project.name || 'captions').replace(/[\\/:*?"<>|]+/g, '-') + '.' + fmt;
   download(name, text);
   const written = cues.filter(c => String(c.text || '').trim()).length;
@@ -2259,46 +2277,68 @@ function doNew(preset = null) {
 // file is read or required: the cards are canvas renders written by main.js
 // to userData/cards, and the probe/thumbnail passes touch only those
 // generated PNGs. Everything the sample shows can be recreated by hand.
+//
+// S41 (task-80 item 1): RE-ENTRY GUARD - the hang is now impossible. Root
+// cause of the v2.2.0 release-gate hang (double call via the dev hook): the
+// first call's sample import marks the project DIRTY (importMedia ->
+// addMediaInfo pushes history), so a second call reaching doNew hits the
+// synchronous unsaved-changes confirm() - a modal nobody answers under
+// automation - and the renderer main thread blocks forever. Even with a
+// human answering, two interleaved loads corrupt the project (two newProject
+// resets, duplicated cards/cues). The guard coalesces concurrent calls onto
+// ONE in-flight load: a second call joins the first promise, so the
+// doNew/saveCard/importMedia/insertCard flow runs exactly once and no second
+// confirm() can ever open. The flag clears in finally, so a later deliberate
+// call still loads fresh.
+let sampleLoadInFlight = null;
 async function loadSampleProject() {
+  if (sampleLoadInFlight) return sampleLoadInFlight;
+  sampleLoadInFlight = (async () => {
+    try {
+      if (!doNew(getPreset('shorts'))) return; // declined unsaved-changes confirm
+      const dims = cardDims();
+      const card1Title = t('sample.card1.title');
+      const card2Title = t('sample.card2.title');
+      const p1 = await window.api.saveCard(
+        drawCard({
+          title: card1Title, subtitle: t('sample.card1.subtitle'),
+          styleId: CARD_STYLES[0].id, layout: 'intro',
+          width: dims.width, height: dims.height
+        }),
+        cardFileName(card1Title)
+      );
+      const p2 = await window.api.saveCard(
+        drawCard({
+          title: card2Title, subtitle: t('sample.card2.subtitle'),
+          styleId: (CARD_STYLES[1] || CARD_STYLES[0]).id, layout: 'hook',
+          width: dims.width, height: dims.height
+        }),
+        cardFileName(card2Title)
+      );
+      const [m1, m2] = await importMedia([p1, p2]);
+      if (!m1 || !m2) throw new Error('sample cards could not be imported');
+      // two 3.2 s cards back-to-back, gentle fades (the title-card modal's pattern)
+      insertCard(m1.id, 0, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
+      insertCard(m2.id, 3.2, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
+      // one caption cue spanning both cards (*emphasis* markup demo)
+      addSubtitleCue({ start: 0.4, end: 5.8, text: t('sample.caption') });
+      setProjectName(t('sample.name'));
+      state.playhead = 0;
+      renderSubs();
+      renderMediaBin();
+      updateTitle();
+      refreshPreviewEmpty();
+      closeWelcome();
+      setStatus(t('sample.status'));
+      toast(t('sample.toast'), 'good', 5200);
+    } catch (e) {
+      toast(t('sample.failed', { message: String((e && e.message) || e) }), 'bad', 6000);
+    }
+  })();
   try {
-    if (!doNew(getPreset('shorts'))) return; // declined unsaved-changes confirm
-    const dims = cardDims();
-    const card1Title = t('sample.card1.title');
-    const card2Title = t('sample.card2.title');
-    const p1 = await window.api.saveCard(
-      drawCard({
-        title: card1Title, subtitle: t('sample.card1.subtitle'),
-        styleId: CARD_STYLES[0].id, layout: 'intro',
-        width: dims.width, height: dims.height
-      }),
-      cardFileName(card1Title)
-    );
-    const p2 = await window.api.saveCard(
-      drawCard({
-        title: card2Title, subtitle: t('sample.card2.subtitle'),
-        styleId: (CARD_STYLES[1] || CARD_STYLES[0]).id, layout: 'hook',
-        width: dims.width, height: dims.height
-      }),
-      cardFileName(card2Title)
-    );
-    const [m1, m2] = await importMedia([p1, p2]);
-    if (!m1 || !m2) throw new Error('sample cards could not be imported');
-    // two 3.2 s cards back-to-back, gentle fades (the title-card modal's pattern)
-    insertCard(m1.id, 0, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
-    insertCard(m2.id, 3.2, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
-    // one caption cue spanning both cards (*emphasis* markup demo)
-    addSubtitleCue({ start: 0.4, end: 5.8, text: t('sample.caption') });
-    setProjectName(t('sample.name'));
-    state.playhead = 0;
-    renderSubs();
-    renderMediaBin();
-    updateTitle();
-    refreshPreviewEmpty();
-    closeWelcome();
-    setStatus(t('sample.status'));
-    toast(t('sample.toast'), 'good', 5200);
-  } catch (e) {
-    toast(t('sample.failed', { message: String((e && e.message) || e) }), 'bad', 6000);
+    return await sampleLoadInFlight;
+  } finally {
+    sampleLoadInFlight = null;
   }
 }
 
@@ -2711,8 +2751,13 @@ function wireLocale() {
     if (tourOpen) renderTourStep();
     // Sprint 23B: the context chips are t()-driven JS-built DOM - re-render
     // them when the locale switches with the Covers modal open.
+    // Sprint 41 (task-80 item 3): the plan registry section is t()-driven
+    // JS-built DOM too (the typed name survives via cvPlanNameDraft).
     const cvModal = $('covers-modal');
-    if (cvModal && !cvModal.classList.contains('hidden')) renderCvContextChips();
+    if (cvModal && !cvModal.classList.contains('hidden')) {
+      renderCvContextChips();
+      renderCvPlanSection();
+    }
     // Sprint 24B: the Shorts repurposing chips (fit + caption style) and the
     // per-row preview chips are t()-driven JS-built DOM too.
     const shModal = $('shorts-modal');
@@ -9058,15 +9103,36 @@ function cvRenderPlanCanvas(plan) {
   return cv;
 }
 
-// PNG dataURL of the plan at full platform size (null when unusable).
-function cvRenderFullSize(plan) {
+// S41 (task-80 item 2): the S35 JPEG budget walk, producing real files.
+// (The S35-era cvRenderFullSize PNG helper is gone: both covers-modal export
+// paths ride the walk below; the S23B context-pack sampler renders through
+// cvRenderPlanCanvas directly and stays PNG by design.)
+// The canvas encodes at the ladder's current rung (coverExportSpec's
+// qualityLadder), coverDataUrlBytes measures the base64 payload against the
+// platform target, and nextCoverExportQuality decides the step: fits -> ship
+// this rung; otherwise walk to the rung it names; ladder bottom without
+// fitting -> exhausted (ship the smallest render + the caller warns). Returns
+// { dataUrl, fits, quality } or null when the canvas refused to render/encode
+// (a render failure, distinct from a budget failure). Pure of DOM state
+// beyond the offscreen canvas; deterministic per plan + cvSizeId.
+function cvRenderJpegUnderBudget(plan) {
   const cv = cvRenderPlanCanvas(plan);
   if (!cv) return null;
-  try {
-    return cv.toDataURL('image/png');
-  } catch (e) {
-    return null;
+  const { spec } = coverExportSpec(cvSizeId);
+  let dataUrl = null;
+  let idx = 0;
+  let step = null;
+  for (;;) {
+    try {
+      dataUrl = cv.toDataURL('image/jpeg', spec.qualityLadder[idx]);
+    } catch (e) {
+      return null;
+    }
+    step = nextCoverExportQuality(coverDataUrlBytes(dataUrl), cvSizeId, idx);
+    if (step.fits || step.exhausted) break;
+    idx = step.index; // the helper's next rung down
   }
+  return { dataUrl, fits: step.fits, quality: spec.qualityLadder[idx] };
 }
 
 // ---------- modal rendering ----------
@@ -9188,10 +9254,13 @@ function drawCvPreview() {
 // The covers modal shows the live plan at ~320 px wide (a phone feed thumbnail
 // scale) with a legibility verdict from covers.phonePreviewMetrics, and a spec
 // line stating the exact export target (1280x720 <2 MB for YouTube, per-channel
-// filename conventions). The budget walk (nextCoverExportQuality +
-// coverDataUrlBytes) is ready for the JPEG export path; the shipped saveCard
-// IPC hardcodes .png (main.js, out of S35 write scope), so the current exports
-// stay PNG and the renderer WARNS when a render passes the 2 MB target.
+// filename conventions).
+// S41 (task-80 item 2): the budget walk (nextCoverExportQuality +
+// coverDataUrlBytes + the spec qualityLadder) now PRODUCES the file - the
+// saveCard IPC took a format hint (main.js/preload.js) and the covers modal
+// save/export paths render JPEGs through cvRenderJpegUnderBudget below. The
+// over-budget warning survives, now meaning "even the smallest ladder rung
+// passed the target" (ladder exhausted), not "PNG cannot guarantee it".
 let cvPhone = false;
 
 function drawCvPhonePreview() {
@@ -9233,14 +9302,6 @@ function updateCvPackSpec() {
   el.textContent = t('covers.pack.spec', {
     w: spec.width, h: spec.height, kb: Math.round(spec.targetBytes / 1024), names: shown
   });
-}
-
-// One over-budget check for the shipped PNG export path (documented above):
-// returns true when the render is under the platform target (silent), false
-// when it passed it (the caller warns once per batch, not per variant).
-function cvWithinBudget(dataUrl) {
-  const bytes = coverDataUrlBytes(dataUrl);
-  return bytes > 0 && bytes <= COVER_EXPORT_TARGET_BYTES;
 }
 
 function scheduleCvPreview() {
@@ -9343,21 +9404,25 @@ async function exportAllCovers() {
   const btn = $('cv-export-all');
   btn.disabled = true;
   let saved = 0;
-  let overBudget = 0; // S35 (task-71 item 8): PNG renders above the platform target
+  let overBudget = 0; // S41 (task-80 item 2): ladder-EXHAUSTED renders - even
+  // the smallest quality rung passed the platform target (S35 shipped PNGs
+  // and counted plain over-budget renders here; the walk now fixes that).
   try {
     if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
     for (const v of cvVariants) {
       try {
-        const dataUrl = cvRenderFullSize(cvPaintedPlan(v.plan));
-        if (!dataUrl) continue;
-        if (!cvWithinBudget(dataUrl)) overBudget++;
-        const p = await window.api.saveCard(dataUrl, coverVariantFileName(v, cvSizeId));
+        // S41: the budget walk produces the file - JPEG at the first ladder
+        // rung that fits (or the smallest rung when the ladder exhausts).
+        const render = cvRenderJpegUnderBudget(cvPaintedPlan(v.plan));
+        if (!render || !render.dataUrl) continue;
+        if (!render.fits) overBudget++;
+        const p = await window.api.saveCard(render.dataUrl, coverVariantFileName(v, cvSizeId), 'jpeg');
         if (p) saved++;
       } catch (e) { /* one bad variant never sinks the batch */ }
     }
     if (saved) {
       toast(saved === 1 ? t('covers.saved.one') : t('covers.saved.many', { n: saved }), 'good', 4600);
-      setStatus(saved === 1 ? t('covers.exported.status.one') : t('covers.exported.status.many', { n: saved }));
+      setStatus(saved === 1 ? t('covers.exported.jpeg.one') : t('covers.exported.jpeg.many', { n: saved }));
     } else {
       toast(t('covers.saved.none'), 'warn');
     }
@@ -9372,16 +9437,17 @@ async function exportAllCovers() {
 async function saveCurrentCover() {
   const plan = cvPaintedPlan(cvCurrentPlan());
   if (cvFrameData) await cvImageReady(cvFrameImage(cvFrameData));
-  const dataUrl = cvRenderFullSize(plan);
-  if (!dataUrl) { toast(t('covers.renderfail'), 'bad'); return; }
-  // S35 (task-71 item 8): warn (but still save) when the render passes the
-  // platform thumbnail target - the shipped saveCard IPC writes PNG, and a
-  // photo-backdrop cover can pass 2 MB.
-  if (!cvWithinBudget(dataUrl)) {
+  // S41 (task-80 item 2): the JPEG budget walk produces the file (the S35
+  // ladder rendered + measured + walked; see cvRenderJpegUnderBudget). A
+  // render failure still reports; the over-budget warning now fires only when
+  // the ladder EXHAUSTED (smallest rung still over the platform target).
+  const render = cvRenderJpegUnderBudget(plan);
+  if (!render || !render.dataUrl) { toast(t('covers.renderfail'), 'bad'); return; }
+  if (!render.fits) {
     toast(t('covers.overbudget', { kb: Math.round(COVER_EXPORT_TARGET_BYTES / 1024), n: 1 }), 'warn', 7000);
   }
   try {
-    const p = await window.api.saveCard(dataUrl, coverFileName(plan, cvSizeId));
+    const p = await window.api.saveCard(render.dataUrl, coverFileName(plan, cvSizeId), 'jpeg');
     if (p) {
       toast(t('covers.saved.toast'), 'good', 4200);
       setStatus(t('covers.exported'));
@@ -9389,6 +9455,137 @@ async function saveCurrentCover() {
   } catch (e) {
     toast(t('covers.savefail', { message: e.message }), 'bad', 5000);
   }
+}
+
+// ---------- Sprint 41 (task-80 item 3): Cover Studio plan registry UI ----------
+// Runtime-built DOM (index.html is out of the S41 write scope - the S33-B
+// drift-panel precedent): a "Cover plans" section under the palette row of
+// the modal's left column.
+//   SAVE   = the current cvOpts() field snapshot into project.coverPlans
+//            under the typed name (store.saveCoverPlan; covers.js
+//            normalizeCoverPlanRecord canonicalizes the record - the session
+//            frame layer never rides project JSON).
+//   LOAD   = the record rides back into the modal fields (registry ids are
+//            re-checked against the registries here so the field visibility +
+//            chip rendering stay sane), then the preview repaints.
+//   REMOVE = store.removeCoverPlan.
+// The Shorts dialog resolves the SAME registry at export time (coverSource
+// 'plan' - see generateShortCoverData), which is where the S32-B fallback
+// warning goes away for known plans.
+let cvPlanSection = null;    // { root, input, list } once built
+let cvPlanNameDraft = '';    // keeps the typed name across re-renders (locale switch)
+
+function renderCvPlanSection() {
+  const host = document.querySelector('.cv-left');
+  if (!host) return;
+  if (cvPlanSection && cvPlanSection.root) cvPlanSection.root.remove();
+  const root = document.createElement('div');
+  root.className = 'cv-plan-section';
+  const head = document.createElement('div');
+  head.className = 'export-targets-head';
+  head.textContent = t('covers.plan.head');
+  const label = document.createElement('label');
+  label.className = 'fld wide';
+  const span = document.createElement('span');
+  span.textContent = t('covers.plan.name');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = COVER_PLAN_NAME_MAX;
+  input.placeholder = t('covers.plan.name.ph');
+  input.setAttribute('aria-label', t('covers.plan.name'));
+  input.value = cvPlanNameDraft;
+  input.addEventListener('input', () => { cvPlanNameDraft = input.value; });
+  label.append(span, input);
+  const actions = document.createElement('div');
+  actions.className = 'cv-frame-actions';
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'tbtn mini accent';
+  saveBtn.textContent = t('covers.plan.save');
+  saveBtn.addEventListener('click', saveCvPlanFromUi);
+  actions.appendChild(saveBtn);
+  const list = document.createElement('div');
+  list.className = 'cv-variants'; // the A/B-set row layout doubles as the plan chip row
+  const ids = listCoverPlanIds();
+  if (!ids.length) {
+    const empty = document.createElement('div');
+    empty.className = 'export-hint';
+    empty.textContent = t('covers.plan.none');
+    list.appendChild(empty);
+  }
+  for (const id of ids) {
+    const item = document.createElement('span');
+    item.style.display = 'inline-flex';
+    item.style.alignItems = 'center';
+    item.style.gap = '4px';
+    item.style.margin = '2px 8px 2px 0';
+    const loadBtn = document.createElement('button');
+    loadBtn.type = 'button';
+    loadBtn.className = 'style-chip';
+    loadBtn.textContent = id;
+    loadBtn.setAttribute('aria-label', t('covers.plan.load.aria', { name: id }));
+    loadBtn.addEventListener('click', () => loadCvPlanFromRegistry(id));
+    const rmBtn = document.createElement('button');
+    rmBtn.type = 'button';
+    rmBtn.className = 'mini'; // NOT .mini.close - that class is absolutely positioned for modal headers
+    rmBtn.textContent = '✕';
+    rmBtn.setAttribute('aria-label', t('covers.plan.remove.aria', { name: id }));
+    rmBtn.addEventListener('click', () => removeCvPlanFromRegistry(id));
+    item.append(loadBtn, rmBtn);
+    list.appendChild(item);
+  }
+  root.append(head, label, actions, list);
+  host.appendChild(root);
+  cvPlanSection = { root, input, list };
+}
+
+function saveCvPlanFromUi() {
+  const input = cvPlanSection ? cvPlanSection.input : null;
+  const raw = input ? String(input.value) : '';
+  const name = normalizeCoverPlanId(raw);
+  if (!name) { toast(t('covers.plan.noname'), 'warn'); return; }
+  // false = identical re-write (the store no-op policy): the plan is in the
+  // registry in this exact form already - from the user's view it saved.
+  saveCoverPlan(name, cvOpts());
+  cvPlanNameDraft = '';
+  renderCvPlanSection();
+  toast(t('covers.plan.saved', { name }), 'good', 4200);
+  setStatus(t('covers.plan.saved.status', { name }));
+}
+
+function loadCvPlanFromRegistry(id) {
+  const record = getCoverPlan(id);
+  if (!record) {
+    toast(t('covers.plan.loadfail', { name: id }), 'warn', 4200);
+    renderCvPlanSection(); // a vanished entry (hand-edited project) drops off the list
+    return;
+  }
+  // Registry ids re-checked against the registries so the modal's field
+  // visibility + chip rendering stay sane ('' = "not given": keep the
+  // current modal selection; buildCoverPlan would default them anyway).
+  if (COVER_TEMPLATES.some(tp => tp.id === record.template)) cvTemplateId = record.template;
+  if (Object.prototype.hasOwnProperty.call(COVER_SIZES, record.size)) cvSizeId = record.size;
+  if (BRAND_PALETTES.some(p => p.id === record.palette)) cvPaletteId = record.palette;
+  $('cv-headline').value = record.headline;
+  $('cv-subtext').value = record.subtext;
+  $('cv-number').value = record.number;
+  $('cv-before').value = record.before;
+  $('cv-after').value = record.after;
+  $('cv-caption').value = record.caption;
+  applyCvFieldVisibility();
+  renderCvTemplates();
+  renderCvSizes();
+  renderCvPalettes();
+  scheduleCvPreview();
+  updateCvPackSpec(); // the spec line tracks cvSizeId
+  toast(t('covers.plan.loaded', { name: id }), 'good', 4200);
+  setStatus(t('covers.plan.loaded.status', { name: id }));
+}
+
+function removeCvPlanFromRegistry(id) {
+  if (!removeCoverPlan(id)) return;
+  renderCvPlanSection();
+  toast(t('covers.plan.removed', { name: id }), 'info', 3600);
 }
 
 function openCovers() {
@@ -9399,6 +9596,7 @@ function openCovers() {
   renderCvSizes();
   renderCvPalettes();
   renderCvVariants();
+  renderCvPlanSection();     // Sprint 41 (task-80 item 3): the plan registry section
   updateCvFrameUi();
   drawCvPreview();
   renderCvContextChips();    // S23B
@@ -10365,6 +10563,17 @@ let shLastPlan = null;
 let shFitMode = null;
 let shCaptionStyle = SHORT_PIPELINE_DEFAULTS.style;
 let shReframeBias = 'center';
+// Sprint 41 (task-80 item 5): the motion-aware bias state. 'auto' is a GUI
+// chip state (never an engine bias id): while it is selected the pipeline
+// opts omit reframeBias and ride the analysis hint as motionBias - the
+// buildShortExportPlan S41 DEFAULT (user choice always wins: any of the
+// three bias chips overrides it). shMotionHint is the last analysis result
+// ('left'|'center'|'right'|null - null = no motion signal found); shMotionBusy
+// guards the async ffmpeg analysis; shMotionRow is the runtime-built analysis
+// row (index.html is out of the S41 write scope - the S33-B precedent).
+let shMotionHint = null;
+let shMotionBusy = false;
+let shMotionRow = null;
 
 // i18n key maps for the S32-B chip families (literal keys only - the i18n
 // static scanner reads every single-quoted t() argument in this file).
@@ -10394,16 +10603,25 @@ function shortsOpts() {
 
 // The buildShortExportPlan / planShortsBatch opts for the current dialog
 // controls. width/height/fps stay the engine defaults (the Shorts standard).
-// Sprint 32B: reframeBias always rides (the chips default to 'center'), so
-// plan entries carry cropX - advisory geometry for the crop-window preview
-// and future motion-aware reframes; the export's actual reframe is governed
-// by the fit mode (documented in the S32-B export note below).
+// Sprint 32B: reframeBias rides (the chips default to 'center'), so plan
+// entries carry cropX - advisory geometry for the crop-window preview; the
+// export's actual reframe is governed by the fit mode (documented in the
+// S32-B export note below).
+// Sprint 41 (task-80 item 5): 'auto' is the motion-aware state - reframeBias
+// is OMITTED and the analysis hint rides as motionBias, the engine DEFAULT
+// (buildShortExportPlan's S41 resolution order: user bias > motion hint >
+// no cropX). No hint yet -> neither rides (the frozen no-cropX shape).
 function shortsPipelineOpts() {
-  return {
+  const opts = {
     fit: shFitMode || undefined, // undefined = engine default (blur when aspects differ)
-    style: shCaptionStyle,
-    reframeBias: shReframeBias
+    style: shCaptionStyle
   };
+  if (shReframeBias === 'auto') {
+    if (shMotionHint) opts.motionBias = shMotionHint;
+  } else {
+    opts.reframeBias = shReframeBias;
+  }
+  return opts;
 }
 
 // The dialog's reframe + caption-style controls (Sprint 24B). The fit chips
@@ -10464,6 +10682,10 @@ function renderShortsPipelineControls() {
   // is governed by the fit mode above; the bias rides the plan as cropX and
   // drives each row's crop-window preview. Clicking re-renders the list so
   // every preview canvas slides to the new window position.
+  // Sprint 41 (task-80 item 5): a fourth "Auto (motion)" chip joins the row -
+  // a GUI state (never an engine id) that makes the deterministic column-
+  // energy analysis hint the crop-window DEFAULT; clicking any of the three
+  // bias chips overrides it (user choice always wins).
   const biasHost = $('sh-bias-chips');
   const biasNote = $('sh-bias-note');
   if (biasHost) {
@@ -10477,8 +10699,112 @@ function renderShortsPipelineControls() {
       b.addEventListener('click', () => { shReframeBias = id; refreshList(); });
       biasHost.appendChild(b);
     }
+    const autoB = document.createElement('button');
+    autoB.type = 'button';
+    autoB.className = 'sh-fit-chip' + (shReframeBias === 'auto' ? ' active' : '');
+    autoB.textContent = t('shorts.bias.auto');
+    autoB.setAttribute('aria-pressed', shReframeBias === 'auto' ? 'true' : 'false');
+    autoB.addEventListener('click', () => { shReframeBias = 'auto'; refreshList(); });
+    biasHost.appendChild(autoB);
   }
-  if (biasNote) biasNote.textContent = t('shorts.bias.note');
+  if (biasNote) {
+    biasNote.textContent = shReframeBias === 'auto' ? t('shorts.motion.note') : t('shorts.bias.note');
+  }
+  renderShortsMotionRow(biasNote);
+}
+
+// Sprint 41 (task-80 item 5): the runtime-built motion analysis row (index.
+// html is out of the S41 write scope - the S33-B drift-panel precedent). It
+// exists ONLY in the Auto state: the analyze button + the last hint result.
+// Rebuilt with the controls (the refreshList pattern), anchored after the
+// bias note. The button is disabled while an analysis is in flight.
+function renderShortsMotionRow(anchor) {
+  if (shMotionRow) { shMotionRow.remove(); shMotionRow = null; }
+  if (!anchor || shReframeBias !== 'auto') return;
+  const row = document.createElement('div');
+  row.className = 'cv-frame-actions'; // the covers modal's flex action-row pattern
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'tbtn mini';
+  btn.textContent = t('shorts.motion.analyze');
+  btn.disabled = shMotionBusy;
+  btn.addEventListener('click', () => { runMotionAnalysis(); });
+  row.appendChild(btn);
+  if (shMotionHint) {
+    const hint = document.createElement('span');
+    hint.className = 'sh-crop-cap'; // the crop-caption small-text style
+    hint.textContent = t('shorts.motion.done', { bias: t(SH_BIAS_LABEL_KEYS[shMotionHint]) });
+    row.appendChild(hint);
+  }
+  anchor.insertAdjacentElement('afterend', row);
+  shMotionRow = row;
+}
+
+// Sprint 41 (task-80 item 5): the deterministic column-energy motion
+// analysis run. Target: the FIRST planned short's first clip media over the
+// short's source span (the analysis is a per-request ffmpeg decode - one
+// media, bounded window, MOTION_ANALYSIS_DEFAULTS geometry; the cost/accuracy
+// trade-off is documented in highlights.js). The pure engine chain
+// (columnEnergyFromGrayFrames -> centroidFromColumnEnergy ->
+// motionBiasFromCentroid) lands the hint in shMotionHint; the Auto chip then
+// rides it as the crop-window DEFAULT. Failure degrades to a toast - the
+// user's bias choice always wins either way.
+async function runMotionAnalysis() {
+  if (shMotionBusy) return;
+  if (!window.api || typeof window.api.motionAnalyze !== 'function') {
+    toast(t('shorts.motion.unavailable'), 'warn', 4600);
+    return;
+  }
+  const plan = shLastPlan;
+  const first = (plan && Array.isArray(plan.shorts) && plan.shorts.length) ? plan.shorts[0] : null;
+  const sub = (first && Array.isArray(first.clips) && first.clips.length) ? first.clips[0] : null;
+  const src = sub ? getClip(sub.clipId) : null;
+  const media = (src && src.mediaId) ? getMedia(src.mediaId) : null;
+  if (!state.project || !sub || !media || typeof media.path !== 'string' || !media.path) {
+    toast(t('shorts.motion.needplan'), 'warn', 4600);
+    return;
+  }
+  shMotionBusy = true;
+  renderShortsMotionRow($('sh-bias-note')); // rebuild: the button shows the busy state
+  setStatus(t('shorts.motion.running'));
+  try {
+    const speed = Number.isFinite(src.speed) ? src.speed : 1;
+    const span = Math.max(0.1, (Number(sub.end) - Number(sub.start)) * speed);
+    const res = await window.api.motionAnalyze({
+      src: media.path,
+      start: Number.isFinite(Number(sub.inPoint)) && Number(sub.inPoint) >= 0 ? Number(sub.inPoint) : 0,
+      duration: span,
+      width: MOTION_ANALYSIS_DEFAULTS.width,
+      height: MOTION_ANALYSIS_DEFAULTS.height,
+      frames: MOTION_ANALYSIS_DEFAULTS.frames
+    });
+    const raw = (res && typeof res.data === 'string' && res.data) ? res.data : '';
+    const bytes = raw ? Uint8Array.from(atob(raw), (c) => c.charCodeAt(0)) : null;
+    const energy = (bytes && res.frames > 0)
+      ? columnEnergyFromGrayFrames(bytes, res.width, res.height, res.frames)
+      : null;
+    const centroid = energy ? centroidFromColumnEnergy(energy) : null;
+    const warnings = [];
+    const hint = motionBiasFromCentroid(centroid, warnings);
+    for (const w of warnings) console.warn('[motion]', w);
+    shMotionHint = hint;
+    if (hint) {
+      const label = t(SH_BIAS_LABEL_KEYS[hint]);
+      toast(t('shorts.motion.done', { bias: label }), 'good', 5200);
+      setStatus(t('shorts.motion.done', { bias: label }));
+    } else {
+      toast(t('shorts.motion.none'), 'info', 5200);
+      setStatus(t('shorts.motion.none'));
+    }
+  } catch (e) {
+    toast(t('shorts.motion.fail', { message: String((e && e.message) || e) }), 'bad', 6000);
+  } finally {
+    shMotionBusy = false;
+    if (!$('shorts-modal').classList.contains('hidden')) {
+      renderShortsPipelineControls();
+      if (shLastPlan) renderShortsList(shLastPlan);
+    }
+  }
 }
 
 // ---------- Sprint 32B (task-68): Shorts Factory v2 GUI helpers ----------
@@ -10691,7 +11017,10 @@ function renderShortCoverTitle(s) {
       box.appendChild(fld);
       const note = document.createElement('div');
       note.className = 'sh-ct-note';
-      note.textContent = t('shorts.cover.plan.note');
+      // S41 (task-80 item 3): the registry landed - saved Cover Studio plans
+      // resolve at export; the S32-B "cannot resolve yet" note is superseded
+      // by the resolved note (the unknown-id fallback is still documented).
+      note.textContent = t('shorts.cover.plan.resolved');
       box.appendChild(note);
     }
     // --- on-screen title text (defaults to suggestedTitle) ---
@@ -10780,10 +11109,13 @@ function grabMediaFrameDataUrl(media, timeSec, bias) {
 
 // The export-time cover treatment for ONE batch job -> PNG data URL | null.
 // 'card' draws a 1080x1920 title card (cards.js drawCard - the same generator
-// the Title Card dialog uses); 'frame' (and the documented 'plan' fallback -
-// the caller warns before calling) grabs the frame at cover.time ?? the
-// short's start (shortCoverFrameTime). The sidecar is written next to the
-// exported mp4 by exportAllShorts; the exporter itself is untouched.
+// the Title Card dialog uses); 'plan' (Sprint 41, task-80 item 3) renders the
+// saved Cover Studio plan at the sidecar geometry - exportAllShorts resolves
+// the registry FIRST, so a 'plan' reaching here means the record exists (an
+// unresolved id never gets this far: the caller warns + falls back to a
+// frame); 'frame' grabs the frame at cover.time ?? the short's start
+// (shortCoverFrameTime). The sidecar is written next to the exported mp4 by
+// exportAllShorts; the exporter itself is untouched.
 async function generateShortCoverData(job, cover) {
   const type = (cover && typeof cover === 'object') ? cover.type : 'frame';
   const title = (job && typeof job.title === 'string' && job.title.trim())
@@ -10800,7 +11132,32 @@ async function generateShortCoverData(job, cover) {
       });
     } catch (e) { return null; }
   }
-  // frame (or plan fallback): the first clip's media at the cover time
+  if (type === 'plan') {
+    // S41 (task-80 item 3): the registry-resolved Cover Studio plan painted
+    // at the sidecar geometry (1080x1920 - paintCoverPlan letterbox-fits the
+    // plan's own size, so a 16:9 plan lands as a centred band, never a crop).
+    const record = getCoverPlan(cover.planId);
+    if (!record) return null; // unresolved: the caller already warned + fell back
+    try {
+      const plan = buildCoverPlan({
+        template: record.template || undefined,
+        size: record.size || undefined,
+        palette: record.palette || undefined,
+        headline: record.headline,
+        subtext: record.subtext,
+        number: record.number,
+        before: record.before,
+        after: record.after,
+        caption: record.caption
+      });
+      const cv = document.createElement('canvas');
+      cv.width = SHORT_PIPELINE_DEFAULTS.width;
+      cv.height = SHORT_PIPELINE_DEFAULTS.height;
+      paintCoverPlan(cv.getContext('2d'), plan, cv.width, cv.height, false);
+      return cv.toDataURL('image/png');
+    } catch (e) { return null; }
+  }
+  // frame: the first clip's media at the cover time
   const first = (job && Array.isArray(job.clips)) ? job.clips[0] : null;
   if (!first || typeof first !== 'object') return null;
   const src = getClip(first.clipId);
@@ -10875,6 +11232,10 @@ function renderShortsList(plan) {
     // Sprint 32B (task-68): the crop-window preview - the 9:16 window the
     // current reframe bias places on the source frame (schematic canvas;
     // re-rendered with the list, so it slides when the bias chips change).
+    // Sprint 41 (task-80 item 5): the 'auto' state previews the EFFECTIVE
+    // bias (the motion hint when one exists, else center) - the schematic
+    // never sees the GUI-only 'auto' state.
+    const previewBias = shReframeBias === 'auto' ? (shMotionHint || 'center') : shReframeBias;
     const cropRow = document.createElement('div');
     cropRow.className = 'sh-crop-row';
     const cropCv = document.createElement('canvas');
@@ -10882,8 +11243,8 @@ function renderShortsList(plan) {
     cropCv.width = 264; // 2x the CSS size for crisp strokes
     cropCv.height = 148;
     cropCv.setAttribute('role', 'img');
-    cropCv.setAttribute('aria-label', t('shorts.crop.aria', { bias: t(SH_BIAS_LABEL_KEYS[shReframeBias]) }));
-    drawCropPreviewSchematic(cropCv, shReframeBias);
+    cropCv.setAttribute('aria-label', t('shorts.crop.aria', { bias: t(SH_BIAS_LABEL_KEYS[previewBias]) }));
+    drawCropPreviewSchematic(cropCv, previewBias);
     const cropCap = document.createElement('span');
     cropCap.className = 'sh-crop-cap';
     cropCap.textContent = t('shorts.crop.cap');
@@ -11212,13 +11573,15 @@ function shortJobSnapshot(job) {
 //   - COVER: NOT burned into the video. The exporter has no cover concept
 //     and touching it is out of scope, so each queued job also gets a
 //     ".cover.png" SIDECAR next to its mp4 (shortCoverSidecarPath): a
-//     1080x1920 drawCard for cover type 'card', or a frame grabbed at
-//     cover.time ?? the short's start (cropped to the 9:16 window at the
-//     current bias) for 'frame'. 'plan' covers are stored on the short but
-//     the exporter cannot resolve plan references - the sidecar falls back
-//     to a frame cover with a warning. Sidecar generation degrades to a
-//     warning toast per short on failure (missing media / decode error /
-//     6s timeout); the video export itself always proceeds.
+//     1080x1920 drawCard for cover type 'card', the saved Cover Studio plan
+//     painted at the sidecar geometry for 'plan' (Sprint 41, task-80 item 3:
+//     the registry lookup - project.coverPlans - landed the S41 gap; an
+//     UNRESOLVED plan id still falls back to a frame cover with the S32-B
+//     warning), or a frame grabbed at cover.time ?? the short's start
+//     (cropped to the 9:16 window at the current bias) for 'frame'. Sidecar
+//     generation degrades to a warning toast per short on failure (missing
+//     media / decode error / 6s timeout); the video export itself always
+//     proceeds.
 async function exportAllShorts() {
   const plan = shLastPlan;
   if (!state.project) return;
@@ -11264,8 +11627,11 @@ async function exportAllShorts() {
       // on purpose: each grab decodes one media file, and the batch is small.
       const jobTitle = job.suggestedTitle || job.targetName || 'Short';
       let cover = (job.cover && typeof job.cover === 'object') ? job.cover : { type: 'frame' };
-      if (cover.type === 'plan') {
-        // documented limitation: no saved-plan registry to resolve against
+      // S41 (task-80 item 3): the 'plan' cover source resolves against
+      // project.coverPlans now - the S32-B fallback warning fires only when
+      // the registry has no such plan (an unknown/blank id still degrades to
+      // a frame cover, announced).
+      if (cover.type === 'plan' && !getCoverPlan(cover.planId)) {
         toast(t('shorts.cover.planfallback', { title: jobTitle }), 'warn', 5200);
         cover = { type: 'frame' };
       }
@@ -11339,11 +11705,10 @@ async function exportAllShorts() {
 //     word-timed cues inside collectTexts; plain cues ride drawtext).
 //   - subsSrt / subsVtt -> immediate text downloads on the house path
 //     (util.js download(), the same route as the Captions tab ⬇ Export):
-//     SRT rides cuesToSrtProfiled with the plan's resolved profile, VTT
-//     keeps the plain cuesToVtt (the S30-A engine ships no profiled VTT
-//     variant - same documented reasoning as exportCaptions). These are
-//     instant file writes, not queue jobs, so they carry no queue progress;
-//     the VIDEO jobs' per-job progress rides the existing queue panel.
+//     both ride the profiled generators with the plan's resolved profile
+//     (S41, task-80 item 4: cuesToSrtProfiled + cuesToVttProfiled). These
+//     are instant file writes, not queue jobs, so they carry no queue
+//     progress; the VIDEO jobs' per-job progress rides the queue panel.
 let ppPresets = [];      // custom presets loaded from ui-prefs [{name, targets}]
 let ppSelected = null;   // Set of target ids for the open dialog
 let ppPresetId = 'weeklyBundle'; // active chip id (pack id | 'custom-N' | 'custom')
@@ -11687,16 +12052,18 @@ async function queuePublishPack() {
     });
 
     // Subs FILE deliverables: immediate downloads on the house text path
-    // (util.js download(), the Captions tab ⬇ Export route). SRT rides
-    // cuesToSrtProfiled with the plan's resolved profile; VTT keeps the plain
-    // cuesToVtt (no profiled VTT variant exists - the S30-A contract).
+    // (util.js download(), the Captions tab ⬇ Export route). Both formats ride
+    // the profiled generators with the plan's resolved profile (S41, task-80
+    // item 4: VTT joined the profiled path - cuesToVttProfiled).
     let downloaded = 0;
     for (const j of fileJobs) {
       if (!cues.length) { noCueSkips++; continue; }
       const warnings = [];
       const profileId = (j.spec && j.spec.profile) || state.project.subtitleProfile || null;
       const isVtt = !!(j.spec && j.spec.format === 'vtt');
-      const text = isVtt ? cuesToVtt(cues) : cuesToSrtProfiled(cues, profileId, warnings);
+      const text = isVtt
+        ? cuesToVttProfiled(cues, profileId, warnings)
+        : cuesToSrtProfiled(cues, profileId, warnings);
       for (const w of warnings) toast(t('publishpack.warnline', { w }), 'warn', 5200);
       download(j.name + '.' + (isVtt ? 'vtt' : 'srt'), text);
       downloaded++;
@@ -14141,7 +14508,9 @@ async function boot() {
       setSubtitleProfile, renderSubtitleProfiles, renderSubProfilePreview,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
+      // S41 (task-80 item 1): the sample flow itself - the v2.2.0 gate's repro
+      // path. Safe to double-call now: the in-flight guard coalesces re-entry.
+      closeWelcome, loadSampleProject, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
       // Sprint 29B (task-64): Auto Cut review flow - review state, applied
       // (accepted-silences) plan + the protect-this-pause action
       getAutoCutReview: () => acReview, getAutoCutAppliedPlan: () => acAppliedPlan,
@@ -14186,6 +14555,12 @@ async function boot() {
       getAudioChainSession: () => ({ trackId: acbTrackId, stages: acbStages }),
       acbApplyPreset,
       acbSaveChain,
+      // Sprint 41 (task-80): motion-aware reframe - the analysis run + the
+      // last hint (Auto-chip state inspection) + the plan-cover registry read
+      runMotionAnalysis,
+      getShortsMotionHint: () => shMotionHint,
+      listCoverPlans: () => listCoverPlanIds(),
+      getCoverPlan: (id) => getCoverPlan(id),
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,

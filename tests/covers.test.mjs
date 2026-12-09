@@ -1095,3 +1095,115 @@ test('S35: phonePreviewMetrics - 320px scale + legibility verdict', () => {
   // determinism
   assert.deepEqual(covers.phonePreviewMetrics(plan), covers.phonePreviewMetrics(plan));
 });
+
+// ============================================================================
+// Sprint 41 (task-80 item 3): PLAN-COVER REGISTRY normalizers - the pure
+// record/id repair shared by store.js saveCoverPlan, validate.js load
+// repair, the Cover Studio save/load UI and the Shorts 'plan' resolution.
+// ============================================================================
+
+test('S41 normalizeCoverPlanRecord: canonical shape + key order + field caps', () => {
+  const fields = {
+    template: 'bold-banner', size: 'shorts', palette: presets.BRAND_PALETTES[0].id,
+    headline: 'Big Idea', subtext: 'details inside', number: '7',
+    before: 'BEFORE', after: 'AFTER', caption: 'reasons to watch',
+    junk: 'dropped' // unknown keys never ride the record
+  };
+  const { record, warnings } = covers.normalizeCoverPlanRecord(fields);
+  assert.deepEqual(warnings, [], 'valid fields never warn');
+  assert.deepEqual(Object.keys(record), [...covers.COVER_PLAN_FIELDS],
+    'the canonical key order is byte-stable');
+  assert.equal(record.template, 'bold-banner');
+  assert.equal(record.size, 'shorts');
+  assert.equal(record.number, '7');
+  assert.ok(!('junk' in record), 'unknown keys are dropped');
+  // caps mirror the modal maxlengths (code-point safe)
+  const capped = covers.normalizeCoverPlanRecord({
+    headline: 'x'.repeat(300), subtext: 'y'.repeat(200), number: '1234567',
+    before: 'b'.repeat(50), after: 'a'.repeat(50), caption: 'c'.repeat(200)
+  });
+  assert.equal([...capped.record.headline].length, covers.MAX_HEADLINE_CHARS);
+  assert.equal([...capped.record.subtext].length, covers.MAX_SUBTEXT_CHARS);
+  assert.equal([...capped.record.number].length, covers.MAX_NUMBER_CHARS);
+  assert.equal([...capped.record.before].length, covers.MAX_LABEL_CHARS);
+  assert.equal([...capped.record.after].length, covers.MAX_LABEL_CHARS);
+  assert.equal([...capped.record.caption].length, covers.MAX_SUBTEXT_CHARS);
+  assert.ok(capped.warnings.length >= 5, 'every truncation is announced');
+  // emoji count as one character (code-point safe)
+  const emoji = covers.normalizeCoverPlanRecord({ headline: '🎉✨🔥💖🌈'.repeat(15) });
+  assert.equal([...emoji.record.headline].length, covers.MAX_HEADLINE_CHARS);
+});
+
+test('S41 normalizeCoverPlanRecord: registry ids + junk repair (house fallbacks)', () => {
+  // unknown size -> youtube (coverSizeById's fallback) + warning
+  const size = covers.normalizeCoverPlanRecord({ size: 'not-a-size' });
+  assert.equal(size.record.size, 'youtube');
+  assert.ok(size.warnings.some(w => w.includes('size') && w.includes('unknown')));
+  // unknown template / palette -> '' (buildCoverPlan's silent default form) + warning
+  const tpl = covers.normalizeCoverPlanRecord({ template: 'nope', palette: 'definitely-not-a-palette' });
+  assert.equal(tpl.record.template, '');
+  assert.equal(tpl.record.palette, '');
+  assert.ok(tpl.warnings.some(w => w.includes('template')));
+  assert.ok(tpl.warnings.some(w => w.includes('palette')));
+  // absent fields stay silent '' (the "not given" form)
+  const empty = covers.normalizeCoverPlanRecord({});
+  assert.equal(empty.record.template, '');
+  assert.equal(empty.record.size, '');
+  assert.deepEqual(empty.warnings, [], 'absent fields are plain defaults, no warning');
+  // junk raw -> all-default record + warning (never thrown)
+  for (const junk of [null, 42, 'plan', [], true]) {
+    const r = covers.normalizeCoverPlanRecord(junk);
+    assert.equal(r.record.size, '');
+    assert.equal(r.record.headline, '');
+    assert.ok(r.warnings.length >= 1, `junk ${JSON.stringify(junk)} must announce`);
+  }
+  // undefined is the ABSENT form: silent all-defaults (the keyframes precedent)
+  const absent = covers.normalizeCoverPlanRecord(undefined);
+  assert.equal(absent.record.headline, '');
+  assert.deepEqual(absent.warnings, [], 'undefined must stay silent');
+  // control chars (NUL, 0x1F, DEL, tab) become spaces + whitespace runs
+  // collapse; fromCharCode keeps the probe escape-free and unambiguous
+  const NUL = String.fromCharCode(0);
+  const US = String.fromCharCode(31);  // 0x1F: the top of the stripped range
+  const DEL = String.fromCharCode(127); // 0x7F: also stripped
+  const TAB = String.fromCharCode(9);
+  const messy = covers.normalizeCoverPlanRecord({ headline: 'a' + NUL + 'b' + US + 'c' + DEL + '   d' + TAB + 'e' });
+  assert.equal(messy.record.headline, 'a b c d e');
+  // purity: the input is never mutated
+  const input = { headline: 'x'.repeat(300), size: 'shorts' };
+  const before = JSON.stringify(input);
+  covers.normalizeCoverPlanRecord(input);
+  assert.equal(JSON.stringify(input), before, 'the input record was mutated');
+  // determinism
+  assert.deepEqual(covers.normalizeCoverPlanRecord(input), covers.normalizeCoverPlanRecord(input));
+});
+
+test('S41 normalizeCoverPlanRecord: the record feeds buildCoverPlan round-trip', () => {
+  // a saved plan record rebuilds a valid plan (the Shorts 'plan' cover path)
+  const { record } = covers.normalizeCoverPlanRecord({
+    template: 'bold-banner', size: 'youtube', palette: presets.BRAND_PALETTES[1].id,
+    headline: 'Round Trip', subtext: 'works'
+  });
+  const plan = covers.buildCoverPlan(record);
+  assert.equal(plan.template, 'bold-banner');
+  assert.equal(plan.size.id, 'youtube');
+  assert.ok(plan.blocks.some(b => b.kind === 'text' && b.text === 'Round Trip'));
+  // the normalizer is idempotent: normalize(normalize(x)) === normalize(x)
+  const once = covers.normalizeCoverPlanRecord({ headline: 'x'.repeat(100), size: 'nope' });
+  const twice = covers.normalizeCoverPlanRecord(once.record);
+  assert.deepEqual(twice.record, once.record);
+  assert.deepEqual(twice.warnings, [], 'the second pass is clean');
+});
+
+test('S41 normalizeCoverPlanId: trim + collapse + cap, never throws', () => {
+  assert.equal(covers.normalizeCoverPlanId('  my-plan  '), 'my-plan');
+  assert.equal(covers.normalizeCoverPlanId('a\tb\nc'), 'a b c');
+  assert.equal(covers.normalizeCoverPlanId('x'.repeat(200)), 'x'.repeat(covers.COVER_PLAN_NAME_MAX));
+  assert.equal(covers.normalizeCoverPlanId(null), '');
+  assert.equal(covers.normalizeCoverPlanId(undefined), '');
+  assert.equal(covers.normalizeCoverPlanId(42), '42');
+  assert.equal(covers.normalizeCoverPlanId('   '), '');
+  // the constants
+  assert.equal(covers.COVER_PLAN_NAME_MAX, 60);
+  assert.ok(covers.COVER_PLAN_LIMIT > 0);
+});

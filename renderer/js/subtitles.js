@@ -768,6 +768,37 @@ export function cuesToSrtProfiled(cues, profileId, warnings) {
   return blocks.join('\n\n') + '\n';
 }
 
+// ---------- profile-aware VTT text generator (Sprint 41, task-80 item 4) ----------
+// The VTT twin of cuesToSrtProfiled above (the S41 backlog item: "no profiled
+// VTT variant" is now closed). Same contract as BOTH of its plain twins:
+// identical sanitizing/sorting/clamping (shared helpers: sanitizeCueText /
+// cueWindow / fmtSubTime), every cue line re-wrapped with breakCjkLine at the
+// profile's per-script limit (profileMaxLineChars) with kinsoku enforced,
+// *emphasis* markup round-trips, and engine warnings (unknown profile id ->
+// genericSrt) pushed onto the optional `warnings` array. Only the block shape
+// follows the plain generators (cuesToSrt/cuesToVtt): no cue index, '.'
+// timestamp separator, WEBVTT header. Empty cue list -> 'WEBVTT\n\n' (the
+// cuesToVtt contract), NOT the SRT twin's ''. cuesToVtt itself stays
+// byte-identical (golden-pinned in creator.test.mjs). Pure + deterministic.
+export function cuesToVttProfiled(cues, profileId, warnings) {
+  const profile = profileById(profileId, warnings);
+  const list = (Array.isArray(cues) ? cues : [])
+    .map((c) => {
+      const text = sanitizeCueText(c && c.text).trim();
+      if (!text) return null; // empty / whitespace-only cues are skipped
+      const [start, end] = cueWindow(c);
+      // per forced line: pick the limit by script, then CJK-wrap
+      const wrapped = text.split('\n').flatMap(line => breakCjkLine(line, profileMaxLineChars(profile, line)));
+      return { start, end, text: wrapped.join('\n') };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.start - b.start);
+  const blocks = list.map((c) =>
+    `${fmtSubTime(c.start, '.')} --> ${fmtSubTime(c.end, '.')}\n${c.text}`);
+  if (!blocks.length) return 'WEBVTT\n\n';
+  return 'WEBVTT\n\n' + blocks.join('\n\n') + '\n';
+}
+
 // ---------- CJK font fallback stack ----------
 // Canonical CJK caption font stack. NO font bundling: shipping a CJK face
 // costs megabytes under OFL/proprietary licenses - parked for a later sprint.

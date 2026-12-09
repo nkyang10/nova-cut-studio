@@ -911,3 +911,104 @@ test('CJK_FONT_FALLBACK is the pinned stack and starts at the verified face', ()
   assert.equal(subs.CJK_FONT_FALLBACK[0], presets.CJK_FONT_FAMILY,
     'first entry = the family exporter.js burns CJK events with');
 });
+
+// ============================================================================
+// Sprint 41 (task-80 item 4): PROFILED VTT - cuesToVttProfiled mirrors
+// cuesToSrtProfiled (same sanitizing/sorting/clamping + breakCjkLine wrapping
+// at the profile per-script limit) with the VTT block shape (no index, '.'
+// separator, WEBVTT header). The plain generators stay golden-pinned above.
+// ============================================================================
+
+test('cuesToVttProfiled keeps the standard VTT shape and wraps per profile', () => {
+  const cues = [
+    { id: 'a', start: 0, end: 2, text: '这是为了测试配置文件而写的一段比较长的中文句子内容' },
+    { id: 'b', start: 2, end: 4, text: 'short latin cue' }
+  ];
+  const vtt = subs.cuesToVttProfiled(cues, 'youtubeSrt');
+  assert.ok(vtt.startsWith('WEBVTT\n\n'), 'the VTT header rides');
+  assert.ok(vtt.includes('00:00:00.000 --> 00:00:02.000\n'), 'dot-separated times, NO cue index');
+  assert.ok(!/^1$/m.test(vtt), 'VTT blocks carry no numbering');
+  assert.ok(vtt.includes('short latin cue'), 'a short Latin cue passes through');
+  for (const l of vtt.split('\n')) {
+    if (!l || l.includes('-->') || l === 'WEBVTT') continue;
+    if (subs.hasCjk(l)) assert.ok([...l].length <= 20, `over the youtube CJK limit: ${l}`);
+  }
+  // the legacy generator is untouched (byte-identical goldens above)
+  assert.notEqual(vtt, subs.cuesToVtt(cues), 'the profiled generator re-wraps; cuesToVtt does not');
+});
+
+test('cuesToVttProfiled: fitting cues are byte-identical to the plain generator', () => {
+  // every profile's limit >= the shortest fitting line: no wrap -> the VTT
+  // shape (header + dot times + no index) must match cuesToVtt exactly
+  const cues = [
+    { id: 'a', start: 1.5, end: 3, text: 'fits fine' },
+    { id: 'b', start: 3, end: 5.25, text: '也放得下' }
+  ];
+  for (const id of subs.SUBTITLE_PROFILE_IDS) {
+    assert.equal(subs.cuesToVttProfiled(cues, id), subs.cuesToVtt(cues), id);
+  }
+});
+
+test('cuesToVttProfiled: warnings channel + empty/junk contracts', () => {
+  // unknown profile id -> genericSrt + a warning (the cuesToSrtProfiled parity)
+  const warns = [];
+  const vtt = subs.cuesToVttProfiled([{ start: 0, end: 2, text: 'hi' }], 'definitely-not-a-profile', warns);
+  assert.ok(warns.length >= 1, 'unknown profile must warn');
+  assert.equal(vtt, subs.cuesToVttProfiled([{ start: 0, end: 2, text: 'hi' }], 'genericSrt'),
+    'the fallback profile produces the generic output');
+  // empty contracts: the VTT twin returns the HEADER (not the SRT twin's '')
+  assert.equal(subs.cuesToVttProfiled([], 'youtubeSrt'), 'WEBVTT\n\n');
+  assert.equal(subs.cuesToVttProfiled(null, 'youtubeSrt'), 'WEBVTT\n\n');
+  assert.equal(subs.cuesToVttProfiled(undefined, 'youtubeSrt'), 'WEBVTT\n\n');
+  // whitespace-only cues are skipped (the shared sanitize contract)
+  assert.equal(subs.cuesToVttProfiled([{ start: 0, end: 2, text: '   ' }], 'youtubeSrt'), 'WEBVTT\n\n');
+  // blank profile id -> the silent genericSrt default (no warning)
+  const quiet = [];
+  subs.cuesToVttProfiled([{ start: 0, end: 2, text: 'x' }], '', quiet);
+  assert.deepEqual(quiet, []);
+});
+
+test('cuesToVttProfiled round-trips through parseSubtitles (text modulo breaks + exact times)', () => {
+  // the S30-B SRT round-trip contract extended to the profiled VTT: the code-
+  // point sequence survives (whitespace-insensitive), times ride exactly
+  const wraps = [
+    { start: 0, end: 2.5, text: 'Short latin line' },
+    { start: 2.5, end: 5, text: '欢迎收看 NovaCut Studio 的字幕教程' },
+    { start: 5, end: 9, text: 'A bilingual line 双语字幕断行示例，「禁则」与 CJK 规则都会生效。Hello world.' }
+  ];
+  const norm = (s) => s.replace(/\s+/g, '');
+  for (const id of subs.SUBTITLE_PROFILE_IDS) {
+    const vtt = subs.cuesToVttProfiled(wraps, id, []);
+    const back = subs.parseSubtitles(vtt, '.vtt');
+    assert.equal(back.length, wraps.length, id);
+    for (let i = 0; i < wraps.length; i++) {
+      assert.equal(norm(back[i].text), norm(wraps[i].text), `${id}: cue ${i} lost/duplicated code points`);
+      assert.equal(back[i].start, wraps[i].start, `${id}: cue ${i} start drifted`);
+      assert.equal(back[i].end, wraps[i].end, `${id}: cue ${i} end drifted`);
+    }
+    // the feature is active: the CJK + bilingual cues genuinely wrapped
+    assert.ok(back[1].text.includes('\n'), `${id}: the zh cue must wrap`);
+    assert.ok(back[2].text.includes('\n'), `${id}: the bilingual cue must wrap`);
+    assert.ok(!back[0].text.includes('\n'), `${id}: the fitting latin cue must not wrap`);
+  }
+});
+
+test('cuesToVttProfiled: *emphasis* markup round-trips + sorting/clamping parity', () => {
+  // trailing emphasis: the breaker's markup re-wrap keeps the span intact
+  // (the CJK gap-drop rule is pinned in the S30A breaking tests above; the
+  // VTT twin shares that engine, so the markup contract is identical)
+  const cues = [
+    { start: 5, end: 7, text: 'deal *huge*' },
+    { start: 1, end: 3, text: 'first cue' }
+  ];
+  const vtt = subs.cuesToVttProfiled(cues, 'genericSrt');
+  assert.ok(vtt.includes('*huge*'), 'emphasis markup rides verbatim');
+  // sorted by start (the shared contract): the start-1 cue comes first
+  const first = vtt.split('\n\n')[1];
+  assert.ok(first.startsWith('00:00:01.000 --> 00:00:03.000'), 'cues sort by start');
+  // inverted window clamps like the plain generators (end > start, >= 0.05s)
+  assert.match(subs.cuesToVttProfiled([{ start: 3, end: 1, text: 'inverted' }], 'genericSrt'),
+    /00:00:03\.000 --> 00:00:03\.050/);
+  // determinism
+  assert.equal(subs.cuesToVttProfiled(cues, 'youtubeSrt'), subs.cuesToVttProfiled(cues, 'youtubeSrt'));
+});

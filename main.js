@@ -942,13 +942,26 @@ handle('frame:write', async (_e, { p, data }) => {
 });
 
 // Generated title cards (intro / outro / link-in-bio cards) become normal media.
-handle('media:saveCard', async (_e, { data, name }) => {
+// S41 (task-80 item 2): JPEG cover writes. The payload gains an optional
+// `format` hint ('jpeg' | 'jpg' | 'png'; absent = the frozen PNG behavior).
+// The QUALITY lever stays in the renderer - canvas.toDataURL('image/jpeg', q)
+// is exactly what the covers.js S35 budget walk (nextCoverExportQuality)
+// drives - so main.js only picks the extension. The magic bytes (FF D8 FF)
+// decide the real extension so the file never lies about its format; a
+// format "jpeg" hint over non-JPEG bytes is a caller error and throws (the
+// renderer owns both sides of the contract). Every pre-S41 caller sends
+// canvas PNG dataURLs, so they keep landing as .png exactly as before.
+handle('media:saveCard', async (_e, { data, name, format }) => {
   const dir = path.join(app.getPath('userData'), 'cards');
   fs.mkdirSync(dir, { recursive: true });
   const safe = String(name || 'card').replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'card';
-  const p = path.join(dir, `${safe}-${Date.now()}.png`);
   const buf = Buffer.from(String(data || '').replace(/^data:image\/[a-z+]+;base64,/, ''), 'base64');
   if (!buf.length) throw new Error('media:saveCard received no image data');
+  const isJpeg = buf.length > 3 && buf[0] === 0xFF && buf[1] === 0xD8 && buf[2] === 0xFF;
+  const wantJpeg = format === 'jpeg' || format === 'jpg';
+  if (wantJpeg && !isJpeg) throw new Error('media:saveCard format "jpeg" received non-JPEG image data');
+  const ext = isJpeg ? 'jpg' : 'png';
+  const p = path.join(dir, `${safe}-${Date.now()}.${ext}`);
   await fs.promises.writeFile(p, buf);
   return p;
 });
@@ -1435,6 +1448,67 @@ handle('media:exportAudio', async (_e, payload) => {
   const { code, stderr } = await runProcess(ffmpegPath, args);
   if (code !== 0) throw new Error('ASR audio export failed: ' + String(stderr).slice(-400));
   return { outPath: outResolved };
+});
+
+// ---------- motion analysis (Sprint 41, task-80 item 5) ----------
+// Deterministic column-energy motion analysis for the Shorts reframe bias
+// (the engine half is highlights.js: columnEnergyFromGrayFrames ->
+// centroidFromColumnEnergy -> motionBiasFromCentroid; this handler ships the
+// bytes). COST (documented per task-80): ffmpeg decodes the source ONCE over
+// a bounded [-ss, -ss -t] window and emits N downscaled GRAYSCALE frames
+// (32x18 default - the MOTION_ANALYSIS_DEFAULTS contract in highlights.js)
+// as rawvideo. 32x18 gray x 12 frames = 6.75 KB regardless of source
+// resolution; the decode is the real cost and the 30s timeout bounds a
+// wedged child. BINARY-SAFETY note: runProcess/runProcessTimeout accumulate
+// stdout as UTF-8 strings, which would corrupt raw bytes - so the frames
+// land in a temp file inside userData (the sfx/tts confinement tree), are
+// read back as a Buffer and unlinked before the reply; stdout stays empty
+// and the timeout variant is safe here.
+handle('motion:analyze', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const src = typeof p.src === 'string' ? p.src.trim() : '';
+  if (!src || !path.isAbsolute(src)) {
+    throw new Error('motion:analyze requires an absolute local media path');
+  }
+  if (!fs.existsSync(src)) {
+    throw new Error('motion:analyze: source file not found: ' + src.slice(-200));
+  }
+  const clampInt = (v, lo, hi, dflt) => {
+    const n = Math.floor(Number(v));
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
+  };
+  const width = clampInt(p.width, 4, 128, 32);
+  const height = clampInt(p.height, 4, 128, 18);
+  const frames = clampInt(p.frames, 1, 60, 12);
+  const startRaw = Number(p.start);
+  const start = Number.isFinite(startRaw) && startRaw >= 0 ? startRaw : 0;
+  const durRaw = Number(p.duration);
+  const duration = Number.isFinite(durRaw) && durRaw > 0
+    ? durRaw
+    : 10; // MOTION_ANALYSIS_DEFAULTS.defaultWindowSec
+  const dir = path.join(app.getPath('userData'), 'motion');
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `motion-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.raw`);
+  const fps = frames / duration; // the fps filter samples ~`frames` frames across the window
+  const args = ['-hide_banner', '-nostats', '-ss', String(start), '-t', String(duration),
+    '-i', src, '-vf', `fps=${fps},scale=${width}:${height}`, '-pix_fmt', 'gray',
+    '-f', 'rawvideo', '-y', tmp];
+  const { code, stderr, timedOut } = await runProcessTimeout(ffmpegPath, args, 30000);
+  let bytes = Buffer.alloc(0);
+  try {
+    if (fs.existsSync(tmp)) bytes = await fs.promises.readFile(tmp);
+  } finally {
+    try { fs.unlinkSync(tmp); } catch (e) { /* best effort */ }
+  }
+  if (timedOut) throw new Error('motion analysis timed out (30s)');
+  if (code !== 0) throw new Error('motion analysis failed: ' + String(stderr).slice(-400));
+  const perFrame = width * height;
+  const frameCount = Math.floor(bytes.length / perFrame);
+  return {
+    width, height,
+    frames: frameCount,
+    data: frameCount > 0 ? bytes.subarray(0, frameCount * perFrame).toString('base64') : ''
+  };
 });
 
 // ---------- Voice Kit TTS (Sprint 12A): offline Windows SAPI voiceover ----------

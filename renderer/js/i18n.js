@@ -2129,7 +2129,40 @@ export const CATALOGS = {
     'acb.cleared': 'Audio chain cleared for {track}',
     'acb.noop': 'No changes to save',
     'help.row.acb': 'Audio chain builder — per-track processing chains: stages, presets, bypass and a live FFmpeg filter preview',
-    'help.row.acb.keys': 'Studio · Audio chain'
+    'help.row.acb.keys': 'Studio · Audio chain',
+
+    // ----- Sprint 41 (task-80): phase-4 backlog bundle -----
+    // item 2: honest JPEG cover-export status lines - the covers.exported.status.*
+    // keys above say "PNG file", and the S41 budget walk ships JPEGs now.
+    'covers.exported.jpeg.one': 'Covers exported: 1 JPEG file in the cards folder',
+    'covers.exported.jpeg.many': 'Covers exported: {n} JPEG files in the cards folder',
+    // item 3: Cover Studio plan registry (runtime-built section in the modal)
+    'covers.plan.head': 'Cover plans',
+    'covers.plan.name': 'Plan name',
+    'covers.plan.name.ph': 'e.g. channel-a-cover',
+    'covers.plan.save': '💾 Save as plan',
+    'covers.plan.saved': 'Cover plan "{name}" saved',
+    'covers.plan.saved.status': 'Cover plan saved: {name}',
+    'covers.plan.loaded': 'Cover plan "{name}" loaded into the studio',
+    'covers.plan.loaded.status': 'Cover plan loaded: {name}',
+    'covers.plan.removed': 'Cover plan "{name}" removed',
+    'covers.plan.none': 'No saved plans yet — name the current cover and save it.',
+    'covers.plan.noname': 'Give the plan a name first',
+    'covers.plan.loadfail': 'Cover plan "{name}" could not be loaded',
+    'covers.plan.load.aria': 'Load cover plan "{name}"',
+    'covers.plan.remove.aria': 'Remove cover plan "{name}"',
+    // item 5: motion-aware reframe bias (the Auto chip + the analysis row)
+    'shorts.bias.auto': '🎯 Auto (motion)',
+    'shorts.motion.analyze': '🎯 Analyze motion',
+    'shorts.motion.running': 'Analyzing motion…',
+    'shorts.motion.done': 'Motion hint: {bias} — the crop-window default while Auto is selected',
+    'shorts.motion.none': 'No motion signal found — Auto stays on the center default',
+    'shorts.motion.fail': 'Motion analysis failed: {message} — your bias choice still wins',
+    'shorts.motion.needplan': 'Run the shorts analysis first — the motion hint targets the first short\'s media',
+    'shorts.motion.unavailable': 'Motion analysis is unavailable in this build',
+    'shorts.motion.note': 'Auto rides the deterministic column-energy analysis as the crop-window DEFAULT — click a bias chip to override it any time. The analysis is a coarse "where does the picture change" signal, not subject tracking.',
+    // item 3 (shorts side): the plan-cover registry resolved the S32-B note
+    'shorts.cover.plan.resolved': 'Saved Cover Studio plans resolve at export — the sidecar cover renders the plan; an unknown plan id still falls back to a frame.'
   },
 
   'zh-CN': {
@@ -4215,7 +4248,40 @@ export const CATALOGS = {
     'acb.cleared': '已清除「{track}」的音频链路',
     'acb.noop': '没有可保存的更改',
     'help.row.acb': '音频链路构建器 —— 按轨道的处理链路：环节、预设、旁通与实时 FFmpeg 滤镜预览',
-    'help.row.acb.keys': '工作室 · 音频链路'
+    'help.row.acb.keys': '工作室 · 音频链路',
+
+    // ----- Sprint 41 (task-80): 阶段四积压项打包 -----
+    // 第 2 项：诚实的 JPEG 封面导出状态行（上方 covers.exported.status.* 写的是
+    // "PNG 文件"，S41 预算走查现在产出 JPEG）。
+    'covers.exported.jpeg.one': '封面已导出：卡片文件夹中 1 个 JPEG 文件',
+    'covers.exported.jpeg.many': '封面已导出：卡片文件夹中 {n} 个 JPEG 文件',
+    // 第 3 项：封面工作室方案注册表（模态框内运行时构建的区块）
+    'covers.plan.head': '封面方案',
+    'covers.plan.name': '方案名称',
+    'covers.plan.name.ph': '例如 channel-a-cover',
+    'covers.plan.save': '💾 保存为方案',
+    'covers.plan.saved': '封面方案「{name}」已保存',
+    'covers.plan.saved.status': '封面方案已保存：{name}',
+    'covers.plan.loaded': '封面方案「{name}」已载入工作室',
+    'covers.plan.loaded.status': '封面方案已载入：{name}',
+    'covers.plan.removed': '封面方案「{name}」已删除',
+    'covers.plan.none': '还没有保存的方案 — 给当前封面命名并保存。',
+    'covers.plan.noname': '请先为方案命名',
+    'covers.plan.loadfail': '无法载入封面方案「{name}」',
+    'covers.plan.load.aria': '载入封面方案「{name}」',
+    'covers.plan.remove.aria': '删除封面方案「{name}」',
+    // 第 5 项：运动感知重构图偏好（「自动」芯片 + 分析行）
+    'shorts.bias.auto': '🎯 自动（运动）',
+    'shorts.motion.analyze': '🎯 分析运动',
+    'shorts.motion.running': '正在分析运动…',
+    'shorts.motion.done': '运动提示：{bias} — 选择「自动」时作为裁剪窗口默认值',
+    'shorts.motion.none': '未检测到运动信号 — 「自动」将保持居中默认',
+    'shorts.motion.fail': '运动分析失败：{message} — 您的偏好设置仍然优先',
+    'shorts.motion.needplan': '请先运行短视频分析 — 运动提示针对第一条短视频的媒体',
+    'shorts.motion.unavailable': '当前版本不支持运动分析',
+    'shorts.motion.note': '「自动」以确定性列能量分析作为裁剪窗口的默认值 — 随时点击偏好芯片即可覆盖。该分析是「画面变化位置」的粗略信号，并非主体追踪。',
+    // 第 3 项（短视频侧）：封面方案注册表已解决 S32-B 的说明文字
+    'shorts.cover.plan.resolved': '已保存的封面方案会在导出时解析 — 边车封面将渲染该方案；未知的方案 id 仍会回退为帧画面。'
   }
 };
 

@@ -18,8 +18,10 @@
 // S32-A (task-65) additions (append-only, no behavior changes to the frozen
 // 24-A/24-B output beyond additive fields): opts.reframeBias -> cropX per clip
 // spec (via highlights.js reframeCropX - bias is the user control for the
-// crop window; motionHint is reserved for a future deterministic motion
-// analysis, see highlights.js), and per-short cover/title fields (planShorts
+// crop window; the motionHint S32-A reserved for a future deterministic motion
+// analysis LANDED in S41/task-80 item 5: opts.motionBias is the analysis-hint
+// DEFAULT when no user bias is supplied, see the S41 block below), and
+// per-short cover/title fields (planShorts
 // coverSource/titleText + normalizeCoverSource from highlights.js) riding on
 // buildShortExportPlan results and planShortsBatch jobs for the GUI export
 // integration. ./highlights.js is pure (same contract as this module), so the
@@ -146,6 +148,11 @@ function normDims(rawOpts, warnings) {
 //     project size falls back to 1920x1080 -> 9:16 geometry) and the target
 //     dims. Junk bias -> warning + center. Absent bias -> no cropX field (the
 //     frozen 24-A clip shape is untouched).
+//   - S41 (task-80 item 5): opts.motionBias ('left'|'center'|'right') - the
+//     deterministic column-energy analysis hint (highlights.js) - is the
+//     DEFAULT when opts.reframeBias is absent (user choice always wins).
+//     Junk hint -> warning, no cropX. The resolved origin rides the additive
+//     top-level biasSource field ('user' | 'motion' | null).
 //   - cover/title: the short's coverSource (normalizeCoverSource-validated;
 //     junk/absent -> { type: 'frame' }) and title text. exportSpec deliberately
 //     keeps its frozen 5-key shape - the GUI reads cover/title from the plan
@@ -173,14 +180,34 @@ export function buildShortExportPlan(short, projectLike, rawOpts = {}) {
   }
 
   // S32-A: reframe bias -> cropX per clip spec (ADDITIVE: clip entries only
-  // carry cropX when opts.reframeBias is supplied). The bias is resolved once
+  // carry cropX when a bias is resolved). The bias is resolved once
   // here (case-insensitive); junk -> warning + center.
+  // S41 (task-80 item 5): MOTION-AWARE DEFAULT. Resolution order:
+  //   1. opts.reframeBias (the user control) ALWAYS wins when supplied;
+  //   2. absent user bias -> opts.motionBias (the deterministic column-energy
+  //      analysis hint, highlights.js motionBiasFromCentroid) is the DEFAULT;
+  //   3. neither -> no cropX field (the frozen 24-A clip shape is untouched).
+  // The motion hint is validated against REFRAME_BIAS_IDS like the user bias;
+  // a junk hint warns and falls through to "no bias" (a broken analysis never
+  // fabricates a crop window, and the hint NEVER overrides a user choice).
+  // The resolved origin rides the additive top-level biasSource field
+  // ('user' | 'motion' | null) for the GUI's Auto-chip display + tests.
   let bias = null;
+  let biasSource = null;
   if (o.reframeBias !== undefined && o.reframeBias !== null && o.reframeBias !== '') {
     bias = String(o.reframeBias).trim().toLowerCase();
     if (!REFRAME_BIAS_IDS.includes(bias)) {
       warnings.push(`invalid reframe bias "${String(o.reframeBias)}" (expected ${REFRAME_BIAS_IDS.join('|')}) - using "center"`);
       bias = 'center';
+    }
+    biasSource = 'user';
+  } else if (o.motionBias !== undefined && o.motionBias !== null && o.motionBias !== '') {
+    const hint = String(o.motionBias).trim().toLowerCase();
+    if (REFRAME_BIAS_IDS.includes(hint)) {
+      bias = hint;
+      biasSource = 'motion';
+    } else {
+      warnings.push(`invalid motion bias hint "${String(o.motionBias)}" - ignored (no cropX)`);
     }
   }
 
@@ -257,6 +284,10 @@ export function buildShortExportPlan(short, projectLike, rawOpts = {}) {
     captionStyle,
     cover,
     title: titleText,
+    // S41 (task-80 item 5, additive): where the resolved crop-window bias came
+    // from - 'user' (opts.reframeBias), 'motion' (the analysis hint default)
+    // or null (no bias supplied: the frozen 24-A shape, no cropX fields).
+    biasSource,
     exportSpec: {
       targetName: slugify(title),
       width,

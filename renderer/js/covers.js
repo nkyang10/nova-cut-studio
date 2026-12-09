@@ -1344,3 +1344,94 @@ export function phonePreviewMetrics(plan, widthPx = PHONE_PREVIEW_WIDTH) {
   const legible = headlineCount ? minHeadlinePx >= PHONE_LEGIBLE_MIN_PX : null;
   return { width: w, height, scale: Math.round(scale * 10000) / 10000, texts, minHeadlinePx, legible, warnings };
 }
+
+// =====================================================================
+// Sprint 41 (task-80 item 3): PLAN-COVER REGISTRY - the pure normalizers for
+// project.coverPlans entries. store.js saveCoverPlan writes, validate.js
+// load-repairs, and the Cover Studio save/load UI + the Shorts coverSource
+// 'plan' resolution all consume them, so a plan is one shape everywhere.
+//
+// A record is the Cover Studio field snapshot a plan needs to recreate its
+// cover: the buildCoverPlan opts MINUS the session frame layer (a captured
+// frame is a dataURL - it never rides project JSON). The consumer
+// (buildCoverPlan) repairs junk ids with its own warnings, so the normalizer's
+// job is the canonical SHAPE + caps + control-char stripping (byte-stable
+// round-trips), plus registry membership for the three id fields with the
+// house fallbacks: size -> 'youtube' (coverSizeById's fallback), template /
+// palette -> '' (buildCoverPlan's silent "not given" form, which resolves to
+// the first template / default palette). Every repair is announced in the
+// warnings array (the house warning-channel convention).
+// =====================================================================
+
+// Plan-name cap (the coverPlans map key; the modal input mirrors it) + the
+// per-project entry cap (validate.js LIMITS.coverPlans mirrors COVER_PLAN_LIMIT).
+export const COVER_PLAN_NAME_MAX = 60;
+export const COVER_PLAN_LIMIT = 64;
+
+// The canonical record key order (byte-stable round-trips: every writer goes
+// through normalizeCoverPlanRecord, so load-then-save keeps the stored order).
+export const COVER_PLAN_FIELDS = Object.freeze([
+  'template', 'size', 'palette', 'headline', 'subtext', 'number', 'before', 'after', 'caption'
+]);
+
+// normalizeCoverPlanRecord(raw) -> { record, warnings }
+// Junk raw (null/array/string/number/boolean) repairs to the all-default
+// record with a warning (the buildCoverPlan repair philosophy, never thrown);
+// undefined is the ABSENT form and stays silent (the keyframes precedent).
+// Text fields
+// strip control chars, collapse whitespace and cap at the modal's own
+// maxlengths (code-point safe - emoji count as one). Returns a FRESH record;
+// the input is never mutated. Pure + total.
+export function normalizeCoverPlanRecord(raw) {
+  const warnings = [];
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : null;
+  if (raw !== undefined && !src) {
+    warnings.push(`cover plan record ${JSON.stringify(raw)} is not an object - using defaults`);
+  }
+  const s = src || {};
+  const text = (v, max, label) => {
+    const str = String(v == null ? '' : v)
+      .replace(/[\x00-\x1F\x7F]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const chars = [...str];
+    if (chars.length > max) {
+      warnings.push(`${label}: text truncated from ${chars.length} to ${max} characters`);
+      return chars.slice(0, max).join('');
+    }
+    return str;
+  };
+  const idField = (v, known, fallback, label) => {
+    if (v === undefined || v === null || v === '') return ''; // not given: silent default
+    const str = String(v).trim();
+    if (!known.includes(str)) {
+      warnings.push(`${label} "${str.slice(0, 40)}" is unknown - using the default`);
+      return fallback;
+    }
+    return str;
+  };
+  const record = {
+    template: idField(s.template, COVER_TEMPLATE_IDS, '', 'template'),
+    size: idField(s.size, COVER_SIZE_IDS, 'youtube', 'size'),
+    palette: idField(s.palette, BRAND_PALETTES.map(p => p.id), '', 'palette'),
+    headline: text(s.headline, MAX_HEADLINE_CHARS, 'headline'),
+    subtext: text(s.subtext, MAX_SUBTEXT_CHARS, 'subtext'),
+    number: text(s.number, MAX_NUMBER_CHARS, 'number'),
+    before: text(s.before, MAX_LABEL_CHARS, 'before label'),
+    after: text(s.after, MAX_LABEL_CHARS, 'after label'),
+    caption: text(s.caption, MAX_SUBTEXT_CHARS, 'caption')
+  };
+  return { record, warnings };
+}
+
+// normalizeCoverPlanId(raw) -> string ('' when unusable). The map KEY side:
+// control chars stripped, whitespace collapsed, trimmed, capped at
+// COVER_PLAN_NAME_MAX. The store write API and the load path share it, so a
+// saved name and a loaded name are the same string. Pure + total.
+export function normalizeCoverPlanId(raw) {
+  return String(raw == null ? '' : raw)
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, COVER_PLAN_NAME_MAX);
+}

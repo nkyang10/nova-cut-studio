@@ -59,7 +59,11 @@ contextBridge.exposeInMainWorld('api', {
   fontDir: () => ipcRenderer.invoke('app:fontDir'),
   saveFrameDialog: (name) => ipcRenderer.invoke('dialog:saveFrame', name),
   writeFrame: (p, data) => ipcRenderer.invoke('frame:write', { p, data }),
-  saveCard: (data, name) => ipcRenderer.invoke('media:saveCard', { data, name }),
+  // S41 (task-80 item 2): optional `format` hint ('jpeg' | 'png') for the
+  // covers budget-walk JPEG export path; absent = the frozen PNG behavior.
+  // CONTRACT (main.js): JPEG magic bytes decide the real extension; the
+  // renderer's canvas emits the JPEG bytes (quality = the ladder rung).
+  saveCard: (data, name, format) => ipcRenderer.invoke('media:saveCard', { data, name, format }),
   waveform: (src, mediaId) => ipcRenderer.invoke('media:waveform', { src, mediaId }),
   silences: (src, opts) => ipcRenderer.invoke('media:silences', { src, ...opts }),
   scenes: (src, opts) => ipcRenderer.invoke('media:scenes', { src, ...opts }),
@@ -68,6 +72,14 @@ contextBridge.exposeInMainWorld('api', {
   // Sprint 15B (GPU & Performance): encoder catalog for the export dialog
   encoders: () => ipcRenderer.invoke('media:encoders'),
   sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
+  // Sprint 41 (task-80 item 5): deterministic column-energy motion analysis
+  // for the Shorts reframe bias. CONTRACT (main.js): motionAnalyze({src,
+  // start, duration, width, height, frames}) -> { width, height, frames,
+  // data } - data is base64 rawvideo GRAYSCALE frames (width*height*frames
+  // bytes); frames 0 = the source carries no decodable video. The renderer
+  // runs the pure engine (highlights.js columnEnergyFromGrayFrames ->
+  // centroidFromColumnEnergy -> motionBiasFromCentroid).
+  motionAnalyze: (payload) => ipcRenderer.invoke('motion:analyze', payload),
   // Sprint 34 (task-70): ASR helper - render one media's audio to a 48 kHz
   // mono wav inside userData for an external local ASR (whisper etc.).
   // CONTRACT (main.js): exportAudio(src, outPath) -> { outPath } (absolute).

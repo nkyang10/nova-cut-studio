@@ -411,3 +411,79 @@ test('S40-A: a preset chain loaded through normalizeProject equals what the stor
   assert.equal(AC.chainToFilters(p.audioChains.at), AC.chainToFilters(AC.CHAIN_PRESETS.podcastVoice),
     'the loaded chain emits the identical filter string');
 });
+
+// =====================================================================
+// Sprint 41 (task-80 item 3): coverPlans normalization (the audioChains
+// precedent, one-for-one). The store-side registry semantics live in
+// tests/store.test.mjs; the pure record normalizer in tests/covers.test.mjs.
+// =====================================================================
+
+const cvPath = nodePath.join(ROOT, 'renderer', 'js', 'covers.js');
+const CV = await import('file:///' + cvPath.replace(/\\/g, '/'));
+
+function coverProject(extra) {
+  return project([track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], extra);
+}
+
+test('S41: absent coverPlans stays absent and round-trips byte-identically', () => {
+  const p = V.normalizeProject(coverProject({}));
+  assert.equal('coverPlans' in p, false, 'the load path never seeds the key');
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'byte-stable round-trip');
+  assert.equal('coverPlans' in p2, false);
+});
+
+test('S41: explicit null drops the key; non-object values are dropped with a warning', () => {
+  for (const junk of [null, 42, 'plans', [], true]) {
+    const p = V.normalizeProject(coverProject({ coverPlans: junk }));
+    assert.equal('coverPlans' in p, false, `${JSON.stringify(junk)} must drop the key`);
+  }
+  const p = V.normalizeProject(coverProject({ coverPlans: 'plans' }));
+  assert.ok(p.warnings.some(w => /coverPlans is not an object/.test(w)),
+    'the non-object case warns: ' + JSON.stringify(p.warnings));
+});
+
+test('S41: present plans are repaired entry-by-entry, canonically ordered, idempotent', () => {
+  const p = V.normalizeProject(coverProject({
+    coverPlans: {
+      zeta: { template: 'nope', size: 'not-a-size', headline: 'x'.repeat(300), junk: 1 },
+      alpha: { headline: '  hello   world  ' }
+    }
+  }));
+  assert.deepEqual(Object.keys(p.coverPlans), ['alpha', 'zeta'], 'canonical ascending plan-id order');
+  assert.equal(p.coverPlans.zeta.size, 'youtube', 'unknown size -> the registry fallback');
+  assert.equal(p.coverPlans.zeta.template, '', 'unknown template -> the silent default form');
+  assert.equal([...p.coverPlans.zeta.headline].length, CV.MAX_HEADLINE_CHARS, 'text caps ride');
+  assert.ok(!('junk' in p.coverPlans.zeta), 'unknown record keys never ride');
+  assert.equal(p.coverPlans.alpha.headline, 'hello world', 'whitespace collapses');
+  assert.ok(p.warnings.some(w => /Cover plan "zeta"/.test(w)), JSON.stringify(p.warnings));
+  // byte-stable second pass + no re-warnings (the S40-A parity)
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'byte-stable second pass');
+  assert.ok(!p2.warnings.some(w => /Cover plan/i.test(w)), 'the repair does not re-warn');
+});
+
+test('S41: blank ids drop with a warning; load repair === write repair (house parity)', () => {
+  const p = V.normalizeProject(coverProject({
+    coverPlans: { '   ': { headline: 'ghost' }, 'ok': { headline: 'fine' } }
+  }));
+  assert.deepEqual(Object.keys(p.coverPlans), ['ok'], 'the blank id is dropped');
+  assert.ok(p.warnings.some(w => /plan id is blank/.test(w)), JSON.stringify(p.warnings));
+  // the SAME normalizer the store write path rides: a record saved through
+  // the store's normalizer loads back byte-identically
+  const fields = { template: 'bold-banner', size: 'shorts', headline: 'Parity', caption: 'x' };
+  const { record } = CV.normalizeCoverPlanRecord(fields);
+  const p2 = V.normalizeProject(coverProject({ coverPlans: { parity: fields } }));
+  assert.deepEqual(p2.coverPlans.parity, record, 'load-path repair === write-path repair');
+});
+
+test('S41: too many plans are trimmed to LIMITS.coverPlans with a warning', () => {
+  const plans = {};
+  for (let i = 0; i < 70; i++) plans['plan-' + i] = { headline: 'h' + i };
+  const p = V.normalizeProject(coverProject({ coverPlans: plans }));
+  assert.ok(p.warnings.some(w => /Too many cover plans \(70\); kept the first 64/.test(w)), JSON.stringify(p.warnings));
+  assert.equal(Object.keys(p.coverPlans).length, V.LIMITS.coverPlans);
+  assert.equal(V.LIMITS.coverPlans, CV.COVER_PLAN_LIMIT, 'the cap rides covers.js as the single source');
+});

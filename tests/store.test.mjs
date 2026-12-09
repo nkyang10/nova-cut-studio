@@ -1014,3 +1014,86 @@ test('S40-A: newProject resets the chain map (session isolation)', () => {
   assert.deepEqual(state.project.audioChains, {}, 'a fresh project starts with the empty seeded map');
   assert.equal(S.undo(), false, 'newProject cleared the history');
 });
+
+// ---------- Sprint 41 (task-80 item 3): cover plan registry ----------
+// project.coverPlans: { planId: record } - the Cover Studio named-plan
+// registry. Contract: the audioChains precedent (seeded {} for fresh
+// projects, legacy-absent until first write, ONE history step per successful
+// mutation, no-ops push no history, read paths never seed).
+
+test('S41 coverPlans: newProject seeds the empty registry', () => {
+  S.newProject();
+  assert.deepEqual(state.project.coverPlans, {}, 'a fresh project starts with the empty seeded map');
+});
+
+test('S41 coverPlans: saveCoverPlan writes ONE history step with the canonical record', () => {
+  seed([]);
+  const fields = {
+    template: 'bold-banner', size: 'youtube', palette: 'candy',
+    headline: 'Big Idea', subtext: 'details inside'
+  };
+  assert.equal(S.saveCoverPlan('my-plan', fields), true);
+  assert.deepEqual(Object.keys(state.project.coverPlans), ['my-plan']);
+  const rec = state.project.coverPlans['my-plan'];
+  assert.deepEqual(Object.keys(rec),
+    ['template', 'size', 'palette', 'headline', 'subtext', 'number', 'before', 'after', 'caption'],
+    'the covers.js normalizer emits the canonical key order');
+  assert.equal(rec.headline, 'Big Idea');
+  // ONE history step: undo restores the pre-write state, then the stack is empty
+  assert.equal(S.undo(), true);
+  assert.deepEqual(state.project.coverPlans, {}, 'the write is undone');
+  assert.equal(S.undo(), false, 'the stack holds exactly the ONE successful write');
+});
+
+test('S41 coverPlans: no-op policy - blank id / identical re-write push no history', () => {
+  seed([]);
+  assert.equal(S.saveCoverPlan('   ', { headline: 'x' }), false, 'a blank id is rejected');
+  assert.equal(S.undo(), false, 'no history step was pushed');
+  const fields = { template: 'bold-banner', size: 'youtube', headline: 'Same' };
+  assert.equal(S.saveCoverPlan('p1', fields), true); // history: [write]
+  assert.equal(S.saveCoverPlan('p1', fields), false, 'an identical re-write is a no-op');
+  assert.equal(S.undo(), true, 'the ONE real write pops');
+  assert.equal(S.undo(), false, 'the no-op pushed no history step');
+});
+
+test('S41 coverPlans: the read path never seeds a legacy-absent registry', () => {
+  S.newProject();
+  delete state.project.coverPlans; // the legacy-absent state
+  assert.equal(S.getCoverPlan('nope'), null);
+  assert.deepEqual(S.listCoverPlanIds(), []);
+  assert.equal(S.removeCoverPlan('nope'), false);
+  assert.equal('coverPlans' in state.project, false, 'reads never seed the key');
+  assert.equal(S.undo(), false, 'reads and rejected removes push no history');
+});
+
+test('S41 coverPlans: getCoverPlan repairs hand-edited junk; list sorts canonically', () => {
+  S.newProject();
+  state.project.coverPlans = {
+    zed: { size: 'not-a-size', headline: 'x'.repeat(300), template: 'nope' },
+    alpha: { headline: 'A' }
+  };
+  const z = S.getCoverPlan('zed');
+  assert.equal(z.size, 'youtube', 'unknown size repairs to the registry fallback');
+  assert.equal([...z.headline].length, 60, 'text caps ride the normalizer');
+  assert.equal(z.template, '', 'unknown template repairs to the silent default form');
+  assert.deepEqual(S.listCoverPlanIds(), ['alpha', 'zed'], 'ids list in canonical ascending order');
+  assert.equal(S.getCoverPlan('alpha').headline, 'A');
+  assert.equal(S.getCoverPlan('missing'), null);
+  assert.equal(S.undo(), false, 'the read path pushed no history');
+});
+
+test('S41 coverPlans: removeCoverPlan deletes with ONE history step; absent is a no-op', () => {
+  seed([]);
+  // absent remove: no history, no seeding (the clearTrackAudioChain precedent)
+  assert.equal(S.removeCoverPlan('ghost'), false);
+  assert.equal(S.undo(), false, 'the absent remove pushed no history');
+  S.saveCoverPlan('p1', { headline: 'one' });
+  assert.equal(S.removeCoverPlan('p1'), true);
+  assert.deepEqual(S.listCoverPlanIds(), []);
+  // ONE history step for the save + ONE for the remove: two undos restore
+  assert.equal(S.undo(), true, 'the remove undone -> p1 back');
+  assert.deepEqual(S.listCoverPlanIds(), ['p1']);
+  assert.equal(S.undo(), true, 'the save undone -> the registry empty again');
+  assert.deepEqual(S.listCoverPlanIds(), []);
+  assert.equal(S.undo(), false, 'the stack held exactly the two successful mutations');
+});

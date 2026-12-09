@@ -753,3 +753,66 @@ test('S32B shortCoverFrameTime: first clip inPoint (r6), junk falls to 0, purity
   shortCoverFrameTime(j);
   assert.equal(JSON.stringify(j), before, 'job mutated');
 });
+// ============================================================================
+// SPRINT 41 (task-80 item 5) - MOTION-AWARE cropX consumption: the motionHint
+// S32-A reserved for a future deterministic motion analysis landed. The
+// resolution order in buildShortExportPlan: user reframeBias ALWAYS wins;
+// opts.motionBias (the highlights.js column-energy analysis hint) is the
+// DEFAULT when no user bias is supplied; neither -> the frozen no-cropX
+// shape. Additive result field: biasSource ('user' | 'motion' | null).
+// ============================================================================
+
+test('S41 motionBias: the analysis hint is the DEFAULT when no user bias is supplied', () => {
+  const p = proj([srcClip('c1')]);
+  const r = buildShortExportPlan(shortOf(), p, { motionBias: 'left' });
+  assert.equal(r.biasSource, 'motion', 'the resolved origin rides the additive biasSource field');
+  const user = buildShortExportPlan(shortOf(), p, { reframeBias: 'left' });
+  assert.equal(r.clips[0].cropX, user.clips[0].cropX,
+    'the hint resolves through the SAME reframeCropX geometry as the user bias');
+  assert.equal(r.clips[0].cropX, 0, '1920x1080 -> 9:16: left = x 0');
+});
+
+test('S41 motionBias: user choice ALWAYS wins over the hint', () => {
+  const p = proj([srcClip('c1')]);
+  const r = buildShortExportPlan(shortOf(), p, { reframeBias: 'right', motionBias: 'left' });
+  assert.equal(r.biasSource, 'user');
+  const userOnly = buildShortExportPlan(shortOf(), p, { reframeBias: 'right' });
+  assert.deepEqual(r.clips, userOnly.clips, 'the hint never alters a user-resolved plan');
+  assert.ok(r.warnings.length === 0 || !r.warnings.some(w => w.includes('motion')),
+    'a valid user bias + hint pair does not warn');
+});
+
+test('S41 motionBias: junk hint warns and fabricates no crop; absent/absent stays frozen', () => {
+  const p = proj([srcClip('c1')]);
+  const r = buildShortExportPlan(shortOf(), p, { motionBias: 'diagonal' });
+  assert.equal(r.biasSource, null, 'a junk hint resolves to no bias');
+  assert.ok(!('cropX' in r.clips[0]), 'a broken hint never fabricates a crop window');
+  assert.ok(r.warnings.some(w => w.includes('invalid motion bias hint')), 'the junk hint is announced');
+  // neither supplied: the frozen 24-A shape (the S32A absent-bias test keeps holding)
+  const plain = buildShortExportPlan(shortOf(), p, {});
+  assert.equal(plain.biasSource, null);
+  assert.ok(!('cropX' in plain.clips[0]));
+  assert.deepEqual(plain.warnings, []);
+});
+
+test('S41 motionBias: case-insensitive hint + batch flow + purity + determinism', () => {
+  const p = proj([srcClip('c1')]);
+  const upper = buildShortExportPlan(shortOf(), p, { motionBias: '  RIGHT ' });
+  assert.equal(upper.biasSource, 'motion');
+  const right = buildShortExportPlan(shortOf(), p, { reframeBias: 'right' });
+  assert.equal(upper.clips[0].cropX, right.clips[0].cropX);
+  // batch: the hint rides every job's clips (the S32A batch parity)
+  const plan = { shorts: [shortOf(), shortOf({ start: 8, end: 14, clips: [{ clipId: 'c1', mediaId: 'm1', start: 8, end: 14, inPoint: 8 }] })], warnings: [] };
+  const batch = planShortsBatch(plan, { project: p, motionBias: 'left' });
+  assert.equal(batch.jobs.length, 2);
+  for (const j of batch.jobs) assert.equal(j.clips[0].cropX, 0, 'every job carries the hinted cropX');
+  // purity: inputs never mutated
+  const s = shortOf();
+  const before = JSON.stringify(s);
+  buildShortExportPlan(s, p, { motionBias: 'center' });
+  assert.equal(JSON.stringify(s), before, 'the short was mutated');
+  // determinism
+  const a = buildShortExportPlan(shortOf(), p, { motionBias: 'center' });
+  const b = buildShortExportPlan(shortOf(), p, { motionBias: 'center' });
+  assert.deepEqual(a, b);
+});

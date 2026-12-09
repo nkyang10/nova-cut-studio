@@ -41,6 +41,12 @@ import { normalizeProtectedPauseList } from './autocut.js';
 // audiochain.js imports nothing (dependency-free by contract), so this import
 // cannot create a cycle.
 import { normalizeChain } from './audiochain.js';
+// Sprint 41 (task-80 item 3): the Cover Studio plan-cover registry
+// (project.coverPlans) shares the pure record/id normalizers with the store
+// write APIs, so a plan loaded from disk has exactly the shape saveCoverPlan
+// writes (canonical key order, caps, registry fallbacks). covers.js imports
+// only presets.js (pure data), so this import cannot create a cycle.
+import { normalizeCoverPlanRecord, normalizeCoverPlanId, COVER_PLAN_LIMIT } from './covers.js';
 
 export const MIN_TRANSITION = 0.1;
 // S35 (task-71 item 9): normalizeColor (util.js) returns the fallback VERBATIM
@@ -54,7 +60,7 @@ function normalizeColorHex(value, fallback) {
   const out = normalizeColor(value, fallback);
   return typeof out === 'string' && out.charCodeAt(0) === 35 /* # */ ? out.toLowerCase() : out;
 }
-export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins, audioChains: 64 }; // audioChains mirrors tracks: at most one chain per track
+export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins, audioChains: 64, coverPlans: COVER_PLAN_LIMIT }; // audioChains mirrors tracks: at most one chain per track; coverPlans rides covers.js COVER_PLAN_LIMIT (single source of truth)
 // Seconds. Guards absurd values (1e308) that would otherwise poison timeline math.
 export const MAX_TIME = 1e7;
 export const MEDIA_MAX_DURATION = 86400;
@@ -935,6 +941,55 @@ export function normalizeProject(input) {
         if (chain.length) kept[trackId] = chain;
       }
       project.audioChains = kept;
+    }
+  }
+
+  // ---- cover plans (Sprint 41 plan-cover registry) ----
+  // ABSENT STAYS ABSENT (the audioChains/multicamGroups/subtitleProfile
+  // precedent): legacy projects never carry project.coverPlans, and seeding
+  // it here would break the byte-stable round-trip - newProject seeds {} for
+  // fresh ones and the store write APIs seed on demand. An explicit null is
+  // treated as missing (deleted, the keyframes precedent); a non-object is
+  // dropped with a warning (the multicamGroups "not an object; ignored"
+  // precedent). A present object is repaired entry by entry through covers.js
+  // normalizeCoverPlanRecord - the SAME canonical shape + caps + registry
+  // fallbacks saveCoverPlan writes - with entries capped at LIMITS.coverPlans
+  // (the audioChains cap precedent - "kept the first N" on the raw insertion
+  // order) and canonicalized into ascending plan-id order (the audioChains
+  // sort precedent) so load-then-save is byte-stable for plan-carrying
+  // projects. Blank/unusable ids are dropped with a warning.
+  if ('coverPlans' in project) {
+    if (project.coverPlans === null || project.coverPlans === undefined) {
+      delete project.coverPlans; // explicit null/undefined == missing
+    } else if (!isObj(project.coverPlans)) {
+      warn('Project coverPlans is not an object; ignored.');
+      delete project.coverPlans;
+    } else {
+      let entries = Object.entries(project.coverPlans);
+      if (entries.length > LIMITS.coverPlans) {
+        warn(`Too many cover plans (${entries.length}); kept the first ${LIMITS.coverPlans}.`);
+        entries = entries.slice(0, LIMITS.coverPlans);
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const kept = {};
+      for (const [rawId, rawRecord] of entries) {
+        const id = normalizeCoverPlanId(rawId);
+        if (!id) {
+          warn(`Cover plan "${String(rawId).slice(0, 40)}" dropped: the plan id is blank.`);
+          continue;
+        }
+        // a non-object record is DROPPED with a warning (the multicamGroups/
+        // audioChains entry precedent - "not an object; ignored"), never
+        // repaired into an all-defaults plan the user never saved.
+        if (!isObj(rawRecord)) {
+          warn(`Cover plan "${id}" record is not an object; ignored.`);
+          continue;
+        }
+        const { record, warnings: rw } = normalizeCoverPlanRecord(rawRecord);
+        for (const msg of rw) warn(`Cover plan "${id}": ${msg}`);
+        kept[id] = record;
+      }
+      project.coverPlans = kept;
     }
   }
 

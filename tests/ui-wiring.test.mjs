@@ -1519,3 +1519,156 @@ test('S40-B: acb key family resolves in both catalogs + natural zh-CN', () => {
   assert.notEqual(I18N.CATALOGS['zh-CN']['help.row.acb'],
     'Audio chain builder — per-track processing chains: stages, presets, bypass and a live FFmpeg filter preview');
 });
+// =====================================================================
+// Sprint 41 (task-80): phase-4 backlog bundle wiring pins - the five
+// documented gaps (sample-load idempotence, JPEG cover writes, plan-cover
+// registry, profiled VTT, motion-aware cropX). Static contract checks in
+// the house style; the engine/registry semantics live in the module suites
+// (covers/store/validate/shortspipeline/creator/motion).
+// =====================================================================
+
+const storeJs41 = read('renderer/js/store.js');
+const coversJs41 = read('renderer/js/covers.js');
+const validateJs41 = read('renderer/js/validate.js');
+const subtitlesJs41 = read('renderer/js/subtitles.js');
+const highlightsJs41 = read('renderer/js/highlights.js');
+const shortspipelineJs41 = read('renderer/js/shortspipeline.js');
+
+test('S41 item 1: loadSampleProject is idempotent - the re-entry guard makes the double-call hang impossible', () => {
+  // root cause (v2.2.0 gate): the first call's sample import marks the project
+  // dirty, so a second call reaching doNew hits the synchronous unsaved-changes
+  // confirm() - a modal nobody answers under automation. The guard coalesces
+  // re-entry onto ONE in-flight load BEFORE doNew can run.
+  assert.match(appJs, /let sampleLoadInFlight = null;/);
+  const body = appJs.match(/async function loadSampleProject\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(body, 'loadSampleProject missing');
+  const fn = body[1];
+  assert.match(fn, /^\s*\n\s*if \(sampleLoadInFlight\) return sampleLoadInFlight;/,
+    'the re-entry guard must be the FIRST statement');
+  assert.ok(fn.indexOf('if (sampleLoadInFlight) return') < fn.indexOf('doNew(getPreset'),
+    'the guard must run before doNew (the sample-import dirty-state re-entry path)');
+  assert.match(fn, /sampleLoadInFlight = \(async \(\) => \{/, 'the flow is wrapped in the in-flight IIFE');
+  assert.match(fn, /if \(!doNew\(getPreset\('shorts'\)\)\) return;/, 'the flow still respects a declined confirm');
+  assert.match(fn, /finally \{\s*\n\s*sampleLoadInFlight = null;/,
+    'the flag clears in finally so a later deliberate call still loads fresh');
+  // the dev hook exposes the flow (the v2.2.0 repro path) - safe under the guard
+  assert.match(appJs, /closeWelcome, loadSampleProject, saveFrame,/, 'the dev hook exposes loadSampleProject');
+  // the welcome button still routes through the guarded function
+  assert.match(appJs, /\$\('welcome-sample'\)\.addEventListener\('click', loadSampleProject\);/);
+});
+
+test('S41 item 2: JPEG cover writes - the S35 budget walk produces the file', () => {
+  // main.js: the format hint + magic-byte extension (frozen PNG behavior for
+  // every pre-S41 caller; a jpeg hint over non-JPEG bytes is a caller error)
+  assert.match(main, /handle\('media:saveCard', async \(_e, \{ data, name, format \}\)/);
+  assert.match(main, /buf\[0\] === 0xFF && buf\[1\] === 0xD8 && buf\[2\] === 0xFF/, 'JPEG magic bytes decide the extension');
+  assert.match(main, /format "jpeg" received non-JPEG image data/);
+  assert.match(main, /const ext = isJpeg \? 'jpg' : 'png';/);
+  // preload: the third argument rides through
+  assert.match(preload, /saveCard: \(data, name, format\) => ipcRenderer\.invoke\('media:saveCard', \{ data, name, format \}\)/);
+  // app.js: the budget walk drives the S35 helpers (ladder + measure + step)
+  assert.match(appJs, /function cvRenderJpegUnderBudget\(plan\)/);
+  assert.match(appJs, /cv\.toDataURL\('image\/jpeg', spec\.qualityLadder\[idx\]\)/, 'the canvas encodes at the ladder rung');
+  assert.match(appJs, /step = nextCoverExportQuality\(coverDataUrlBytes\(dataUrl\), cvSizeId, idx\)/,
+    'the S35 walk helpers drive the ladder');
+  assert.match(appJs, /if \(step\.fits \|\| step\.exhausted\) break;/);
+  // both covers-modal export paths ride the walk + the jpeg format hint
+  assert.match(appJs, /window\.api\.saveCard\(render\.dataUrl, coverFileName\(plan, cvSizeId\), 'jpeg'\)/);
+  assert.match(appJs, /window\.api\.saveCard\(render\.dataUrl, coverVariantFileName\(v, cvSizeId\), 'jpeg'\)/);
+  // honest status lines (the PNG wording no longer lies on the JPEG path)
+  assert.match(appJs, /t\('covers\.exported\.jpeg\.one'\)/);
+  assert.match(appJs, /t\('covers\.exported\.jpeg\.many', \{ n: saved \}\)/);
+  // the superseded PNG-only budget check is gone
+  assert.ok(!/cvWithinBudget/.test(appJs), 'cvWithinBudget is superseded by the walk');
+});
+
+test('S41 item 3: plan-cover registry - store + validate + Cover Studio UI + shorts resolution', () => {
+  // store.js: the seeded container + the write/read APIs (audioChains precedent)
+  assert.match(storeJs41, /coverPlans: \{\},/, 'newProject seeds the empty registry');
+  assert.match(storeJs41, /export function saveCoverPlan\(planId, fields\)/);
+  assert.match(storeJs41, /export function getCoverPlan\(planId\)/);
+  assert.match(storeJs41, /export function listCoverPlanIds\(\)/);
+  assert.match(storeJs41, /export function removeCoverPlan\(planId\)/);
+  // validate.js: absent-stays-absent normalization + the shared cap
+  assert.match(validateJs41, /if \('coverPlans' in project\) \{/);
+  assert.match(validateJs41, /coverPlans: COVER_PLAN_LIMIT/, 'LIMITS rides covers.js as the single source');
+  // covers.js: the shared normalizers (write path + load path parity)
+  assert.match(coversJs41, /export function normalizeCoverPlanRecord\(raw\)/);
+  assert.match(coversJs41, /export function normalizeCoverPlanId\(raw\)/);
+  // the Cover Studio UI is runtime-built (index.html stays untouched)
+  assert.match(appJs, /function renderCvPlanSection\(\)/);
+  assert.match(appJs, /renderCvPlanSection\(\);\s*\/\/ Sprint 41/, 'openCovers builds the section');
+  assert.match(appJs, /function saveCvPlanFromUi\(\)/);
+  assert.match(appJs, /function loadCvPlanFromRegistry\(id\)/);
+  assert.match(appJs, /function removeCvPlanFromRegistry\(id\)/);
+  assert.match(appJs, /renderCvContextChips\(\);\s*\n\s*renderCvPlanSection\(\);/,
+    'the locale switch re-renders the t()-driven section');
+  // shorts: the registry resolves coverSource 'plan' at export time - the
+  // S32-B fallback warning fires ONLY on an unresolved plan id
+  assert.match(appJs, /if \(cover\.type === 'plan' && !getCoverPlan\(cover\.planId\)\)/);
+  assert.match(appJs, /const record = getCoverPlan\(cover\.planId\);/, 'generateShortCoverData renders the resolved record');
+  assert.match(appJs, /t\('shorts\.cover\.plan\.resolved'\)/, 'the S32-B "cannot resolve yet" note is superseded');
+  // the dev hook exposes the registry for automation parity
+  assert.match(appJs, /listCoverPlans: \(\) => listCoverPlanIds\(\)/);
+});
+
+test('S41 item 4: profiled VTT - both export paths ride cuesToVttProfiled', () => {
+  assert.match(subtitlesJs41, /export function cuesToVttProfiled\(cues, profileId, warnings\)/);
+  assert.match(appJs, /cuesToVttProfiled,\s*\n\s*profileById/, 'the import rides the S30-B import block');
+  assert.match(appJs, /cuesToVttProfiled\(cues, state\.project\.subtitleProfile, warnings\)/,
+    'exportCaptions VTT rides the profiled generator');
+  assert.match(appJs, /cuesToVttProfiled\(cues, profileId, warnings\)/,
+    'queuePublishPack subsVtt rides the profiled generator');
+  // the plain generator stays golden-pinned in creator.test.mjs; app.js no
+  // longer calls it directly (the S30-B "VTT stays plain" stance is superseded)
+  assert.ok(!/[^d]cuesToVtt\(/.test(appJs.replace(/cuesToVttProfiled/g, '')),
+    'app.js no longer calls the plain cuesToVtt');
+});
+
+test('S41 item 5: motion-aware cropX - engine + IPC + GUI chain + engine consumption', () => {
+  // highlights.js: the pure engine (append-only sprint block)
+  assert.match(highlightsJs41, /export const MOTION_ANALYSIS_DEFAULTS/);
+  assert.match(highlightsJs41, /export function columnEnergyFromGrayFrames/);
+  assert.match(highlightsJs41, /export function centroidFromColumnEnergy/);
+  assert.match(highlightsJs41, /export function motionBiasFromCentroid/);
+  // main.js: the motion:analyze IPC (binary-safe temp-file rawvideo, gray frames)
+  assert.match(main, /handle\('motion:analyze'/);
+  assert.match(main, /'-pix_fmt', 'gray'/);
+  assert.match(main, /'rawvideo'/);
+  // preload: the bridge
+  assert.match(preload, /motionAnalyze: \(payload\) => ipcRenderer\.invoke\('motion:analyze', payload\)/);
+  // app.js: the GUI chain (decode -> energy -> centroid -> hint) + the Auto state
+  assert.match(appJs, /columnEnergyFromGrayFrames\(bytes, res\.width, res\.height, res\.frames\)/);
+  assert.match(appJs, /centroidFromColumnEnergy\(energy\)/);
+  assert.match(appJs, /motionBiasFromCentroid\(centroid, warnings\)/);
+  assert.match(appJs, /async function runMotionAnalysis\(\)/);
+  assert.match(appJs, /shReframeBias === 'auto'/, 'the Auto chip state exists');
+  assert.match(appJs, /opts\.motionBias = shMotionHint/, 'Auto omits reframeBias and rides the hint');
+  assert.match(appJs, /runMotionAnalysis,\s*\n\s*getShortsMotionHint/, 'the dev hook exposes the analysis');
+  // shortspipeline.js: the S41 resolution order + the additive biasSource field
+  assert.match(shortspipelineJs41, /let biasSource = null;/);
+  assert.match(shortspipelineJs41, /biasSource = 'user';/);
+  assert.match(shortspipelineJs41, /biasSource = 'motion';/);
+  assert.match(shortspipelineJs41, /invalid motion bias hint/);
+});
+
+test('S41: the new key family resolves in both catalogs', () => {
+  const keys = [
+    'covers.exported.jpeg.one', 'covers.exported.jpeg.many',
+    'covers.plan.head', 'covers.plan.name', 'covers.plan.name.ph', 'covers.plan.save',
+    'covers.plan.saved', 'covers.plan.saved.status', 'covers.plan.loaded', 'covers.plan.loaded.status',
+    'covers.plan.removed', 'covers.plan.none', 'covers.plan.noname', 'covers.plan.loadfail',
+    'covers.plan.load.aria', 'covers.plan.remove.aria',
+    'shorts.bias.auto', 'shorts.motion.analyze', 'shorts.motion.running', 'shorts.motion.done',
+    'shorts.motion.none', 'shorts.motion.fail', 'shorts.motion.needplan', 'shorts.motion.unavailable',
+    'shorts.motion.note', 'shorts.cover.plan.resolved'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S41 keys missing from the catalogs');
+});

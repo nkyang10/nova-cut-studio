@@ -40,6 +40,12 @@ import { SUBTITLE_PROFILE_IDS } from './subtitles.js';
 // imports nothing (dependency-free by contract), so this import cannot create
 // a cycle.
 import { normalizeChain, CHAIN_PRESETS, presetChain } from './audiochain.js';
+// Sprint 41 (task-80 item 3): the Cover Studio plan-cover registry
+// (project.coverPlans) shares the pure record normalizer + id cap with the
+// load path (validate.js) and the Cover Studio UI, so a plan loaded from disk
+// is exactly what saveCoverPlan writes. covers.js imports only presets.js
+// (pure data), so this import cannot create a cycle.
+import { normalizeCoverPlanRecord, normalizeCoverPlanId } from './covers.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -112,6 +118,12 @@ export function newProject(preset = null) {
     // stay byte-stable) - the write APIs below seed it on demand (the
     // multicamGroups/comments precedent).
     audioChains: {},
+    // Sprint 41 (task-80 item 3): the Cover Studio plan-cover registry
+    // ({planId: record}, covers.js normalizeCoverPlanRecord). Seeded like the
+    // other container fields; legacy projects keep the key ABSENT until first
+    // use (validate.js never seeds it, so their round-trips stay byte-stable)
+    // - the write APIs below seed it on demand (the audioChains precedent).
+    coverPlans: {},
     beats: null,
     subtitleStyle: {
       on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
@@ -2057,6 +2069,82 @@ export function clearTrackAudioChain(trackId) {
   if (!Object.hasOwn(ac, trackId)) return false; // absent: no history, no seeding
   pushHistory();
   delete ac[trackId];
+  emit('change');
+  return true;
+}
+
+// ---------- cover plans (Sprint 41 plan-cover registry) ----------
+// project.coverPlans: { planId: record } - the Cover Studio's named-plan
+// registry. covers.js normalizeCoverPlanRecord is the shared normalizer:
+// these write APIs, the validate.js load path, the Cover Studio save/load UI
+// and the Shorts coverSource 'plan' resolution all see ONE shape. Legacy
+// byte-stability follows the audioChains precedent:
+//   - newProject seeds {} for fresh projects; legacy projects keep the key
+//     ABSENT until the first write (validate.js never seeds it, so their
+//     round-trips stay byte-stable) - getCoverPlans() below seeds on demand;
+//   - getCoverPlan/listCoverPlanIds are READ paths: they never seed, never
+//     emit, never push history (the getTrackAudioChain/getCommentsAt
+//     precedent);
+//   - every successful mutation is ONE history step and emits 'change';
+//   - no-ops push no history: a blank plan id, an identical record re-write,
+//     or removing an absent plan all return false untouched (the
+//     setTrackAudioChain no-op policy).
+function getCoverPlans() {
+  const cp = state.project.coverPlans;
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp)) state.project.coverPlans = {};
+  return state.project.coverPlans;
+}
+
+// fields: the Cover Studio field snapshot (the cvOpts shape - covers.js
+// normalizeCoverPlanRecord caps/repairs it). Returns true when the entry was
+// written (ONE history step + emit); false on a blank id or an identical
+// re-write (the no-op policy - the caller treats false as "nothing changed",
+// the plan is simply already in the registry in this exact form).
+export function saveCoverPlan(planId, fields) {
+  const id = normalizeCoverPlanId(planId);
+  if (!id) return false; // blank id: reject, no history step
+  const { record } = normalizeCoverPlanRecord(fields);
+  const cp = state.project.coverPlans;
+  const has = !!cp && typeof cp === 'object' && !Array.isArray(cp) && Object.hasOwn(cp, id);
+  const cur = has ? cp[id] : null;
+  // identical record: no-op, no history step (setTrackAudioChain policy).
+  // The normalizer emits canonical key order, so a stored (already
+  // normalized) record compares byte-identically; a hand-edited record with
+  // junk key order rewrites canonical - correct, not a no-op miss.
+  if (has && JSON.stringify(cur) === JSON.stringify(record)) return false;
+  pushHistory();
+  getCoverPlans()[id] = record; // seeds the legacy-absent map on the first real write
+  emit('change');
+  return true;
+}
+
+// Read-only query: a normalized copy of the plan record, or null when the
+// plan is absent/unusable. Junk entries from hand-edited files come back
+// repaired (the getTrackAudioChain precedent). Never seeds, never emits.
+export function getCoverPlan(planId) {
+  const cp = state.project.coverPlans;
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp)) return null;
+  const id = normalizeCoverPlanId(planId);
+  if (!id || !Object.hasOwn(cp, id)) return null;
+  const { record } = normalizeCoverPlanRecord(cp[id]);
+  return record;
+}
+
+// Read-only: the registry's plan ids in canonical (ascending) order. Never
+// seeds, never emits. Junk registries read [].
+export function listCoverPlanIds() {
+  const cp = state.project.coverPlans;
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp)) return [];
+  return Object.keys(cp).sort();
+}
+
+export function removeCoverPlan(planId) {
+  const cp = state.project.coverPlans;
+  if (!cp || typeof cp !== 'object' || Array.isArray(cp)) return false;
+  const id = normalizeCoverPlanId(planId);
+  if (!id || !Object.hasOwn(cp, id)) return false; // absent: no history, no seeding
+  pushHistory();
+  delete cp[id];
   emit('change');
   return true;
 }

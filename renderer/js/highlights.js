@@ -821,3 +821,143 @@ export function breakdownComponents(bd) {
   }
   return out;
 }
+
+// ============================================================================
+// SPRINT 41 (task-80 item 5) - MOTION-AWARE cropX consumption, appended. Same
+// pure contract as the module above (no DOM, no node:, no dependencies; inputs
+// never mutated; deterministic). This is the engine half of the deterministic
+// column-energy motion analysis the S32-A reframeCropX header RESERVED
+// motionHint for ("a centroid trace ... may feed motionHint in to nudge the
+// window"). The analysis chain:
+//
+//   1. main.js 'motion:analyze' IPC runs ffmpeg ONCE per request: the source
+//      decodes to N downscaled GRAYSCALE frames emitted as rawvideo (the cost
+//      control - MOTION_ANALYSIS_DEFAULTS below; the bytes ride back base64).
+//   2. columnEnergyFromGrayFrames: per-column temporal variance (the motion
+//      signal - a column whose pixels change across frames has motion in it).
+//   3. centroidFromColumnEnergy: the energy-weighted column centroid in [0,1].
+//   4. motionBiasFromCentroid: the centroid maps to a reframe bias id
+//      ('left' | 'center' | 'right') - the bias HINT buildShortExportPlan
+//      consumes as its DEFAULT when no user bias was supplied (user choice
+//      always wins; see shortspipeline.js S41 resolution order).
+//
+// Accuracy trade-off (documented per task-80): this is a coarse luminance-
+// variance signal, not object tracking. It answers "where in the frame does
+// picture change happen", NOT "where is the subject" - a busy background on
+// one side drags the centroid that way. It is a DEFAULT nudge for the crop
+// window, never a user-choice override, and the GUI says so in the bias note.
+// ============================================================================
+
+// The analysis geometry the GUI/IPC feed (cost contract): N downscaled
+// grayscale frames. 32x18 gray = 576 bytes/frame; the 12-frame default is
+// 6.75 KB of rawvideo regardless of source resolution - the ffmpeg decode is
+// the real cost and it is bounded by the IPC's -ss/-t window + timeout.
+// Bigger width = finer centroid resolution (linear in bytes); the default is
+// the documented judgement point (32 columns keep the centroid meaningful
+// without drowning it in per-pixel noise).
+export const MOTION_ANALYSIS_DEFAULTS = Object.freeze({
+  width: 32,
+  height: 18,
+  frames: 12,
+  defaultWindowSec: 10 // when the caller supplies no range, sample this long
+});
+
+// columnEnergyFromGrayFrames(gray, width, height, frameCount) -> number[] | null
+//
+// Per-column temporal motion energy from raw grayscale frames: for every
+// column x, the MEAN OVER ROWS of the per-pixel VARIANCE ACROSS FRAMES.
+// (var_f of pixel (x,y) over the N frames, averaged over y) - a column earns
+// energy where ANY row changes between frames, so motion in the top, middle
+// or bottom of the frame all count. Returns one non-negative number per
+// column (width entries), or null on unusable input: missing/short byte
+// buffer, non-positive dims. Junk byte entries coerce to 0 (never throw).
+// Inputs are never mutated. Pure + deterministic.
+export function columnEnergyFromGrayFrames(gray, width, height, frameCount) {
+  const w = Math.floor(Number(width));
+  const h = Math.floor(Number(height));
+  const n = Math.floor(Number(frameCount));
+  if (!(w > 0) || !(h > 0) || !(n > 0)) return null;
+  const perFrame = w * h;
+  const required = perFrame * n;
+  if (!gray || typeof gray.length !== 'number' || gray.length < required) return null;
+  const byte = (f, y, x) => {
+    const v = Number(gray[f * perFrame + y * w + x]);
+    return Number.isFinite(v) ? v : 0;
+  };
+  const out = [];
+  for (let x = 0; x < w; x++) {
+    let colEnergy = 0;
+    for (let y = 0; y < h; y++) {
+      // mean of the column-pixel across frames
+      let mean = 0;
+      for (let f = 0; f < n; f++) mean += byte(f, y, x);
+      mean /= n;
+      // variance across frames
+      let varSum = 0;
+      for (let f = 0; f < n; f++) {
+        const d = byte(f, y, x) - mean;
+        varSum += d * d;
+      }
+      colEnergy += varSum / n;
+    }
+    out.push(colEnergy / h); // mean over rows -> one energy per column
+  }
+  return out;
+}
+
+// centroidFromColumnEnergy(columnEnergy) -> number | null
+//
+// The energy-weighted centroid of a per-column energy list, normalized to
+// [0, 1] (0 = leftmost column, 1 = rightmost column):
+//   centroid = SUM(i * e_i) / (SUM(e_i) * (len - 1))
+// Junk entries coerce to 0 (never throw). A non-positive total energy means
+// "no motion signal anywhere" -> null (the caller falls back to the user
+// bias - an all-static clip must NOT fabricate a center pull; null is the
+// honest "the analysis has nothing to say"). A single-column list with
+// signal reads 0.5 (no spatial spread to weigh). r6-rounded. Pure.
+export function centroidFromColumnEnergy(columnEnergy) {
+  const list = Array.isArray(columnEnergy) ? columnEnergy : [];
+  const energies = list.map(v => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  });
+  const len = energies.length;
+  if (!len) return null;
+  let total = 0;
+  let weighted = 0;
+  for (let i = 0; i < len; i++) {
+    total += energies[i];
+    weighted += i * energies[i];
+  }
+  if (!(total > 0)) return null; // no motion signal - null, not a fake center
+  if (len === 1) return 0.5;
+  return r6(weighted / (total * (len - 1)));
+}
+
+// motionBiasFromCentroid(centroid, warnings) -> 'left' | 'center' | 'right' | null
+//
+// Maps a [0,1] centroid to the reframe bias id (REFRAME_BIAS_IDS). Thresholds
+// are documented judgement (task-80): the centroid below MOTION_BIAS_LEFT_MAX
+// reads "motion lives on the left" -> 'left', above MOTION_BIAS_RIGHT_MIN
+// -> 'right', between -> 'center'. A null centroid (no motion signal) reads
+// null with NO warning (the absence is a legitimate result, the caller falls
+// back to the user bias). A junk centroid warns (when the array is supplied)
+// and reads null - a broken hint never fabricates a bias. Pure.
+export const MOTION_BIAS_LEFT_MAX = 1 / 3;
+export const MOTION_BIAS_RIGHT_MIN = 2 / 3;
+export function motionBiasFromCentroid(centroid, warnings) {
+  const warn = (msg) => { if (Array.isArray(warnings)) warnings.push(msg); };
+  if (centroid === null || centroid === undefined) return null; // no signal: quiet null
+  const c = Number(centroid);
+  if (!Number.isFinite(c)) {
+    warn(`motion centroid ${JSON.stringify(centroid)} is not a number - no bias hint`);
+    return null;
+  }
+  if (c < 0 || c > 1) {
+    warn(`motion centroid ${c} is outside [0, 1] - clamping`);
+  }
+  const clamped = Math.min(1, Math.max(0, c));
+  if (clamped < MOTION_BIAS_LEFT_MAX) return 'left';
+  if (clamped > MOTION_BIAS_RIGHT_MIN) return 'right';
+  return 'center';
+}
