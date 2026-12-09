@@ -15,6 +15,14 @@ import { resolveTransform } from './keyframes.js';
 // "no grading" and callers must not touch ctx.filter. Pack/custom LUTs are
 // export-only (canvas cannot load .cube files) - documented in color.js.
 import { previewFilterString } from './color.js';
+// Sprint 77B (task-132): the S77-A kinetic-typography engine (kinetictext.js
+// - READ-ONLY, pure ESM, imports nothing). The ADDITIVE drawClipTitle mirror
+// routes KNOWN non-legacy kinetic ids (title.kinetic - the same carrier key
+// the exporter's titleFilter routes on) through kineticStateAt(); legacy ids
+// + unknown values keep entranceProgress() byte-identically. kinetictext.js
+// is the mirror authority: the test suite cross-evaluates its generated
+// drawtext expressions against kineticStateAt.
+import { KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, kineticStateAt } from './kinetictext.js';
 
 const canvas = document.getElementById('preview-canvas');
 const ctx = canvas.getContext('2d');
@@ -609,6 +617,13 @@ function paintClip(clip, media, t, alpha, wipe) {
 }
 
 // ---------- text helpers (mirror exporter wrap + styling) ----------
+// S77-B (task-132): the additive kinetic mirror gate - the SAME id set the
+// exporter's titleFilter() kinetic path routes on (known non-legacy ids;
+// legacy ids + unknown values keep entranceProgress() byte-identically).
+const KINETIC_MIRROR_IDS = new Set(
+  KINETIC_ANIMATIONS.filter(a => !KINETIC_LEGACY_IDS.includes(a.id)).map(a => a.id)
+);
+
 // Canvas counterparts of util.js fontFor()'s picks (msyh.ttc / seguiemj.ttf):
 // CJK and emoji text must draw with the same faces in preview and export.
 const FONT_CJK_FACE = 'Microsoft YaHei';
@@ -742,6 +757,16 @@ function drawCaptionRuns(lines, opts) {
 function drawClipTitle(clip, t, alpha, wipe) {
   const title = clip.title;
   if (!title || !title.on || !title.text) return;
+  // S77-B (task-132): ADDITIVE kinetic mirror - a KNOWN non-legacy kinetic id
+  // on the title.kinetic carrier key drives kineticStateAt() instead of
+  // entranceProgress(); everything else (no field, legacy id, unknown id)
+  // keeps the pre-S77-B path byte-identically.
+  const kin = typeof title.kinetic === 'string' && KINETIC_MIRROR_IDS.has(title.kinetic)
+    ? title.kinetic : null;
+  if (kin) {
+    drawKineticTitle(clip, title, kin, t, alpha, wipe);
+    return;
+  }
   const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
   const dur = clipEnd(clip) - clip.start;
   const { alpha: enter, dy } = entranceProgress(anim, t, clip.start, dur);
@@ -772,6 +797,112 @@ function drawClipTitle(clip, t, alpha, wipe) {
     bgOpacity: title.bgOpacity,
     outline: true
   });
+  ctx.restore();
+}
+
+// S77-B (task-132): the canvas mirror of the exporter's kinetic title path.
+// Every state comes from the engine's kineticStateAt() - the mirror the
+// engine guarantees agrees with the generated drawtext expressions (the
+// S77-A suite cross-evaluates both). Unit derivation mirrors the exporter's
+// kineticTitleFilter(): typewriter reveals a prefix of the WRAPPED text with
+// newlines collapsed to spaces (the exporter's literal emit - a 1:1
+// character map, so the char counts stay exact), wordstagger lays one
+// measured row of words out left-to-right centred, linestagger stacks the
+// wrapped lines on the house 1.22 line height. The canvas measures REAL
+// text (the engine's honesty note: the exporter side's advance heuristic is
+// the documented approximation - the alpha ramps are exact).
+function drawKineticTitle(clip, title, kinId, t, alpha, wipe) {
+  const dur = clipEnd(clip) - clip.start;
+  const local = t - clip.start;
+  const spec = { animation: kinId, duration: dur };
+  const sizeRaw = Number(title.size);
+  const size = Math.max(1, Math.round(Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 64));
+  const raw = title.uppercase ? String(title.text).toUpperCase() : String(title.text);
+  const op = Number.isFinite(Number(clip.opacity)) ? clamp(Number(clip.opacity), 0, 1) : 1;
+  const W = canvas.width, H = canvas.height;
+  const family = textFace(raw, titleFontFamily(title));
+  const base = {
+    color: title.color, family, weight: 700, uppercase: false,
+    bg: !!title.bg, bgColor: title.bgColor, bgOpacity: title.bgOpacity, outline: true
+  };
+  const stateOpts = { fontSize: size, width: W, height: H };
+  ctx.save();
+  if (wipe) {
+    applyWipeClip(wipe, W, H);
+    if (!wipe.slideOut && (wipe.type === 'slideleft' || wipe.type === 'slideright')) {
+      // same slide offset paintClip applies, so the title rides with the clip
+      ctx.translate((wipe.type === 'slideleft' ? (1 - wipe.p) : -(1 - wipe.p)) * W * 0.5, 0);
+    }
+  }
+  if (kinId === 'typewriter') {
+    const wrapped = wrapSubText(raw, charsPerLine(W, size));
+    const flat = wrapped.replace(/\r/g, '').replace(/\n/g, ' ');
+    const st = kineticStateAt(spec, local, { ...stateOpts, charCount: Array.from(flat).length });
+    if (st.charCount > 0) {
+      ctx.globalAlpha = clamp(st.alpha * alpha * op, 0, 1);
+      // lines: pre-split so the reveal is NOT re-wrapped (the export's
+      // literal emit is one collapsed line too)
+      drawTextBlock({ text: '', lines: [flat.slice(0, st.charCount)], x: title.x, y: title.y, size, ...base });
+    }
+    ctx.restore();
+    return;
+  }
+  if (kinId === 'wordstagger' || kinId === 'linestagger') {
+    const wrapped = wrapSubText(raw, charsPerLine(W, size));
+    const units = kinId === 'linestagger'
+      ? wrapped.split('\n').filter(l => l.trim())
+      : wrapped.split(/\s+/).filter(Boolean);
+    const st = kineticStateAt(spec, local, { ...stateOpts, unitCount: units.length });
+    const alphas = Array.isArray(st.unitAlphas) ? st.unitAlphas : [];
+    if (kinId === 'linestagger') {
+      const lh = size * 1.22; // the house line height (drawTextBlock/drawCaptionRuns)
+      units.forEach((ln, i) => {
+        const a = alphas[i] == null ? 1 : alphas[i];
+        if (a * alpha * op <= 0.004) return;
+        ctx.globalAlpha = clamp(a * alpha * op, 0, 1);
+        drawTextBlock({
+          text: ln, x: title.x,
+          y: title.y + (i - (units.length - 1) / 2) * lh,
+          size, ...base
+        });
+      });
+    } else {
+      // one staggered row: measured words + one space gap, centred as a line
+      ctx.save();
+      ctx.font = fontString(size, family, 700);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const spaceW = ctx.measureText(' ').width;
+      const widths = units.map(u => ctx.measureText(u).width);
+      const total = widths.reduce((s, w) => s + w, 0) + spaceW * Math.max(0, units.length - 1);
+      let pen = title.x - total / 2;
+      units.forEach((u, i) => {
+        const a = alphas[i] == null ? 1 : alphas[i];
+        if (a * alpha * op > 0.004) {
+          ctx.globalAlpha = clamp(a * alpha * op, 0, 1);
+          drawTextBlock({ text: u, x: pen + widths[i] / 2, y: title.y, size, ...base });
+        }
+        pen += widths[i] + spaceW;
+      });
+      ctx.restore();
+    }
+    ctx.restore();
+    return;
+  }
+  // single kinds: one block, the state's alpha/dx/dy/scale (the motion
+  // descriptor's type - alpha/hard/osc - is already baked into the state)
+  const st = kineticStateAt(spec, local, stateOpts);
+  const total = clamp(st.alpha * alpha * op, 0, 1);
+  if (total > 0.004) {
+    ctx.globalAlpha = total;
+    drawTextBlock({
+      text: raw,
+      x: title.x + st.dx,
+      y: title.y + st.dy,
+      size: size * st.scale,
+      ...base
+    });
+  }
   ctx.restore();
 }
 

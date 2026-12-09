@@ -853,6 +853,44 @@
           </div>
         </div>
 
+        <!-- Sprint 77B (task-132): Kinetic Typography GUI on top of the S77-A
+             engine (renderer/js/kinetictext.js - READ-ONLY: KINETIC_ANIMATIONS
+             20 ids / KINETIC_LEGACY_IDS / normalizeKineticSpec /
+             animationSpecToDrawtext / animationSpecToCanvas / kineticStateAt /
+             typewriterSteps / staggerSteps). SURFACE DECISION (documented):
+             rides the Studio panel as its own ✨ card directly under 🧩 Group
+             grading (the S69-B/S70-B/S74-B card precedent) instead of the
+             inspector's Title overlay section - that section lives in props.js
+             (outside this sprint's write scope) and carries only the four
+             legacy animations, while the kinetic set (20 ids grouped seven
+             ways + a live canvas preview) needs card room. The picker options
+             are runtime-built in app.js (ktRenderOptions - the
+             renderDuckSourceOptions / renderLutBrowser precedent); the target
+             line, the status line and the preview loop live in app.js's S77B
+             section. A kinetic pick writes the additive title.kinetic carrier
+             key (validate.js whitelists title.animation only - the carrier
+             passes through untouched); a legacy pick clears it and rides
+             title.animation. The preview canvas is role=img (the S69-B
+             scope-canvas stance: it repaints per frame, so it carries NO
+             aria-live - the status line holds the announce contract). -->
+        <div class="card" id="kt-card">
+          <div class="card-head" data-i18n="kt.title">✨ Text animation</div>
+          <div class="beats-info" data-i18n="kt.hint">Kinetic typography is a category (research N45): the full 20-animation set — legacy fades &amp; slides, kinetic slides, hard-edge wipes, scale bounces, pulse &amp; flicker, an exit-only fade and the typewriter / stagger families — grouped seven ways, a live preview loop, and ONE undo step to apply. The preview mirrors the export: the same engine expressions drive both.</div>
+          <div id="kt-target" class="kt-target"></div>
+          <label class="fld"><span data-i18n="kt.anim">Animation</span>
+            <select id="kt-anim" data-i18n-aria="kt.anim.aria" aria-label="The title animation applied to the selected clip" data-i18n-title="kt.anim.title" title="The kinetic animation the 💧 apply writes to the selected clip — pick, preview, then apply"></select>
+          </label>
+          <div class="kt-block">
+            <div class="kt-block-head" data-i18n="kt.preview.head">Live preview</div>
+            <canvas id="kt-preview" class="kt-canvas" width="256" height="96" role="img" data-i18n-aria="kt.preview.aria" aria-label="Live preview looping the picked animation on a sample title"></canvas>
+            <div class="kt-note" data-i18n="kt.preview.note">The preview loops the pick with the engine’s own state function — what loops here is what the export renders (motion offsets ride a canvas scale so a full-frame slide reads in the mini canvas).</div>
+          </div>
+          <div id="kt-status" class="kt-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="kt-apply" class="mini pill accent" data-i18n="kt.apply" data-i18n-title="kt.apply.title" title="Apply the picked animation to the selected clip (ONE undo step; a kinetic pick rides the additive kinetic carrier key, a legacy pick clears it)">💧 Apply to clip</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

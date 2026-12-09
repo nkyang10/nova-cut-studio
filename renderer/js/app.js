@@ -33,6 +33,10 @@ import {
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy,
   attachWords, clearWords, hasWordTimings, sanitizeWordTimings,
+  // Sprint 77B (task-132): wrapSubText - the kinetic card's preview wraps
+  // like the exporter's titleText (the stagger kinds derive their units the
+  // same way), so the mini preview mirrors the export's line breaks.
+  wrapSubText,
   // Sprint 30B (task-66): the S30-A profile engine - cuesToSrtProfiled drives
   // the ⬇ Export (.srt) path; the registry/lookup/breaking helpers drive the
   // Captions-tab profile picker + the live line-break preview.
@@ -58,7 +62,21 @@ import {
   planRemovedClipIds, clampSelectionRange, computeChipWindow,
   bulkTimingTargets, runBulkEstimation, hitsToCueIndexes
 } from './transcript.js';
-import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, FIT_IDS, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
+// Sprint 77B (task-132): TITLE_ANIM_IDS (the legacy title-animation gate -
+// the kinetic picker's legacy family writes it) + fontFor (the card preview's
+// CJK/emoji face pick, the same resolver preview.js uses).
+import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, FIT_IDS, TRANSITION_NAMES, TRANSITION_LIST, TITLE_ANIM_IDS, fontFor } from './util.js';
+// Sprint 77B (task-132): the S77-A kinetic-typography engine (READ-ONLY this
+// sprint) - the ✨ Text animation card builds its grouped picker from
+// KINETIC_ANIMATIONS, gates the apply on KINETIC_LEGACY_IDS (a legacy pick
+// clears the kinetic carrier key and rides title.animation) and loops the
+// live canvas preview with kineticStateAt/animationSpecToCanvas (the mirror
+// the engine guarantees agrees with the drawtext expressions). NAMED imports
+// (the lutmanager.js precedent - every name is kinetic-prefixed or unique).
+import {
+  KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS,
+  kineticStateAt, animationSpecToCanvas
+} from './kinetictext.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -16926,6 +16944,8 @@ function openHelp() {
       [t('help.row.looks'), t('help.row.looks.keys')],
       // Sprint 74B (task-127): Color Workflow / Group Grading GUI (selection/track/sequence groups + patch/LOOK grades + ONE-undo-step apply + B-roll match + recipes)
       [t('help.row.gg'), t('help.row.gg.keys')],
+      // Sprint 77B (task-132): Kinetic Typography GUI (20-id kinetic set grouped seven ways + live canvas preview + ONE-undo-step apply on the additive title.kinetic carrier)
+      [t('help.row.kinetic'), t('help.row.kinetic.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22234,6 +22254,308 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------
+// PLACEMENT: this section rides ABOVE the S69B section on purpose - the
+// S71-B apply pin counts the setClipProp call sites from its section marker
+// to EOF (its "exactly two" contract), so a section carrying setClipProp
+// call sites may not ride below the S71B marker; THIS section carries TWO
+// (the two branches of the card apply - the kinetic write + the legacy
+// clear, both riding the ONE undo-step apply). The S77-B dev hooks ride
+// ABOVE ingestLoudnessMeasure (the S62-B way - its pin stands) and call into
+// this section's apply entry point (the hook lines themselves carry no
+// setClipProp). The Studio CARD order is unaffected - the HTML carries the
+// placement (the ✨ card rides after the 🧩 group-grading card), and boot
+// wires wireKineticTextCard() after wireGroupGradingCard().
+//
+// The GUI half of renderer/js/kinetictext.js (the S77-A engine, READ-ONLY):
+// the ✨ Text animation card in the Studio panel - kinetic typography
+// (research N45: kinetic typography is a 2026 category) on the engine's
+// 20-id registry. SURFACE DECISION (documented, mirrored in index.html): a
+// Studio card (the S69-B/S70-B/S74-B precedent) instead of the inspector's
+// Title overlay section - that section lives in props.js (outside this
+// sprint's write scope) and carries only the four legacy animations, while
+// the kinetic set (20 ids grouped seven ways + a live canvas preview) needs
+// card room.
+//
+// FLOWS
+//   - PICKER: the FULL kinetic set grouped seven ways (legacy / slides /
+//     wipes / scale / pulse / exit / typewriter-stagger - the engine's
+//     family vocabulary legacy/move/hard/scale/osc/exit/steps), options
+//     runtime-built (the renderDuckSourceOptions / renderLutBrowser
+//     precedent) so the locale switcher re-labels them live.
+//   - PREVIEW: the mini canvas loops the pick on a sample title (the
+//     selected clip's own title text/size/colour when a clip is selected,
+//     the localized sample string otherwise) through the engine's
+//     kineticStateAt() - the mirror the engine guarantees agrees with the
+//     generated drawtext expressions - with the motion descriptor
+//     (animationSpecToCanvas) setting the loop period. Motion offsets ride
+//     a canvas/project scale so a full-frame slide reads in the mini
+//     canvas; the loop shows one entrance -> exit cycle within the clip's
+//     duration, capped for the mini canvas.
+//   - APPLY (the one-undo-step contract): a KINETIC pick writes the
+//     additive title.kinetic carrier key (title.animation keeps its legacy
+//     value - validate.js whitelists THAT field only, so the carrier passes
+//     through untouched; the exporter's additive titleFilter cases + the
+//     preview's kinetic mirror render it). A LEGACY pick clears the carrier
+//     (kinetic: null = absent - the S72-B absent-stays-absent precedent)
+//     and rides title.animation, so old projects round-trip byte-stably.
+//     ONE setClipProp call = ONE undo step.
+const KT_GROUPS = Object.freeze([
+  { family: 'legacy', key: 'kt.group.legacy' },
+  { family: 'move', key: 'kt.group.slides' },
+  { family: 'hard', key: 'kt.group.wipes' },
+  { family: 'scale', key: 'kt.group.scale' },
+  { family: 'osc', key: 'kt.group.pulse' },
+  { family: 'exit', key: 'kt.group.exit' },
+  { family: 'steps', key: 'kt.group.steps' }
+]);
+// The same kinetic id gate the exporter's titleFilter() + the preview's
+// drawClipTitle() route on: known non-legacy ids only (legacy ids + unknown
+// values keep the pre-S77-B paths byte-identically - the engine header's
+// additive-only contract).
+const KINETIC_NEW_IDS = new Set(
+  KINETIC_ANIMATIONS.filter((a) => !KINETIC_LEGACY_IDS.includes(a.id)).map((a) => a.id)
+);
+const KT_PREVIEW_MAX_LOOP = 3; // seconds - the mini canvas never loops a long clip's full duration
+let ktSelected = 'fade';    // the picker's app-side pick until 💧 Apply (preview-only, the S71-B gesture)
+let ktPreviewStart = 0;     // the preview loop's epoch (performance.now ms; restarts per pick)
+
+function ktLabelOf(id) {
+  return typeof id === 'string' && KINETIC_NEW_IDS.has(id) ? t(`kt.anim.${id}`) : t('kt.anim.fade');
+}
+
+// The picker's grouped options (runtime-built: the seven KT_GROUPS in the
+// documented order, one option per registry member of the group).
+function ktRenderOptions() {
+  const sel = $('kt-anim');
+  if (!sel) return;
+  const keep = ktSelected;
+  sel.innerHTML = '';
+  for (const g of KT_GROUPS) {
+    const og = document.createElement('optgroup');
+    og.label = t(g.key);
+    for (const a of KINETIC_ANIMATIONS) {
+      if (a.family !== g.family) continue;
+      const op = document.createElement('option');
+      op.value = a.id;
+      op.textContent = t(`kt.anim.${a.id}`);
+      og.appendChild(op);
+    }
+    sel.appendChild(og);
+  }
+  sel.value = KINETIC_NEW_IDS.has(keep) ? keep : 'fade';
+}
+
+// The picker follows the selection: the clip's kinetic carrier id when it
+// carries one, its legacy animation otherwise (the apply writes BOTH
+// surfaces - a legacy pick clears the carrier key).
+function ktSyncToSelection() {
+  const c = selectedClip();
+  const kin = c && c.title && typeof c.title.kinetic === 'string' && KINETIC_NEW_IDS.has(c.title.kinetic)
+    ? c.title.kinetic : null;
+  const legacyAnim = c && c.title && TITLE_ANIM_IDS.includes(c.title.animation) ? c.title.animation : 'fade';
+  ktSelected = kin || legacyAnim;
+  const sel = $('kt-anim');
+  if (sel) sel.value = ktSelected;
+}
+
+function ktRenderTarget() {
+  const el = $('kt-target');
+  if (!el) return;
+  const c = selectedClip();
+  // cmClipName: the S71-B section's display-name helper (the media name; a
+  // removed media degrades to the clip id - never a throw)
+  el.textContent = c ? t('kt.target.clip', { name: cmClipName(c) }) : t('kt.target.none');
+}
+
+function ktRenderStatus() {
+  const el = $('kt-status');
+  if (!el) return;
+  const c = selectedClip();
+  if (!c) { el.textContent = t('kt.status.noclip'); return; }
+  el.textContent = t('kt.status.ready', { name: cmClipName(c), anim: ktLabelOf(ktSelected) });
+}
+
+function renderKtAll() {
+  ktRenderOptions();
+  ktSyncToSelection();
+  ktRenderTarget();
+  ktRenderStatus();
+  ktPreviewStart = performance.now();
+}
+
+// ---------- apply (the one-undo-step contract) ----------
+function ktApplyNow() {
+  const c = selectedClip();
+  if (!c) { toast(t('kt.apply.noclip'), 'warn'); return; }
+  const id = ktSelected;
+  if (typeof id !== 'string' || !KINETIC_NEW_IDS.has(id)) { toast(t('kt.apply.bad'), 'warn'); return; }
+  const name = cmClipName(c);
+  const anim = ktLabelOf(id);
+  if (KINETIC_LEGACY_IDS.includes(id)) {
+    // a legacy pick rides the untouched legacy surface: title.animation
+    // carries it and the kinetic carrier key is CLEARED (null = absent -
+    // the exporter gate, the validate whitelist and the canvas mirror all
+    // read null as "no kinetic animation"; the S72-B absent-stays-absent
+    // precedent keeps old projects byte-stable)
+    setClipProp(c.id, 'title', { animation: id, kinetic: null });
+  } else {
+    // a kinetic pick rides the additive carrier key (title.animation keeps
+    // its legacy value - validate.js whitelists that field only)
+    setClipProp(c.id, 'title', { kinetic: id });
+  }
+  toast(t('kt.apply.done', { anim, name }));
+  setStatus(t('kt.apply.done', { anim, name }));
+  ktRenderStatus();
+}
+
+// ---------- live canvas preview ----------
+// The card's mini canvas loops the picked animation (see the section
+// header's PREVIEW flow). The per-frame state is the engine's
+// kineticStateAt(); unit derivation mirrors the exporter's kineticTitleFilter()
+// (typewriter: the wrapped text with newlines collapsed - the exporter's
+// literal emit, a 1:1 character map; wordstagger: one measured row;
+// linestagger: the wrapped lines stacked on the house 1.22 line height).
+function ktCharsPerLine(W, size) {
+  // the preview.js charsPerLine rule (the wrap the exporter's titleText uses)
+  return clamp(Math.floor(W / (Math.max(8, size) * 0.55)), 14, 72);
+}
+
+function ktPreviewSource() {
+  const c = selectedClip();
+  const tt = c && c.title;
+  if (tt && typeof tt.text === 'string' && tt.text.trim()) {
+    const sizeRaw = Number(tt.size);
+    return {
+      text: tt.uppercase ? tt.text.toUpperCase() : tt.text,
+      size: Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 64,
+      color: /^#[0-9a-fA-F]{6}$/.test(tt.color || '') ? tt.color : '#ffffff'
+    };
+  }
+  return { text: t('kt.preview.sample'), size: 64, color: '#ffffff' };
+}
+
+function ktPreviewFace(text) {
+  // the same face pick preview.js's textFace makes (CJK / emoji / rounded)
+  const picked = fontFor(text, { family: 'rounded' });
+  if (picked.indexOf('msyh') !== -1) return "'Microsoft YaHei', 'Segoe UI', sans-serif";
+  if (picked.indexOf('seguiemj') !== -1) return "'Segoe UI Emoji', 'Segoe UI', sans-serif";
+  return "Fredoka, Nunito, 'Segoe UI', sans-serif";
+}
+
+function ktPreviewFrame() {
+  requestAnimationFrame(ktPreviewFrame);
+  const cv = $('kt-preview');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const p = state.project;
+  const PW = p ? Math.max(2, p.width) : 1920;
+  const PH = p ? Math.max(2, p.height) : 1080;
+  const cw = cv.width, ch = cv.height;
+  const c = selectedClip();
+  const dur = c ? Math.max(0.2, clipEnd(c) - c.start) : 1;
+  const spec = { animation: ktSelected, duration: dur };
+  const motion = animationSpecToCanvas(spec, { width: PW, height: PH });
+  const period = Math.min(Math.max(0.6, motion.duration), KT_PREVIEW_MAX_LOOP);
+  const t = ((performance.now() - ktPreviewStart) / 1000) % period;
+  const src = ktPreviewSource();
+  const scale = cw / PW; // motion offsets ride a canvas/project scale
+  const size = Math.max(12, src.size * scale); // a readable floor for the mini canvas
+  const family = ktPreviewFace(src.text);
+  ctx.clearRect(0, 0, cw, ch);
+  ctx.fillStyle = '#17141C'; // the preview canvas's own backdrop (preview.js)
+  ctx.fillRect(0, 0, cw, ch);
+  const drawLine = (text, x, y, alpha, fs) => {
+    if (!text || alpha <= 0.004) return;
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.font = `700 ${Math.max(8, Math.round(fs))}px ${family}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = Math.max(2, fs / 16);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,.55)'; // the drawTextBlock outline stance
+    ctx.strokeText(text, x, y);
+    ctx.fillStyle = src.color;
+    ctx.fillText(text, x, y);
+  };
+  const stateOpts = { fontSize: size, width: PW, height: PH };
+  if (motion.type === 'typewriter') {
+    // the exporter's literal emit collapses newlines to spaces - mirror the
+    // reveal 1:1 (kineticStateAt counts code points, \n included)
+    const flat = src.text.replace(/\r/g, '').replace(/\n/g, ' ');
+    const st = kineticStateAt(spec, t, { ...stateOpts, charCount: Array.from(flat).length });
+    drawLine(flat.slice(0, st.charCount), cw / 2 + st.dx * scale, ch / 2 + st.dy * scale, st.alpha, size);
+    return;
+  }
+  if (motion.type === 'stagger') {
+    const wrapped = ktWrapPreview(src);
+    const units = ktStaggerUnits(motion, wrapped);
+    const st = kineticStateAt(spec, t, { ...stateOpts, unitCount: units.length });
+    const alphas = Array.isArray(st.unitAlphas) ? st.unitAlphas : [];
+    if (motion.id === 'linestagger') {
+      const lh = size * 1.22; // the house line height (drawTextBlock)
+      units.forEach((ln, i) => {
+        const a = alphas[i] == null ? 1 : alphas[i];
+        drawLine(ln, cw / 2 + st.dx * scale, ch / 2 + st.dy * scale + (i - (units.length - 1) / 2) * lh, a, size);
+      });
+    } else {
+      // one staggered row: measured words + one space gap, centred as a line
+      ctx.font = `700 ${Math.max(8, Math.round(size))}px ${family}`;
+      const spaceW = ctx.measureText(' ').width;
+      const widths = units.map((u) => ctx.measureText(u).width);
+      const total = widths.reduce((s2, w) => s2 + w, 0) + spaceW * Math.max(0, units.length - 1);
+      let pen = cw / 2 - total / 2 + st.dx * scale;
+      units.forEach((u, i) => {
+        const a = alphas[i] == null ? 1 : alphas[i];
+        drawLine(u, pen + widths[i] / 2, ch / 2 + st.dy * scale, a, size);
+        pen += widths[i] + spaceW;
+      });
+    }
+    return;
+  }
+  // single kinds: the state's alpha/dx/dy/scale (the motion descriptor's
+  // type - alpha/hard/osc - is already baked into the state)
+  const st = kineticStateAt(spec, t, stateOpts);
+  const lines = src.text.split('\n');
+  const lh = size * 1.22;
+  lines.forEach((ln, i) => {
+    drawLine(ln, cw / 2 + st.dx * scale, ch / 2 + st.dy * scale + (i - (lines.length - 1) / 2) * lh, st.alpha, size * st.scale);
+  });
+}
+
+// The preview's wrap (the exporter's titleText rule at the PROJECT width):
+// the stagger kinds derive their units from the wrapped text like the
+// exporter's kineticTitleFilter does.
+function ktWrapPreview(src) {
+  const p = state.project;
+  const PW = p ? Math.max(2, p.width) : 1920;
+  return wrapSubText(src.text, ktCharsPerLine(PW, src.size));
+}
+
+function ktStaggerUnits(motion, wrapped) {
+  return motion.id === 'linestagger'
+    ? wrapped.split('\n').filter((l) => l.trim())
+    : wrapped.split(/\s+/).filter(Boolean);
+}
+
+function wireKineticTextCard() {
+  const sel = $('kt-anim');
+  if (sel) {
+    sel.addEventListener('change', (e) => {
+      const id = e.target.value;
+      ktSelected = KINETIC_NEW_IDS.has(id) ? id : 'fade';
+      ktPreviewStart = performance.now(); // restart the loop from 0 on every pick
+      ktRenderStatus();
+    });
+  }
+  $('kt-apply').addEventListener('click', () => ktApplyNow());
+  on('selection', () => { ktSyncToSelection(); ktRenderTarget(); ktRenderStatus(); });
+  onLocaleChange(() => { ktRenderOptions(); ktRenderTarget(); ktRenderStatus(); });
+  renderKtAll();
+  requestAnimationFrame(ktPreviewFrame); // the loop runs for the session (a 256x96 fill - cheap)
+}
+
 // ---------- Sprint 69B (task-119): Color Scopes GUI ----------
 // The S69-A scopes engine (renderer/js/scopes.js - READ-ONLY, commit 8e1e6ce)
 // shapes scope DATA from pixels; the GUI owns decode/sample (the engine's
@@ -25214,6 +25536,7 @@ async function boot() {
   wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
   wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
   wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
+  wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -25288,6 +25611,7 @@ async function boot() {
   renderLutBrowser(); // Sprint 70B: the LUT card's list + library state text
   renderLooksBrowser(); // Sprint 73B: the looks card's list + library state text
   renderGgAll(); // Sprint 74B: the group-grading card's pickers + group info + preview + recipes + status
+  renderKtAll(); // Sprint 77B: the text-animation card's options + target + status + preview loop
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -25884,6 +26208,29 @@ async function boot() {
           warnings: result.warnings.slice()
         };
       },
+      // Sprint 77B (task-132): Kinetic Typography GUI - session inspection +
+      // the picker setter + the apply entry point for automation parity (the
+      // S77-A engine stays a pure import; the card state is the GUI's). The
+      // hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its pin
+      // stands); ktApplyNow rides the S77B section's setClipProp branches
+      // (the hook line itself carries none).
+      getKineticSession: () => ({
+        selected: ktSelected,
+        clipId: selectedClip() ? selectedClip().id : null,
+        groups: KT_GROUPS.map((g) => g.family),
+        groupSizes: KT_GROUPS.map((g) => KINETIC_ANIMATIONS.filter((a) => a.family === g.family).length),
+        legacyIds: KINETIC_LEGACY_IDS.slice()
+      }),
+      ktSetAnimation: (id) => {
+        if (typeof id !== 'string' || !KINETIC_NEW_IDS.has(id)) return false;
+        ktSelected = id;
+        const sel = $('kt-anim');
+        if (sel) sel.value = id;
+        ktPreviewStart = performance.now();
+        ktRenderStatus();
+        return true;
+      },
+      ktApplyNow: () => ktApplyNow(),
       ingestLoudnessMeasure
     };
   }

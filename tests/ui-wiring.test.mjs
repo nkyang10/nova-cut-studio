@@ -7559,3 +7559,350 @@ test('S75: i18n - the phase-9 zh naturalness re-wording + the coverage bar', () 
   assert.equal(rep.pct, 100);
   assert.ok(rep.total >= 2878, `the phase-9 catalog stands at ${rep.total} keys`);
 });
+
+// =====================================================================
+// Sprint 77B (task-132) - Kinetic Typography GUI: the ✨ Studio card (the
+// 20-id kinetic picker grouped seven ways + the live canvas preview + the
+// ONE-undo-step apply on the additive title.kinetic carrier key), the
+// ADDITIVE exporter/preview wiring (kinetic ids render; the legacy ids
+// none/fade/pop/slideup stay byte-identical; unknown ids keep falling back
+// to fade), the i18n family and the ?dev=1 hooks, on the S77-A engine
+// (kinetictext.js - READ-ONLY). Same hermetic static-assert pattern as the
+// S69-B/S70-B/.../S74-B blocks above, PLUS functional graph pins through
+// the real exporter (the legacy byte-stability contract) - the fixtures
+// ride the shared helpers (a second import statement; ESM hoists it).
+// =====================================================================
+import { core as core77, media as media77, clip as clip77, track as track77, project as project77, settings as settings77 } from './helpers.mjs';
+
+const EXPK = await core77('exporter');
+const KTK = await import('../renderer/js/kinetictext.js');
+
+// the graph builder the functional pins ride (the exporter.test.mjs shape:
+// settings 640x360, one 2s clip, a title at 320/180 size 64)
+function kineticGraph(titleExtra, anim) {
+  const p = project77([track77('vt', 'video', [clip77('c', 'm1', 0, 2, { title: { on: true, text: 'hi there', x: 320, y: 180, size: 64, color: '#ffffff', animation: anim || 'fade', ...titleExtra } })])], [media77('m1', 'clip1.mp4', 'video', 10)]);
+  const r = EXPK.buildExportArgs(p, settings77(), 'out.mp4', { warnings: [] });
+  return r.filterScript || r.args[r.args.indexOf('-filter_complex') + 1];
+}
+
+test('S77-B: the kinetic card ships as a Studio card with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel AFTER the 🧩 group-grading card (the
+  // documented placement: the kinetic text surface follows the color
+  // cluster's capstone)
+  assert.match(html, /<div class="card" id="kt-card">/);
+  const ggIdx = html.indexOf('id="gg-card"');
+  const ktIdx = html.indexOf('id="kt-card"');
+  assert.ok(ggIdx > 0 && ktIdx > ggIdx, 'the ✨ text-animation card must ride under the 🧩 group-grading card');
+  // the fixed containers live in the markup (the picker options are
+  // runtime-built in app.js - the renderDuckSourceOptions precedent)
+  for (const id of ['kt-target', 'kt-anim', 'kt-preview', 'kt-status', 'kt-apply']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the preview canvas carries role=img (the S69-B scope-canvas stance: it
+  // repaints per frame, so it carries NO aria-live); the status line carries
+  // aria-live="polite" (the S59-B announce contract)
+  assert.match(html, /<canvas id="kt-preview"[^>]*role="img"/);
+  assert.ok(!/id="kt-preview"[^>]*aria-live/.test(html), 'the preview canvas repaints per frame - no aria-live');
+  assert.match(html, /<div id="kt-status" class="kt-status" aria-live="polite"><\/div>/);
+  // the S77-A engine is imported (named imports - the kinetictext.js surface)
+  assert.match(appJs, /import \{\s*\n\s*KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS,\s*\n\s*kineticStateAt, animationSpecToCanvas\s*\n\} from '\.\/kinetictext\.js';/);
+  // boot wiring: wireKineticTextCard() rides AFTER wireGroupGradingCard()
+  // (the card order follows) and the card paints at boot
+  assert.match(appJs, /function wireKineticTextCard\(\) \{/);
+  const ggWire = appJs.indexOf('wireGroupGradingCard(); // Sprint 74B');
+  const ktWire = appJs.indexOf('wireKineticTextCard(); // Sprint 77B');
+  assert.ok(ggWire > 0 && ktWire > ggWire, 'boot wires wireKineticTextCard() after wireGroupGradingCard()');
+  assert.match(appJs, /renderKtAll\(\); \/\/ Sprint 77B: the text-animation card's options \+ target \+ status \+ preview loop/);
+});
+
+test('S77-B: the picker offers the FULL kinetic set grouped seven ways', () => {
+  // the seven groups in the documented order (legacy / slides / wipes /
+  // scale / pulse / exit / typewriter-stagger - the engine's family
+  // vocabulary legacy/move/hard/scale/osc/exit/steps)
+  assert.match(appJs, /const KT_GROUPS = Object\.freeze\(\[\s*\n\s*\{ family: 'legacy', key: 'kt\.group\.legacy' \},\s*\n\s*\{ family: 'move', key: 'kt\.group\.slides' \},\s*\n\s*\{ family: 'hard', key: 'kt\.group\.wipes' \},\s*\n\s*\{ family: 'scale', key: 'kt\.group\.scale' \},\s*\n\s*\{ family: 'osc', key: 'kt\.group\.pulse' \},\s*\n\s*\{ family: 'exit', key: 'kt\.group\.exit' \},\s*\n\s*\{ family: 'steps', key: 'kt\.group\.steps' \}\s*\n\]\);/);
+  // every group label + every registry id label resolves in BOTH catalogs
+  // (the options are runtime-built from the ENGINE registry - a new engine
+  // id without a label key is a catalog gap, never a silent option)
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const g of ['legacy', 'slides', 'wipes', 'scale', 'pulse', 'exit', 'steps']) {
+    assert.equal(typeof en[`kt.group.${g}`], 'string', `en.kt.group.${g} must exist`);
+    assert.equal(typeof zh[`kt.group.${g}`], 'string', `zh-CN.kt.group.${g} must exist`);
+  }
+  for (const a of KTK.KINETIC_ANIMATIONS) {
+    assert.equal(typeof en[`kt.anim.${a.id}`], 'string', `en.kt.anim.${a.id} must exist`);
+    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-CN.kt.anim.${a.id} must exist`);
+  }
+  // the groups partition the registry (every engine id rides exactly one
+  // group - the picker never drops an id)
+  const grouped = KTK.KINETIC_ANIMATIONS.filter((a) => ['legacy', 'move', 'hard', 'scale', 'osc', 'exit', 'steps'].includes(a.family));
+  assert.equal(grouped.length, KTK.KINETIC_ANIMATIONS.length, 'the seven groups must cover the full registry');
+  // runtime-built grouped options (the renderLutBrowser / renderDuckSourceOptions precedent)
+  assert.match(appJs, /function ktRenderOptions\(\) \{/);
+  assert.match(appJs, /const og = document\.createElement\('optgroup'\);/);
+  assert.match(appJs, /op\.textContent = t\(`kt\.anim\.\$\{a\.id\}`\);/);
+  // the locale switcher re-labels the picker live (the renderLutBrowser
+  // subscription precedent)
+  assert.match(appJs, /onLocaleChange\(\(\) => \{ ktRenderOptions\(\); ktRenderTarget\(\); ktRenderStatus\(\); \}\);/);
+  // the picker gate: the SAME known-non-legacy id set the exporter + the
+  // preview mirror route on
+  assert.match(appJs, /const KINETIC_NEW_IDS = new Set\(\s*\n\s*KINETIC_ANIMATIONS\.filter\(\(a\) => !KINETIC_LEGACY_IDS\.includes\(a\.id\)\)\.map\(\(a\) => a\.id\)\s*\n\);/);
+});
+
+test('S77-B: apply rides ONE undo step - kinetic pick writes title.kinetic, legacy pick clears it', () => {
+  // the guards (the house apply-guard shape)
+  assert.match(appJs, /if \(!c\) \{ toast\(t\('kt\.apply\.noclip'\), 'warn'\); return; \}/);
+  assert.match(appJs, /if \(typeof id !== 'string' \|\| !KINETIC_NEW_IDS\.has\(id\)\) \{ toast\(t\('kt\.apply\.bad'\), 'warn'\); return; \}/);
+  // the two branches: a KINETIC pick writes the additive carrier key (title
+  // .animation keeps its legacy value - validate.js whitelists that field
+  // only); a LEGACY pick clears the carrier (null = absent - the S72-B
+  // absent-stays-absent precedent) and rides title.animation
+  assert.match(appJs, /setClipProp\(c\.id, 'title', \{ kinetic: id \}\);/);
+  assert.match(appJs, /setClipProp\(c\.id, 'title', \{ animation: id, kinetic: null \}\);/);
+  // the section slice (marker -> the S69B marker down): the apply's TWO
+  // branches (the kinetic write + the legacy clear - both ride the ONE
+  // undo-step apply, exactly two call sites like the S74-B group apply +
+  // B-roll pass). The section carries the placement ABOVE the S69B marker
+  // on purpose - the S71-B pin counts setClipProp from ITS marker to EOF
+  // (its "exactly two" contract), so a setClipProp-carrying section may not
+  // ride below the S71B marker.
+  const ktStart = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------');
+  const ktEnd = appJs.indexOf('// ---------- Sprint 69B (task-119): Color Scopes GUI ----------', ktStart);
+  assert.ok(ktStart > 0 && ktEnd > ktStart, 'the S77B section must exist and ride ABOVE the S69B section');
+  const sectionCode = appJs
+    .slice(ktStart, ktEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 2,
+    'the kinetic apply carries exactly two setClipProp call sites (the kinetic write + the legacy clear - both branches of the ONE undo-step apply)');
+  assert.match(sectionCode, /function ktApplyNow\(\) \{/);
+  // the section header documents the placement stance (the S72-B/S73-B/S74-B precedent)
+  assert.match(appJs.slice(ktStart, ktEnd), /PLACEMENT: this section rides ABOVE the S69B section on purpose/);
+});
+
+test('S77-B: the live canvas preview rides kineticStateAt + the motion descriptor', () => {
+  // the loop is the engine's mirror: kineticStateAt per frame, the motion
+  // descriptor (animationSpecToCanvas) sets the period + the type gate
+  assert.match(appJs, /const motion = animationSpecToCanvas\(spec, \{ width: PW, height: PH \}\);/);
+  assert.match(appJs, /const period = Math\.min\(Math\.max\(0\.6, motion\.duration\), KT_PREVIEW_MAX_LOOP\);/);
+  assert.match(appJs, /const st = kineticStateAt\(spec, t, stateOpts\);/);
+  // the typewriter reveal mirrors the exporter's collapsed literal emit
+  // (a 1:1 character map, so the char counts stay exact)
+  assert.match(appJs, /const flat = src\.text\.replace\(\/\\r\/g, ''\)\.replace\(\/\\n\/g, ' '\);/);
+  assert.match(appJs, /charCount: Array\.from\(flat\)\.length/);
+  // the stagger kinds derive their units like the exporter (wrapped text)
+  assert.match(appJs, /function ktStaggerUnits\(motion, wrapped\) \{/);
+  // the motion offsets ride a canvas/project scale (a full-frame slide reads
+  // in the mini canvas)
+  assert.match(appJs, /const scale = cw \/ PW; \/\/ motion offsets ride a canvas\/project scale/);
+  // the preview source follows the selection (the clip's own title when one
+  // is selected, the localized sample string otherwise)
+  assert.match(appJs, /return \{ text: t\('kt\.preview\.sample'\), size: 64, color: '#ffffff' \};/);
+});
+
+test('S77-B: the exporter ships the additive kinetic title cases (legacy path untouched)', () => {
+  const expJs = read('renderer/js/exporter.js');
+  // the engine import (named - the kinetictext.js surface)
+  assert.match(expJs, /import \{\s*\n\s*KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, KINETIC_DEFAULTS,\s*\n\s*animationSpecToDrawtext, typewriterSteps, staggerSteps\s*\n\} from '\.\/kinetictext\.js';/);
+  // the gate + the additive branch in titleFilter (the engine header's
+  // documented wiring: legacy ids + unknown ids keep the pre-S77-B path)
+  assert.match(expJs, /function kineticTitleId\(v\) \{\s*\n\s*return typeof v === 'string' && KINETIC_NEW_IDS\.has\(v\) \? v : null;\s*\n\}/);
+  assert.match(expJs, /const kin = kineticTitleId\(title\.kinetic\);\s*\n\s*if \(kin\) \{\s*\n\s*const kinFilter = kineticTitleFilter\(clip, title, kin, W, H, textFiles, warnings, opts\);\s*\n\s*if \(kinFilter\) return kinFilter;\s*\n\s*\}/);
+  // animationExprs() stays legacy-only (the golden envelope generator - the
+  // S77-A engine test mirrors it locally, so it must not move)
+  const exprStart = expJs.indexOf('function animationExprs(anim, entrance, dur) {');
+  const exprEnd = expJs.indexOf('// ---------- S77-B (task-132): additive kinetic-typography title path ----------', exprStart);
+  assert.ok(exprStart > 0 && exprEnd > exprStart, 'animationExprs must ride above the additive kinetic block');
+  assert.ok(!/kinetic/i.test(expJs.slice(exprStart, exprEnd)), 'animationExprs must stay legacy-only');
+  // the steps wiring: the engine's step builders run at build time, one
+  // chained drawtext per step (the engine header's documented shape)
+  assert.match(expJs, /const tw = typewriterSteps\(text, spec\);/);
+  assert.match(expJs, /const sg = staggerSteps\(units, spec, \{ fontSize: size \}\);/);
+  assert.match(expJs, /return tw\.steps\.map\(\(st\) => mkFilter\(/);
+  // the literal step text rides the textOption fallback's normalization
+  // (the textfile channel is keyed per-clip - outside this sprint's scope)
+  assert.match(expJs, /function kineticLiteralText\(s\) \{\s*\n\s*return String\(s == null \? '' : s\)\s*\n\s*\.replace\(\/\\r\/g, ''\)\s*\n\s*\.replace\(\/\\n\/g, ' '\)\s*\n\s*\.replace\(\/'\/g, '\\u2019'\);\s*\n\}/);
+});
+
+test('S77-B: the exporter graph renders kinetic ids AND keeps legacy byte-identical', () => {
+  // ---- the legacy byte-stability contract (the pin family that matters) ----
+  // the legacy fade title draws the exact pre-S77-B string: entrance =
+  // min(0.8, max(0.22, 2*0.28)) = 0.56, fadeOut = 0.56, the CENTER_Y anchor
+  const legacy = kineticGraph({});
+  assert.ok(
+    legacy.includes(`x=320-text_w/2:y=180-text_h/2:alpha='min(1,min(max(0,t/0.56),max(0,(2-t)/0.56)))'`),
+    'the legacy fade drawtext must stay byte-identical'
+  );
+  // an UNKNOWN kinetic id falls back to the legacy path byte-identically
+  // (the engine header's additive-only contract - TITLE_ANIM_IDS' fade fallback)
+  assert.equal(kineticGraph({ kinetic: 'bogus-anim' }), legacy, 'an unknown kinetic id must fall back to the legacy path');
+  // a LEGACY id on the kinetic field keeps the untouched legacy path (title
+  // .animation decides - the gate excludes legacy ids from the kinetic path)
+  assert.equal(kineticGraph({ kinetic: 'fade' }), legacy, 'kinetic fade must equal the legacy fade graph');
+  assert.equal(kineticGraph({ kinetic: 'pop' }), legacy, 'kinetic pop must fall back to the legacy path (fade default)');
+  assert.equal(kineticGraph({ kinetic: 'pop' }, 'pop'), kineticGraph({}, 'pop'), 'a legacy kinetic id must equal the same legacy animation');
+  // ---- the kinetic single-filter cases (the additive wiring renders) ----
+  // zoomin: the fontsize expression REPLACES the static size option (probed
+  // per-frame evaluated) + the alpha ramp rides the legacy envelope
+  const zoom = kineticGraph({ kinetic: 'zoomin' });
+  assert.ok(zoom.includes(`fontsize='max(2,64*(1-pow(max(0,1-min(1,t/0.56)),3)))'`), 'zoomin must carry the generated fontsize expression');
+  assert.ok(zoom.includes(`alpha='min(1,min(max(0,t/0.56),max(0,(2-t)/0.56)))'`), 'zoomin must carry the engine alpha ramp');
+  assert.equal((zoom.match(/drawtext=/g) || []).length, 1, 'a single kinetic id draws ONE drawtext');
+  // slideleft: the CENTER_X substitution extends to the x base (x-text_w/2)
+  const slide = kineticGraph({ kinetic: 'slideleft' });
+  assert.ok(slide.includes(`x='320-text_w/2+640*max(0,1-min(1,t/0.56))'`), 'slideleft must substitute CENTER_X with the x anchor');
+  assert.ok(!slide.includes('y=' + '320'), 'the y anchor stays the static CENTER_Y base');
+  // scalebounce: the easeOutBack fontsize expression
+  const sb = kineticGraph({ kinetic: 'scalebounce' });
+  assert.ok(sb.includes(`fontsize='max(2,64*(1-2.70158*pow(max(0,1-min(1,t/0.56)),3)+1.70158*pow(max(0,1-min(1,t/0.56)),2)))'`), 'scalebounce must carry the generated fontsize expression');
+  // the sticker box rides the kinetic path too (the legacy option shape)
+  const boxed = kineticGraph({ kinetic: 'zoomin', bg: true });
+  assert.ok(boxed.includes('box=1') && boxed.includes('boxborderw='), 'the kinetic path must keep the sticker box options');
+  // ---- the steps kinds (chained drawtext at build time) ----
+  // typewriter: 'hi there' = 8 chars -> 8 chained drawtext with enable
+  // windows (typeDuration = min(0.56*1.5, 1) = 0.84 -> 0.105s per step)
+  const tw = kineticGraph({ kinetic: 'typewriter' });
+  assert.equal((tw.match(/drawtext=/g) || []).length, 8, 'the typewriter title chains one drawtext per step');
+  assert.ok(tw.includes(`enable='between(t,0,0.105)'`), 'the first step must open at t=0');
+  assert.ok(tw.includes(`enable='gte(t,0.735)'`), 'the last step must hold open');
+  assert.ok(tw.includes(`text='hi there'`), 'the step text rides the literal fallback shape');
+  // wordstagger: 2 words -> 2 chained drawtext, delayed alpha ramps, the
+  // centred row anchor (the engine's 0.55*size/char + 0.3*size gap heuristic)
+  const ws = kineticGraph({ kinetic: 'wordstagger' });
+  assert.equal((ws.match(/drawtext=/g) || []).length, 2, 'the word stagger chains one drawtext per word');
+  assert.ok(ws.includes(`x=320-132.8`), 'the first word rides the centred row anchor');
+  assert.ok(ws.includes(`x=320-132.8+89.6`), 'the second word rides the accumulated offset');
+  assert.ok(ws.includes(`alpha='min(1,min(max(0,(t-0)/0.56),max(0,(2-t)/0.56)))'`), 'the first word ramps at t=0');
+  assert.ok(ws.includes(`alpha='min(1,min(max(0,(t-0.12)/0.56),max(0,(2-t)/0.56)))'`), 'the second word rides the stagger delay');
+  // linestagger: 3 wrapped lines -> 3 chained drawtext stacked on the house
+  // 1.22 line height (size 24 -> lh 29.28)
+  const p = project77([track77('vt', 'video', [clip77('c', 'm1', 0, 2, { title: { on: true, text: 'line one\nline two\nline three', x: 320, y: 180, size: 24, color: '#ffffff', kinetic: 'linestagger' } })])], [media77('m1', 'clip1.mp4', 'video', 10)]);
+  const r = EXPK.buildExportArgs(p, settings77(), 'out.mp4', { warnings: [] });
+  const ls = r.filterScript || r.args[r.args.indexOf('-filter_complex') + 1];
+  assert.equal((ls.match(/drawtext=/g) || []).length, 3, 'the line stagger chains one drawtext per line');
+  assert.ok(ls.includes(`y='180-text_h/2-29.28'`) && ls.includes(`y='180-text_h/2+29.28'`), 'the lines stack on the 1.22 line height');
+});
+
+test('S77-B: the preview mirror routes kinetic ids through kineticStateAt (legacy path untouched)', () => {
+  // the engine import (named - the kinetictext.js mirror surface)
+  assert.match(previewJs, /import \{ KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, kineticStateAt \} from '\.\/kinetictext\.js';/);
+  // the gate: the SAME known-non-legacy id set the exporter routes on
+  assert.match(previewJs, /const KINETIC_MIRROR_IDS = new Set\(\s*\n\s*KINETIC_ANIMATIONS\.filter\(a => !KINETIC_LEGACY_IDS\.includes\(a\.id\)\)\.map\(a => a\.id\)\s*\n\);/);
+  // the drawClipTitle branch (additive: the legacy path below stays as shipped)
+  assert.match(previewJs, /const kin = typeof title\.kinetic === 'string' && KINETIC_MIRROR_IDS\.has\(title\.kinetic\)\s*\n\s*\? title\.kinetic : null;\s*\n\s*if \(kin\) \{\s*\n\s*drawKineticTitle\(clip, title, kin, t, alpha, wipe\);\s*\n\s*return;\s*\n\s*\}/);
+  // the mirror function exists and rides the engine state
+  assert.match(previewJs, /function drawKineticTitle\(clip, title, kinId, t, alpha, wipe\) \{/);
+  assert.match(previewJs, /kineticStateAt\(spec, local, stateOpts\)/);
+  // entranceProgress() stays untouched (the legacy envelope - the S77-A
+  // engine test cross-evaluates it, so it must not move)
+  const epStart = previewJs.indexOf('function entranceProgress(anim, t, start, duration) {');
+  const epEnd = previewJs.indexOf('function drawTextBlock(opts) {', epStart);
+  assert.ok(epStart > 0 && epEnd > epStart, 'entranceProgress must ride above drawTextBlock');
+  assert.ok(!/kinetic/i.test(previewJs.slice(epStart, epEnd)), 'entranceProgress must stay legacy-only');
+  // the typewriter mirror collapses newlines like the exporter's literal emit
+  assert.match(previewJs, /const flat = wrapped\.replace\(\/\\r\/g, ''\)\.replace\(\/\\n\/g, ' '\);/);
+});
+
+test('S77-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'kt.title', 'kt.hint',
+    'kt.target.none', 'kt.target.clip',
+    'kt.anim', 'kt.anim.aria', 'kt.anim.title',
+    'kt.group.legacy', 'kt.group.slides', 'kt.group.wipes', 'kt.group.scale',
+    'kt.group.pulse', 'kt.group.exit', 'kt.group.steps',
+    'kt.preview.head', 'kt.preview.aria', 'kt.preview.note', 'kt.preview.sample',
+    'kt.apply', 'kt.apply.title', 'kt.apply.noclip', 'kt.apply.bad', 'kt.apply.done',
+    'kt.status.noclip', 'kt.status.ready',
+    'help.row.kinetic', 'help.row.kinetic.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // every registry id carries a label key in BOTH catalogs (the runtime-built
+  // options read kt.anim.<id> - a gap would surface as the raw key)
+  for (const a of KTK.KINETIC_ANIMATIONS) {
+    assert.equal(typeof en[`kt.anim.${a.id}`], 'string', `en.kt.anim.${a.id} must exist`);
+    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-CN.kt.anim.${a.id} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs ({name}/{anim})
+  for (const [k, params] of Object.entries({
+    'kt.target.clip': ['{name}'],
+    'kt.apply.done': ['{anim}', '{name}'],
+    'kt.status.ready': ['{name}', '{anim}']
+  })) {
+    for (const cat of [en, zh]) {
+      for (const p of params) assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no curly English quotes
+  // (the 「」 house style), no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const familyKeys = [...keys.filter((k) => k.startsWith('kt.')), ...KTK.KINETIC_ANIMATIONS.map((a) => `kt.anim.${a.id}`)];
+  for (const k of familyKeys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!/[“”]/.test(zh[k]), `zh.${k} must ride the house 「」 style, not the curly English quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  for (const k of [...keys, ...KTK.KINETIC_ANIMATIONS.map((a) => `kt.anim.${a.id}`)]) {
+    assert.ok(!tokenRe.test(en[k]), `en.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 文字动画 / 打字机 / 逐词交错 / 逐行交错 (never a
+  // transliteration); the help row points at the Studio card (house convention)
+  assert.equal(zh['kt.title'], '✨ 文字动画');
+  assert.equal(zh['kt.anim.typewriter'], '打字机');
+  assert.equal(zh['kt.anim.wordstagger'], '逐词交错');
+  assert.equal(zh['kt.anim.linestagger'], '逐行交错');
+  assert.equal(zh['kt.apply'], '💧 应用到片段');
+  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字动画');
+  assert.notEqual(zh['kt.hint'], en['kt.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.kinetic'].endsWith('.'), 'en.help.row.kinetic must ride the house fragment style');
+  assert.ok(!zh['help.row.kinetic'].endsWith('。'), 'zh.help.row.kinetic must ride the house fragment style');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S77-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.kinetic'\), t\('help\.row\.kinetic\.keys'\)\],/);
+  // the dev hooks expose the session + the picker setter + the apply entry
+  // point for automation parity (the S77-A engine stays a pure import; the
+  // card state is the GUI's)
+  assert.match(appJs, /getKineticSession: \(\) => \(\{/);
+  assert.match(appJs, /selected: ktSelected,/);
+  assert.match(appJs, /groups: KT_GROUPS\.map\(\(g\) => g\.family\),/);
+  assert.match(appJs, /ktSetAnimation: \(id\) => \{/);
+  assert.match(appJs, /ktApplyNow: \(\) => ktApplyNow\(\),/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S77B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S77-B: the kinetic CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 77B (task-132): Kinetic Typography GUI =====');
+  assert.ok(start > 0, 'the S77-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-* namespaces belong to the
+  // scene-cut rows + the color-cluster cards (the S47/S69-B/.../S74-B
+  // collision guards): the kinetic card rides .kt-* only
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-']) {
+    assert.ok(!stripped.includes(ns), `the S77-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S77-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives on its CANVAS preview, never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S77-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S77-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S77-B CSS must not introduce keyframes');
+});

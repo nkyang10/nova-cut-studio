@@ -3746,3 +3746,37 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 77B (task-132): Kinetic Typography GUI ===== */
+/* Namespaced .kt-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B/S72-B/S73-B/S74-B collision-guard convention - the
+   .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-* namespaces belong to the scene-cut
+   rows + the color-cluster cards). No transitions/animations/keyframes (the
+   S43/S67 motion stance - the card's motion lives on its CANVAS preview,
+   never in CSS). The card reuses the house blocks (.card / .card-head /
+   .beats-info / .mini pill(.accent) / .acb-actions); only the target line,
+   the preview block, the note and the status are new. Every color rides the
+   house tokens (no hardcoded hex, the S69-B token stance). */
+.kt-target {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-soft);
+  margin-top: 2px; font-variant-numeric: tabular-nums;
+}
+.kt-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.kt-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.kt-canvas {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface);
+}
+.kt-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.kt-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

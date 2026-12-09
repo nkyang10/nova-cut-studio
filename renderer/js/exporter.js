@@ -34,6 +34,19 @@ import { buildColorFilters, lutById } from './color.js';
 // engines, so the import is direct (no mirror needed here; main.js's CJS
 // probe mirror is separate).
 import { encoderArgs, HW_PREFERENCE_ALL } from './encoders.js';
+// Sprint 77B (task-132): the S77-A kinetic-typography engine (kinetictext.js
+// - READ-ONLY). The ADDITIVE titleFilter cases delegate the NEW kinetic ids
+// to the engine's generators (the engine header's documented wiring):
+// animationSpecToDrawtext shapes the single-filter alpha/x/y/fontsize
+// expressions, typewriterSteps/staggerSteps shape the chained per-step
+// drawtext filters. kinetictext.js imports nothing (pure ESM), so this import
+// cannot create a cycle. LEGACY ids (none/fade/pop/slideup) never ride it -
+// they keep the animationExprs() path byte-identically, and unknown ids keep
+// falling back to 'fade' exactly like TITLE_ANIM_IDS does today.
+import {
+  KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, KINETIC_DEFAULTS,
+  animationSpecToDrawtext, typewriterSteps, staggerSteps
+} from './kinetictext.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -640,6 +653,145 @@ function animationExprs(anim, entrance, dur) {
   return { alpha: alphaAll, y: null }; // fade
 }
 
+// ---------- S77-B (task-132): additive kinetic-typography title path ----------
+// The kinetic id gate: a KNOWN non-legacy kinetic id routes to the additive
+// path below; legacy ids (none/fade/pop/slideup) and unknown values keep the
+// pre-S77-B titleFilter path byte-identically (unknown ids fall back to
+// 'fade' exactly like TITLE_ANIM_IDS does today - the engine header's
+// additive-only contract). title.kinetic is a CARRIER key validate.js passes
+// through untouched (it whitelists title.animation only - the keyframes /
+// color absent-stays-absent precedent); legacy projects never carry it.
+const KINETIC_NEW_IDS = new Set(
+  KINETIC_ANIMATIONS.filter(a => !KINETIC_LEGACY_IDS.includes(a.id)).map(a => a.id)
+);
+
+function kineticTitleId(v) {
+  return typeof v === 'string' && KINETIC_NEW_IDS.has(v) ? v : null;
+}
+
+// The steps kinds draw per-step text inline: the textfile channel is keyed
+// per-clip (collectTexts's 't:<id>' entry - outside this sprint's write
+// scope), so each step's prefix rides the textOption fallback's literal
+// shape (the documented normalization: \r dropped, \n collapsed to a space,
+// apostrophes normalised - expansion=none keeps % literal). The collapse is
+// 1:1 per character, so the canvas mirror's char counts stay exact.
+function kineticLiteralText(s) {
+  return String(s == null ? '' : s)
+    .replace(/\r/g, '')
+    .replace(/\n/g, ' ')
+    .replace(/'/g, '\u2019');
+}
+
+// Builds ONE kinetic title as drawtext filter(s) - the engine header's
+// documented additive wiring:
+//   * single-filter kinds: animationSpecToDrawtext()'s alpha/x/y/fontsize
+//     options push onto the legacy option shape; titleFilter's CENTER_Y
+//     substitution extends to CENTER_X (x base = `x-text_w/2`) for the
+//     centered slides; a scalebounce/zoomin fontsize expression REPLACES the
+//     static `fontsize=${size}` option (probed per-frame evaluated).
+//   * steps kinds (typewriter / wordstagger / linestagger): the engine's
+//     step builders run at build time and ONE chained drawtext filter is
+//     emitted per step (joined with ','), each carrying its own text=,
+//     enable= and alpha= plus the shared x/y/fontsize base. The stagger x
+//     offsets ride the engine's 0.55*size/char advance heuristic (the
+//     documented exporter-side approximation - the alpha ramps, the visible
+//     effect, are exact); linestagger stacks the lines on the house 1.22
+//     line height instead (the canvas mirror measures real text).
+function kineticTitleFilter(clip, title, kinId, W, H, textFiles, warnings, opts = {}) {
+  const text = titleText(clip, W);
+  if (!text) return null;
+  const fontDir = opts.fontDir || '';
+  const font = fontFor(text, { fontDir, family: titleFontFamily(clip.title) });
+  const size = Math.max(1, Math.round(num(title.size, DEFAULT_TITLE.size)));
+  const color = colorOf(title.color, DEFAULT_TITLE.color, warnings, `Title ${clip.id}`);
+  const x = Math.round(num(title.x, W / 2));
+  const y = Math.round(num(title.y, H / 2));
+  const dur = Math.max(0.2, num(clip.duration, 1));
+  // entrance stays DERIVED: the engine's normalizeKineticSpec mirrors
+  // titleFilter's min(0.8, max(0.22, dur*0.28)) clamp exactly; duration
+  // rides the clip like the legacy path's animationExprs.
+  const spec = { animation: kinId, duration: dur };
+  const dt = animationSpecToDrawtext(spec, { width: W, height: H, fontSize: size });
+  for (const w of dt.warnings) warnings.push(`Title ${clip.id}: ${w}`);
+  const xBase = `${x}-text_w/2`;
+  const yBase = `${y}-text_h/2`;
+  const boxParts = [];
+  if (title.bg) {
+    const bgColor = colorOf(title.bgColor, '#FF8FC7', warnings, `Title ${clip.id} background`);
+    const a = clamp(num(title.bgOpacity, 0.9), 0, 1);
+    boxParts.push('box=1', `boxcolor=${bgColor}@${round2(a)}`, `boxborderw=${Math.max(4, Math.round(size * 0.35))}`);
+  }
+  const mkFilter = (textOpt, fontsize, extra) => [
+    `drawtext=fontfile='${font}'`,
+    textOpt,
+    'expansion=none',
+    `fontsize=${fontsize}`,
+    `fontcolor=${color}`,
+    'borderw=2',
+    'bordercolor=black@0.45',
+    ...boxParts,
+    ...extra
+  ].join(':');
+  if (dt.kind === 'single') {
+    const extra = [];
+    // CENTER_X extends the legacy CENTER_Y substitution to the x base
+    extra.push(dt.x ? `x='${dt.x.replace('CENTER_X', xBase)}'` : `x=${xBase}`);
+    extra.push(dt.y ? `y='${dt.y.replace('CENTER_Y', yBase)}'` : `y=${yBase}`);
+    if (dt.alpha) extra.push(`alpha='${dt.alpha}'`);
+    return mkFilter(
+      textOption('t:' + clip.id, text, textFiles, warnings),
+      dt.fontsize ? `'${dt.fontsize}'` : size,
+      extra
+    );
+  }
+  if (kinId === 'typewriter') {
+    const tw = typewriterSteps(text, spec);
+    if (!tw.steps.length) return null; // defensive: non-empty text always steps
+    return tw.steps.map((st) => mkFilter(
+      `text='${kineticLiteralText(st.text)}'`,
+      size,
+      [`x=${xBase}`, `y=${yBase}`, `alpha='${st.alpha}'`, `enable='${st.enable}'`]
+    )).join(',');
+  }
+  // wordstagger / linestagger
+  const units = kinId === 'linestagger'
+    ? text.split('\n').filter(l => l.trim())
+    : text.split(/\s+/).filter(Boolean);
+  const sg = staggerSteps(units, spec, { fontSize: size });
+  if (!sg.steps.length) return null; // defensive: non-empty text always steps
+  const n = sg.steps.length;
+  if (kinId === 'wordstagger') {
+    // one staggered line: each word left-anchored at the line's centre minus
+    // its offset (the engine's 0.55*size/char + 0.3*size gap advance
+    // heuristic - documented approximation; the alpha ramps are exact). The
+    // centre offset uses the FULL accumulated width (the last step's dx plus
+    // the last unit's advance + gap), so the row reads centred.
+    const adv = KINETIC_DEFAULTS.charAdvance * size;
+    const gap = KINETIC_DEFAULTS.wordGapFactor * size;
+    const lastDx = n > 1 ? sg.steps[n - 1].dx : 0;
+    const total = n > 1 ? round3(lastDx + units[n - 1].length * adv + gap) : 0;
+    const centre = n > 1 ? round3((total - gap) / 2) : 0;
+    return sg.steps.map((st) => mkFilter(
+      `text='${kineticLiteralText(st.text)}'`,
+      size,
+      [`x=${n > 1 ? `${x}-${centre}${st.dx ? `+${st.dx}` : ''}` : xBase}`, `y=${yBase}`, `alpha='${st.alpha}'`]
+    )).join(',');
+  }
+  // linestagger: each line keeps the centre anchor; the lines stack on the
+  // house 1.22 line height (discrete stacking on the exporter side - the
+  // canvas mirror measures real text, the engine's honesty note)
+  const lh = round3(size * 1.22);
+  return sg.steps.map((st, i) => {
+    const dy = round3((i - (n - 1) / 2) * lh);
+    const yOpt = dy === 0 ? `y=${yBase}` : (dy > 0 ? `y='${yBase}+${dy}'` : `y='${yBase}-${Math.abs(dy)}'`);
+    return mkFilter(
+      `text='${kineticLiteralText(st.text)}'`,
+      size,
+      [`x=${xBase}`, yOpt, `alpha='${st.alpha}'`]
+    );
+  }).join(',');
+}
+
 function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   const title = Object.assign({}, DEFAULT_TITLE, clip.title || {});
   if (!title.on || !title.text) return null;
@@ -653,6 +805,16 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   const x = Math.round(num(title.x, W / 2));
   const y = Math.round(num(title.y, H / 2));
   const dur = Math.max(0.2, num(clip.duration, 1));
+  // S77-B (task-132): ADDITIVE kinetic-typography gate - a KNOWN non-legacy
+  // kinetic id on the title.kinetic carrier key routes to kineticTitleFilter()
+  // (the engine header's documented wiring). No field, a legacy id or an
+  // unknown id keeps the pre-S77-B path byte-identically below (the unknown
+  // ids fall back to 'fade' exactly like TITLE_ANIM_IDS does today).
+  const kin = kineticTitleId(title.kinetic);
+  if (kin) {
+    const kinFilter = kineticTitleFilter(clip, title, kin, W, H, textFiles, warnings, opts);
+    if (kinFilter) return kinFilter;
+  }
   const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
   const entrance = Math.min(0.8, Math.max(0.22, dur * 0.28));
   const exprs = animationExprs(anim, entrance, dur);
