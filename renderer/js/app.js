@@ -223,6 +223,14 @@ import {
   parseCsv, buildBatchSpec, previewVariations, variationQueueSpec,
   BATCH_TEMPLATE_FIELDS, BATCH_RECIPE_PATCH_FIELDS
 } from './batch.js';
+// Sprint 57B (task-100): the S57-A Unattended Batch Render engine (READ-ONLY) -
+// buildBatchRun / runBatch / runSummary / resumeFromFailure wired into the
+// batch render dialog below. Pure ESM (its only import is queueModel.js - no
+// cycle); the UNATTENDED contract (zero dialogs, failures as data) lives in
+// the engine - this sprint only wires the GUI/exporter hooks.
+import {
+  BATCH_STATUSES, buildBatchRun, runBatch, runSummary, resumeFromFailure
+} from './batchRender.js';
 import { executeRecipe, BUILTIN_RECIPES } from './recipes.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
@@ -14483,6 +14491,8 @@ function openHelp() {
       [t('help.row.findmoment'), t('help.row.findmoment.keys')],
       // Sprint 55B (task-98): batch from data (CSV-driven variations)
       [t('help.row.batch'), t('help.row.batch.keys')],
+      // Sprint 57B (task-100): unattended batch render (dozens of renders, machine-processed)
+      [t('help.row.batchrender'), t('help.row.batchrender.keys')],
       // Sprint 38B: beat-synced cutting GUI (snap-to-beats + auto-montage to beat)
       [t('help.row.snapbeats'), t('help.row.snapbeats.keys')],
       [t('help.row.bsmontage'), t('help.row.bsmontage.keys')],
@@ -15651,6 +15661,772 @@ function wireBatch() {
   $('bt-preview-n').addEventListener('input', renderBatchPreview);
 }
 
+// ---------- Sprint 57B (task-100): UNATTENDED BATCH RENDER GUI ----------
+// The GUI half of the S57-A Unattended Batch Render engine (batchRender.js,
+// READ-ONLY): research N36 (phase-7) "queue up dozens of views for the machine
+// to process unattended" - the creator hands the app a LIST of renders and
+// walks away. The engine owns the plan/run/summary/resume semantics
+// (buildBatchRun -> runBatch -> runSummary -> resumeFromFailure); this section
+// owns the house surfaces: the dialog, the batch-source inputs, the execute
+// hook into the REAL export path, and the progress/summary rendering.
+//
+// HOUSE PLACEMENT (documented): the 🤖 toolbar button sits right after 📊
+// Batch from data (the batch-render family, export-adjacent - the S55-B
+// placement precedent). The dialog #batchrender-modal follows #batch-modal in
+// index.html (the S31-B/S37-B/S55-B two-pane precedent: source + list left,
+// run plan + progress + summary right, JS-built rows, modal-actions).
+//
+// BATCH SOURCE (deliverable 1 - the engine accepts compList OR projectList):
+//   - 📋 Queue jobs (compList): the S53-B v2 job shape - the scheduler pool
+//     (held, priority + dependsOn meta) + the live active exporter queue.
+//     START re-renders the selected jobs' definitions as a FRESH unattended
+//     pass (documented caveat): the queue jobs themselves keep their place in
+//     the dock (✕ there cancels them) - the batch pass is independent, because
+//     the engine's plan order must BE the execution order (runBatch is serial;
+//     execute enqueues + waits) and the exporter has no dequeue API.
+//   - 🗂 Recent projects (projectList): the S49 recent-projects list
+//     (ui-prefs 'recentProjects'). Each selected project renders from its
+//     SAVED FILE - read at RUN time (window.api.readProject), never
+//     overwritten - through the S24-B per-job project snapshot (the exporter
+//     renders job.project exactly like any other job; the live timeline stays
+//     untouched). Output lands next to the project file (<project name>.mp4,
+//     Windows-illegal chars slugged, per-run collision suffixes) - NO output
+//     picker: an unattended run never opens a dialog.
+//
+// EXECUTE HOOK -> THE REAL EXPORT PATH (deliverable 2): every step's spec
+// rides the S53-B funnel enqueueQueueJobs() (the house rule: EVERY app-side
+// enqueue rides the funnel - priority/dependsOn meta, the serial gate, the
+// cycle contract), which hands it to the S8 exporter pump (enqueueExports ->
+// runJob -> ffmpeg). runBatch is serial, so the funnel holds at most ONE
+// batch job at a time; a batch job waits behind non-batch queue work exactly
+// like any other job. The hook then waits for THAT job's settle through
+// onExportQueueChange and maps it to the engine contract: done ->
+// { ok: true }; failed/canceled -> { ok: false, error }. Correlation is by
+// SPEC IDENTITY - the (label, path, settings-reference) triple the funnel
+// passes through by reference to the exporter job (the spec IS the render
+// definition; two identical specs would match either settle, which is honest
+// for the same definition).
+//
+// UNATTENDED GUARANTEE (deliverable 2 - the S41/S47/S48/S49/S56-B lesson):
+// the run path NEVER opens a native dialog (no confirm/alert/prompt/
+// exportDialog anywhere in this section) and never blocks on a human:
+// failures, skips and stops are DATA (the engine's results/events). Progress
+// rides the plan rows + the settled-count line (engine events, in-place DOM
+// updates). The only toast surfaces fire AFTER the run settles (the engine
+// contract explicitly allows the GUI to toast once the run is over).
+// ✕/Cancel/Esc hide the dialog WITHOUT stopping the run - the unattended run
+// continues in the queue dock; reopen to watch. ■ Stop is the only stop (it
+// cancels the in-flight job - or removes a pool-waiting one; the remaining
+// steps settle as failed/"stopped" - all resumable via ↻ Resume).
+//
+// SUMMARY + RESUME (deliverable 3): on run-end the dialog shows runSummary's
+// count line + the failed-jobs detail; ↻ Resume remaining feeds
+// resumeFromFailure(results) (failed + skipped, deps ahead of dependents)
+// back into runBatch. The engine's MISSING-DEP-IN-RUN policy makes the resume
+// work (deps that succeeded earlier are not in the resume run -> satisfied).
+// Resume results MERGE into the first run's results by id, so the summary
+// always describes the WHOLE batch.
+//
+// RESTART-PERSISTENCE INTERPLAY (deliverable 4): batch jobs ride the funnel,
+// so they ride the S35/S53-B queue persistence - the 400ms debounced ui-prefs
+// 'exportQueue' snapshot covers them like any queued job, and a crash/kill
+// mid-batch restores them through the dock's Interrupted list (per-job
+// Requeue/Discard, NEVER auto-resumed - the task-71 contract). Two documented
+// boundaries: (1) snapshot-carrying jobs (projectList renders, S55-B-style
+// queue jobs) are excluded from the snapshot (the S35 rule - restoring one
+// without its materialised timeline would render the wrong content); (2) the
+// RUN itself is not persisted (the engine is stateless) - an interrupted
+// batch restores as individual interrupted queue jobs, and RESUME is the
+// within-session recovery path; the results are plain data, so a future
+// sprint can persist them (documented boundary, out of S57-B scope).
+
+let brSourceId = 'queue';       // 'queue' | 'projects' - the selected batch source
+let brSelection = new Set();    // selected item keys of the CURRENT source (queue: job ids; projects: paths)
+let brItems = [];               // the enumerated source items (brEnumerateSources)
+let brLastPlan = null;          // last buildBatchRun result ({ ok, plan, cycle, warnings })
+let brResults = null;           // last runBatch results - plain data (merge across resumes)
+let brPhase = 'source';         // 'source' | 'running' | 'done'
+let brRunning = false;          // the run in flight (re-entrance guard; START coalesces)
+let brCancelRequested = false;  // ■ Stop: the engine has no pause - remaining steps settle as failed/"stopped"
+let brRunTotal = 0;             // the settled-progress denominator (this run's step count)
+let brRunDone = 0;              // the settled-progress numerator (job-settle events this run)
+let brRunOutPaths = new Set();  // per-run output-path dedupe (projectList collision suffixes)
+let brWaitTriple = null;        // { label, path, settings } - the in-flight batch job's spec identity
+let brLastSpecError = null;     // the localized materialization refusal reason (a failed-job error)
+
+// The engine status vocabulary (the row status chips); 'pending'/'rendering'
+// are GUI-side progress states, everything settle-related is an engine status.
+const BR_STATE_TEXT = {
+  pending: 'batchrender.state.pending', rendering: 'batchrender.state.rendering',
+  succeeded: 'batchrender.state.succeeded', failed: 'batchrender.state.failed',
+  skipped: 'batchrender.state.skipped'
+};
+
+// ---------- batch source enumeration ----------
+
+// The compList source: the S53-B v2 job shape (id/label/priority/dependsOn
+// are the batch-relevant fields; the engine passes every other field - and
+// the entry itself - through untouched). Pool entries carry the v2 meta;
+// live jobs carry the stamped meta (pre-v2 jobs degrade to the engine
+// defaults: 'normal' + []).
+function brQueueItems() {
+  const out = [];
+  for (const p of schedPending) {
+    out.push({
+      id: p.id, label: p.label, path: p.path, settings: p.settings,
+      project: p.project || null, priority: p.priority, dependsOn: p.dependsOn, src: 'pool'
+    });
+  }
+  for (const j of getExportQueue()) {
+    if (j.status !== 'queued' && j.status !== 'rendering') continue;
+    out.push({
+      id: j.id, label: j.label, path: j.path, settings: j.settings,
+      project: j.project || null, priority: j.priority, dependsOn: j.dependsOn, src: 'live'
+    });
+  }
+  return out;
+}
+
+// The projectList source: the S49 recent-projects list (junk-tolerant read).
+// Entries carry { name, path } - no id of their own; the engine synthesizes
+// deterministic ids (item-<index>, warned) and plans just as well (its
+// INPUT KINDS contract).
+async function brProjectItems() {
+  const list = await readRecentProjects();
+  return list.map(r => ({ name: r.name || r.path, path: r.path }));
+}
+
+function brItemKey(item) {
+  return brSourceId === 'projects' ? String(item.path) : String(item.id);
+}
+
+// selectAll: a source switch re-selects everything (the N36 stance - "queue
+// up dozens"; the user unticks what they don't want); a refresh keeps what
+// still exists.
+async function brEnumerateSources(selectAll) {
+  brItems = brSourceId === 'projects' ? await brProjectItems() : brQueueItems();
+  const keys = new Set(brItems.map(brItemKey));
+  if (selectAll) brSelection = keys;
+  else brSelection = new Set([...brSelection].filter(k => keys.has(k)));
+}
+
+// ---------- source list rendering ----------
+
+function renderBatchRenderSourceChips() {
+  const host = $('br-source-chips');
+  if (!host) return;
+  host.innerHTML = '';
+  const defs = [
+    { id: 'queue', label: t('batchrender.source.queue') },
+    { id: 'projects', label: t('batchrender.source.projects') }
+  ];
+  for (const d of defs) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (brSourceId === d.id ? ' active' : '');
+    b.disabled = brRunning; // a run owns the view: the source cannot switch mid-run
+    const label = document.createElement('span');
+    label.textContent = d.label;
+    b.appendChild(label);
+    b.addEventListener('click', async () => {
+      if (brRunning || brSourceId === d.id) return;
+      brSourceId = d.id;
+      await brEnumerateSources(true);
+      renderBatchRenderSource();
+      brRecomputePlan();
+    });
+    host.appendChild(b);
+  }
+}
+
+function renderBatchRenderSource() {
+  renderBatchRenderSourceChips();
+  const note = $('br-source-note');
+  if (note) {
+    note.textContent = brSourceId === 'projects'
+      ? t('batchrender.source.projects.note')
+      : t('batchrender.source.queue.note');
+  }
+  const list = $('br-list');
+  if (!list) return;
+  list.innerHTML = '';
+  if (!brItems.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bt-preview-empty';
+    empty.textContent = brSourceId === 'projects'
+      ? t('batchrender.source.empty.projects')
+      : t('batchrender.source.empty.queue');
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of brItems) {
+    const row = document.createElement('label');
+    row.className = 'brs-src-row';
+    row.setAttribute('role', 'listitem'); // #br-list is role="list"
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = brSelection.has(brItemKey(item));
+    chk.disabled = brRunning;
+    chk.setAttribute('aria-label', String(item.label || item.name || item.path));
+    chk.addEventListener('change', () => {
+      const key = brItemKey(item);
+      if (chk.checked) brSelection.add(key); else brSelection.delete(key);
+      brRecomputePlan();
+    });
+    const name = document.createElement('span');
+    name.className = 'brs-src-name';
+    name.textContent = brSourceId === 'projects' ? (item.name || item.path) : (item.label || item.path);
+    const meta = document.createElement('span');
+    meta.className = 'brs-src-meta';
+    meta.textContent = item.path;
+    meta.title = item.path;
+    row.append(chk, name, meta);
+    if (brSourceId === 'queue' && item.src) {
+      const badge = document.createElement('span');
+      badge.className = 'brs-badge';
+      badge.textContent = item.src === 'pool' ? t('batchrender.badge.pool') : t('batchrender.badge.live');
+      row.appendChild(badge);
+    }
+    list.appendChild(row);
+  }
+}
+
+function brSelectAll(on) {
+  if (brRunning) return;
+  brSelection = on ? new Set(brItems.map(brItemKey)) : new Set();
+  renderBatchRenderSource();
+  brRecomputePlan();
+}
+
+async function brRefreshSources() {
+  if (brRunning) return;
+  await brEnumerateSources(false); // keep what still exists
+  renderBatchRenderSource();
+  brRecomputePlan();
+}
+
+// ---------- run-plan preview (buildBatchRun) ----------
+
+function brSelectedItems() {
+  return brItems.filter(it => brSelection.has(brItemKey(it)));
+}
+
+// The live recompute: the engine plans the WHOLE selection (priority-aware +
+// dependency-safe order, composed with queueModel.resolveDependencies); a
+// cycle REFUSES the batch exactly like the dock's scheduler (same verdict,
+// same data). The plan VIEW is owned by the source phase: the 'done' phase
+// keeps the results-owned rows (they carry the run statuses) while the fresh
+// plan still feeds the START button state + a later run.
+function brRecomputePlan() {
+  brLastPlan = buildBatchRun(brSelectedItems());
+  if (brPhase === 'source') renderBatchRenderPlan();
+  brRenderRunControls();
+}
+
+function renderBatchRenderPlan() {
+  const meta = $('br-plan-meta');
+  const cycleEl = $('br-cycle-error');
+  const host = $('br-plan');
+  const warningsEl = $('br-warnings');
+  if (meta) {
+    meta.textContent = (brLastPlan && brLastPlan.ok)
+      ? t('batchrender.plan.meta', { n: brLastPlan.plan.length })
+      : t('batchrender.plan.empty');
+  }
+  // CYCLE REFUSAL SURFACED (deliverable 1): the engine's ok:false verdict
+  // (any cycle, self-dep included) shows verbatim + disables START - the
+  // batch "runs nothing" per the engine contract, like the dock's refusal.
+  if (cycleEl) {
+    if (brLastPlan && !brLastPlan.ok) {
+      cycleEl.textContent = t('batchrender.plan.cycle', { error: brLastPlan.error || '' });
+      cycleEl.classList.remove('hidden');
+    } else {
+      cycleEl.textContent = '';
+      cycleEl.classList.add('hidden');
+    }
+  }
+  if (warningsEl) {
+    warningsEl.innerHTML = '';
+    const ws = (brLastPlan && Array.isArray(brLastPlan.warnings)) ? brLastPlan.warnings : [];
+    if (ws.length) {
+      const head = document.createElement('b');
+      head.textContent = t('batchrender.warn.head');
+      warningsEl.appendChild(head);
+      for (const w of ws) {
+        const line = document.createElement('div');
+        line.textContent = t('batch.warnline', { w });
+        warningsEl.appendChild(line);
+      }
+    }
+  }
+  if (!host) return;
+  host.innerHTML = '';
+  const plan = (brLastPlan && brLastPlan.ok) ? brLastPlan.plan : [];
+  if (!plan.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bt-preview-empty';
+    empty.textContent = t('batchrender.plan.empty');
+    host.appendChild(empty);
+    return;
+  }
+  // dep chips resolve their labels through the plan itself (a dep id is a
+  // batch entry id; a gone id shows raw - the engine's MISSING-DEP policy
+  // drops such edges with a warning instead).
+  const labelById = new Map(plan.map(s => [s.id, s.label]));
+  for (const step of plan) {
+    const row = document.createElement('div');
+    row.className = 'brs-plan-row pending';
+    row.dataset.id = step.id;
+    row.setAttribute('role', 'listitem'); // #br-plan is role="list"
+    const badge = document.createElement('span');
+    badge.className = 'bt-preview-order';
+    badge.textContent = String(step.seq + 1);
+    const main = document.createElement('div');
+    main.className = 'brs-plan-main';
+    const name = document.createElement('div');
+    name.className = 'brs-plan-name';
+    name.textContent = step.label;
+    const chips = document.createElement('div');
+    chips.className = 'bt-preview-chips';
+    if (step.priority && step.priority !== 'normal') {
+      const pc = document.createElement('span');
+      pc.className = 'bt-preview-chip brs-chip-prio';
+      pc.textContent = t(PRIO_TEXT[step.priority] || PRIO_TEXT.normal);
+      chips.appendChild(pc);
+    }
+    for (const dep of (step.dependsOn || [])) {
+      const dc = document.createElement('span');
+      dc.className = 'bt-preview-chip';
+      dc.textContent = '→ ' + (labelById.get(dep) || dep);
+      chips.appendChild(dc);
+    }
+    main.append(name, chips);
+    const status = document.createElement('span');
+    status.className = 'brs-status pending';
+    status.textContent = t(BR_STATE_TEXT.pending);
+    row.append(badge, main, status);
+    host.appendChild(row);
+  }
+}
+
+// ---------- progress rows (progress as DATA - engine events, in place) ----------
+
+function brFindRow(id) {
+  const host = $('br-plan');
+  if (!host || typeof id !== 'string') return null;
+  for (const row of host.children) {
+    if (row.dataset && row.dataset.id === id) return row;
+  }
+  return null;
+}
+
+function brSetRowStatus(id, status) {
+  const row = brFindRow(id);
+  if (!row) return;
+  row.className = 'brs-plan-row ' + status;
+  const chip = row.querySelector('.brs-status');
+  if (chip) {
+    chip.className = 'brs-status ' + status;
+    chip.textContent = t(BR_STATE_TEXT[status] || status);
+  }
+}
+
+function brRenderProgress() {
+  const el = $('br-progress');
+  if (!el) return;
+  if (brPhase === 'source') { el.classList.add('hidden'); return; }
+  el.classList.remove('hidden');
+  el.textContent = t('batchrender.progress', { done: brRunDone, total: brRunTotal });
+}
+
+// The engine's onEvent hook: progress rides plan-row status chips + the
+// settled-count line. NO dialogs, NO blocking - an unattended run is never
+// watched by a human on purpose. (A broken listener is the engine's problem
+// - it catches; this one is defensive anyway.)
+function brOnRunEvent(ev) {
+  if (!ev || typeof ev !== 'object') return;
+  if (ev.type === 'run-start') {
+    brRunTotal = Number(ev.total) || 0;
+    brRunDone = 0;
+  } else if (ev.type === 'job-start') {
+    brSetRowStatus(ev.id, 'rendering');
+  } else if (ev.type === 'job-settle') {
+    brRunDone++;
+    const status = BATCH_STATUSES.includes(ev.status) ? ev.status : 'failed';
+    brSetRowStatus(ev.id, status);
+    // the skip/fail reason rides the row title (the result row itself carries
+    // it for the summary; the title is the hover affordance)
+    const row = brFindRow(ev.id);
+    if (row && typeof ev.error === 'string' && ev.error) row.title = ev.error;
+  } else if (ev.type === 'warning') {
+    // a run-time warning (a junk plan step etc.) rides the warnings area -
+    // data, not a dialog
+    const el = $('br-warnings');
+    if (el) {
+      const line = document.createElement('div');
+      line.textContent = t('batch.warnline', { w: typeof ev.message === 'string' ? ev.message : String(ev.message) });
+      el.appendChild(line);
+    }
+  }
+  // run-end: the driver renders the summary after runBatch resolves.
+  brRenderProgress();
+}
+
+// ---------- the execute hook -> the REAL export path ----------
+
+// The spec-identity match: the funnel passes label/path/settings through BY
+// REFERENCE to the exporter job, so the triple identifies this batch's job in
+// the live queue (the pool holds the same reference - brStopClick checks both).
+function brMatchLive(j) {
+  return !!(j && brWaitTriple && j.label === brWaitTriple.label
+    && j.path === brWaitTriple.path && j.settings === brWaitTriple.settings);
+}
+
+function brInPoolByTriple() {
+  return !!(brWaitTriple && schedPending.some(p => p.label === brWaitTriple.label
+    && p.path === brWaitTriple.path && p.settings === brWaitTriple.settings));
+}
+
+// Wait for THIS batch job's settle through the exporter's event channel. The
+// settle event can only fire after the pump's async runJob, and the subscribe
+// happens in the same task as the enqueue, so no settle can be missed - the
+// pre-check covers the pathological already-settled case. The interval is the
+// STOP safety net: ■ Stop removes a POOL-waiting job (no settle event ever
+// fires for it) - the timer notices the job gone from BOTH queues after a
+// stop request and resolves it as stopped.
+function brWaitJobSettle() {
+  return new Promise((resolve) => {
+    if (!brWaitTriple) { resolve(null); return; }
+    let done = false;
+    let stopTimer = null;
+    const finish = (job) => {
+      if (done) return;
+      done = true;
+      if (stopTimer) clearInterval(stopTimer);
+      off();
+      resolve(job);
+    };
+    const off = onExportQueueChange((type, job) => {
+      if (type !== 'settle' || !brMatchLive(job)) return;
+      finish(job);
+    });
+    const existing = getExportQueue().find(brMatchLive);
+    if (existing && existing.status !== 'queued' && existing.status !== 'rendering') {
+      finish(existing);
+      return;
+    }
+    stopTimer = setInterval(() => {
+      if (!brCancelRequested) return;
+      if (getExportQueue().some(j => brMatchLive(j) && (j.status === 'queued' || j.status === 'rendering'))) return;
+      if (brInPoolByTriple()) return;
+      finish(null); // gone: STOP removed it
+    }, 400);
+  });
+}
+
+// The step's render definition -> the S8 spec { label, path, settings,
+// project? }. compList items ARE the spec (label/path/settings ride the job);
+// projectList items materialize from the project's saved FILE at RUN time
+// (the S24-B per-job snapshot). Returns null + sets brLastSpecError (a
+// localized reason) when the job cannot render - the failure is DATA (the
+// engine captures it + continues).
+async function brMaterializeSpec(step) {
+  brLastSpecError = null;
+  const job = step && step.job;
+  if (!job || typeof job !== 'object') {
+    brLastSpecError = t('batchrender.execute.nojob');
+    return null;
+  }
+  if (job.settings && typeof job.settings === 'object' && !Array.isArray(job.settings)) {
+    // compList (queue job shape): the job's own render definition.
+    if (typeof job.path !== 'string' || !job.path) {
+      brLastSpecError = t('batchrender.execute.nopath');
+      return null;
+    }
+    const spec = { label: job.label || (step.label) || job.path, path: job.path, settings: job.settings };
+    if (job.project && typeof job.project === 'object') spec.project = job.project;
+    return spec;
+  }
+  // projectList (name-only entry): read + validate the project file, build
+  // the settings (the project's own geometry/fps + the S55-B high-quality
+  // mp4 stance, the encoder from the export dialog's state) and derive the
+  // output path next to the project file.
+  const path = typeof job.path === 'string' ? job.path : '';
+  if (!path) {
+    brLastSpecError = t('batchrender.execute.nopath');
+    return null;
+  }
+  let text = '';
+  try { text = await window.api.readProject(path); } catch (e) { text = ''; }
+  if (typeof text !== 'string' || !text.trim()) {
+    brLastSpecError = t('batchrender.project.readfail');
+    return null;
+  }
+  let p = null;
+  try { p = JSON.parse(text); } catch (e) { p = null; }
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    brLastSpecError = t('batchrender.project.parsefail');
+    return null;
+  }
+  // Minimal shape guard (the exporter renders defensively - num() fallbacks +
+  // per-clip skip warnings - but a file with no tracks/media is a failed job,
+  // not a crash). The snapshot is the file's own shape, read-only (the 24B
+  // contract: the exporter never mutates a job's project snapshot).
+  if (!Array.isArray(p.tracks) || !Array.isArray(p.media)) {
+    brLastSpecError = t('batchrender.project.badshape');
+    return null;
+  }
+  const width = Math.max(2, Math.round(Number(p.width) || 1920));
+  const height = Math.max(2, Math.round(Number(p.height) || 1080));
+  const fps = clamp(Math.round(Number(p.fps) > 0 ? Number(p.fps) : 30), 1, 120);
+  const loudnorm = !!(p.mix && p.mix.loudnorm);
+  const ducking = !!(p.mix && p.mix.ducking);
+  const enc = selectedEncoderForExport(); // the export dialog's encoder state (the S55-B/S32-B stance)
+  const settings = {
+    width, height, fps, quality: 'high', format: 'mp4', loudnorm, ducking,
+    encoder: enc ? enc.name : undefined,
+    encoderPreset: enc && enc.preset ? enc.preset : undefined
+  };
+  // Output next to the project file: <project name>.mp4 (Windows-illegal
+  // chars slugged; per-run collision suffixes - two same-named projects in
+  // one folder never overwrite each other silently). NO output picker: an
+  // unattended run never opens a dialog.
+  const slash = Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/'));
+  const dir = slash >= 0 ? path.slice(0, slash + 1) : '';
+  const baseRaw = String(
+    (typeof p.name === 'string' && p.name.trim()) ? p.name
+      : (typeof job.name === 'string' && job.name.trim()) ? job.name : 'project'
+  ).replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').trim() || 'project';
+  let out = dir + baseRaw + '.mp4';
+  let n = 2;
+  while (brRunOutPaths.has(out.toLowerCase())) out = dir + baseRaw + '-' + (n++) + '.mp4';
+  brRunOutPaths.add(out.toLowerCase());
+  return { label: step.label || job.name || baseRaw, path: out, settings, project: p };
+}
+
+// The engine's execute hook (deliverable 2): every outcome is { ok, error }
+// data - the engine captures failures and CONTINUES (one bad render never
+// aborts the batch). No dialog, no throw, no native confirm - the unattended
+// contract.
+async function brExecuteStep(step) {
+  if (brCancelRequested) return { ok: false, error: t('batchrender.stopped') };
+  const spec = await brMaterializeSpec(step);
+  if (!spec) return { ok: false, error: brLastSpecError || t('batchrender.execute.enqueuefail') };
+  // The S53-B house rule: EVERY app-side enqueue rides the funnel. The batch
+  // is serial, so the funnel holds at most ONE batch job at a time; the job
+  // waits behind non-batch queue work exactly like any other job.
+  const added = enqueueQueueJobs([spec]);
+  if (!added) return { ok: false, error: t('batchrender.execute.enqueuefail') };
+  brWaitTriple = { label: spec.label, path: spec.path, settings: spec.settings };
+  try {
+    const job = await brWaitJobSettle();
+    if (!job) return { ok: false, error: t('batchrender.stopped') }; // defensive: the STOP path
+    if (job.status === 'done') return { ok: true };
+    if (job.status === 'canceled') {
+      return { ok: false, error: brCancelRequested ? t('batchrender.stopped') : t('batchrender.canceled') };
+    }
+    return {
+      ok: false,
+      error: (typeof job.error === 'string' && job.error) ? job.error : t('batchrender.execute.renderfail')
+    };
+  } finally {
+    brWaitTriple = null;
+  }
+}
+
+// ---------- the run driver (summary + resume) ----------
+
+// Resume results MERGE into the first run's results by id (the resume plan
+// carries the SAME ids + job references): the summary always describes the
+// WHOLE batch, in the original execution order.
+function brMergeResults(prev, next) {
+  if (!Array.isArray(prev)) return next;
+  const byId = new Map();
+  for (const r of (Array.isArray(next) ? next : [])) {
+    if (r && typeof r === 'object' && typeof r.id === 'string') byId.set(r.id, r);
+  }
+  return prev.map(r => (r && typeof r === 'object' && byId.has(r.id)) ? byId.get(r.id) : r);
+}
+
+// The one run driver: START feeds the buildBatchRun result, RESUME feeds
+// resumeFromFailure's bare step array (runBatch accepts both - its
+// normalizePlanSteps contract). merge=true keeps the earlier results under
+// the resume (the whole-batch summary).
+async function brRun(steps, merge) {
+  if (brRunning) return; // re-entrance guard (the S41 sample-load stance)
+  brRunning = true;
+  brCancelRequested = false;
+  brRunTotal = Array.isArray(steps) ? steps.length
+    : (steps && Array.isArray(steps.plan) ? steps.plan.length : 0);
+  brRunDone = 0;
+  brRunOutPaths = new Set();
+  brPhase = 'running';
+  if (!merge) {
+    brResults = null;
+    // fresh rows for the fresh plan (the results view releases; a resume
+    // keeps its rows - the resumed ids re-settle in place)
+    renderBatchRenderPlan();
+  }
+  brRenderRunControls();
+  brRenderProgress();
+  setStatus(t('batchrender.running.status', { done: 0, total: brRunTotal }));
+  // The run has started - the toast announces it ONCE (non-blocking; the run
+  // itself never waits on a human).
+  toast(t('batchrender.started.toast', { n: brRunTotal }), 'info', 4600);
+  let results = [];
+  try {
+    results = await runBatch(steps, { execute: brExecuteStep, onEvent: brOnRunEvent });
+  } catch (e) {
+    // runBatch never throws (the engine contract) - a throw here would be an
+    // engine misuse; surface it as data + a toast, never a crash.
+    toast(t('batchrender.runfail', { message: (e && e.message) || String(e) }), 'bad', 7000);
+  }
+  brResults = merge ? brMergeResults(brResults, results) : results;
+  brRunning = false;
+  brPhase = 'done';
+  brRenderRunControls();
+  brRenderProgress();
+  const summary = runSummary(brResults);
+  brRenderSummary(summary);
+  setStatus(t('batchrender.done.status', {
+    succeeded: summary.succeeded, failed: summary.failed, skipped: summary.skipped
+  }));
+  // The run has SETTLED - the engine contract explicitly allows the GUI to
+  // toast once the run is over ("the GUI decides whether to toast, badge the
+  // dock, or open a modal after the run settles").
+  toast(t('batchrender.done.toast', {
+    succeeded: summary.succeeded, failed: summary.failed, skipped: summary.skipped
+  }), (summary.failed || summary.skipped) ? 'warn' : 'good', 7000);
+}
+
+function brRenderSummary(summary) {
+  const box = $('br-summary');
+  const errs = $('br-errors');
+  if (box) {
+    box.textContent = t('batchrender.summary', {
+      succeeded: summary.succeeded, failed: summary.failed, skipped: summary.skipped
+    });
+    box.classList.remove('hidden');
+  }
+  if (errs) {
+    errs.innerHTML = '';
+    if (summary.errors.length) {
+      const head = document.createElement('b');
+      head.textContent = t('batchrender.summary.errors.head');
+      errs.appendChild(head);
+      for (const e of summary.errors) {
+        const line = document.createElement('div');
+        line.textContent = t('batchrender.error.line', { label: e.label || e.id || '?', error: e.error || '' });
+        errs.appendChild(line);
+      }
+      errs.classList.remove('hidden');
+    } else {
+      errs.classList.add('hidden');
+    }
+  }
+}
+
+function brRenderRunControls() {
+  const start = $('br-start'), stop = $('br-stop'), resume = $('br-resume');
+  const running = brPhase === 'running';
+  if (start) {
+    start.classList.toggle('hidden', running);
+    start.disabled = running || !brLastPlan || !brLastPlan.ok || !brSelectedItems().length;
+  }
+  if (stop) stop.classList.toggle('hidden', !running);
+  if (resume) {
+    const remaining = brResults ? resumeFromFailure(brResults).length : 0;
+    resume.classList.toggle('hidden', running || brPhase !== 'done' || remaining === 0);
+  }
+  const refresh = $('br-refresh');
+  if (refresh) refresh.disabled = running;
+  const all = $('br-select-all'), none = $('br-select-none');
+  if (all) all.disabled = running;
+  if (none) none.disabled = running;
+}
+
+// ---------- the dialog open/close + the run controls ----------
+
+// The dialog is a VIEW: closing it never stops an in-flight run (the
+// unattended contract - the run lives on in the queue dock).
+async function openBatchRender() {
+  brPhase = brRunning ? 'running' : (brResults ? 'done' : 'source');
+  await brEnumerateSources(!brResults); // fresh open: select all; reopen: keep
+  renderBatchRenderSource();
+  if (brRunning || brPhase === 'done') {
+    // The plan view is owned by the run/results: re-render the controls from
+    // the last plan + results (no fresh buildBatchRun - the row ids/labels
+    // must stay put; the results' statuses ride the rows).
+    brRenderRunControls();
+    brRenderProgress();
+    if (brResults) {
+      for (const r of brResults) brSetRowStatus(r.id, r.status);
+      brRenderSummary(runSummary(brResults));
+    }
+  } else {
+    brRecomputePlan(); // fresh: the selection default + the live plan preview
+    brRenderRunControls();
+    brRenderProgress();
+    const summaryBox = $('br-summary');
+    if (summaryBox) summaryBox.classList.add('hidden');
+    const errs = $('br-errors');
+    if (errs) errs.classList.add('hidden');
+  }
+  $('batchrender-modal').classList.remove('hidden');
+}
+
+function closeBatchRender() {
+  // hide ONLY - an in-flight run keeps going (the queue dock shows it).
+  const m = $('batchrender-modal');
+  if (m) m.classList.add('hidden');
+}
+
+// ▶ Start: re-plan from the CURRENT selection (the source list may have moved
+// since the last preview), then drive the run. A cycle refusal leaves the
+// dialog as-is (the banner names the path; START is disabled anyway).
+function brStartClick() {
+  if (brRunning) return;
+  brRecomputePlan();
+  if (!brLastPlan || !brLastPlan.ok || !brLastPlan.plan.length) return;
+  void brRun(brLastPlan, false);
+}
+
+// ↻ Resume remaining: the failed + skipped steps (deps ahead of dependents)
+// back into runBatch (the engine's MISSING-DEP-IN-RUN policy makes it work).
+function brResumeClick() {
+  if (brRunning || !brResults) return;
+  const remaining = resumeFromFailure(brResults);
+  if (!remaining.length) { toast(t('batchrender.resume.none'), 'info'); return; }
+  void brRun(remaining, true);
+}
+
+// ■ Stop: the engine has no pause - STOP is a settle-everything stop. It
+// cancels the in-flight job (it settles 'canceled' -> a failed step with the
+// stopped reason -> the run CONTINUES to its end) or removes a pool-waiting
+// one (brWaitJobSettle's safety net resolves it as stopped); every later
+// step settles stopped without enqueueing. All of it stays RESUMABLE.
+function brStopClick() {
+  if (!brRunning || brCancelRequested) return;
+  brCancelRequested = true;
+  const live = getExportQueue().find(j => brMatchLive(j) && (j.status === 'queued' || j.status === 'rendering'));
+  if (live) { cancelExportJob(live.id); return; }
+  const held = schedPending.find(p => brWaitTriple && p.label === brWaitTriple.label
+    && p.path === brWaitTriple.path && p.settings === brWaitTriple.settings);
+  if (held) cancelHeldJob(held.id);
+}
+
+function wireBatchRender() {
+  $('btn-batchrender').addEventListener('click', () => { void openBatchRender(); });
+  $('br-close').addEventListener('click', closeBatchRender);
+  $('br-cancel').addEventListener('click', closeBatchRender); // hide only - the run continues
+  $('br-start').addEventListener('click', brStartClick);
+  $('br-stop').addEventListener('click', brStopClick);
+  $('br-resume').addEventListener('click', brResumeClick);
+  $('br-refresh').addEventListener('click', () => { void brRefreshSources(); });
+  $('br-select-all').addEventListener('click', () => brSelectAll(true));
+  $('br-select-none').addEventListener('click', () => brSelectAll(false));
+}
+
 // ---------- Sprint 42 (task-81): Transcript Round 2 ----------
 // Three panel actions on the same chip flow: ⏱ bulk auto-timing, 🔊 voice
 // replace (the Overdub-style stretch) and the cue-scoped search box.
@@ -16619,6 +17395,7 @@ function wireKeys() {
       $('publishpack-modal').classList.add('hidden'); // Sprint 31B
       $('find-modal').classList.add('hidden'); // Sprint 37B
       $('batch-modal').classList.add('hidden'); // Sprint 55B
+      $('batchrender-modal').classList.add('hidden'); // Sprint 57B (hide only - an in-flight unattended run keeps going)
       $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
       $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
@@ -17696,6 +18473,7 @@ async function boot() {
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
   wireBatch();       // Sprint 55B (task-98): batch-from-data dialog (CSV -> variations -> queue)
+  wireBatchRender(); // Sprint 57B (task-100): unattended batch render dialog (source -> plan -> run -> summary + resume)
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
@@ -17859,6 +18637,22 @@ async function boot() {
       getBatchSpec: () => bsLastSpec,
       getBatchSource: () => bsSourceId,
       getBatchMapping: () => ({ ...bsMapping }),
+      // Sprint 57B (task-100): unattended batch render - open/close + the run
+      // controls + session inspection (source, selection, phase, last plan,
+      // last results) for automation parity (the engine stays a pure import;
+      // the GUI entry points ride here)
+      openBatchRender, closeBatchRender, brStartClick, brStopClick, brResumeClick,
+      getBatchRenderSession: () => ({
+        source: brSourceId, selection: [...brSelection], phase: brPhase,
+        running: brRunning, cancelRequested: brCancelRequested,
+        plan: brLastPlan ? {
+          ok: brLastPlan.ok, cycle: brLastPlan.cycle,
+          warnings: brLastPlan.warnings.slice(), order: brLastPlan.plan.map(s => s.id)
+        } : null,
+        results: brResults ? brResults.map(r => ({ id: r.id, label: r.label, status: r.status, error: r.error })) : null
+      }),
+      getBatchRenderPlan: () => brLastPlan,
+      getBatchRenderResults: () => (brResults ? brResults.slice() : null),
       // Sprint 38B (task-77): beat-sync GUI - open the two dialogs + session
       // inspection (beat-grid lane cache, last snap preview, last montage plan)
       openSnapPreview, openBeatMontage,

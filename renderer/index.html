@@ -76,6 +76,11 @@
            of the selected template/recipe, queued as its own render job.
            Placed export-adjacent: it is the batch twin of 📦 Publish pack. -->
       <button id="btn-batch" class="tbtn cute" data-i18n="toolbar.batch" data-i18n-title="toolbar.batch.title" title="Batch from data — one CSV row = one variation of the selected template/recipe, queued as its own render job">📊 Batch from data</button>
+      <!-- Sprint 57B (task-100): Unattended batch - hand the app a LIST of
+           renders (recent projects or queue jobs) and walk away: the S57-A
+           engine plans the order, runs serially capturing every failure,
+           summarises and resumes. Placed export-adjacent: batch-render family. -->
+      <button id="btn-batchrender" class="tbtn cute" data-i18n="toolbar.batchrender" data-i18n-title="toolbar.batchrender.title" title="Unattended batch — hand the app a list of renders (recent projects or queue jobs) and walk away: the machine processes them one by one, captures every failure and lets you resume what is left">🤖 Unattended batch</button>
       <button id="btn-format" class="format-chip" data-i18n-title="toolbar.format.title" title="Change the video format / aspect ratio">16:9 · YouTube</button>
       <button id="btn-export" class="tbtn export" data-i18n="toolbar.export" data-i18n-title="toolbar.export.title" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
@@ -1348,6 +1353,54 @@
     <div class="modal-actions">
       <button id="bt-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
       <button id="bt-queue" class="tbtn accent big" data-i18n="batch.queue">📊 Queue batch</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= UNATTENDED BATCH RENDER (Sprint 57B): dozens of renders, machine-processed ======= -->
+<div id="batchrender-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="batchrender.aria" aria-label="Unattended batch render">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="batchrender.title">🤖 Unattended batch</span> <button id="br-close" class="mini close" data-i18n-aria="batchrender.close.aria" data-i18n-title="batchrender.close.title" aria-label="Close batch render dialog" title="Close (Esc) — the run keeps going in the background">✕</button></div>
+    <div class="modal-body brs-body">
+      <div class="brs-left">
+        <div class="export-targets-head" id="lbl-br-source" data-i18n="batchrender.source.head">Batch source</div>
+        <!-- Source chips are JS-built (renderBatchRenderSourceChips): the
+             compList (queue jobs) + projectList (recent projects) sources. -->
+        <div id="br-source-chips" class="sh-fit-chips" role="group" aria-labelledby="lbl-br-source"></div>
+        <div id="br-source-note" class="sh-fit-note" aria-live="polite"></div>
+        <div class="brs-tools-row">
+          <button id="br-refresh" class="mini pill" data-i18n="batchrender.refresh" data-i18n-title="batchrender.refresh.title" aria-label="Refresh the source list" title="Re-read the source list (selection keeps what still exists)">↻ Refresh</button>
+          <button id="br-select-all" class="mini" data-i18n="batchrender.select.all" aria-label="Select all jobs" title="Select every job">Select all</button>
+          <button id="br-select-none" class="mini" data-i18n="batchrender.select.none" aria-label="Clear the selection" title="Clear the selection">Clear</button>
+        </div>
+        <!-- Source rows are JS-built (renderBatchRenderSource): checkbox +
+             name + path + pool/live badge. -->
+        <div id="br-list" class="brs-list" role="list"></div>
+        <div class="brs-restart-note" data-i18n="batchrender.restart.note">Batch jobs ride the queue: an interrupted run restores through the queue dock's Interrupted list (Requeue per job, never automatic). Snapshot jobs (per-project timelines) are not restorable — resume the batch instead.</div>
+      </div>
+      <div class="brs-right">
+        <div class="export-targets-head" id="lbl-br-plan" data-i18n="batchrender.plan.head">Run plan</div>
+        <div id="br-plan-meta" class="sh-fit-note" aria-live="polite"></div>
+        <!-- The cycle refusal (buildBatchRun ok:false - the same verdict the
+             dock's scheduler gives) rides role="alert" like #eq-cycle-error. -->
+        <div id="br-cycle-error" class="eq-cycle-error hidden" role="alert"></div>
+        <!-- Plan rows are JS-built (renderBatchRenderPlan): seq badge + label
+             + priority/dep chips + the status chip the run updates in place
+             (progress as data - engine events, never dialogs). -->
+        <div id="br-plan" class="brs-plan" role="list"></div>
+        <!-- Warnings ride the house export-summary class (the S55-B precedent):
+             the engine's drop/normalisation warnings surface verbatim. -->
+        <div id="br-warnings" class="export-summary" aria-live="polite"></div>
+        <div id="br-progress" class="brs-progress hidden" aria-live="polite"></div>
+        <div id="br-summary" class="brs-summary hidden" aria-live="polite"></div>
+        <div id="br-errors" class="brs-errors hidden" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="br-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="br-resume" class="tbtn hidden" data-i18n="batchrender.resume" data-i18n-title="batchrender.resume.title" aria-label="Resume remaining" title="Re-run the failed + skipped jobs (dependencies stay ahead of dependents)">↻ Resume remaining</button>
+      <button id="br-stop" class="tbtn hidden" data-i18n="batchrender.stop" data-i18n-title="batchrender.stop.title" aria-label="Stop" title="Stop the run — the remaining jobs stay resumable">■ Stop</button>
+      <button id="br-start" class="tbtn accent big" data-i18n="batchrender.start" data-i18n-title="batchrender.start.title" aria-label="Start batch" title="Plan the batch and start the unattended run">▶ Start batch</button>
     </div>
   </div>
 </div>

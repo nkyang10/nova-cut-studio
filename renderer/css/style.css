@@ -3002,3 +3002,81 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-soft); max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ---- Sprint 57B (task-100): unattended batch render dialog ----
+   The two-pane body mirrors the S55-B .bt-* chrome; the plan rows grow a
+   status chip the run updates IN PLACE (progress as data - engine events,
+   never dialogs), and the summary block carries the runSummary count line +
+   the failed-jobs detail. The cycle refusal reuses the dock's
+   .eq-cycle-error banner chrome (role="alert", same house styling). */
+.brs-body { display: grid; grid-template-columns: 1fr 1.1fr; gap: 22px; }
+.brs-left, .brs-right { min-width: 0; }
+.brs-left .export-targets-head, .brs-right .export-targets-head { margin-top: 13px; }
+.brs-left .export-targets-head:first-child, .brs-right .export-targets-head:first-child { margin-top: 0; }
+.brs-tools-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.brs-list {
+  display: flex; flex-direction: column; gap: 3px; margin-top: 8px;
+  max-height: 300px; overflow-y: auto;
+}
+.brs-src-row {
+  display: flex; align-items: center; gap: 8px; font-size: 11.5px;
+  padding: 3px 4px; border-radius: var(--r-sm); cursor: pointer;
+}
+.brs-src-row:hover { background: var(--blush-50); }
+.brs-src-row input[type="checkbox"] { accent-color: var(--nc-accent); }
+.brs-src-name {
+  font-weight: 700; max-width: 45%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.brs-src-meta {
+  flex: 1; min-width: 0; font-size: 10px; color: var(--nc-text-muted);
+  font-family: 'Consolas', 'Menlo', monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.brs-badge {
+  font-size: 9.5px; font-weight: 800; color: var(--nc-text-muted);
+  background: var(--blush-50); border: 1px solid var(--nc-border);
+  border-radius: 999px; padding: 1px 7px; white-space: nowrap;
+}
+.brs-restart-note {
+  margin-top: 10px; padding-top: 8px; font-size: 10.5px;
+  color: var(--nc-text-soft); border-top: 1px dashed var(--nc-border);
+}
+.brs-plan {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 8px;
+  max-height: 260px; overflow-y: auto;
+}
+.brs-plan-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr) auto;
+  gap: 7px; align-items: center;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 5px 8px;
+}
+.brs-plan-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.brs-plan-name {
+  font-size: 11.5px; font-weight: 700;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.brs-chip-prio { color: #6D28D9; background: #F1EBFD; border-color: #D8C9F5; }
+.brs-status {
+  font-size: 9.5px; font-weight: 800; white-space: nowrap;
+  border-radius: 999px; padding: 1px 8px;
+  border: 1px solid var(--nc-border); background: var(--blush-50);
+  color: var(--nc-text-muted);
+}
+.brs-plan-row.rendering { border-color: var(--blush-300); }
+.brs-plan-row.rendering .brs-status { color: var(--nc-accent); background: var(--blush-50); border-color: var(--blush-300); }
+.brs-plan-row.succeeded { border-color: var(--mint-300); }
+.brs-plan-row.succeeded .brs-status { color: var(--mint); }
+.brs-plan-row.failed { border-color: #FFC7C7; background: #FFF3F3; }
+.brs-plan-row.failed .brs-status { color: var(--nc-danger); }
+.brs-plan-row.skipped { opacity: .8; }
+.brs-plan-row.skipped .brs-status { color: var(--nc-text-muted); }
+.brs-progress { margin-top: 10px; font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); font-variant-numeric: tabular-nums; }
+.brs-summary { margin-top: 10px; font-size: 12.5px; font-weight: 800; }
+.brs-errors {
+  margin-top: 6px; font-size: 10.5px; color: var(--nc-text-muted);
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 120px; overflow-y: auto;
+}
+@media (max-width: 900px) { .brs-body { grid-template-columns: 1fr; } }

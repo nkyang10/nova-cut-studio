@@ -3392,3 +3392,219 @@ test('S56-B: ?dev=1 hooks expose the library GUI for automation parity', () => {
   assert.match(dev[1], /newProjectFromTemplate, deleteTemplateEntry, TEMPLATES_MAX,/, 'the library actions + cap ride');
   assert.match(dev[1], /getTemplateLibrary: \(\) => templateListEntries\(\)\.map\(x => \(\{ id: x\.id, name: x\.name \}\)\)/, 'the library read hook rides');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 57B (task-100): Unattended Batch Render GUI on top of the S57-A
+// engine (renderer/js/batchRender.js stays READ-ONLY): the batch source
+// inputs (compList queue jobs / projectList recent projects), the run-plan
+// preview with cycle refusal, the execute hook into the REAL export path
+// (S53-B funnel -> S8 exporter pump), failure-continue unattended execution
+// (ZERO native dialogs), the summary + resume controls and the restart-
+// persistence interplay documentation.
+// ---------------------------------------------------------------------------
+
+// The S57-B section slice: the app.js code between the section header and
+// the next section marker (the code-only half strips line comments so the
+// no-native-dialog assertion cannot be fooled by the documenting header).
+const s57Start = appJs.indexOf('---------- Sprint 57B (task-100): UNATTENDED BATCH RENDER GUI ----------');
+const s57End = appJs.indexOf('---------- Sprint 42 (task-81): Transcript Round 2 ----------');
+const s57Code = s57Start >= 0 && s57End > s57Start
+  ? appJs.slice(s57Start, s57End).replace(/\/\/.*$/gm, '')
+  : '';
+
+test('S57-B: the dialog + toolbar button ride the house placement', () => {
+  for (const id of [
+    'btn-batchrender', 'batchrender-modal', 'br-close', 'br-source-chips', 'br-source-note',
+    'br-refresh', 'br-select-all', 'br-select-none', 'br-list', 'br-plan-meta',
+    'br-cycle-error', 'br-plan', 'br-warnings', 'br-progress', 'br-summary', 'br-errors',
+    'br-cancel', 'br-stop', 'br-resume', 'br-start'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the button sits right after 📊 Batch from data (the batch-render family,
+  // export-adjacent - the S55-B placement precedent)
+  const tb = html.indexOf('id="btn-batch"');
+  const tbr = html.indexOf('id="btn-batchrender"');
+  const fmt = html.indexOf('id="btn-format"');
+  assert.ok(tb > 0 && tbr > tb && tbr < fmt, 'the button rides right after Batch from data');
+  // the dialog follows #batch-modal in index.html (the S31-B/S37-B/S55-B order)
+  const bm = html.indexOf('id="batch-modal"');
+  const brm = html.indexOf('id="batchrender-modal"');
+  assert.ok(bm > 0 && brm > bm, 'the dialog follows #batch-modal');
+  // the cycle refusal banner announces like the dock's (#eq-cycle-error precedent)
+  const cyc = html.match(/<div id="br-cycle-error"([^>]*)>/);
+  assert.ok(cyc, '#br-cycle-error must exist in the dialog');
+  assert.match(cyc[1], /role="alert"/, 'the cycle banner announces');
+  assert.match(cyc[1], /class="eq-cycle-error hidden"/, 'the banner reuses the dock chrome');
+  // the list surfaces announce as lists (the S55-B precedent)
+  assert.match(html, /id="br-list" class="brs-list" role="list"/);
+  assert.match(html, /id="br-plan" class="brs-plan" role="list"/);
+});
+
+test('S57-B: app.js imports the S57-A engine + wires the dialog in boot', () => {
+  assert.match(appJs, /import \{\s*\n\s*BATCH_STATUSES, buildBatchRun, runBatch, runSummary, resumeFromFailure\s*\n\} from '\.\/batchRender\.js';/,
+    'the engine import must stand');
+  assert.match(appJs, /wireBatchRender\(\); \/\/ Sprint 57B \(task-100\)/, 'boot wires the dialog');
+  assert.match(appJs, /\$\('batchrender-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 57B/, 'the Esc sweep closes the dialog (hide only)');
+});
+
+test('S57-B: batch source - the engine accepts BOTH kinds (compList queue jobs + projectList recent projects)', () => {
+  // compList: the S53-B v2 job shape (pool + live active), id/priority/dependsOn ride
+  assert.match(s57Code, /function brQueueItems\(\) \{/, 'the compList enumerator exists');
+  assert.match(s57Code, /for \(const p of schedPending\) \{/, 'the scheduler pool rides the source');
+  assert.match(s57Code, /for \(const j of getExportQueue\(\)\) \{/, 'the live queue rides the source');
+  assert.match(s57Code, /if \(j\.status !== 'queued' && j\.status !== 'rendering'\) continue;/, 'only active live jobs ride');
+  assert.match(s57Code, /id: p\.id, label: p\.label, path: p\.path, settings: p\.settings,/, 'the v2 job shape rides');
+  // projectList: the S49 recent-projects list (name-only entries - the engine
+  // synthesizes deterministic ids)
+  assert.match(s57Code, /async function brProjectItems\(\) \{/, 'the projectList enumerator exists');
+  assert.match(s57Code, /const list = await readRecentProjects\(\);/, 'the S49 list rides the source');
+  assert.match(s57Code, /return list\.map\(r => \(\{ name: r\.name \|\| r\.path, path: r\.path \}\)\);/, 'name-only entries ride');
+  // the source chips + the selection feed the engine as ONE duck-typed list
+  assert.match(s57Code, /brLastPlan = buildBatchRun\(brSelectedItems\(\)\);/, 'the selection rides buildBatchRun');
+  assert.match(s57Code, /brSourceId === 'projects' \? await brProjectItems\(\) : brQueueItems\(\)/, 'the source switch picks the kind');
+});
+
+test('S57-B: run-plan preview - ordered plan, priority/dep info, cycle refusal surfaced', () => {
+  // the plan rows: seq badge + label + priority chip + dep chips + status chip
+  assert.match(s57Code, /badge\.className = 'bt-preview-order';/, 'the seq badge mirrors the S55-B preview');
+  assert.match(s57Code, /if \(step\.priority && step\.priority !== 'normal'\) \{/, 'non-normal priorities ride as chips');
+  assert.match(s57Code, /t\(PRIO_TEXT\[step\.priority\] \|\| PRIO_TEXT\.normal\)/, 'the priority labels ride the S53-B key map');
+  assert.match(s57Code, /dc\.textContent = '→ ' \+ \(labelById\.get\(dep\) \|\| dep\);/, 'dep chips resolve through the plan');
+  // CYCLE REFUSAL SURFACED (deliverable 1): the engine's ok:false verdict shows
+  // verbatim + disables START - the batch "runs nothing" per the engine contract
+  assert.match(s57Code, /if \(brLastPlan && !brLastPlan\.ok\) \{/, 'the refusal branch exists');
+  assert.match(s57Code, /cycleEl\.textContent = t\('batchrender\.plan\.cycle', \{ error: brLastPlan\.error \|\| '' \}\);/, 'the refusal names the path');
+  assert.match(s57Code, /start\.disabled = running \|\| !brLastPlan \|\| !brLastPlan\.ok \|\| !brSelectedItems\(\)\.length;/, 'a refused plan disables START');
+  // the engine warnings surface verbatim (the S55-B warnline precedent)
+  assert.match(s57Code, /line\.textContent = t\('batch\.warnline', \{ w \}\);/, 'plan warnings ride the house line');
+  // the plan meta counts the run order
+  assert.match(s57Code, /t\('batchrender\.plan\.meta', \{ n: brLastPlan\.plan\.length \}\)/, 'the meta counts the plan');
+});
+
+test('S57-B: the execute hook rides the REAL export path (funnel -> exporter pump) and returns {ok,error} per job', () => {
+  assert.match(s57Code, /async function brExecuteStep\(step\) \{/, 'the execute hook exists');
+  // the S53-B house rule: EVERY app-side enqueue rides the funnel
+  assert.match(s57Code, /const added = enqueueQueueJobs\(\[spec\]\);/, 'the funnel carries the batch job');
+  // the settle wait rides the exporter's event channel
+  assert.match(s57Code, /function brWaitJobSettle\(\) \{/, 'the settle waiter exists');
+  assert.match(s57Code, /const off = onExportQueueChange\(\(type, job\) => \{/, 'the settle wait rides onExportQueueChange');
+  // spec-identity correlation: the funnel passes label/path/settings by REFERENCE
+  assert.match(s57Code, /j\.settings === brWaitTriple\.settings/, 'the settings reference correlates the job');
+  assert.match(s57Code, /brWaitTriple = \{ label: spec\.label, path: spec\.path, settings: spec\.settings \};/, 'the triple rides the in-flight job');
+  // the engine contract mapping: done -> ok; failed/canceled -> { ok:false, error }
+  assert.match(s57Code, /if \(job\.status === 'done'\) return \{ ok: true \};/, 'done maps to ok');
+  assert.match(s57Code, /if \(job\.status === 'canceled'\) \{/, 'canceled is captured as a failure');
+  assert.match(s57Code, /error: \(typeof job\.error === 'string' && job\.error\) \? job\.error : t\('batchrender\.execute\.renderfail'\)/, 'the failed job carries its error');
+  // FAILURE-CAPTURE-AND-CONTINUE: a stop/cancel is data, never an abort
+  assert.match(s57Code, /if \(brCancelRequested\) return \{ ok: false, error: t\('batchrender\.stopped'\) \};/, 'a stopped run settles every step as data');
+  // projectList materialization: the project file is read at RUN time + rides
+  // the S24-B per-job snapshot (the live timeline stays untouched)
+  assert.match(s57Code, /try \{ text = await window\.api\.readProject\(path\); \} catch \(e\) \{ text = ''; \}/, 'the project file rides readProject');
+  assert.match(s57Code, /try \{ p = JSON\.parse\(text\); \} catch \(e\) \{ p = null; \}/, 'the parse failure is data');
+  assert.match(s57Code, /if \(!Array\.isArray\(p\.tracks\) \|\| !Array\.isArray\(p\.media\)\) \{/, 'the shape guard refuses junk files');
+  assert.match(s57Code, /return \{ label: step\.label \|\| job\.name \|\| baseRaw, path: out, settings, project: p \};/, 'the snapshot rides the spec');
+  // compList items ARE the spec (the job's own render definition)
+  assert.match(s57Code, /if \(job\.settings && typeof job\.settings === 'object' && !Array\.isArray\(job\.settings\)\) \{/, 'the compList branch duck-types on settings');
+  // NO output picker on the batch path (the unattended contract): the output
+  // path is derived next to the project file, with per-run collision suffixes
+  assert.match(s57Code, /while \(brRunOutPaths\.has\(out\.toLowerCase\(\)\)\) out = dir \+ baseRaw \+ '-' \+ \(n\+\+\) \+ '\.mp4';/, 'collision suffixes protect the outputs');
+});
+
+test('S57-B: summary + resume - runSummary counts, resumeFromFailure feeds runBatch, results merge', () => {
+  assert.match(s57Code, /results = await runBatch\(steps, \{ execute: brExecuteStep, onEvent: brOnRunEvent \}\);/, 'the driver rides runBatch with both hooks');
+  assert.match(s57Code, /const summary = runSummary\(brResults\);/, 'the summary rides runSummary');
+  assert.match(s57Code, /box\.textContent = t\('batchrender\.summary', \{\s*\n\s*succeeded: summary\.succeeded, failed: summary\.failed, skipped: summary\.skipped\s*\n\s*\}\);/, 'the count line rides the engine counts');
+  assert.match(s57Code, /function brMergeResults\(prev, next\) \{/, 'the resume merge exists');
+  assert.match(s57Code, /return prev\.map\(r => \(r && typeof r === 'object' && byId\.has\(r\.id\)\) \? byId\.get\(r\.id\) : r\);/, 'the merge replaces by id (whole-batch summary)');
+  // RESUME: the remaining steps (failed + skipped, deps ahead of dependents)
+  // feed runBatch directly (its bare-step-array contract)
+  assert.match(s57Code, /const remaining = resumeFromFailure\(brResults\);/, 'resume rides resumeFromFailure');
+  assert.match(s57Code, /void brRun\(remaining, true\);/, 'the resume run merges into the first results');
+  assert.match(s57Code, /if \(!remaining\.length\) \{ toast\(t\('batchrender\.resume\.none'\), 'info'\); return; \}/, 'nothing-to-resume is a toast, not a dialog');
+  // the resume control only shows when something did NOT succeed
+  assert.match(s57Code, /const remaining = brResults \? resumeFromFailure\(brResults\)\.length : 0;/, 'the resume button tracks the remaining count');
+});
+
+test('S57-B: UNATTENDED - zero native dialogs on the run path, progress as data, STOP is the only stop', () => {
+  assert.ok(s57Code.length > 1000, 'the S57-B section slice must stand');
+  // the code-only slice (comments stripped): NO confirm/alert/prompt, NO
+  // native export dialog anywhere on the batch path (the S41/S47/S48/S49/
+  // S56-B lesson - an unattended run must never sit waiting for a human)
+  assert.ok(!/\b(confirm|alert|prompt)\s*\(/.test(s57Code), 'no native dialogs in the S57-B code');
+  assert.ok(!/exportDialog/.test(s57Code), 'no native output picker on the batch path');
+  // progress rides the engine events as data (row status chips + the count line)
+  assert.match(s57Code, /function brOnRunEvent\(ev\) \{/, 'the onEvent hook exists');
+  assert.match(s57Code, /brSetRowStatus\(ev\.id, 'rendering'\);/, 'job-start updates the row in place');
+  assert.match(s57Code, /const status = BATCH_STATUSES\.includes\(ev\.status\) \? ev\.status : 'failed';/, 'job-settle rides the engine vocabulary');
+  assert.match(s57Code, /el\.textContent = t\('batchrender\.progress', \{ done: brRunDone, total: brRunTotal \}\);/, 'the settled-count line rides the events');
+  // toasts are non-blocking and fire at start + AFTER the run settles (the
+  // engine contract explicitly allows the GUI to toast once the run is over)
+  assert.match(s57Code, /toast\(t\('batchrender\.started\.toast'/, 'the start toast announces once');
+  assert.match(s57Code, /toast\(t\('batchrender\.done\.toast'/, 'the done toast fires after the run settles');
+  // closing the dialog never stops the run (the unattended contract)
+  assert.match(s57Code, /function closeBatchRender\(\) \{[\s\S]*?const m = \$\('batchrender-modal'\);\s*\n\s*if \(m\) m\.classList\.add\('hidden'\);/, 'close hides ONLY');
+  // ■ Stop: cancel the in-flight job / remove the pool-waiting one; the rest
+  // stays resumable (the engine has no pause)
+  assert.match(s57Code, /function brStopClick\(\) \{/, 'the stop control exists');
+  assert.match(s57Code, /if \(live\) \{ cancelExportJob\(live\.id\); return; \}/, 'stop cancels the in-flight job');
+  assert.match(s57Code, /if \(held\) cancelHeldJob\(held\.id\);/, 'stop removes a pool-waiting job');
+  assert.match(s57Code, /if \(!brCancelRequested\) return;/, 'the stop safety net only fires after a stop request');
+});
+
+test('S57-B: restart-persistence interplay - batch jobs ride the S35/S53-B queue persistence (documented)', () => {
+  // the section header documents the interplay + the two boundaries
+  const s57Raw = appJs.slice(s57Start, s57End);
+  assert.match(s57Raw, /RESTART-PERSISTENCE INTERPLAY \(deliverable 4\)/, 'the interplay is documented');
+  assert.match(s57Raw, /400ms debounced ui-prefs\s*\n\/\/ 'exportQueue' snapshot covers them like any queued job/, 'the snapshot ride is documented');
+  assert.match(s57Raw, /NEVER auto-resumed - the task-71 contract/, 'the never-auto-resume contract stands');
+  assert.match(s57Raw, /snapshot-carrying jobs \(projectList renders, S55-B-style\s*\n\/\/ queue jobs\) are excluded from the snapshot/, 'the snapshot boundary is documented');
+  // the batch jobs ride the funnel -> the queue IS the persistence carrier
+  assert.match(s57Code, /const added = enqueueQueueJobs\(\[spec\]\);/, 'the batch rides the funnel (persistence comes free)');
+});
+
+test('S57-B: i18n - the batch keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'toolbar.batchrender', 'toolbar.batchrender.title', 'batchrender.aria', 'batchrender.title',
+    'batchrender.close.aria', 'batchrender.close.title', 'batchrender.source.head',
+    'batchrender.source.queue', 'batchrender.source.projects', 'batchrender.source.queue.note',
+    'batchrender.source.projects.note', 'batchrender.source.empty.queue', 'batchrender.source.empty.projects',
+    'batchrender.refresh', 'batchrender.refresh.title', 'batchrender.select.all', 'batchrender.select.none',
+    'batchrender.restart.note', 'batchrender.plan.head', 'batchrender.plan.empty', 'batchrender.plan.meta',
+    'batchrender.plan.cycle', 'batchrender.warn.head', 'batchrender.state.pending',
+    'batchrender.state.rendering', 'batchrender.state.succeeded', 'batchrender.state.failed',
+    'batchrender.state.skipped', 'batchrender.badge.pool', 'batchrender.badge.live',
+    'batchrender.start', 'batchrender.start.title', 'batchrender.stop', 'batchrender.stop.title',
+    'batchrender.resume', 'batchrender.resume.title', 'batchrender.progress',
+    'batchrender.running.status', 'batchrender.done.status', 'batchrender.summary',
+    'batchrender.summary.errors.head', 'batchrender.error.line', 'batchrender.resume.none',
+    'batchrender.started.toast', 'batchrender.done.toast', 'batchrender.runfail',
+    'batchrender.stopped', 'batchrender.canceled', 'batchrender.execute.nojob',
+    'batchrender.execute.nopath', 'batchrender.execute.enqueuefail', 'batchrender.execute.renderfail',
+    'batchrender.project.readfail', 'batchrender.project.parsefail', 'batchrender.project.badshape',
+    'help.row.batchrender', 'help.row.batchrender.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'batchrender\.start': '▶ 开始批量'/);
+  assert.match(i18nJs, /'batchrender\.resume': '↻ 续跑剩余'/);
+  assert.match(i18nJs, /'batchrender\.summary': '\{succeeded\} 成功，\{failed\} 失败，\{skipped\} 跳过'/);
+  assert.notEqual(i18nJs.match(/'toolbar\.batchrender': '([^']+)'/g)[1], "'toolbar.batchrender': '🤖 Unattended batch'");
+  // the help modal grows the batch-render row
+  assert.match(appJs, /\[t\('help\.row\.batchrender'\), t\('help\.row\.batchrender\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Unattended batch \(S57-B\)/, 'the README bullet stands');
+});
+
+test('S57-B: ?dev=1 hooks expose the batch render session for automation parity', () => {
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  assert.match(dev[1], /openBatchRender, closeBatchRender, brStartClick, brStopClick, brResumeClick,/, 'the GUI entry points ride');
+  assert.match(dev[1], /getBatchRenderSession: \(\) => \(\{/, 'the session-state hook rides');
+  assert.match(dev[1], /getBatchRenderPlan: \(\) => brLastPlan,/, 'the plan snapshot hook rides');
+  assert.match(dev[1], /getBatchRenderResults: \(\) => \(brResults \? brResults\.slice\(\) : null\),/, 'the results hook rides');
+});
