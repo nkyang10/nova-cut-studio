@@ -3445,3 +3445,38 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 70B (task-123): LUT Management GUI ===== */
+/* Namespaced .lut-* and appended at the END of this file (the S47/S69-B
+   collision-guard convention - the .sc-/.csc-* namespaces belong to the
+   scene-cut rows + the scopes card). No transitions/animations/keyframes
+   (the S43/S67 motion stance - the browser list re-renders discretely per
+   edit/import/selection). The rows reuse the S54-B macro-row chrome
+   (.macro-row family); the only new surfaces are the list scroll, the
+   selection state, the empty note and the intensity row - every color rides
+   the house tokens (no hardcoded hex, the S69-B token stance). */
+.lut-list {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; max-height: 264px; overflow-y: auto;
+}
+.lut-row { cursor: pointer; }
+.lut-row.selected {
+  border-color: var(--nc-accent);
+  background: var(--nc-surface);
+}
+.lut-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.lut-intensity-row {
+  display: flex; align-items: center; gap: 8px; margin-top: 8px;
+}
+.lut-intensity-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; flex: none;
+}
+.lut-intensity-row input[type=range] { flex: 1; accent-color: var(--nc-accent); }
+.lut-intensity-val {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; flex: none;
+  min-width: 38px; text-align: right;
+}

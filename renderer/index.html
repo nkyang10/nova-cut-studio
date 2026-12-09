@@ -305,6 +305,69 @@
           <div id="csc-status" class="csc-status"></div>
         </div>
 
+        <!-- Sprint 70B (task-123): LUT Management GUI on top of the S70-A
+             engine (renderer/js/lutmanager.js - READ-ONLY: LUT_KINDS /
+             LUT_LIMITS / validateCubeLut / validateLutFile / normalizeLutEntry
+             / lutEntryById / serializeLutLibrary / deserializeLutLibrary /
+             lutIntensityArgs / entryToColorLut / composeClipColor) + color.js's
+             LUT_PACK (listLuts). SURFACE DECISION (documented): rides the
+             Studio panel as its own 🎨 card directly under 📊 Color scopes (the
+             phase-8 dk/arp/mst/met/cln card precedent) instead of extending the
+             inspector's 🎨 Color section - that section lives in props.js
+             (outside this sprint's write scope) and is the per-clip KNOB panel,
+             while the LUT browser is a LIBRARY surface (browse pack looks +
+             custom .cube files + saved entries, import with validation,
+             intensity blend, library save/delete) that needs card room. The
+             apply rides the EXISTING clip.color.lut field via composeClipColor
+             (ON forced true, ONE undo step); the partial-blend seam is the
+             app-side clipLutBlend carrier keys (the exporter stays untouched -
+             see the S70B block comment in app.js). The list rows are
+             runtime-built in app.js (renderLutBrowser); only the fixed
+             containers live here. -->
+        <div class="card" id="lut-card">
+          <div class="card-head" data-i18n="lut.title">🎨 LUT browser</div>
+          <div class="beats-info" data-i18n="lut.hint">3D LUT management is a category (research N42): pack looks, your own .cube files and saved library entries in one browser — pick a LUT, set the intensity, apply it to the selected clip. A malformed .cube is refused with a reason; a full-strength LUT rides the untouched export path byte-for-byte.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="lut.kindfilter">Kind</span>
+              <select id="lut-kindfilter" data-i18n-title="lut.kindfilter.title" title="Filter the browser by LUT kind">
+                <option value="all" data-i18n="lut.kinds.all">All kinds</option>
+                <option value="pack" data-i18n="lut.kinds.pack">Pack looks</option>
+                <option value="custom" data-i18n="lut.kinds.custom">Custom .cube</option>
+                <option value="conversion" data-i18n="lut.kinds.conversion">Conversion</option>
+                <option value="creative" data-i18n="lut.kinds.creative">Creative</option>
+              </select>
+            </label>
+            <button id="lut-import" class="mini pill" data-i18n="lut.import" data-i18n-title="lut.import.title" title="Validate and add a .cube LUT file (this session)">📂 Import .cube</button>
+          </div>
+          <input type="file" id="lut-file-input" class="hidden" accept=".cube" data-i18n-aria="lut.fileinput.aria" aria-label="Choose a .cube LUT file" tabindex="-1">
+          <div id="lut-list" class="lut-list" role="list" data-i18n-aria="lut.list.aria" aria-label="Available LUTs"></div>
+          <div id="lut-empty" class="lut-empty hidden" data-i18n="lut.empty">Nothing to browse yet — import a .cube file or save a library entry.</div>
+          <div id="lut-state" class="csc-status"></div>
+          <div class="lut-intensity-row">
+            <span class="lut-intensity-label" data-i18n="lut.intensity">Intensity</span>
+            <input type="range" id="lut-intensity" min="0" max="100" step="5" value="100" data-i18n-title="lut.intensity.title" title="Blend strength of the LUT: 0% = no LUT, 100% = the full look" data-i18n-aria="lut.intensity.aria" aria-label="LUT blend intensity in percent, 0 to 100">
+            <span id="lut-intensity-val" class="lut-intensity-val">100%</span>
+          </div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="lut.entryname">Entry name</span>
+              <input type="text" id="lut-entry-name" maxlength="120" data-i18n-ph="lut.entryname.ph" placeholder="Name for the library entry">
+            </label>
+            <label class="fld"><span data-i18n="lut.entrykind">Entry kind</span>
+              <select id="lut-entry-kind">
+                <option value="custom" data-i18n="lut.kinds.custom">Custom .cube</option>
+                <option value="conversion" data-i18n="lut.kinds.conversion">Conversion</option>
+                <option value="creative" data-i18n="lut.kinds.creative">Creative</option>
+                <option value="pack" data-i18n="lut.kinds.pack">Pack looks</option>
+              </select>
+            </label>
+          </div>
+          <div class="acb-actions">
+            <button id="lut-save" class="mini pill" data-i18n="lut.save" data-i18n-title="lut.save.title" title="Save the selected pack look or custom .cube as a named library entry (persisted in the app data folder)">💾 Save to library</button>
+            <span class="tb-spacer"></span>
+            <button id="lut-apply" class="mini pill accent" data-i18n="lut.apply" data-i18n-title="lut.apply.title" title="Apply the selected LUT to the selected clip (ONE undo step; color grading switches on)">💧 Apply to clip</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

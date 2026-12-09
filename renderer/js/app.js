@@ -79,6 +79,21 @@ import * as projectTemplate from './projectTemplate.js';
 // projectTemplate.js precedent): the engine names are generic and the call
 // sites say chainEngine.X.
 import * as chainEngine from './chain.js';
+// Sprint 70B (task-123): the S70-A LUT management engine (READ-ONLY this
+// sprint) - the LUT browser validates imports with validateLutFile, shapes
+// library entries with normalizeLutEntry, persists them with
+// serializeLutLibrary/deserializeLutLibrary, composes the partial-blend
+// carrier segments with lutIntensityArgs and applies with composeClipColor
+// (the library feeds clip.color.lut; color.js stays the authority on what a
+// lut value means). NAMED imports (no collisions - every lutmanager name is
+// already LUT-prefixed, unlike the chain.js namespace precedent).
+import {
+  LUT_KINDS, LUT_LIMITS, validateCubeLut, validateLutFile,
+  normalizeLutEntry, serializeLutLibrary, deserializeLutLibrary,
+  lutIntensityArgs, composeClipColor
+} from './lutmanager.js';
+// color.js's LUT_PACK (the browse list's pack half - 'none' first by contract).
+import { listLuts } from './color.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
   BRAND_PALETTES, PRESET_IDS, // PRESET_IDS: the chain builder's preset-step selector (S58-B)
@@ -4693,6 +4708,26 @@ function exportJobs(outPath) {
   if (mstCarriers) {
     base.audioMastering = mstCarriers.models;
     base.audioMasteringFilters = mstCarriers.filters;
+  }
+  // Sprint 70B (task-123): clip-level LUT blend intensities ride EVERY job's
+  // settings - clipLutBlend ({ clipId: { lut, intensity } } for every clip
+  // whose app-side intensity is partial, intensity 0 included) +
+  // clipLutBlendFilters ({ clipId: the composed lutIntensityArgs segment,
+  // custom .cube clips only }). INTEGRATION SEAM (documented loudly, the S70B
+  // section header carries the full contract): the READ-ONLY exporter's color
+  // stage comma-joins buildColorFilters inside the per-clip chain - a
+  // FULL-strength LUT (intensity 1, the default) rides clip.color.lut through
+  // it byte-identically to the S10 output and exporter.js is NOT modified;
+  // the partial blend's [lutmixout] label is a filter_complex piece the
+  // existing stage cannot carry, so the carrier keys are the app-side
+  // contract - the queue restart snapshot, the CLI/batch consumers and a
+  // future exporter LUT-blend awareness read them. Projects with no partial
+  // blend carry NEITHER key (the legacy byte-stability contract, the
+  // audioChains "key absent until first write" precedent).
+  const lutCarriers = lutBlendCarriers();
+  if (lutCarriers) {
+    base.clipLutBlend = lutCarriers.blend;
+    base.clipLutBlendFilters = lutCarriers.filters;
   }
   // Sprint 15B: encoder selection rides in the job settings (exporter.js
   // builds the argv segment; 'auto' is resolved to a concrete id already).
@@ -16821,6 +16856,8 @@ function openHelp() {
       [t('help.row.clean'), t('help.row.clean.keys')],
       // Sprint 69B (task-119): Color Scopes GUI (histogram + waveform + vectorscope over the bounded sample)
       [t('help.row.scopes'), t('help.row.scopes.keys')],
+      // Sprint 70B (task-123): LUT Management GUI (browser + intensity blend + library + validation)
+      [t('help.row.lut'), t('help.row.lut.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22447,6 +22484,479 @@ function wireColorScopes() {
   scopesRenderLast(); // empty axes before the first sample ever lands
 }
 
+// ---------- Sprint 70B (task-123): LUT Management GUI ----------
+// The GUI half of renderer/js/lutmanager.js (the S70-A engine, READ-ONLY) +
+// color.js's LUT_PACK: a 🎨 LUT browser card in the Studio panel, directly
+// under 📊 Color scopes (the phase-8 dk/arp/mst/met/cln card precedent). The
+// inspector's 🎨 Color section lives in props.js (outside this sprint's write
+// scope) and stays the per-clip KNOB panel; the LUT browser is the LIBRARY
+// surface (research N42: 3D LUT management is a category) - pack looks,
+// custom .cube files and a saved library in ONE browser with an intensity
+// blend.
+//
+// FLOWS
+//   - BROWSE: the list shows the color.js LUT_PACK looks ('none' first by
+//     contract), the library entries from <userData>/luts.json and the custom
+//     .cube files imported THIS SESSION (session-only by design - the file
+//     lives on disk; a library entry is the persisted half). The kind filter
+//     narrows by LUT_KINDS. Rows ride the S54-B macro-row chrome.
+//   - APPLY: composeClipColor(clip.color, lutRef, {library, warn}) builds the
+//     NEW deep-frozen color object (color.js's normalizeClipColor repair +
+//     ON FORCED true - applying a LUT means grading is on - + the resolved
+//     lut value that passes color.js's normalizeLut), and
+//     setClipProp(clipId, 'color', next) commits it as ONE undo step. The
+//     library feeds the clip field; color.js stays the authority on what a
+//     lut value means (the store/validate layers re-check at load time).
+//   - INTENSITY: a 0..100% blend slider. App-side state (lutIntensityByClip),
+//     NOT project data - clip.color has no intensity field and
+//     normalizeClipColor would drop one - so it rides the export-job carrier
+//     keys at queue time (the S61-B loudness-carrier pattern). Library
+//     entries MAY carry a persisted intensity (the engine's optional field;
+//     selecting such a row seeds the slider). lutIntensityArgs is the
+//     engine's bit-exact split -> lut3d -> mix=weights shape (i<=0 no-op,
+//     i>=1 plain lut3d - byte-identical to the S10 export path).
+//   - VALIDATION: 📂 Import .cube reads the picked file through the existing
+//     readProject IPC and hands {path, text} to validateLutFile - a malformed
+//     .cube is REFUSED with the engine's reason verbatim (the never-half-
+//     applies rule), tolerated warnings (ffmpeg clamps etc.) ride the success
+//     toast. The engine never touches the file system (house split: the GUI
+//     injects the read).
+//
+// PERSISTENCE (documented choice): <userData>/luts.json - a dedicated file
+// read/written through the EXISTING userData IPC (window.api.readProject/
+// writeProject, the same pair the S56-B template library and the S58-B chain
+// library ride), so NO new main.js/preload IPC was needed. Same rationale as
+// chains.json: the engine's serializeLutLibrary/deserializeLutLibrary operate
+// on the whole file text (ALL-OR-NOTHING), while ui-prefs is read-modify-
+// WHOLE-file on every unrelated prefs write (locale, tour flag, queue,
+// shortcuts...). Write is STRICT (serializeLutLibrary refuses a junk entry or
+// a duplicate id - the write never happens); read degrades an unreadable/
+// missing/corrupt file to an EMPTY library (the engine never half-loads - one
+// bad entry refuses the whole library, exactly as documented).
+//
+// INTEGRATION SEAM (documented loudly, S61-B/S62-B/S63-B carrier precedent):
+// the READ-ONLY exporter's color stage is buildColorFilters(clip.color),
+// COMMA-JOINED inside the per-clip chain - a FULL-strength LUT (intensity 1,
+// the default) rides clip.color.lut through it byte-identically to the S10
+// output and exporter.js is NOT modified. A PARTIAL blend (0 < intensity < 1)
+// needs lutIntensityArgs' segment, whose output label ([lutmixout] or the
+// caller's prefix) is a filter_complex graph piece that CANNOT be
+// comma-joined, and whose input label is the exporter's per-clip chain label
+// (unknown app-side) - so the blend cannot ride the existing color stage.
+// The carrier keys are the app-side contract (the queue restart snapshot, the
+// CLI/batch consumers and a future exporter LUT-blend awareness read them):
+//   clipLutBlend        { clipId: { lut, intensity } } - the data half, for
+//                        every blended clip (intensity 0 included: the engine
+//                        emits NO filters at i<=0, so the consumer DROPS the
+//                        clip's lut3d for that clip)
+//   clipLutBlendFilters { clipId: segment } - the composed lutIntensityArgs
+//                        segment, custom .cube clips only (a pack id needs the
+//                        exporter's prepared textFiles['lut:<id>'] - data
+//                        half only, documented). The segment is a PER-CLIP
+//                        template: its [lutmix...] labels collide across
+//                        clips in ONE filter_complex, so the consumer must
+//                        pass its own labelPrefix (sanitized to
+//                        [A-Za-z][A-Za-z0-9_]*) + inputLabel per clip.
+// Projects with no partial blend carry NEITHER key (the legacy byte-stability
+// contract, the audioChains "key absent until first write" precedent).
+
+const LUT_MAX = 64;                    // mirrors CHAINS_MAX / TEMPLATES_MAX / MACROS_MAX
+const LUT_NAME_MAX_UI = LUT_LIMITS.name; // the engine caps names itself
+
+let lutLibrary = null;                 // frozen entry array (engine) or null (never loaded)
+let lutLibPath = null;
+let lutCustomFiles = [];               // session-only { id, name, path } (the file lives on disk)
+let lutIntensityByClip = new Map();    // clipId -> 0..1 (app-side carrier state, NOT project data)
+let lutSelected = null;                // { kind: 'pack'|'library'|'custom', item } | null
+let lutKindFilter = 'all';
+
+async function getLutLibraryPath() {
+  if (!lutLibPath) {
+    const ud = await window.api.userData();
+    lutLibPath = ud + '\\luts.json';
+  }
+  return lutLibPath;
+}
+
+async function loadLutLibrary() {
+  lutLibrary = [];
+  try {
+    const text = await window.api.readProject(await getLutLibraryPath());
+    // ALL-OR-NOTHING (the engine contract): one bad entry or a duplicate id
+    // throws and the whole library refuses - the catch degrades to EMPTY
+    // (the chains.json precedent: an unreadable/missing file never blocks boot).
+    lutLibrary = deserializeLutLibrary(text);
+  } catch (e) {
+    lutLibrary = []; // unreadable/missing/corrupt file: the library degrades to empty
+  }
+}
+
+// STRICT write (the chain library precedent): serializeLutLibrary refuses a
+// junk entry or a duplicate id - nothing is written. `entries` is the next
+// library state; it commits only after the write succeeded.
+async function persistLutLibrary(entries) {
+  if (!lutLibrary) return false;
+  let json;
+  try {
+    json = serializeLutLibrary(entries);
+  } catch (e) {
+    toast(t('lut.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getLutLibraryPath(), json);
+    lutLibrary = entries; // committed only after the write succeeded
+    return true;
+  } catch (e) {
+    toast(t('lut.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+// ---------- browse ----------
+// The browse list: pack looks ('none' first by contract), library entries and
+// session custom files, narrowed by the kind filter. Library rows carry their
+// own kind (pack/custom/conversion/creative); pack rows are kind 'pack' and
+// session files kind 'custom'.
+function lutBrowseItems() {
+  const items = [];
+  for (const lut of listLuts()) items.push({ kind: 'pack', item: lut });
+  for (const entry of lutLibrary || []) items.push({ kind: 'library', item: entry });
+  for (const f of lutCustomFiles) items.push({ kind: 'custom', item: f });
+  if (lutKindFilter !== 'all') {
+    return items.filter((r) => {
+      const k = r.kind === 'library' ? r.item.kind : r.kind;
+      return k === lutKindFilter;
+    });
+  }
+  return items;
+}
+
+function lutRowKey(r) {
+  return r.kind === 'library' ? 'lib:' + r.item.id
+    : r.kind === 'custom' ? 'file:' + r.item.id
+      : 'pack:' + r.item.id;
+}
+
+function lutRowName(r) { return r.item.name; }
+
+// The kind labels ride an EXPLICIT key map: the i18n extraction test scans
+// literal t() call keys in this file, so a dynamically concatenated kind
+// suffix would be a false positive - the house pattern is literal keys,
+// like the S26-B data-label map.
+const LUT_KIND_KEYS = {
+  pack: 'lut.kinds.pack',
+  custom: 'lut.kinds.custom',
+  conversion: 'lut.kinds.conversion',
+  creative: 'lut.kinds.creative'
+};
+
+function lutRowMeta(r) {
+  const kind = r.kind === 'library' ? r.item.kind : r.kind;
+  let s = t(LUT_KIND_KEYS[kind] || 'lut.kinds.custom');
+  if (r.kind === 'library' && typeof r.item.intensity === 'number' && r.item.intensity < 1) {
+    s += ' · ' + t('lut.row.intensity', { p: Math.round(r.item.intensity * 100) });
+  }
+  return s;
+}
+
+// The color.js lut value (or library entry) a browse row applies as.
+function lutRefOf(r) {
+  if (r.kind === 'pack') return r.item.id;      // 'none' | a LUT_PACK id
+  if (r.kind === 'library') return r.item;      // the frozen library entry
+  return { custom: r.item.path };               // session custom .cube file
+}
+
+function buildLutRow(r) {
+  const row = document.createElement('div');
+  row.className = 'macro-row lut-row';
+  row.setAttribute('role', 'listitem'); // #lut-list is role="list"
+  if (lutSelected && lutRowKey(lutSelected) === lutRowKey(r)) row.classList.add('selected');
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = lutRowName(r);
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = lutRowMeta(r);
+  if (r.kind === 'custom') row.title = r.item.path; // the full path rides the row tooltip
+  info.append(nameEl, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  };
+  // ▶ applies the row directly (the row click selects); 🗑 removes a library
+  // entry (persisted delete) or a session file (house direct pattern: the
+  // chain rows delete without a confirm dialog).
+  actions.appendChild(mkBtn('▶', t('lut.row.apply.title', { name: lutRowName(r) }), () => lutApplyRow(r)));
+  if (r.kind === 'library' || r.kind === 'custom') {
+    actions.appendChild(mkBtn('🗑', t('lut.row.remove.title', { name: lutRowName(r) }), () => lutDeleteRow(r)));
+  }
+
+  row.append(info, actions);
+  row.addEventListener('click', () => lutSelectRow(r));
+  return row;
+}
+
+function renderLutBrowser() {
+  const host = $('lut-list');
+  const empty = $('lut-empty');
+  const stateEl = $('lut-state');
+  if (!host || !empty) return;
+  const items = lutBrowseItems();
+  host.innerHTML = '';
+  empty.classList.toggle('hidden', items.length > 0);
+  for (const r of items) host.appendChild(buildLutRow(r));
+  if (stateEl) {
+    stateEl.textContent = t('lut.state', { n: (lutLibrary || []).length, c: lutCustomFiles.length });
+  }
+}
+
+function lutSelectRow(r) {
+  lutSelected = r;
+  // a library entry MAY carry a persisted intensity - seed the slider from it
+  if (r.kind === 'library' && typeof r.item.intensity === 'number' && r.item.intensity < 1) {
+    const el = $('lut-intensity');
+    if (el) { el.value = String(Math.round(r.item.intensity * 100)); lutIntensityInput(); }
+  } else {
+    lutSyncToSelection();
+  }
+  const nameEl = $('lut-entry-name');
+  if (nameEl && !nameEl.value.trim()) nameEl.value = lutRowName(r).slice(0, LUT_NAME_MAX_UI);
+  renderLutBrowser();
+}
+
+// ---------- apply ----------
+function lutApplyRow(r) {
+  lutSelected = r;
+  lutApplyNow();
+}
+
+function lutApplyNow() {
+  const c = selectedClip();
+  if (!c) { toast(t('lut.apply.noclip'), 'warn'); return; }
+  if (!lutSelected) { toast(t('lut.apply.noselect'), 'warn'); return; }
+  const warns = [];
+  // composeClipColor: color.js's normalizeClipColor repair + ON FORCED true +
+  // the resolved lut value (the library feeds the clip field - color.js stays
+  // the authority). setClipProp('color', ...) commits it as ONE undo step.
+  const next = composeClipColor(c.color, lutRefOf(lutSelected), {
+    library: lutLibrary || [],
+    warn: (m) => warns.push(m)
+  });
+  setClipProp(c.id, 'color', next);
+  const i = lutSliderIntensity();
+  if (i < 1) lutIntensityByClip.set(c.id, i);
+  else lutIntensityByClip.delete(c.id); // full strength = the untouched S10 path
+  const name = lutRowName(lutSelected);
+  toast(t('lut.apply.done', { name }));
+  setStatus(t('lut.apply.done', { name }));
+  if (warns.length) toast(t('lut.apply.warn', { message: warns[0] }), 'warn', 6000);
+  renderLutBrowser();
+}
+
+// ---------- intensity ----------
+function lutSliderIntensity() {
+  const el = $('lut-intensity');
+  const n = el ? Number(el.value) : 100;
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n / 100)) : 1;
+}
+
+function lutIntensityInput() {
+  const el = $('lut-intensity');
+  const val = $('lut-intensity-val');
+  if (el && val) val.textContent = `${el.value}%`;
+}
+
+// The slider is app-side per-clip state (NOT project data - clip.color has no
+// intensity field); the export-job carrier reads it at queue time. Full
+// strength REMOVES the entry (the untouched S10 path is the default).
+function lutIntensityCommit() {
+  const c = selectedClip();
+  if (!c) return;
+  const i = lutSliderIntensity();
+  if (i < 1) lutIntensityByClip.set(c.id, i);
+  else lutIntensityByClip.delete(c.id);
+}
+
+// Selection change: the slider re-derives from the selected clip's app-side
+// intensity (100% when the clip carries none).
+function lutSyncToSelection() {
+  const c = selectedClip();
+  const i = c && lutIntensityByClip.has(c.id) ? lutIntensityByClip.get(c.id) : 1;
+  const el = $('lut-intensity');
+  if (el) el.value = String(Math.round(i * 100));
+  lutIntensityInput();
+}
+
+// ---------- import (.cube validation) ----------
+function lutImportClick() {
+  const el = $('lut-file-input');
+  if (el) el.click();
+}
+
+async function lutFilePicked() {
+  const el = $('lut-file-input');
+  const f = el && el.files && el.files[0] ? el.files[0] : null;
+  if (el) el.value = ''; // allow re-picking the same file
+  if (!f) return;
+  const p = window.api.getPathForFile(f);
+  const name = (p && baseName(p)) || f.name || 'LUT';
+  if (!p) { toast(t('lut.import.nopath'), 'bad'); return; }
+  let text;
+  try {
+    text = await window.api.readProject(p);
+  } catch (e) {
+    toast(t('lut.import.readfail', { name }), 'bad');
+    return;
+  }
+  // validateLutFile({path, text}) - the engine gates the .cube extension and
+  // validates the text; a malformed file is REFUSED with the reason verbatim
+  // (the never-half-applies rule), never half-imported. The engine never
+  // touches the file system - the GUI injected the read above (house split).
+  const res = validateLutFile({ path: p, text });
+  if (!res.ok) {
+    const reason = res.errors.length ? res.errors.join(' · ') : t('lut.import.badunknown');
+    toast(t('lut.import.bad', { name, reason }), 'bad', 9000);
+    return;
+  }
+  if (lutCustomFiles.some((x) => x.path === p)) {
+    toast(t('lut.import.dup', { name }), 'warn');
+    return;
+  }
+  const file = { id: uid(), name, path: p };
+  lutCustomFiles.push(file);
+  let msg = t('lut.import.ok', { name, size: res.size === undefined ? '?' : res.size });
+  if (res.warnings.length) msg += t('lut.import.warn', { n: res.warnings.length });
+  toast(msg, 'good', 6000);
+  lutSelected = { kind: 'custom', item: file };
+  renderLutBrowser();
+}
+
+// ---------- library save / delete ----------
+async function lutSaveEntryNow() {
+  if (lutSelected && lutSelected.kind === 'library') {
+    // a library row is ALREADY an entry (its 🗑 removes it) - the toast
+    // explains itself rather than silently duplicating.
+    toast(t('lut.save.already'), 'warn');
+    return;
+  }
+  if (!lutSelected) { toast(t('lut.save.noselect'), 'warn'); return; }
+  if (lutSelected.kind === 'pack' && lutSelected.item.id === 'none') {
+    toast(t('lut.save.nonepack'), 'warn'); // 'None' is not a saveable look
+    return;
+  }
+  const nameEl = $('lut-entry-name');
+  const name = String((nameEl && nameEl.value) || '').trim().slice(0, LUT_NAME_MAX_UI);
+  if (!name) { toast(t('lut.save.noname'), 'warn'); return; }
+  if ((lutLibrary || []).length >= LUT_MAX) {
+    toast(t('lut.save.cap', { n: LUT_MAX }), 'warn');
+    return;
+  }
+  const kindSel = $('lut-entry-kind');
+  const selKind = kindSel && LUT_KINDS.includes(kindSel.value) ? kindSel.value : 'custom';
+  // pack selections ALWAYS save as kind 'pack' (pack looks are generated
+  // in-engine by color.js - a pathless entry; the kind select does not apply).
+  const isPack = lutSelected.kind === 'pack';
+  const intensity = lutSliderIntensity();
+  const raw = {
+    id: uid(),
+    name,
+    kind: isPack ? 'pack' : selKind,
+    path: isPack ? '' : lutSelected.item.path,
+    ...(intensity < 1 ? { intensity } : {}) // the engine omits intensity at 1
+  };
+  const entry = normalizeLutEntry(raw);
+  if (!entry) { toast(t('lut.save.badentry'), 'bad'); return; }
+  const ok = await persistLutLibrary([...(lutLibrary || []), entry]);
+  if (ok) {
+    toast(t('lut.save.done', { name: entry.name }));
+    if (nameEl) nameEl.value = '';
+    renderLutBrowser();
+  }
+}
+
+function lutDeleteRow(r) {
+  if (r.kind === 'library') {
+    const next = (lutLibrary || []).filter((e) => e.id !== r.item.id);
+    void persistLutLibrary(next).then((ok) => {
+      if (!ok) return;
+      if (lutSelected && lutSelected.kind === 'library' && lutSelected.item.id === r.item.id) lutSelected = null;
+      toast(t('lut.delete.done', { name: r.item.name }));
+      renderLutBrowser();
+    });
+  } else if (r.kind === 'custom') {
+    // session file: remove from the browse list (the file on disk is untouched)
+    lutCustomFiles = lutCustomFiles.filter((f) => f.id !== r.item.id);
+    if (lutSelected && lutSelected.kind === 'custom' && lutSelected.item.id === r.item.id) lutSelected = null;
+    renderLutBrowser();
+  }
+}
+
+// ---------- export-job carrier ----------
+// The data half + the composed blend segments for every clip whose app-side
+// intensity is partial (NULL when no clip qualifies - the carrier keys stay
+// absent, the legacy byte-stability contract). See the section header for the
+// full seam contract ([lutmixout] label handling, intensity-0 skip, pack
+// ids needing the exporter's prepared textFiles).
+function lutBlendCarriers() {
+  if (!state.project) return null;
+  const blend = {};
+  const filters = {};
+  let any = false;
+  for (const clip of allClips()) {
+    const i = lutIntensityByClip.get(clip.id);
+    if (i === undefined) continue;
+    const c = clip.color;
+    if (!c || typeof c !== 'object' || c.on !== true) continue;
+    const lut = c.lut;
+    if (!lut || lut === 'none') continue; // nothing to blend
+    const n = Math.round(i * 1000) / 1000;
+    if (n >= 1) continue; // full strength rides the untouched S10 path
+    any = true;
+    // the data half: the resolved color.js lut value + the intensity (a
+    // detached copy - the carrier must never alias the clip's frozen object).
+    blend[clip.id] = {
+      lut: (lut && typeof lut === 'object') ? { custom: lut.custom } : lut,
+      intensity: n
+    };
+    // the filter half: custom .cube clips only (a pack id needs the
+    // exporter's prepared textFiles['lut:<id>'] - data half only, documented).
+    if (lut && typeof lut.custom === 'string') {
+      const res = lutIntensityArgs({ custom: lut.custom }, n);
+      if (res.filters.length) filters[clip.id] = res.filters[0];
+    }
+  }
+  return any ? { blend, filters } : null;
+}
+
+function wireLutBrowser() {
+  $('lut-kindfilter').addEventListener('change', (e) => {
+    lutKindFilter = e.target.value === 'all' || LUT_KINDS.includes(e.target.value) ? e.target.value : 'all';
+    renderLutBrowser();
+  });
+  $('lut-import').addEventListener('click', lutImportClick);
+  $('lut-file-input').addEventListener('change', () => { void lutFilePicked(); });
+  $('lut-save').addEventListener('click', () => { void lutSaveEntryNow(); });
+  $('lut-apply').addEventListener('click', () => lutApplyNow());
+  $('lut-intensity').addEventListener('input', lutIntensityInput);
+  $('lut-intensity').addEventListener('change', lutIntensityCommit);
+  on('selection', () => lutSyncToSelection()); // the slider re-derives per clip
+  onLocaleChange(() => renderLutBrowser()); // re-translate rows + state line
+  renderLutBrowser();
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -22509,6 +23019,7 @@ async function boot() {
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
+  wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -22554,6 +23065,11 @@ async function boot() {
   // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
   // file degrades to empty - the templates.json precedent).
   try { await loadChainLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 70B (task-123): restore the LUT library from <userData>/luts.json
+  // BEFORE the first card render so the list paints loaded (the engine's
+  // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
+  // file degrades to empty - the chains.json precedent).
+  try { await loadLutLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -22564,6 +23080,7 @@ async function boot() {
   renderMacroList(); // Sprint 54B: the macro card's list + idle state text
   renderTemplateList(); // Sprint 56B: the template card's list + library state text
   renderChainList(); // Sprint 58B: the chain card's list + library state text
+  renderLutBrowser(); // Sprint 70B: the LUT card's list + library state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -22959,6 +23476,47 @@ async function boot() {
         vecCount: scLastScope && scLastScope.vec ? scLastScope.vec.count : 0
       }),
       scopesSampleNow: () => scopesSample(),
+      // Sprint 70B (task-123): LUT Management GUI - session inspection + the
+      // apply/save/delete entry points + the .cube validation feed for
+      // automation parity (the S70-A engine stays a pure import; the ingest
+      // seam is the ?dev=1 feed until a dedicated LUT IPC lands - the
+      // ingestMeterReading precedent). ingestLoudnessMeasure below stays the
+      // last key - its pin stands.
+      getLutSession: () => ({
+        selected: lutSelected ? { kind: lutSelected.kind, key: lutRowKey(lutSelected) } : null,
+        kindFilter: lutKindFilter,
+        library: (lutLibrary || []).map((e) => ({
+          id: e.id, name: e.name, kind: e.kind, path: e.path, intensity: e.intensity
+        })),
+        customFiles: lutCustomFiles.map((f) => ({ id: f.id, name: f.name, path: f.path })),
+        intensities: Object.fromEntries(lutIntensityByClip)
+      }),
+      lutApplySelected: () => lutApplyNow(),
+      lutSaveSelected: () => lutSaveEntryNow(),
+      lutDeleteEntry: (id) => {
+        const entry = (lutLibrary || []).find((e) => e.id === id);
+        if (!entry) return false;
+        lutDeleteRow({ kind: 'library', item: entry });
+        return true;
+      },
+      lutLibraryEntries: () => (lutLibrary || []).slice(),
+      lutValidate: (text) => {
+        const r = validateCubeLut(text);
+        return { ok: r.ok, size: r.size, errors: r.errors.slice(), warnings: r.warnings.slice() };
+      },
+      ingestLutFile: (path, text) => {
+        // the ?dev=1 feed: validate {path, text} through the engine and add a
+        // valid custom file to the session list (the ingestMeterReading
+        // precedent - a dedicated LUT IPC is out of this sprint's scope).
+        const res = validateLutFile({ path: typeof path === 'string' ? path : '', text });
+        if (!res.ok) return { ok: false, reason: res.errors.join(' · ') };
+        const p = typeof path === 'string' ? path.trim() : '';
+        if (p && !lutCustomFiles.some((f) => f.path === p)) {
+          lutCustomFiles.push({ id: uid(), name: baseName(p), path: p });
+          renderLutBrowser();
+        }
+        return { ok: true, size: res.size, warnings: res.warnings.slice() };
+      },
       ingestLoudnessMeasure
     };
   }

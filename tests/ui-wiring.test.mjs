@@ -5841,3 +5841,209 @@ test('S69-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays l
   // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last)
   assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
 });
+
+// ================= Sprint 70B (task-123): LUT Management GUI =================
+// The 🎨 LUT browser card rides the Studio panel (the phase-8 dk/arp/mst/met/
+// cln card precedent) on the S70-A engine (lutmanager.js - READ-ONLY) +
+// color.js's LUT_PACK. The pins below keep the contract: the browser ids +
+// wiring, the apply seam (composeClipColor -> clip.color.lut, ONE undo step,
+// ON forced true), the intensity carrier (app-side keys, exporter untouched,
+// the [lutmixout] label documented), the .cube validation refusal, the
+// luts.json library persistence, the i18n family (BOTH catalogs, natural
+// zh-CN) and the ?dev=1 hooks (ingestLoudnessMeasure stays last).
+
+test('S70-B: the LUT browser card ships with the documented ids + boot wiring', () => {
+  const ids = [
+    'lut-card', 'lut-kindfilter', 'lut-import', 'lut-file-input', 'lut-list',
+    'lut-empty', 'lut-state', 'lut-intensity', 'lut-intensity-val',
+    'lut-entry-name', 'lut-entry-kind', 'lut-save', 'lut-apply'
+  ];
+  for (const id of ids) assert.ok(htmlIds.has(id), `index.html must carry #${id}`);
+  // the list is a role="list" (the runtime rows are role="listitem")
+  assert.match(html, /id="lut-list"[^>]*role="list"/);
+  // the card sits directly under the 📊 Color scopes card (the house placement)
+  const csc = html.indexOf('id="csc-card"');
+  const lut = html.indexOf('id="lut-card"');
+  const dk = html.indexOf('id="dk-card"');
+  assert.ok(csc > 0 && lut > csc && dk > lut, 'the LUT card rides between the scopes + ducking cards');
+  // boot wiring: wire + library restore + first render (the chains precedent)
+  assert.match(appJs, /wireLutBrowser\(\); {2}\/\/ Sprint 70B/);
+  assert.match(appJs, /await loadLutLibrary\(\)/);
+  assert.match(appJs, /renderLutBrowser\(\); \/\/ Sprint 70B/);
+  // the kind filter validates against the engine registry
+  assert.match(appJs, /LUT_KINDS\.includes\(e\.target\.value\)/);
+});
+
+test('S70-B: apply rides clip.color.lut via composeClipColor in ONE undo step', () => {
+  // the compose call: the clip's color state + the resolved lut reference +
+  // the library (the engine forces on:true and re-checks through color.js's
+  // normalizeLut - the store/validate layers stay the load-time authority)
+  assert.match(appJs, /const next = composeClipColor\(c\.color, lutRefOf\(lutSelected\), \{\s+library: lutLibrary \|\| \[\],/);
+  // ONE undo step: the composed object commits through setClipProp('color')
+  assert.match(appJs, /setClipProp\(c\.id, 'color', next\);/);
+  // the reference mapping: pack id | library entry | {custom: path}
+  assert.match(appJs, /if \(r\.kind === 'pack'\) return r\.item\.id;/);
+  assert.match(appJs, /if \(r\.kind === 'library'\) return r\.item;/);
+  assert.match(appJs, /return \{ custom: r\.item\.path \};/);
+  // the warn callback surfaces the engine/color.js repair notes
+  assert.match(appJs, /warn: \(m\) => warns\.push\(m\)/);
+  // the browse list shows the color.js LUT_PACK ('none' first by contract)
+  assert.match(appJs, /for \(const lut of listLuts\(\)\) items\.push\(\{ kind: 'pack', item: lut \}\);/);
+});
+
+test('S70-B: the intensity slider feeds the app-side carrier keys (exporter untouched)', () => {
+  // the app-side per-clip intensity state (NOT project data - clip.color has
+  // no intensity field and normalizeClipColor would drop one)
+  assert.match(appJs, /let lutIntensityByClip = new Map\(\);/);
+  // full strength removes the entry (the untouched S10 path is the default)
+  assert.match(appJs, /if \(i < 1\) lutIntensityByClip\.set\(c\.id, i\);\s+else lutIntensityByClip\.delete\(c\.id\);/);
+  // the carrier rides EVERY job's settings, conditional on a partial blend
+  assert.match(appJs, /const lutCarriers = lutBlendCarriers\(\);\s+if \(lutCarriers\) \{\s+base\.clipLutBlend = lutCarriers\.blend;\s+base\.clipLutBlendFilters = lutCarriers\.filters;\s+\}/);
+  // the composed segment half goes through the engine's lutIntensityArgs
+  assert.match(appJs, /const res = lutIntensityArgs\(\{ custom: lut\.custom \}, n\);/);
+  // the [lutmixout] label seam is documented (a filter_complex piece the
+  // comma-joined color stage cannot carry - the consumer remaps labels)
+  assert.match(appJs, /\[lutmixout\] label is a filter_complex piece/);
+  // exporter.js is NOT modified this sprint (the carrier keys are the
+  // documented app-side seam - the S61-B/S62-B/S63-B precedent)
+  const exporterJs = read('renderer/js/exporter.js');
+  assert.ok(!/clipLutBlend/.test(exporterJs), 'exporter.js must stay untouched by S70-B');
+  assert.ok(!/S70-B/.test(exporterJs), 'exporter.js must not carry an S70-B marker');
+  // byte stability: an untouched project carries NEITHER carrier key
+  assert.match(appJs, /return any \? \{ blend, filters \} : null;/);
+});
+
+test('S70-B: a malformed .cube is refused with the engine reason (validation)', () => {
+  // the import reads through the existing IPC (the engine never touches the
+  // file system - the GUI injects the read, the house split)
+  assert.match(appJs, /text = await window\.api\.readProject\(p\);/);
+  assert.match(appJs, /const res = validateLutFile\(\{ path: p, text \}\);/);
+  // refusal: the engine's errors ride VERBATIM (the never-half-applies rule)
+  assert.match(appJs, /const reason = res\.errors\.length \? res\.errors\.join\(' · '\) : t\('lut\.import\.badunknown'\);/);
+  assert.match(appJs, /toast\(t\('lut\.import\.bad', \{ name, reason \}\), 'bad', 9000\);/);
+  // tolerated warnings ride the success toast (ffmpeg clamps etc.)
+  assert.match(appJs, /if \(res\.warnings\.length\) msg \+= t\('lut\.import\.warn', \{ n: res\.warnings\.length \}\);/);
+  // the ?dev=1 validation feed exposes the engine result (the ingest seam)
+  assert.match(appJs, /ingestLutFile: \(path, text\) => \{/);
+  assert.match(appJs, /lutValidate: \(text\) => \{\s+const r = validateCubeLut\(text\);/);
+});
+
+test('S70-B: the library persists to <userData>/luts.json (all-or-nothing)', () => {
+  // the dedicated file rides the EXISTING userData IPC (the chains.json /
+  // templates.json precedent - NO new main.js/preload IPC)
+  assert.match(appJs, /lutLibPath = ud \+ '\\\\luts\.json';/);
+  // STRICT write: serializeLutLibrary refuses a junk entry or a duplicate id
+  assert.match(appJs, /json = serializeLutLibrary\(entries\);/);
+  // the session state commits only after the write succeeded
+  assert.match(appJs, /await window\.api\.writeProject\(await getLutLibraryPath\(\), json\);\s+lutLibrary = entries;/);
+  // LENIENT read: an unreadable/missing/corrupt file degrades to empty (the
+  // engine's ALL-OR-NOTHING deserialize never half-loads)
+  assert.match(appJs, /lutLibrary = deserializeLutLibrary\(text\);\s+\} catch \(e\) \{\s+lutLibrary = \[\];/);
+  // the save flow shapes through normalizeLutEntry + caps at LUT_MAX
+  assert.match(appJs, /const entry = normalizeLutEntry\(raw\);/);
+  assert.match(appJs, /if \(\(lutLibrary \|\| \[\]\)\.length >= LUT_MAX\) \{/);
+  // pack selections ALWAYS save as kind 'pack' (pathless, generated in-engine)
+  assert.match(appJs, /kind: isPack \? 'pack' : selKind,/);
+  // the library feeds the apply (composeClipColor's opts.library)
+  assert.match(appJs, /library: lutLibrary \|\| \[\],/);
+});
+
+test('S70-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'lut.title', 'lut.hint', 'lut.kindfilter', 'lut.kindfilter.title',
+    'lut.kinds.all', 'lut.kinds.pack', 'lut.kinds.custom', 'lut.kinds.conversion',
+    'lut.kinds.creative', 'lut.entrykind', 'lut.import', 'lut.import.title',
+    'lut.import.ok', 'lut.import.warn', 'lut.import.bad', 'lut.import.badunknown',
+    'lut.import.nopath', 'lut.import.readfail', 'lut.import.dup',
+    'lut.fileinput.aria', 'lut.list.aria', 'lut.empty', 'lut.state',
+    'lut.row.apply.title', 'lut.row.remove.title', 'lut.row.intensity',
+    'lut.apply', 'lut.apply.title', 'lut.apply.noclip', 'lut.apply.noselect',
+    'lut.apply.done', 'lut.apply.warn', 'lut.intensity', 'lut.intensity.title',
+    'lut.intensity.aria', 'lut.entryname', 'lut.entryname.ph', 'lut.save',
+    'lut.save.title', 'lut.save.noselect', 'lut.save.already', 'lut.save.nonepack',
+    'lut.save.noname', 'lut.save.cap', 'lut.save.badentry', 'lut.save.done',
+    'lut.save.fail', 'lut.delete.done', 'help.row.lut', 'help.row.lut.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {name}/{size}/{n}/{p}/
+  // {message}/{reason}/{c} contract)
+  const paramKeys = {
+    'lut.state': ['{n}', '{c}'],
+    'lut.import.ok': ['{name}', '{size}'],
+    'lut.import.warn': ['{n}'],
+    'lut.import.bad': ['{name}', '{reason}'],
+    'lut.import.readfail': ['{name}'],
+    'lut.import.dup': ['{name}'],
+    'lut.row.apply.title': ['{name}'],
+    'lut.row.remove.title': ['{name}'],
+    'lut.row.intensity': ['{p}'],
+    'lut.apply.done': ['{name}'],
+    'lut.apply.warn': ['{message}'],
+    'lut.save.cap': ['{n}'],
+    'lut.save.done': ['{name}'],
+    'lut.save.fail': ['{message}'],
+    'lut.delete.done': ['{name}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: LUT 浏览器 family (never a transliteration)
+  assert.equal(zh['lut.title'], '🎨 LUT 浏览器');
+  assert.equal(zh['lut.apply'], '💧 应用到片段');
+  assert.equal(zh['lut.save'], '💾 存入收藏库');
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.lut.keys'], '工作室面板 → 🎨 LUT 浏览器');
+  // the coverage bar stands (50 keys added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S70-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.lut'\), t\('help\.row\.lut\.keys'\)\],/);
+  // the dev hooks expose the session + the apply/save/delete/validation feeds
+  assert.match(appJs, /getLutSession: \(\) => \(\{/);
+  assert.match(appJs, /lutApplySelected: \(\) => lutApplyNow\(\),/);
+  assert.match(appJs, /lutSaveSelected: \(\) => lutSaveEntryNow\(\),/);
+  assert.match(appJs, /lutDeleteEntry: \(id\) => \{/);
+  assert.match(appJs, /lutLibraryEntries: \(\) => \(lutLibrary \|\| \[\]\)\.slice\(\),/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S70B hooks ride ABOVE it, the S62-B/S63-B/S64-B/S65-B/S66-B/S69-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S70-B: the LUT CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 70B (task-123): LUT Management GUI =====');
+  assert.ok(start > 0, 'the S70-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-* namespaces belong to the scene-cut rows + the scopes card
+  // (the S47 collision guard): the LUT browser rides .lut-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S70-B block must not use the .sc-* namespace');
+  assert.ok(!/\.csc-/.test(stripped), 'the S70-B block must not use the .csc-* namespace');
+  // token guard (the phase-8 stance extends to EOF): no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S70-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S70-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S70-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S70-B CSS must not introduce keyframes');
+});
