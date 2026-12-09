@@ -207,6 +207,15 @@ import * as projectTemplate from './projectTemplate.js';
 // projectTemplate.js precedent): the engine names are generic and the call
 // sites say chainEngine.X.
 import * as chainEngine from './chain.js';
+// Sprint 95B (task-160): the S95-A script engine (READ-ONLY this sprint) -
+// the scripting surface composes normalizeScript/validateScript/unrollLoop/
+// scriptFromRecording/serializeScriptLibrary/deserializeScriptLibrary/
+// scriptSummary + the SCRIPT_OP_SPECS typing table through this namespace.
+// Namespace import on purpose (the macro.js / projectTemplate.js / chain.js
+// precedent): the engine names are generic and the call sites say
+// scriptapi.X - the step editor's vocabulary IS the engine's export, never a
+// re-derivation (the engine composes, it is never re-implemented).
+import * as scriptapi from './scriptapi.js';
 // Sprint 70B (task-123): the S70-A LUT management engine (READ-ONLY this
 // sprint) - the LUT browser validates imports with validateLutFile, shapes
 // library entries with normalizeLutEntry, persists them with
@@ -14514,7 +14523,10 @@ const RENAME_COPY = {
   macro: { title: 'macro.rename.title', label: 'macro.name.label' },
   // Sprint 58B (task-101): the chain library renames an entry (the library
   // key IS the name - serializeChainLibrary keys entries by name).
-  chain: { title: 'chain.rename.dialog.title', label: 'chain.rename.dialog.label' }
+  chain: { title: 'chain.rename.dialog.title', label: 'chain.rename.dialog.label' },
+  // Sprint 95B (task-160): the script library renames an entry (the library
+  // key IS the name - the engine's library identity contract).
+  script: { title: 'script.rename.dialog.title', label: 'script.rename.dialog.label' }
 };
 
 function openRenameDialog(mode, payload) {
@@ -14541,6 +14553,8 @@ function openRenameDialog(mode, payload) {
   if (mode === 'macroNew' || mode === 'macro') d.input.maxLength = MACRO_NAME_MAX_UI;
   // Sprint 58B (task-101): the chain rename caps at CHAIN_LIMITS.name's mirror.
   if (mode === 'chain') d.input.maxLength = CHAIN_NAME_MAX_UI;
+  // Sprint 95B (task-160): the script rename caps at the engine's SCRIPT_NAME_MAX mirror.
+  if (mode === 'script') d.input.maxLength = SCR_NAME_MAX_UI;
   d.input.value = String((isMarker ? payload.label : payload.name) || '');
   d.root.classList.remove('hidden');
   // The S19-B focus manager moves focus to [data-autofocus] on open (next
@@ -14586,6 +14600,13 @@ function applyRenameDialog() {
   // name; renameChainEntry guards empties + collisions + persists).
   if (d.mode === 'chain') {
     renameChainEntry(d.targetId, next.slice(0, CHAIN_NAME_MAX_UI));
+    closeRenameDialog();
+    return;
+  }
+  // Sprint 95B (task-160): script renames the library entry (the key IS the
+  // name; renameScriptEntry guards empties + collisions + persists).
+  if (d.mode === 'script') {
+    renameScriptEntry(d.targetId, next.slice(0, SCR_NAME_MAX_UI));
     closeRenameDialog();
     return;
   }
@@ -17402,6 +17423,8 @@ function openHelp() {
       [t('help.row.lane'), t('help.row.lane.keys')],
       // Sprint 93B (task-159): MCP automation catalogue (the Studio panel's 🔌 card - the 24-tool MCP catalogue as documentation: six classes + annotation chips + safety/deferral notes; the FIRST GUI of phase 12)
       [t('help.row.mcp'), t('help.row.mcp.keys')],
+      // Sprint 95B (task-160): Scripting surface GUI (the 📜 card under the macro card - run saved scripts through the existing macro playback path, author from recording, the scripts.json library, the dataLoop/batch seam preview; the SECOND GUI of phase 12)
+      [t('help.row.scripting'), t('help.row.scripting.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20309,6 +20332,7 @@ function wireKeys() {
       $('batch-modal').classList.add('hidden'); // Sprint 55B
       $('batchrender-modal').classList.add('hidden'); // Sprint 57B (hide only - an in-flight unattended run keeps going)
       $('chain-modal').classList.add('hidden'); // Sprint 58B (the builder is a focused session - a sweep close discards nothing; the library is the persistence)
+      $('scr-modal').classList.add('hidden'); // Sprint 95B (the editor is a focused session - a sweep close discards nothing; the library is the persistence)
       $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
       $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
@@ -22724,6 +22748,1085 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 95B (task-160): Scripting surface GUI (script library + runner + step editor) ----------
+// The SECOND GUI of phase 12 (Extensibility; S93-B landed 1f72308): the Studio
+// panel grows a 📜 SCRIPTING card on top of the S95-A script engine
+// (renderer/js/scriptapi.js, commit 73e049d, READ-ONLY this sprint) - the
+// app's declarative scripting layer: scripts DESCRIBE macro operations (the
+// engine's safe-subset policy), they never carry code.
+//
+// THE RUNNER PATH (documented - how a run rides the EXISTING macro machinery):
+// the macro play path (replayMacroLiteral) executes a macro with
+// macro.replay(macroDoc) in LITERAL mode - the engine's REG run() wrappers
+// apply each op against the store, with the two-tier atomicity (the pre-pass
+// resolves every id reference BEFORE the first mutation - junk refuses,
+// nothing has been applied; mid-replay divergence rolls back EXACTLY - the
+// aborted ops' history steps walk back off the undo stack, then
+// project/selection/selectedTransition/dirty restore from the snapshot). A
+// script run rides THE SAME path:
+//   1. normalizeScript re-validates the entry at run time (the engine's
+//      typing table - SCRIPT_OP_SPECS; a bad step refuses the WHOLE run with
+//      the engine's reason, never half-runs - library entries are
+//      library-clean by construction, so this is the belt-and-braces gate);
+//   2. unrollLoop(script) flat-unrolls the script (preamble once + rows x
+//      perRow with the row fields bound; caps at the engine's
+//      SCRIPT_LIMITS) - the output IS a macro op-list shape (minus
+//      `created`); rows fed from outside win (the P7 seam's glue - below);
+//   3. macro.defineMacro(name, steps) re-validates the op-list through the
+//      macro registry (the REG validate functions - the engine's own mirror);
+//   4. macro.replay(macroDoc) LITERAL mode applies it - the existing
+//      playback machinery, untouched.
+// HISTORY SEMANTICS (mirrored EXACTLY from macro playback - read first):
+// each successful op is ONE undo step (the store's pushHistory-per-mutator
+// contract - the macro.js header), so a run of N ops is N undo steps, NOT
+// one bundled step - and an aborted run rolls back exactly (the engine's
+// rollback walks the aborted ops' history steps back). The macro play path
+// carries NO confirm (replayMacroLiteral toasts the result), so a run
+// carries none either; the refusal messages state the restore contract.
+//
+// AUTHORING FROM RECORDING (documented): the recording session is the macro
+// engine's single session slot (macro.startRecording - ONE at a time; the
+// macro card's ● Record is disabled while one runs). ● Record for script
+// STARTS that session (no anchor: script runs are literal replays - the
+// anchor is the macro batch-apply's concern, documented judgment); ■ Script
+// it stops it and converts the captured ops through scriptFromRecording
+// (`created` stripped - the engine's bridge contract) into the step editor.
+// While a session started by the MACRO card is active, ● Record for script
+// CAPTURES the live session into the editor (recordingOps) WITHOUT ending
+// it - the macro card's ■ Stop still saves it as a macro (two libraries,
+// one engine session; both outcomes honest, neither silent).
+//
+// THE STEP EDITOR'S VOCABULARY IS THE ENGINE'S EXPORT (no re-derivation):
+// the op select rides scriptapi.OP_NAMES (the frozen OP_NAMES mirror) and
+// every param control is generated from scriptapi.SCRIPT_OP_SPECS (the
+// frozen typing table: required/optional lists + the per-param type specs -
+// string/number/boolean/enum/array/object/patch/byKey). Op names + param
+// names + enum values are ENGINE DATA (EN verbatim via textContent - the
+// S93-B stance); the surrounding labels are i18n catalog keys. Values are
+// coerced GUI-side at build time and re-validated by the engine (a JSON
+// parse failure rides the raw text - the engine refuses with its type
+// reason); the live verdict is the engine's normalizeScript, and the save
+// gate demands the library-clean rule (an entry that normalizes with ANY
+// warning is refused - the engine's persistence contract, surfaced as the
+// save's refusal reason). The editor authors FLAT scripts (the recording
+// bridge + hand-authored steps are flat); dataLoop scripts ride the library
+// as engine data (hand-edited scripts.json entries) - the surface previews
+// + runs them, the per-row authoring lives with the P7 batch machinery (the
+// documented seam below).
+//
+// LIBRARY PERSISTENCE (documented choice): <userData>/scripts.json - a
+// dedicated file read/written through the EXISTING userData IPC
+// (window.api.readProject/writeProject, the same pair the S56-B template
+// library and the S58-B chain library ride), so NO new main.js/preload IPC
+// was needed. The engine's serializeScriptLibrary/deserializeScriptLibrary
+// operate on the whole file text: write is STRICT (all-or-nothing - one
+// invalid entry, one not-library-clean entry or one duplicate name throws;
+// the refusal reason surfaces as the save's toast), read is LENIENT (a
+// corrupt file degrades to an EMPTY library with the surfaced warning; a
+// missing file - readProject yields '' for a gone path - degrades silently,
+// the first-run shape). Cap: scriptapi.SCRIPT_LIMITS.libraryScripts (500) -
+// a full library refuses a NEW entry (the same-name overwrite follows the
+// chain library precedent). Name IS the library identity (the engine's
+// documented judgment - scripts carry no id), so rename rebuilds the entry
+// under the new name and a collision refuses.
+//
+// THE dataLoop / BATCH SEAM (documented - NEVER a silent drop): a script's
+// dataLoop feeds the P7 batch-from-data surface's rows (the roadmap's seam:
+// "execution stays in the existing batch machinery"). The seam's GUI glue
+// is here: the unroll preview parses the user's sample CSV with batch.js's
+// parseCsv (the P7 rows source the batch dialog feeds), coerces numeric
+// cells (typed params bind numbers; the engine type-checks every bound
+// value at bind time - junk rows degrade with the engine's reason, never
+// silent) and feeds the row objects to unrollLoop - the engine's contract
+// ("the GUI glue converts parseCsv output to row objects, or passes its own
+// data"). Row-batch EXECUTION (one deliverable per row, the per-row
+// snapshots + queue jobs) STAYS IN THE EXISTING BATCH MACHINERY
+// (batch.js/batchRender.js - out of this sprint's write scope). A script's
+// own dataLoop.source rows power the ▶ Run path (rows passed alongside win
+// at unroll time - the engine's contract).
+//
+// SURFACE DECISION (documented): the scripting surface rides WITH the macro
+// surface - a SIBLING card directly under the 🎬 macro-card (the S89-B
+// sibling-card precedent): a script IS a declarative macro (the engine's
+// composition decision - mirrored op registry + typing table), the
+// automation family (macro/template/chain) stays adjacent, and the macro
+// card stays byte-intact. The step editor rides #scr-modal (the S55-B/
+// S57-B/S58-B dialog precedent): authoring is a focused session, not a
+// persistent panel. The help row pair rides the creator group (the
+// automation rows - macro/chain/batch/proxy-policy - live there).
+//
+// SAFETY HONESTY: the safe-subset policy is user-visible (the card hint +
+// the safety block + the editor's policy note: scripts describe editor
+// operations - no code runs, ever); the destructive-ish registry ops
+// (deleteClip/removeTrack/clearTrack - the registry's content-REMOVING
+// surface; judgment call) wear the caution chip (the S93-B chip language:
+// .scr-chip-dest rides the status-fail token) on their editor rows and on
+// the library rows that carry them.
+//
+// This section writes NO clips: ZERO setClipProp AND zero pushHistory call
+// sites (the census bands do not move - the runner rides the EXISTING macro
+// replay path; the surface builds data + renders). The ?dev=1 hooks
+// getScriptSession / scriptRunNow / scriptSaveNow ride ABOVE the S93B hook
+// block; their slot is the MEASURED span-budget judgment (the S89-B/S90-B/
+// S93-B precedent - every tly->X pin starts below tlySetLayoutNow and no
+// pin spans the S79B->S93B region, so the newest-on-top slot here keeps
+// every older span byte-identical; the S93B block itself jumped the
+// S90B..S81B stack for the same reason).
+
+const SCR_NAME_MAX_UI = 120; // mirrors scriptapi SCRIPT_NAME_MAX (SCRIPT_NAME_MAX parity; the engine enforces)
+// The destructive-ish ops (documented judgment: the registry's
+// content-REMOVING surface - deleteClip/removeTrack/clearTrack). They wear
+// the caution chip (the S93-B chip language); the run path is unchanged
+// (the macro replay's own atomicity covers them).
+const SCR_DESTRUCTIVE_OPS = Object.freeze(['deleteClip', 'removeTrack', 'clearTrack']);
+
+let scrLibrary = null; // the engine's normalized script array (deep-frozen entries; name IS the identity) or null (never loaded / unreadable)
+let scrAuthoring = false; // true while THIS card started the recording session (■ Script it owns the stop)
+let scrLastRun = null; // { name, ok, applied?, rowCount?, warnings?, reason? } - the dev-hook readout + the run's honest record
+let scrEditor = null; // { steps: [{ op, raw }] } while the editor is open, else null (the name rides #scr-name)
+let scrPreviewName = null; // the dataLoop script the unroll preview is showing (null = closed)
+
+// ---------- library state + persistence (scripts.json via the userData IPC) ----------
+let scrLibPath = null;
+async function getScriptLibraryPath() {
+  if (!scrLibPath) {
+    const ud = await window.api.userData();
+    scrLibPath = ud + '\\scripts.json';
+  }
+  return scrLibPath;
+}
+
+async function loadScriptLibrary() {
+  scrLibrary = [];
+  let text = '';
+  try {
+    text = await window.api.readProject(await getScriptLibraryPath());
+  } catch (e) {
+    text = ''; // unreadable file: the library degrades to empty (the first-run shape)
+  }
+  if (!text || !String(text).trim()) return; // missing/empty file: silently empty (the first run)
+  try {
+    // ALL-OR-NOTHING (the engine contract): one invalid entry, one
+    // not-library-clean entry or one duplicate name throws - the whole
+    // library refuses; the catch degrades to EMPTY with the surfaced
+    // warning (the task's lenient-read contract: corrupt -> empty + warning).
+    scrLibrary = scriptapi.deserializeScriptLibrary(text);
+  } catch (e) {
+    scrLibrary = [];
+    toast(t('script.library.corrupt', { message: (e && e.message) || String(e) }), 'warn', 7000);
+  }
+}
+
+async function persistScriptLibrary() {
+  if (!scrLibrary) return false;
+  let json;
+  try {
+    // STRICT write (all-or-nothing): the engine throws on a junk entry, a
+    // not-library-clean entry or a duplicate name - the refusal reason
+    // surfaces as the save's toast, the write never happens.
+    json = scriptapi.serializeScriptLibrary(scrLibrary);
+  } catch (e) {
+    toast(t('script.save.fail', { message: (e && e.message) || String(e) }), 'bad', 7000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getScriptLibraryPath(), json);
+    return true;
+  } catch (e) {
+    toast(t('script.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+function findScriptByName(name) {
+  if (!scrLibrary) return null;
+  return scrLibrary.find((s) => s.name === name) || null;
+}
+
+// ---------- the runner (rides the EXISTING macro playback machinery) ----------
+function runScriptByName(name) {
+  if (macro.isRecording()) {
+    // the engine refuses replay mid-session (replayMacroLiteral's guard);
+    // the card explains instead.
+    toast(t('script.run.while.recording'), 'warn');
+    scrLastRun = { name, ok: false, reason: 'recording-active' };
+    return { ok: false, reason: 'recording-active' };
+  }
+  const script = findScriptByName(name);
+  if (!script) {
+    toast(t('script.run.missing', { name }), 'bad');
+    scrLastRun = { name, ok: false, reason: 'not-found' };
+    return { ok: false, reason: 'not-found' };
+  }
+  try {
+    // the engine's typing table validates every step at run time: a bad
+    // step refuses the WHOLE run with the engine's reason (never half-runs).
+    const norm = scriptapi.normalizeScript(script);
+    if (!norm.ok) throw new Error(norm.warnings[0] || 'invalid script');
+    // rows fed from outside win at unroll time (the P7 seam's glue); the
+    // run path passes none - the script's own dataLoop.source rows carry.
+    const un = scriptapi.unrollLoop(norm.script, undefined);
+    if (!un.ok) throw new Error(un.warnings[0] || 'unroll refused');
+    // the flat step list is a macro op-list shape: the registry re-validates
+    // it, then the EXISTING playback machinery applies it (literal mode).
+    const macroDoc = macro.defineMacro(norm.script.name, un.steps);
+    const res = macro.replay(macroDoc);
+    scrLastRun = { name, ok: true, applied: res.applied, rowCount: un.rowCount, warnings: un.warnings.slice() };
+    toast(t('script.run.done', { name, n: res.applied }), 'good', 5600);
+    setStatus(t('script.run.done.status', { name }));
+    if (un.rowCount > 0) {
+      toast(t('script.run.rows', { rows: un.rowCount, steps: un.stepCount }), 'info', 5600);
+    }
+    if (un.warnings.length) {
+      // honest channel (the P7-parity stance): the engine's unroll warnings
+      // surface verbatim - never silent.
+      toast(t('script.run.warnings', { n: un.warnings.length, first: un.warnings[0] }), 'warn', 7000);
+    }
+    return { ok: true, applied: res.applied, rowCount: un.rowCount, stepCount: un.stepCount, warnings: un.warnings.slice() };
+  } catch (e) {
+    // refusal/rollback: the engine message states the restore contract
+    scrLastRun = { name, ok: false, reason: (e && e.message) || String(e) };
+    toast(t('script.run.fail', { message: (e && e.message) || String(e) }), 'bad', 9000);
+    setStatus(t('script.run.fail.status'));
+    return { ok: false, reason: (e && e.message) || String(e) };
+  }
+}
+
+// ---------- recording authoring (the engine's single session slot) ----------
+function openScriptRecord() {
+  if (macro.isRecording()) {
+    // capture the LIVE session into the editor WITHOUT ending it (the
+    // session stays live: the macro card's ■ Stop still saves it as a
+    // macro - two libraries, one engine session; documented).
+    const ops = macro.recordingOps(); // deep-cloned live view; null never (session active)
+    const n = ops ? ops.length : 0;
+    scriptEditorFromOps(ops || [], { n, done: 'script.author.live' });
+    return;
+  }
+  try {
+    // no anchor: script runs are literal replays - the anchor is the macro
+    // batch-apply's concern (documented judgment).
+    macro.startRecording(t('script.recording.name', { n: (scrLibrary ? scrLibrary.length : 0) + 1 }), {});
+  } catch (e) {
+    toast(t('script.start.fail', { message: e.message }), 'bad', 5200);
+    return;
+  }
+  scrAuthoring = true;
+  renderScriptCardState();
+  toast(t('script.recording.started'), 'info', 4200);
+  setStatus(t('script.recording.status'));
+}
+
+function stopScriptRecording() {
+  if (!macro.isRecording()) {
+    // the session ended through the OTHER path (the macro card's ■ Stop
+    // saved it as a macro): the authoring flag clears honestly.
+    scrAuthoring = false;
+    renderScriptCardState();
+    return;
+  }
+  let m;
+  try { m = macro.stopRecording(); } catch (e) { toast(t('script.stop.fail', { message: e.message }), 'bad'); return; }
+  scrAuthoring = false;
+  if (!m.ops.length) {
+    // an accidental/empty capture never opens an editor (the engine froze
+    // the session already - the macro.js empty-capture guard's twin).
+    toast(t('script.recording.empty'), 'warn', 4200);
+    renderScriptCardState();
+    return;
+  }
+  scriptEditorFromOps(m.ops, { n: m.ops.length, done: 'script.author.from' });
+}
+
+function scriptEditorFromOps(ops, note) {
+  // the recording->script bridge (the engine's contract: `created` stripped -
+  // record-time capture state is not authorable content).
+  const res = scriptapi.scriptFromRecording(ops);
+  if (!res.ok) {
+    toast(t('script.author.fail', { message: res.warnings[0] || 'conversion refused' }), 'bad', 6000);
+    return;
+  }
+  openScriptEditor({
+    name: t('script.name.default', { n: (scrLibrary ? scrLibrary.length : 0) + 1 }),
+    steps: res.steps
+  });
+  if (res.warnings.length) {
+    // the engine's drop channel surfaces verbatim (hand-edited or loaded
+    // data junk - the record path already validated at record time).
+    toast(t('script.author.dropped', { n: res.warnings.length, first: res.warnings[0] }), 'warn', 7000);
+  } else {
+    toast(t(note.done || 'script.author.from', { n: note.n }), 'info', 4200);
+  }
+  renderScriptCardState();
+}
+
+// ---------- the step editor (the vocabulary IS the engine's export) ----------
+function closeScriptEditor() {
+  scrEditor = null;
+  const m = $('scr-modal');
+  if (m) m.classList.add('hidden');
+}
+
+function openScriptEditor(script) {
+  // script: null = a fresh blank script; otherwise a { name, steps } seed
+  // (the recording bridge hands the converted steps here).
+  scrEditor = { steps: [] };
+  if (script && Array.isArray(script.steps)) {
+    scrEditor.steps = script.steps.map((st) => ({ op: st.op, raw: scrRawFromParams(st.op, st.params) }));
+  }
+  const nameEl = $('scr-name');
+  if (nameEl) {
+    nameEl.value = script && typeof script.name === 'string' && script.name
+      ? script.name
+      : t('script.name.default', { n: (scrLibrary ? scrLibrary.length : 0) + 1 });
+  }
+  scrRenderSteps();
+  scrEditorValidate();
+  const m = $('scr-modal');
+  if (m) m.classList.remove('hidden');
+}
+
+// params -> raw control values (the seeding direction: recorded/hand steps
+// carry native values; the controls carry raw strings/booleans).
+function scrRawFromParams(op, params) {
+  const raw = {};
+  const spec = scriptapi.SCRIPT_OP_SPECS[op];
+  if (!spec || !params || typeof params !== 'object') return raw;
+  for (const [name, v] of Object.entries(params)) {
+    const p = spec.params[name];
+    if (!p) continue; // unknown param: the editor drops it (the engine's validateParams refuses it at run time anyway)
+    if (p.type === 'byKey') {
+      const keyRaw = params[p.keyParam];
+      const caseSpec = (typeof keyRaw === 'string' && Object.hasOwn(p.cases, keyRaw)) ? p.cases[keyRaw] : null;
+      if (!caseSpec) continue;
+      raw[name] = scrRawFromSpec(caseSpec, v);
+      continue;
+    }
+    raw[name] = scrRawFromSpec(p, v);
+  }
+  return raw;
+}
+
+function scrRawFromSpec(p, v) {
+  if (p.type === 'number' || p.type === 'string') return String(v);
+  if (p.type === 'boolean') return v === true;
+  if (p.type === 'enum') return v;
+  if (p.type === 'array' || p.type === 'object') {
+    try { return JSON.stringify(v); } catch (e) { return ''; }
+  }
+  if (p.type === 'patch') {
+    const out = {};
+    if (v && typeof v === 'object') {
+      for (const [slot, sv] of Object.entries(v)) {
+        if (p.slots[slot]) out[slot] = scrRawFromSpec(p.slots[slot], sv);
+      }
+    }
+    return out;
+  }
+  return v;
+}
+
+// raw control values -> params (the build direction: the engine re-validates
+// everything - a NaN number / a failed JSON parse rides through and the
+// engine refuses with its own reason).
+function scrCoerceParam(p, raw) {
+  if (p.type === 'number') {
+    if (raw === undefined || raw === '') return undefined; // absent
+    return Number(raw); // NaN rides - the engine refuses non-finite with its reason
+  }
+  if (p.type === 'string') {
+    if (raw === undefined) return undefined;
+    const s = String(raw);
+    return s === '' ? undefined : s; // '' = absent (required -> the engine's missing-param reason)
+  }
+  if (p.type === 'boolean') return raw === true;
+  if (p.type === 'enum') return raw;
+  if (p.type === 'array' || p.type === 'object') {
+    if (typeof raw !== 'string') return raw;
+    try { return JSON.parse(raw); } catch (e) { return raw; } // the engine refuses with its type reason
+  }
+  if (p.type === 'patch') {
+    const out = {};
+    let filled = 0;
+    if (raw && typeof raw === 'object') {
+      for (const [slot, rawV] of Object.entries(raw)) {
+        const slotSpec = p.slots[slot];
+        if (!slotSpec) continue; // the engine refuses unknown patch keys with its reason
+        const cv = scrCoerceParam(slotSpec, rawV);
+        if (cv !== undefined) { out[slot] = cv; filled += 1; }
+      }
+    }
+    return filled ? out : undefined; // an all-empty patch is absent (the engine's missing-param reason)
+  }
+  return raw;
+}
+
+function scrBuildParams(op, raw) {
+  const spec = scriptapi.SCRIPT_OP_SPECS[op];
+  if (!spec) return {};
+  const params = {};
+  for (const name of [...spec.required, ...spec.optional]) {
+    if (!Object.hasOwn(raw, name)) continue;
+    const p = spec.params[name];
+    let v;
+    if (p.type === 'byKey') {
+      const keyRaw = Object.hasOwn(raw, p.keyParam) ? raw[p.keyParam] : undefined;
+      const caseSpec = (typeof keyRaw === 'string' && Object.hasOwn(p.cases, keyRaw)) ? p.cases[keyRaw] : null;
+      if (!caseSpec) continue; // the key is not set to a case yet - the engine validates the key itself
+      v = scrCoerceParam(caseSpec, raw[name]);
+    } else {
+      v = scrCoerceParam(p, raw[name]);
+    }
+    if (v !== undefined) params[name] = v;
+  }
+  return params;
+}
+
+// the type token under the param label: ENGINE DATA (the spec's own type
+// strings + range fields, EN verbatim - the S93-B stance).
+function scrTypeToken(p) {
+  if (p.type === 'number') {
+    if (p.exclusiveMin !== undefined) return `number > ${p.exclusiveMin}`;
+    if (p.min !== undefined) return `number >= ${p.min}`;
+    if (p.gtParam !== undefined) return `number > ${p.gtParam}`;
+    return 'number';
+  }
+  if (p.type === 'string' && p.max !== undefined) return `string (1..${p.max})`;
+  return p.type;
+}
+
+function scrMiniBtn(label, title, onClick) {
+  const b = document.createElement('button');
+  b.className = 'mini';
+  b.type = 'button';
+  b.textContent = label;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.addEventListener('click', onClick);
+  return b;
+}
+
+function scrBuildStepRow(step, index) {
+  const row = document.createElement('div');
+  row.className = 'macro-row scr-step';
+  row.setAttribute('role', 'listitem'); // #scr-steps is role="list"
+
+  const head = document.createElement('div');
+  head.className = 'scr-step-head';
+  const seq = document.createElement('span');
+  seq.className = 'bt-preview-order'; // the seq badge rides the chain-builder chrome
+  seq.textContent = String(index + 1);
+  const opSel = document.createElement('select');
+  opSel.className = 'scr-step-select';
+  opSel.setAttribute('aria-label', t('script.step.op.aria'));
+  for (const op of scriptapi.OP_NAMES) {
+    const o = document.createElement('option');
+    o.value = op;
+    o.textContent = op; // engine data verbatim (the S93-B stance)
+    opSel.appendChild(o);
+  }
+  opSel.value = step.op;
+  opSel.addEventListener('change', () => {
+    step.op = opSel.value;
+    step.raw = {}; // params do not transfer across ops (documented: the typing table is per-op)
+    scrRenderSteps();
+    scrEditorValidate();
+  });
+  head.append(seq, opSel);
+  if (SCR_DESTRUCTIVE_OPS.includes(step.op)) {
+    const chip = document.createElement('span');
+    chip.className = 'scr-chip scr-chip-dest';
+    chip.textContent = t('script.row.chip.destructive');
+    head.appendChild(chip);
+  }
+  const btns = document.createElement('span');
+  btns.className = 'scr-step-btns';
+  btns.appendChild(scrMiniBtn(t('script.step.up'), t('script.step.up.title'), () => scrMoveStep(index, -1)));
+  btns.appendChild(scrMiniBtn(t('script.step.down'), t('script.step.down.title'), () => scrMoveStep(index, 1)));
+  btns.appendChild(scrMiniBtn(t('script.step.remove'), t('script.step.remove.title'), () => scrRemoveStep(index)));
+  head.appendChild(btns);
+  row.appendChild(head);
+
+  const params = document.createElement('div');
+  params.className = 'scr-step-params';
+  scrRenderStepParams(params, step);
+  row.appendChild(params);
+  return row;
+}
+
+// One param control, bound to `holder[key]`'s raw value. The byKey spec
+// delegates to its case spec (resolved through the sibling key param's raw);
+// the patch spec renders its slots (each slot binds holder[key][slot]).
+// `rerender` (optional) rebuilds the whole step's param controls - the
+// byKey key select rides it (the value control rebinds to the new case).
+function scrBindControl(host, holder, key, p, rerender, keyOfByKey) {
+  host.textContent = '';
+  const raw = Object.hasOwn(holder, key) ? holder[key] : undefined;
+  const setRaw = (v) => { holder[key] = v; scrEditorValidate(); };
+  if (p.type === 'byKey') {
+    const keyRaw = Object.hasOwn(holder, p.keyParam) ? holder[p.keyParam] : undefined;
+    const caseSpec = (typeof keyRaw === 'string' && Object.hasOwn(p.cases, keyRaw)) ? p.cases[keyRaw] : null;
+    if (!caseSpec) {
+      const note = document.createElement('span');
+      note.className = 'scr-param-note';
+      note.textContent = t('script.param.bykey.pending');
+      host.appendChild(note);
+      return;
+    }
+    scrBindControl(host, holder, key, caseSpec, rerender);
+    return;
+  }
+  if (p.type === 'patch') {
+    if (!holder[key] || typeof holder[key] !== 'object') holder[key] = {};
+    const slots = document.createElement('span');
+    slots.className = 'scr-patch';
+    for (const [slotName, slotSpec] of Object.entries(p.slots)) {
+      const slotWrap = document.createElement('span');
+      slotWrap.className = 'scr-patch-slot';
+      const slotLab = document.createElement('span');
+      slotLab.className = 'scr-param-label';
+      slotLab.textContent = `${slotName}: ${scrTypeToken(slotSpec)}`; // engine data verbatim
+      const slotHost = document.createElement('span');
+      slotHost.className = 'scr-param-ctrl';
+      scrBindControl(slotHost, holder[key], slotName, slotSpec, rerender);
+      slotWrap.append(slotLab, slotHost);
+      slots.appendChild(slotWrap);
+    }
+    host.appendChild(slots);
+    return;
+  }
+  if (p.type === 'enum') {
+    if (!Object.hasOwn(holder, key) || !p.values.includes(raw)) {
+      holder[key] = p.values[0]; // the documented default: enums materialize their first value
+    }
+    const sel = document.createElement('select');
+    for (const v of p.values) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = v; // engine data verbatim
+      sel.appendChild(o);
+    }
+    sel.value = holder[key];
+    sel.addEventListener('change', () => {
+      setRaw(sel.value);
+      // the byKey key select rebinds the dependent value control (the
+      // typing table is per-key: the value control's spec is the case's)
+      if (rerender && keyOfByKey) rerender();
+    });
+    host.appendChild(sel);
+    return;
+  }
+  if (p.type === 'boolean') {
+    if (!Object.hasOwn(holder, key)) holder[key] = false; // the documented default: booleans materialize false
+    const lab = document.createElement('label');
+    lab.className = 'chk scr-bool';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = holder[key] === true;
+    cb.addEventListener('change', () => setRaw(cb.checked));
+    lab.appendChild(cb);
+    host.appendChild(lab);
+    return;
+  }
+  if (p.type === 'number') {
+    const inp = document.createElement('input');
+    inp.type = 'number';
+    inp.step = 'any';
+    inp.spellcheck = false;
+    inp.value = raw === undefined || raw === null ? '' : String(raw);
+    inp.addEventListener('input', () => setRaw(inp.value));
+    host.appendChild(inp);
+    return;
+  }
+  if (p.type === 'string') {
+    const inp = document.createElement('input');
+    inp.type = 'text';
+    inp.spellcheck = false;
+    inp.value = raw === undefined || raw === null ? '' : String(raw);
+    inp.addEventListener('input', () => setRaw(inp.value));
+    host.appendChild(inp);
+    return;
+  }
+  if (p.type === 'array' || p.type === 'object') {
+    if (!Object.hasOwn(holder, key)) holder[key] = p.type === 'array' ? '[]' : '{}';
+    const ta = document.createElement('textarea');
+    ta.rows = 2;
+    ta.spellcheck = false;
+    ta.value = typeof holder[key] === 'string' ? holder[key] : JSON.stringify(holder[key]);
+    ta.addEventListener('input', () => setRaw(ta.value));
+    host.appendChild(ta);
+    return;
+  }
+  // unknown spec type: the engine owns the vocabulary - show its token verbatim
+  const note = document.createElement('span');
+  note.className = 'scr-param-note';
+  note.textContent = String(p.type);
+  host.appendChild(note);
+}
+
+function scrRenderStepParams(host, step) {
+  host.textContent = '';
+  const spec = scriptapi.SCRIPT_OP_SPECS[step.op];
+  if (!spec) return;
+  // the rerender callback: the byKey key select rides it (the dependent
+  // value control rebinds to the new key's case spec)
+  const rerender = () => scrRenderStepParams(host, step);
+  const byKeyKeyParams = new Set(
+    Object.values(spec.params).filter((sp) => sp.type === 'byKey').map((sp) => sp.keyParam)
+  );
+  for (const name of [...spec.required, ...spec.optional]) {
+    const p = spec.params[name];
+    const wrap = document.createElement('div');
+    wrap.className = 'scr-param';
+    const lab = document.createElement('span');
+    lab.className = 'scr-param-label';
+    // the param name + the type token: ENGINE DATA (EN verbatim - S93-B stance)
+    lab.textContent = `${name}: ${scrTypeToken(p)}`;
+    const ctrl = document.createElement('span');
+    ctrl.className = 'scr-param-ctrl';
+    scrBindControl(ctrl, step.raw, name, p, rerender, byKeyKeyParams.has(name));
+    wrap.append(lab, ctrl);
+    host.appendChild(wrap);
+  }
+}
+
+function scrRenderSteps() {
+  const host = $('scr-steps');
+  if (!host || !scrEditor) return;
+  host.innerHTML = '';
+  scrEditor.steps.forEach((step, i) => host.appendChild(scrBuildStepRow(step, i)));
+}
+
+function scrAddStep() {
+  if (!scrEditor) return;
+  scrEditor.steps.push({ op: scriptapi.OP_NAMES[0], raw: {} });
+  scrRenderSteps();
+  scrEditorValidate();
+}
+
+function scrMoveStep(index, delta) {
+  if (!scrEditor) return;
+  const j = index + delta;
+  if (j < 0 || j >= scrEditor.steps.length) return;
+  const [step] = scrEditor.steps.splice(index, 1);
+  scrEditor.steps.splice(j, 0, step);
+  scrRenderSteps();
+  scrEditorValidate();
+}
+
+function scrRemoveStep(index) {
+  if (!scrEditor) return;
+  scrEditor.steps.splice(index, 1);
+  scrRenderSteps();
+  scrEditorValidate();
+}
+
+function scrEditorScript() {
+  const nameEl = $('scr-name');
+  const name = nameEl ? String(nameEl.value || '') : '';
+  const steps = (scrEditor ? scrEditor.steps : []).map((r) => ({ op: r.op, params: scrBuildParams(r.op, r.raw) }));
+  return { name, version: scriptapi.SCRIPT_VERSION, steps };
+}
+
+// the live verdict: the engine's normalizeScript is the single gate (ok +
+// the warnings channel + the canonical script); scriptSummary feeds the
+// preview pane (the engine's pure human-readable summary).
+function scrEditorVerdict() {
+  if (!scrEditor) return { ok: false, script: null, warnings: [], summary: null };
+  const script = scrEditorScript();
+  const norm = scriptapi.normalizeScript(script);
+  let summary = null;
+  if (norm.ok) {
+    const sum = scriptapi.scriptSummary(norm.script);
+    if (sum.ok) summary = sum.summary;
+  }
+  return { ok: norm.ok, script: norm.ok ? norm.script : null, warnings: norm.warnings.slice(), summary };
+}
+
+function scrEditorValidate() {
+  const count = $('scr-step-count');
+  if (count) count.textContent = t('script.step.count', { n: scrEditor ? scrEditor.steps.length : 0 });
+  const empty = $('scr-steps-empty');
+  if (empty) empty.classList.toggle('hidden', !!(scrEditor && scrEditor.steps.length));
+  const verdict = scrEditorVerdict();
+  const vEl = $('scr-verdict');
+  const errEl = $('scr-verdict-error');
+  const warnEl = $('scr-warnings');
+  const sumEl = $('scr-summary');
+  if (vEl) {
+    vEl.textContent = verdict.ok
+      ? t('script.verdict.ok', { n: verdict.script ? verdict.script.steps.length : 0 })
+      : t('script.verdict.bad');
+    vEl.classList.toggle('scr-verdict-bad', !verdict.ok);
+  }
+  if (errEl) {
+    const first = verdict.ok ? null : (verdict.warnings[0] || t('script.verdict.bad'));
+    errEl.textContent = first || '';
+    errEl.classList.toggle('hidden', verdict.ok);
+  }
+  if (warnEl) {
+    warnEl.textContent = '';
+    warnEl.classList.toggle('hidden', verdict.warnings.length === 0);
+    if (verdict.warnings.length) {
+      const head = document.createElement('div');
+      head.className = 'scr-warn-head';
+      head.textContent = t('script.warnings.head', { n: verdict.warnings.length });
+      warnEl.appendChild(head);
+      for (const w of verdict.warnings) {
+        const r = document.createElement('div');
+        r.className = 'scr-warn-row';
+        r.textContent = w; // engine reason verbatim (the warnings channel)
+        warnEl.appendChild(r);
+      }
+    }
+  }
+  if (sumEl) {
+    sumEl.textContent = verdict.summary ? verdict.summary.text : t('script.summary.unavailable');
+  }
+}
+
+async function saveScriptFromEditor() {
+  if (!scrEditor) return { ok: false, reason: 'editor-closed' };
+  const v = scrEditorVerdict();
+  if (!v.ok) {
+    toast(t('script.save.refused', { reason: v.warnings[0] || 'invalid script' }), 'bad', 7000);
+    return { ok: false, reason: 'invalid' }; // keep the editor open
+  }
+  if (v.warnings.length) {
+    // the library-clean rule (the engine's persistence contract): an entry
+    // that normalizes with ANY warning is refused - the save never launders
+    // dirty data (the refusal reason surfaces).
+    toast(t('script.save.unclean', { reason: v.warnings[0] }), 'bad', 7000);
+    return { ok: false, reason: 'not-library-clean' };
+  }
+  const name = v.script.name;
+  const lib = scrLibrary || (scrLibrary = []);
+  const idx = lib.findIndex((s) => s.name === name);
+  const isNew = idx < 0;
+  if (isNew && lib.length >= scriptapi.SCRIPT_LIMITS.libraryScripts) {
+    toast(t('script.library.full', { max: scriptapi.SCRIPT_LIMITS.libraryScripts }), 'warn', 5200);
+    return { ok: false, reason: 'library-full' };
+  }
+  // same name = overwrite (the chain library precedent); a new name respects
+  // the cap. The engine's duplicate-name refusal stays the serialization
+  // backstop (the in-memory library keys by name, so it cannot fire here).
+  // COPY-ON-WRITE: the engine's library array is DEEP-FROZEN (its
+  // immutability contract) - a save builds a NEW array, never mutates in place.
+  const next = isNew ? lib.concat([v.script]) : lib.map((s, i) => (i === idx ? v.script : s));
+  scrLibrary = next;
+  const ok = await persistScriptLibrary();
+  if (!ok) {
+    scrLibrary = lib; // honest in-memory state (the write failed: the entry stays out)
+    return { ok: false, reason: 'write-failed' };
+  }
+  renderScriptList();
+  toast(t('script.save.done', { name }), 'good', 5200);
+  setStatus(t('script.save.done.status', { name }));
+  return { ok: true, name };
+}
+
+// ---------- library rows + the card state ----------
+function buildScriptRow(script) {
+  const row = document.createElement('div');
+  row.className = 'macro-row scr-row';
+  row.setAttribute('role', 'listitem'); // #scr-list is role="list"
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const name = document.createElement('span');
+  name.className = 'macro-row-name';
+  name.textContent = script.name; // the script's own name (verbatim)
+  const sumRes = scriptapi.scriptSummary(script);
+  const s = sumRes.ok ? sumRes.summary : null;
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = s ? t('script.row.steps', { n: s.stepCount }) : '';
+  info.append(name, meta);
+  if (s && s.hasDataLoop) {
+    const chip = document.createElement('span');
+    chip.className = 'scr-chip scr-chip-loop';
+    chip.textContent = t('script.row.dataloop', { rows: s.rowCount, steps: s.perRowStepCount });
+    info.appendChild(chip);
+  }
+  if (s && SCR_DESTRUCTIVE_OPS.some((op) => (s.opCounts[op] || 0) > 0)) {
+    // the caution chip (the S93-B chip language): the row carries a
+    // content-removing op.
+    const chip = document.createElement('span');
+    chip.className = 'scr-chip scr-chip-dest';
+    chip.textContent = t('script.row.chip.destructive');
+    info.appendChild(chip);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick, disabled) => {
+    const b = scrMiniBtn(label, title, onClick);
+    b.disabled = !!disabled;
+    return b;
+  };
+  // the engine refuses replay mid-session (the macro card's guard); this
+  // card disables + explains instead.
+  actions.appendChild(mkBtn(t('script.play'), macro.isRecording() ? t('script.run.while.recording') : t('script.play.title', { name: script.name }), () => runScriptByName(script.name), macro.isRecording()));
+  if (s && s.hasDataLoop) {
+    actions.appendChild(mkBtn(t('script.preview'), t('script.preview.title', { name: script.name }), () => previewScriptUnroll(script.name)));
+  }
+  actions.appendChild(mkBtn('✎', t('script.rename.title'), () => openRenameDialog('script', { id: script.name, name: script.name })));
+  actions.appendChild(mkBtn('🗑', t('script.delete.title'), () => deleteScriptEntry(script.name)));
+
+  row.append(info, actions);
+  return row;
+}
+
+function renderScriptList() {
+  const host = $('scr-list');
+  const empty = $('scr-empty');
+  if (!host || !empty) return;
+  host.innerHTML = '';
+  const lib = scrLibrary || [];
+  empty.classList.toggle('hidden', lib.length > 0);
+  for (const script of lib) host.appendChild(buildScriptRow(script));
+  renderScriptCardState();
+  // the preview area follows the library (a previewed entry may be gone)
+  if (scrPreviewName && !findScriptByName(scrPreviewName)) {
+    scrPreviewName = null;
+    const area = $('scr-preview');
+    if (area) area.classList.add('hidden');
+  }
+}
+
+function renderScriptCardState() {
+  const rec = $('scr-record');
+  const stop = $('scr-stop');
+  const el = $('scr-state');
+  if (!rec || !stop || !el) return;
+  // an authoring session ended through the OTHER path (the macro card's ■
+  // Stop saved it as a macro): the flag clears honestly.
+  if (scrAuthoring && !macro.isRecording()) scrAuthoring = false;
+  const recording = macro.isRecording();
+  rec.classList.toggle('scr-recording', scrAuthoring && recording);
+  stop.classList.toggle('hidden', !(scrAuthoring && recording));
+  if (recording) {
+    const ops = macro.recordingOps(); // deep-cloned live view; null never (session active)
+    const n = ops ? ops.length : 0;
+    el.textContent = scrAuthoring
+      ? t('script.state.recording', { n })
+      : t('script.state.recording.other', { n });
+    el.classList.add('rec');
+  } else {
+    el.textContent = t('script.state.idle', { n: (scrLibrary || []).length });
+    el.classList.remove('rec');
+  }
+}
+
+// ---------- rename + delete (the house direct pattern) ----------
+function renameScriptEntry(oldName, newName) {
+  const lib = scrLibrary;
+  if (!lib) return;
+  const clean = String(newName || '').trim();
+  if (!clean) { toast(t('rename.empty'), 'warn'); return; } // the dialog guards; belt-and-braces
+  const idx = lib.findIndex((s) => s.name === oldName);
+  if (idx < 0) return;
+  if (clean === oldName) return;
+  if (lib.some((s) => s.name === clean)) {
+    // the name IS the library key (the engine's identity contract): a
+    // collision refuses.
+    toast(t('script.rename.duplicate', { name: clean }), 'warn');
+    return;
+  }
+  try {
+    // rebuild the entry under the new name (the engine owns the shape; the
+    // canonical entry normalizes warning-free - the fixed point).
+    const norm = scriptapi.normalizeScript({ ...lib[idx], name: clean });
+    if (!norm.ok) throw new Error(norm.warnings[0] || 'invalid script');
+    if (norm.warnings.length) throw new Error(norm.warnings[0]);
+    // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
+    scrLibrary = lib.map((s, i) => (i === idx ? norm.script : s));
+  } catch (e) {
+    toast(t('script.rename.fail', { message: (e && e.message) || String(e) }), 'bad');
+    return;
+  }
+  void persistScriptLibrary();
+  renderScriptList();
+  toast(t('script.rename.done', { name: clean }), 'good');
+}
+
+function deleteScriptEntry(name) {
+  // house pattern (deleteMacroEntry): direct delete + toast, no confirm
+  const lib = scrLibrary;
+  if (!lib) return;
+  const idx = lib.findIndex((s) => s.name === name);
+  if (idx < 0) return;
+  const entry = lib[idx];
+  // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
+  scrLibrary = lib.filter((s, i) => i !== idx);
+  void persistScriptLibrary();
+  renderScriptList();
+  toast(t('script.deleted', { name: entry.name }), 'info', 2200);
+}
+
+// ---------- the dataLoop / batch seam (the unroll preview) ----------
+// The seam's GUI glue (documented in the section head): batch.js's parseCsv
+// is the P7 rows source; numeric cells coerce to numbers (typed params bind
+// numbers; the engine type-checks every bound value at bind time - junk
+// rows degrade with the engine's reason, never silent). Row-batch execution
+// stays in the existing batch machinery (batch.js/batchRender.js).
+function scrCsvRows() {
+  const el = $('scr-csv');
+  const text = el ? String(el.value || '') : '';
+  const parsed = parseCsv(text); // batch.js - the P7 rows source (the seam's glue)
+  const rows = [];
+  for (const r of parsed.rows) {
+    const row = {};
+    for (let i = 0; i < parsed.headers.length; i++) {
+      const cell = String(r.cells[i] === undefined ? '' : r.cells[i]);
+      const trimmed = cell.trim();
+      const num = trimmed === '' ? NaN : Number(trimmed);
+      row[parsed.headers[i]] = trimmed !== '' && Number.isFinite(num) ? num : cell;
+    }
+    rows.push(row);
+  }
+  return { rows, warnings: parsed.warnings };
+}
+
+function previewScriptUnroll(name) {
+  const script = findScriptByName(name);
+  if (!script) return;
+  scrPreviewName = name;
+  const nameEl = $('scr-preview-name');
+  if (nameEl) nameEl.textContent = name; // the script's own name (verbatim)
+  const area = $('scr-preview');
+  if (area) area.classList.remove('hidden');
+  recomputeScriptPreview();
+}
+
+function recomputeScriptPreview() {
+  const out = $('scr-unroll-out');
+  if (!out || !scrPreviewName) return;
+  const script = findScriptByName(scrPreviewName);
+  if (!script) return;
+  const { rows, warnings } = scrCsvRows();
+  // an empty paste previews the script's OWN source rows (rows passed
+  // alongside win - the engine's contract).
+  const un = scriptapi.unrollLoop(script, rows.length ? rows : undefined);
+  out.textContent = '';
+  if (!un.ok) {
+    const err = document.createElement('div');
+    err.className = 'scr-warn-row';
+    err.textContent = un.warnings[0] || 'unroll refused'; // engine reason verbatim
+    out.appendChild(err);
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'scr-unroll-head';
+  head.textContent = t('script.preview.rows', { rows: un.rowCount, steps: un.stepCount });
+  out.appendChild(head);
+  // the op breakdown: a display projection of the unrolled steps (the op
+  // names are engine data, verbatim).
+  const counts = {};
+  for (const st of un.steps) counts[st.op] = (counts[st.op] || 0) + 1;
+  for (const op of Object.keys(counts).sort()) {
+    const r = document.createElement('div');
+    r.className = 'scr-unroll-row';
+    r.textContent = t('script.unroll.row', { op, n: counts[op] });
+    out.appendChild(r);
+  }
+  const allWarnings = warnings.concat(un.warnings);
+  if (allWarnings.length) {
+    const wHead = document.createElement('div');
+    wHead.className = 'scr-warn-head';
+    wHead.textContent = t('script.preview.warnings.head', { n: allWarnings.length });
+    out.appendChild(wHead);
+    for (const w of allWarnings.slice(0, 10)) {
+      const r = document.createElement('div');
+      r.className = 'scr-warn-row';
+      r.textContent = w; // engine reason verbatim (the warnings channel)
+      out.appendChild(r);
+    }
+  }
+}
+
+// ---------- the ?dev=1 session data ----------
+function scrSessionData() {
+  const lib = (scrLibrary || []).map((s) => {
+    const sum = scriptapi.scriptSummary(s);
+    return {
+      name: s.name,
+      steps: s.steps.length,
+      hasDataLoop: !!(s.dataLoop && Array.isArray(s.dataLoop.perRow)),
+      rowCount: s.dataLoop ? s.dataLoop.source.length : 0,
+      perRowStepCount: s.dataLoop ? s.dataLoop.perRow.length : 0,
+      destructive: sum.ok ? SCR_DESTRUCTIVE_OPS.some((op) => (sum.summary.opCounts[op] || 0) > 0) : false,
+      summaryOk: sum.ok
+    };
+  });
+  return {
+    library: lib,
+    recording: macro.isRecording(),
+    authoring: scrAuthoring,
+    editor: scrEditor ? {
+      open: true,
+      name: $('scr-name') ? String($('scr-name').value || '') : '',
+      stepCount: scrEditor.steps.length,
+      warnings: scrEditorVerdict().warnings
+    } : { open: false },
+    lastRun: scrLastRun ? { ...scrLastRun, warnings: scrLastRun.warnings ? scrLastRun.warnings.slice() : undefined } : null,
+    engine: {
+      ops: scriptapi.OP_NAMES.slice(),
+      limits: { ...scriptapi.SCRIPT_LIMITS },
+      format: scriptapi.SCRIPT_LIBRARY_FORMAT,
+      version: scriptapi.SCRIPT_VERSION,
+      libraryVersion: scriptapi.SCRIPT_LIBRARY_VERSION
+    }
+  };
+}
+
+// the dev-hook save: the editor state under the given name (the editor is
+// the authoring surface - a closed editor refuses honestly). Returns the
+// save's promise (the consumer awaits the verdict).
+function scrSaveNow(name) {
+  if (!scrEditor) return Promise.resolve({ ok: false, reason: 'editor-closed' });
+  const nameEl = $('scr-name');
+  if (nameEl) nameEl.value = String(name == null ? '' : name);
+  return saveScriptFromEditor();
+}
+
+function wireScriptSurface() {
+  const rec = $('scr-record');
+  const stop = $('scr-stop');
+  const nw = $('scr-new');
+  if (rec) rec.addEventListener('click', openScriptRecord);
+  if (stop) stop.addEventListener('click', stopScriptRecording);
+  if (nw) nw.addEventListener('click', () => openScriptEditor(null));
+  // the editor modal (the S58-B dialog precedent: close/cancel/save + the
+  // live recompute on the name input)
+  const add = $('scr-add');
+  if (add) add.addEventListener('click', scrAddStep);
+  const close = $('scr-close');
+  if (close) close.addEventListener('click', closeScriptEditor);
+  const cancel = $('scr-cancel');
+  if (cancel) cancel.addEventListener('click', closeScriptEditor);
+  const save = $('scr-save');
+  if (save) save.addEventListener('click', () => { void saveScriptFromEditor(); });
+  const nameEl = $('scr-name');
+  if (nameEl) nameEl.addEventListener('input', scrEditorValidate);
+  // the dataLoop unroll preview (the P7 seam's glue)
+  const csvRun = $('scr-preview-run');
+  if (csvRun) csvRun.addEventListener('click', recomputeScriptPreview);
+  const csvEl = $('scr-csv');
+  if (csvEl) csvEl.addEventListener('input', () => { if (scrPreviewName) recomputeScriptPreview(); });
+  // live op count while an authoring session is active (every captured op
+  // rides a store 'change' emit - the macro card's precedent)
+  on('change', () => { if (macro.isRecording()) renderScriptCardState(); });
+  renderScriptList();
+  onLocaleChange(() => {
+    // the card's rows + state text are t()-driven JS-built DOM (the mcp-card
+    // precedent); the open editor + preview re-render as well.
+    renderScriptList();
+    if (scrEditor) { scrRenderSteps(); scrEditorValidate(); }
+    if (scrPreviewName) recomputeScriptPreview();
+  });
+}
+
 // ---------- Sprint 93B (task-159): MCP automation catalogue (Studio card) ----------
 // The FIRST GUI of phase 12 (Extensibility): the Studio panel grows a 🔌 MCP
 // automation card presenting the stdio MCP server's tool catalogue.
@@ -23904,6 +25007,11 @@ async function stDeferredBoot() {
   // engine's ALL-OR-NOTHING deserialize never half-loads).
   try { await loadChainLibrary(); } catch (e) { /* library restore must never block boot */ }
   renderChainList();
+  // Sprint 95B (task-160): the script library from <userData>/scripts.json
+  // (the engine's ALL-OR-NOTHING deserialize never half-loads; a corrupt
+  // file degrades to empty with the surfaced warning - the lenient read).
+  try { await loadScriptLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderScriptList();
   // Sprint 70B (task-123): the LUT library from <userData>/luts.json (the
   // engine's ALL-OR-NOTHING deserialize never half-loads).
   try { await loadLutLibrary(); } catch (e) { /* library restore must never block boot */ }
@@ -23952,6 +25060,7 @@ async function stDeferredBoot() {
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
+  wireScriptSurface();  // Sprint 95B (task-160): scripting surface card + step editor dialog (the 📜 card under the macro card - run/author/save scripts through the existing macro playback machinery; the scripts.json library; the dataLoop/batch seam preview)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -31452,6 +32561,7 @@ async function boot() {
   refreshPreviewEmpty();
   updateTitle();
   renderMacroList(); // Sprint 54B: the macro card's list + idle state text
+  renderScriptList(); // Sprint 95B: the scripting card's list + idle state text
   renderTemplateList(); // Sprint 56B: the template card's list + library state text
   renderChainList(); // Sprint 58B: the chain card's list + library state text
   renderLutBrowser(); // Sprint 70B: the LUT card's list + library state text
@@ -32162,6 +33272,20 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 95B (task-160): scripting surface session - the library +
+      // the recording/authoring state + the editor verdict + the last run +
+      // the engine vocabulary for automation parity. Rides ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands) and
+      // ABOVE the S93B hook block: the MEASURED span-budget judgment (the
+      // S89-B/S90-B/S93-B precedent) - every tly->X pin starts below
+      // tlySetLayoutNow (measured: the tly->getCacheSession span is 2978 of
+      // its 3000 budget) and no pin spans the S79B->S93B region, so the
+      // newest-on-top slot here keeps every older span byte-identical (the
+      // S93B block itself jumped the S90B..S81B stack for the same reason).
+      // The hook lines carry no setClipProp.
+      getScriptSession: () => scrSessionData(),
+      scriptRunNow: (name) => runScriptByName(name),
+      scriptSaveNow: (name) => scrSaveNow(name),
       // Sprint 93B (task-159): MCP catalogue session - the rendered mirror's
       // data (the stance + the 24-tool catalogue + the annotation counts +
       // the deferral list) for automation parity. Rides ABOVE

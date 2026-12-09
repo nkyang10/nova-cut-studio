@@ -11673,3 +11673,316 @@ test('S93-B: the .mcp-* CSS block is namespaced at EOF (collision census + no ne
   assert.ok(!/\banimation\b/.test(stripped), 'the S93-B block adds no animations');
   assert.ok(!/@keyframes/.test(stripped), 'the S93-B block adds no keyframes');
 });
+
+// =====================================================================
+// Sprint 95B (task-160) - Scripting surface GUI: the SECOND GUI of phase 12
+// (Extensibility) on the S95-A script engine (renderer/js/scriptapi.js,
+// commit 73e049d, READ-ONLY - pure ESM). The 📜 Studio card rides WITH the
+// macro surface (sibling under the 🎬 macro-card); the step editor rides
+// #scr-modal; the runner rides the EXISTING macro playback machinery
+// (unrollLoop -> defineMacro -> macro.replay literal); the library rides
+// <userData>/scripts.json through the house userData IPC (strict write /
+// lenient read); the dataLoop/batch seam is the documented parseCsv glue.
+// Same hermetic static-assert pattern as the blocks above; every test is
+// two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const scriptApi = await import('../renderer/js/scriptapi.js');
+const s95Marker = '// ---------- Sprint 95B (task-160): Scripting surface GUI (script library + runner + step editor) ----------';
+const s93Marker95 = '// ---------- Sprint 93B (task-159): MCP automation catalogue (Studio card) ----------';
+
+test('S95-B: the section marker exists once, rides above the S93B marker, and carries ZERO setClipProp / pushHistory / confirm / prompt sites', () => {
+  assert.equal(appJs.split(s95Marker).length - 1, 1, 'the S95B marker must occur exactly once');
+  const s95Start = appJs.indexOf(s95Marker);
+  assert.ok(s95Start > 0, 'the S95B section must exist');
+  const s95End = appJs.indexOf(s93Marker95, s95Start);
+  assert.ok(s95End > s95Start, 'the S95B section must close before the S93B marker (newest on top)');
+  // the runner rides the EXISTING macro replay path: the section writes NO
+  // clips and NO history of its own (the census bands do not move)
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const code = strip(appJs.slice(s95Start, s95End));
+  assert.equal((code.match(/setClipProp\(/g) || []).length, 0, 'the scripting section carries ZERO setClipProp call sites');
+  assert.equal((code.match(/pushHistory\(/g) || []).length, 0, 'the scripting section carries ZERO pushHistory call sites');
+  // no native dialogs (the house rule): the macro play path carries no
+  // confirm, so a run carries none either - the caution chips are the
+  // honesty affordance
+  assert.equal((code.match(/[^.\w]confirm\(/g) || []).length, 0, 'the scripting section carries no confirm() call');
+  assert.equal((code.match(/[^.\w]prompt\(/g) || []).length, 0, 'the scripting section carries no prompt() call');
+  // the census bands stand untouched (the S91 re-assert shape): my section
+  // rides ABOVE every census marker (S82B..S71B all sit below it)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s71 = appJs.indexOf(M71);
+  assert.ok(s95Start > 0 && s95Start < s82 && s82 < s71, 'the S95B section rides above the S82B/S71B census markers');
+  // the section head documents the runner path + the judgment calls
+  const head = appJs.slice(s95Start, s95End);
+  assert.ok(head.includes('macro.replay'), 'the section head documents the runner path (macro.replay)');
+  assert.ok(head.includes('pushHistory-per-mutator'), 'the section head documents the history semantics (N undo steps)');
+  assert.ok(head.includes('scriptFromRecording'), 'the section head documents the recording bridge');
+  assert.ok(head.includes('parseCsv'), 'the section head documents the P7 seam glue (parseCsv)');
+  assert.ok(head.includes('scripts.json'), 'the section head documents the library file');
+});
+
+test('S95-B: the engine is COMPOSED, never re-implemented (SCRIPT_OP_SPECS vocabulary + library serialization + unroll ride scriptapi)', () => {
+  // the namespace import (the macro.js / projectTemplate.js / chain.js precedent)
+  assert.match(appJs, /import \* as scriptapi from '\.\/scriptapi\.js';/, 'the engine import must stand');
+  // the step editor's vocabulary IS the engine's export: the op select rides
+  // OP_NAMES and every param control is generated from SCRIPT_OP_SPECS
+  assert.match(appJs, /for \(const op of scriptapi\.OP_NAMES\) \{/, 'the op select rides the engine OP_NAMES');
+  assert.match(appJs, /const spec = scriptapi\.SCRIPT_OP_SPECS\[step\.op\];/, 'the step params ride SCRIPT_OP_SPECS');
+  assert.match(appJs, /const spec = scriptapi\.SCRIPT_OP_SPECS\[op\];/, 'the build path rides SCRIPT_OP_SPECS');
+  assert.match(appJs, /for \(const name of \[\.\.\.spec\.required, \.\.\.spec\.optional\]\) \{/, 'the param rows ride required + optional');
+  // library serialization rides the engine's functions (the envelope string
+  // never appears in app.js - the engine owns the format)
+  assert.match(appJs, /scriptapi\.serializeScriptLibrary\(scrLibrary\)/, 'the strict write rides the engine serializer');
+  assert.match(appJs, /scriptapi\.deserializeScriptLibrary\(text\)/, 'the lenient read rides the engine deserializer');
+  assert.ok(!appJs.includes(scriptApi.SCRIPT_LIBRARY_FORMAT), 'the library format string is engine data, never re-mirrored in app.js');
+  assert.ok(!/novacut-script-library/.test(appJs), 'no hand-rolled envelope in app.js');
+  // the composition helpers ride the engine (bridge / unroll / summary / verdict)
+  assert.match(appJs, /scriptapi\.scriptFromRecording\(ops\)/, 'the recording->script bridge rides the engine');
+  assert.match(appJs, /scriptapi\.unrollLoop\(norm\.script, undefined\)/, 'the run path unrolls through the engine');
+  assert.match(appJs, /scriptapi\.unrollLoop\(script, rows\.length \? rows : undefined\)/, 'the preview feeds the P7 rows to the engine');
+  assert.match(appJs, /scriptapi\.scriptSummary\(script\)/, 'the row summary rides the engine');
+  assert.match(appJs, /const norm = scriptapi\.normalizeScript\(script\);/, 'the editor verdict rides the engine normalizer');
+  // the caps ride the engine's limits (never re-mirrored literals)
+  assert.match(appJs, /lib\.length >= scriptapi\.SCRIPT_LIMITS\.libraryScripts/, 'the library cap rides the engine limit');
+  assert.ok(!/libraryScripts:\s*\d+/.test(appJs), 'no re-mirrored library cap literal in app.js');
+});
+
+test('S95-B: the runner rides the EXISTING macro playback machinery (defineMacro + replay literal) and refuses bad steps with the engine reason', () => {
+  // the runner path: normalize -> unroll -> defineMacro (registry
+  // re-validation) -> macro.replay literal (the existing playback machinery)
+  assert.match(appJs, /const macroDoc = macro\.defineMacro\(norm\.script\.name, un\.steps\);/, 'the flat step list rides defineMacro');
+  assert.match(appJs, /const res = macro\.replay\(macroDoc\);/, 'the run rides macro.replay (literal mode)');
+  // the refusal path shape: a bad step refuses the WHOLE run with the
+  // engine's reason (never half-runs) - both gates throw the engine warning
+  assert.match(appJs, /if \(!norm\.ok\) throw new Error\(norm\.warnings\[0\] \|\| 'invalid script'\);/, 'the normalize gate refuses with the engine reason');
+  assert.match(appJs, /if \(!un\.ok\) throw new Error\(un\.warnings\[0\] \|\| 'unroll refused'\);/, 'the unroll gate refuses with the engine reason');
+  assert.match(appJs, /toast\(t\('script\.run\.fail', \{ message: \(e && e\.message\) \|\| String\(e\) \}\), 'bad', 9000\);/, 'the refusal surfaces the engine message (the restore contract)');
+  // the mid-session guard mirrors the macro card's (the engine refuses replay mid-session)
+  assert.match(appJs, /function runScriptByName\(name\) \{\r?\n\s+if \(macro\.isRecording\(\)\) \{/, 'the run refuses while a recording session is active');
+  // the history semantics are documented (N undo steps, mirrored from macro
+  // playback - the section head carries the record)
+  assert.ok(appJs.slice(appJs.indexOf(s95Marker)).includes('a run of N ops is N undo steps, NOT'), 'the history semantics are documented (N undo steps)');
+  // the honest warning channel: the engine's unroll warnings surface verbatim
+  assert.match(appJs, /toast\(t\('script\.run\.warnings', \{ n: un\.warnings\.length, first: un\.warnings\[0\] \}\), 'warn', 7000\);/, 'the unroll warnings ride the toast channel');
+});
+
+test('S95-B: the library is strict-write / lenient-read with the engine shapes (cap, duplicate refusal, clean-entry save gate)', () => {
+  // the file rides the house userData IPC (the templates/chains precedent)
+  assert.match(appJs, /scrLibPath = ud \+ '\\\\scripts\.json';/, 'the library file is <userData>/scripts.json');
+  assert.match(appJs, /await window\.api\.writeProject\(await getScriptLibraryPath\(\), json\);/, 'the write rides the userData IPC');
+  // STRICT write: the engine throws on junk / not-clean / duplicate - the
+  // refusal reason surfaces as the save's toast, the write never happens
+  assert.match(appJs, /json = scriptapi\.serializeScriptLibrary\(scrLibrary\);[\s\S]{0,400}catch \(e\) \{\r?\n\s+toast\(t\('script\.save\.fail'/, 'the strict write refuses with the engine reason');
+  // LENIENT read: corrupt -> empty + the surfaced warning; missing/empty -> silent
+  assert.match(appJs, /scrLibrary = \[\];\r?\n\s+toast\(t\('script\.library\.corrupt', \{ message/, 'the corrupt read degrades to empty with the warning');
+  assert.match(appJs, /if \(!text \|\| !String\(text\)\.trim\(\)\) return;/, 'the missing file degrades silently (the first run)');
+  // the clean-entry save gate: an entry that normalizes with ANY warning is
+  // refused (the engine's persistence contract, surfaced)
+  assert.match(appJs, /if \(v\.warnings\.length\) \{\r?\n\s+\/\/ the library-clean rule/, 'the save gate demands library-clean');
+  assert.match(appJs, /toast\(t\('script\.save\.unclean', \{ reason: v\.warnings\[0\] \}\), 'bad', 7000\);/, 'the not-clean refusal surfaces the reason');
+  // the duplicate-name refusal: the in-memory collision refuses + the engine's
+  // serialization refusal stays the backstop
+  assert.match(appJs, /toast\(t\('script\.rename\.duplicate', \{ name: clean \}\), 'warn'\);/, 'the rename collision refuses');
+  // the cap refuses a NEW entry (the full-library toast)
+  assert.match(appJs, /toast\(t\('script\.library\.full', \{ max: scriptapi\.SCRIPT_LIMITS\.libraryScripts \}\), 'warn', 5200\);/, 'the full library refuses');
+  // COPY-ON-WRITE (the engine's freeze contract): the deep-frozen library
+  // array is NEVER mutated in place - save/rename/delete rebuild it
+  assert.match(appJs, /const next = isNew \? lib\.concat\(\[v\.script\]\) : lib\.map\(\(s, i\) => \(i === idx \? v\.script : s\)\);/, 'the save builds a new library array (the freeze contract)');
+  assert.match(appJs, /scrLibrary = lib\.map\(\(s, i\) => \(i === idx \? norm\.script : s\)\);/, 'the rename rebuilds the library (copy-on-write)');
+  assert.match(appJs, /scrLibrary = lib\.filter\(\(s, i\) => i !== idx\);/, 'the delete rebuilds the library (copy-on-write)');
+  // the write-failure rollback keeps the honest in-memory state
+  assert.match(appJs, /if \(!ok\) \{\r?\n\s+scrLibrary = lib; \/\/ honest in-memory state/, 'the failed write rolls the in-memory entry back');
+});
+
+test('S95-B: the dataLoop/batch seam is the documented parseCsv glue (row-batch execution stays in the batch machinery)', () => {
+  // the P7 rows source: batch.js parseCsv (already imported for the batch dialog)
+  assert.match(appJs, /const parsed = parseCsv\(text\); \/\/ batch\.js - the P7 rows source/, 'the preview rows ride parseCsv');
+  // the numeric coercion (the GUI glue; the engine type-checks at bind time)
+  assert.match(appJs, /row\[parsed\.headers\[i\]\] = trimmed !== '' && Number\.isFinite\(num\) \? num : cell;/, 'numeric cells coerce GUI-side');
+  // the seam note is user-visible static markup (NEVER a silent drop)
+  assert.ok(html.includes('data-i18n="script.seam.note"'), 'the seam note rides the card markup');
+  assert.match(appJs, /scriptapi\.unrollLoop\(script, rows\.length \? rows : undefined\)/, 'the sample rows feed unrollLoop (external rows win)');
+  // the execution boundary is documented (the batch machinery owns row-batches)
+  const head = appJs.slice(appJs.indexOf(s95Marker), appJs.indexOf(s93Marker95, appJs.indexOf(s95Marker)));
+  assert.ok(head.includes('batch.js/batchRender.js'), 'the section head names the batch machinery the seam defers to');
+  // the destructive-ops caution set is engine-registry data (the three content-removing ops)
+  assert.match(appJs, /const SCR_DESTRUCTIVE_OPS = Object\.freeze\(\['deleteClip', 'removeTrack', 'clearTrack'\]\);/, 'the caution set is the registry content-removing surface');
+  assert.ok(html.includes('data-i18n="script.safety.dest"'), 'the destructive-ops caution rides the safety block');
+});
+
+test('S95-B: the card + the editor modal are wired (markup, boot wiring, render paths, Esc sweep)', () => {
+  for (const id of ['scr-card', 'scr-record', 'scr-stop', 'scr-new', 'scr-state', 'scr-list', 'scr-empty', 'scr-preview', 'scr-preview-name', 'scr-csv', 'scr-preview-run', 'scr-unroll-out', 'scr-modal', 'scr-close', 'scr-cancel', 'scr-save', 'scr-name', 'scr-add', 'scr-step-count', 'scr-steps', 'scr-steps-empty', 'scr-verdict', 'scr-verdict-error', 'scr-warnings', 'scr-summary']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // SURFACE DECISION (documented): the card rides the Studio panel between
+  // the 🎬 macro-card and the 📋 template-card (the scripting surface rides
+  // WITH the macro surface - the automation family stays adjacent)
+  const mc = html.indexOf('id="macro-card"');
+  const sc = html.indexOf('id="scr-card"');
+  const tc = html.indexOf('id="template-card"');
+  const promo = html.indexOf('data-i18n="studio.promo"');
+  assert.ok(mc > 0 && mc < sc && sc < tc && tc < promo, 'the scripting card rides between the macro-card and the template-card');
+  // the modal follows the chain modal (the S58-B dialog precedent)
+  const cbm = html.indexOf('id="chain-modal"');
+  const sm = html.indexOf('id="scr-modal"');
+  assert.ok(cbm > 0 && cbm < sm, 'the script editor dialog follows the chain modal');
+  // a11y: the list announces as a list, the state announces live, the state
+  // span is t()-at-render (dynamic recording text - NO data-i18n)
+  assert.match(html, /id="scr-list" class="macro-list" role="list"/, 'the list announces as a list');
+  assert.match(html, /id="scr-state" class="macro-state" aria-live="polite"/, 'the card state announces');
+  const stateTag = html.match(/<span id="scr-state"([^>]*)>/);
+  assert.ok(stateTag && !stateTag[1].includes('data-i18n='), '#scr-state is t()-at-render');
+  // the static markup keys ride the walker
+  for (const key of ['script.title', 'script.hint', 'script.empty', 'script.preview.head', 'script.preview.csv.label', 'script.seam.note', 'script.safety.head', 'script.safety.line', 'script.safety.dest', 'script.modal.title', 'script.name.head', 'script.name.label', 'script.steps.head', 'script.step.add', 'script.steps.empty', 'script.policy.note', 'script.verdict.head', 'script.summary.head', 'script.save']) {
+    assert.ok(html.includes(`data-i18n="${key}"`) || html.includes(`data-i18n-title="${key}"`) || html.includes(`data-i18n-aria="${key}"`) || html.includes(`data-i18n-ph="${key}"`), `the ${key} block must ride the markup`);
+  }
+  // the render + wire + session functions exist; the wire rides the deferred batch
+  assert.match(appJs, /function renderScriptList\(\) \{/);
+  assert.match(appJs, /function wireScriptSurface\(\) \{/);
+  assert.match(appJs, /function scrSessionData\(\) \{/);
+  assert.match(appJs, /wireScriptSurface\(\);\s*\/\/ Sprint 95B \(task-160\)/);
+  assert.match(appJs, /try \{ await loadScriptLibrary\(\); \} catch \(e\) \{/, 'the library restore rides the deferred batch');
+  assert.match(appJs, /renderScriptList\(\); \/\/ Sprint 95B: the scripting card's list \+ idle state text/, 'the first render runs eager on the degraded-empty library');
+  // the Esc sweep closes the editor (the house sweep line, after the chain modal)
+  assert.match(appJs, /\$\('chain-modal'\)\.classList\.add\('hidden'\);[^\n]*\r?\n\s*\$\('scr-modal'\)\.classList\.add\('hidden'\);/, 'the Esc sweep closes the script editor');
+  // the engine data renders VERBATIM (textContent - no innerHTML path for op/param names)
+  assert.match(appJs, /o\.textContent = op; \/\/ engine data verbatim/, 'the op names render verbatim');
+  assert.match(appJs, /lab\.textContent = `\$\{name\}: \$\{scrTypeToken\(p\)\}`;/, 'the param labels render the engine tokens verbatim');
+  // the locale switch re-renders the card + the open editor (the mcp-card precedent)
+  assert.match(appJs, /onLocaleChange\(\(\) => \{\r?\n\s+\/\/ the card's rows \+ state text are t\(\)-driven/, 'the locale switch re-renders the scripting surface');
+});
+
+test('S95-B: the authoring flow rides the engine single session slot (start/capture/stop, the bridge, the editor)', () => {
+  // the session slot: start (no anchor - documented judgment), capture the
+  // live session without ending it, stop -> scriptFromRecording -> editor
+  assert.match(appJs, /macro\.startRecording\(t\('script\.recording\.name', \{ n: \(scrLibrary \? scrLibrary\.length : 0\) \+ 1 \}\), \{\}\);/, 'the authoring session starts through the engine (no anchor)');
+  assert.match(appJs, /const ops = macro\.recordingOps\(\);/, 'the capture rides recordingOps (the live view)');
+  assert.match(appJs, /let m;\r?\n\s+try \{ m = macro\.stopRecording\(\); \} catch \(e\) \{ toast\(t\('script\.stop\.fail'/, 'the stop rides the engine');
+  assert.match(appJs, /if \(!m\.ops\.length\) \{/, 'the empty capture never opens an editor (the macro guard twin)');
+  assert.match(appJs, /scriptapi\.scriptFromRecording\(ops\)/, 'the captured ops ride the engine bridge');
+  assert.match(appJs, /scrAuthoring = true;/, 'the authoring flag owns the stop button');
+  assert.match(appJs, /if \(scrAuthoring && !macro\.isRecording\(\)\) scrAuthoring = false;/, 'the foreign-ended session clears the flag honestly');
+  // the live op count rides the store change emit (the macro card precedent)
+  assert.match(appJs, /on\('change', \(\) => \{ if \(macro\.isRecording\(\)\) renderScriptCardState\(\); \}\);/, 'the recording state re-renders on change');
+});
+
+test('S95-B: the script i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every script.* literal key in app.js + every data-i18n script.* key in index.html
+  const keys = new Set([...appJs.matchAll(/'(script\.[^']+)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title|-aria|-ph)?="(script\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 90, `expected the script family across app.js + index.html, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'script keys missing from the catalogs');
+  // the help row pair (the house pattern: every surface carries help rows)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.scripting', 'help.row.scripting.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the mcp row (the S93B precedent)
+  assert.match(appJs, /\[t\('help\.row\.mcp'\), t\('help\.row\.mcp\.keys'\)\],\r?\n\s*\/\/ Sprint 95B \(task-160\)[\s\S]{0,400}?\[t\('help\.row\.scripting'\), t\('help\.row\.scripting\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint/task tokens (BOTH catalogs - the S87-B..S93-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const DQ = String.fromCharCode(8220); // the house rides 「」/（）/——, never curly
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (zh[k].includes(DQ)) offenders.push(`curly:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S95-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S95-B: the dev hooks ride above the S93B hook block (the measured span-budget placement) and every older pin stands', () => {
+  // the hooks exist exactly once each and ride directly above the S93B hook
+  // block - the MEASURED judgment: every tly->X pin starts below
+  // tlySetLayoutNow and no pin spans the S79B->S93B region, so the
+  // newest-on-top slot here keeps every older span byte-identical
+  assert.equal(appJs.split('getScriptSession: () => scrSessionData(),').length - 1, 1, 'the getScriptSession hook key must be unique');
+  assert.equal(appJs.split('scriptRunNow: (name) => runScriptByName(name),').length - 1, 1, 'the scriptRunNow hook key must be unique');
+  assert.equal(appJs.split('scriptSaveNow: (name) => scrSaveNow(name),').length - 1, 1, 'the scriptSaveNow hook key must be unique');
+  // my hook block rides between the S79B block and the S93B hook comment
+  assert.match(appJs, /scriptSaveNow: \(name\) => scrSaveNow\(name\),\r?\n\s*\/\/ Sprint 93B \(task-159\): MCP catalogue session/, 'the hooks ride directly above the S93B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 95B (task-160): scripting surface session');
+  const hookEnd = appJs.indexOf('// Sprint 93B (task-159): MCP catalogue session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the scripting hooks carry no setClipProp');
+  // the session data composes the engine vocabulary (never re-mirrored)
+  assert.match(appJs, /ops: scriptapi\.OP_NAMES\.slice\(\),/);
+  assert.match(appJs, /limits: \{ \.\.\.scriptapi\.SCRIPT_LIMITS \},/);
+  // every older span budget stands UNCHANGED (the measured spans - my block
+  // rides above tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands (measured 2978 of 3000)');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /getLaneSession: \(\) => laneSessionData\(\),[\s\S]{0,1500}?getProxyPolicySession: \(\) => ppxSessionData\(\),/);
+  assert.match(appJs, /getProxyPolicySession: \(\) => ppxSessionData\(\),[\s\S]{0,2000}?getStartupLedger: \(\) => stSessionData\(\),/);
+  assert.match(appJs, /getStartupLedger: \(\) => stSessionData\(\),[\s\S]{0,1000}?getMemorySession: \(\) => memSessionData\(\),/);
+  // my own hook block keeps its measured budget (926 chars measured)
+  assert.match(appJs, /getScriptSession: \(\) => scrSessionData\(\),[\s\S]{0,1500}?getMcpCatalogSession: \(\) => mcpCatalogSession\(\),/, 'my hook block keeps its span budget');
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow: \(id\) => \{[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow: \(patch\) => \{[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S95-B: the rename dialog rides the script mode (the RENAME_COPY precedent) + the README feature stack leads with the scripting bullet', () => {
+  // the copy-mode table entry (the S54B/S58B precedent shape)
+  assert.match(appJs, /script: \{ title: 'script\.rename\.dialog\.title', label: 'script\.rename\.dialog\.label' \}/, 'the script mode rides RENAME_COPY');
+  assert.match(appJs, /if \(mode === 'script'\) d\.input\.maxLength = SCR_NAME_MAX_UI;/, 'the rename input caps at the engine mirror');
+  assert.match(appJs, /if \(d\.mode === 'script'\) \{\r?\n\s+renameScriptEntry\(d\.targetId, next\.slice\(0, SCR_NAME_MAX_UI\)\);/, 'the dialog routes the script rename');
+  // the README bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **📜 Scripting (S95-B)**');
+  assert.ok(idx > 0, 'the README must carry the S95-B feature bullet');
+  const mcpIdx = readme.indexOf('- **🔌 MCP automation catalogue (S93-B)**');
+  assert.ok(mcpIdx > 0 && idx < mcpIdx, 'the newest bullet rides on top of the feature stack');
+});
+
+test('S95-B: the .scr-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 95B');
+  assert.ok(start > 0, 'the S95B CSS block must be appended');
+  assert.ok(start > css.indexOf('/* ---------- Sprint 93B'), 'the S95B block rides at EOF, above nothing');
+  // the collision census (the S47+ convention): .scr-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.scr-'), 'the .scr-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.scr-chip \{/);
+  assert.match(stripped, /\.scr-chip-dest \{/);
+  assert.match(stripped, /\.scr-body \{/);
+  assert.match(stripped, /\.scr-step \{/);
+  assert.match(stripped, /\.scr-seam-note \{/);
+  // the other owners' namespaces stay theirs
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-', '.ppx-', '.lane-', '.mcp-']) {
+    assert.ok(!stripped.includes(ns), `the S95-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S95-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S95-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S95-B block adds no keyframes');
+});

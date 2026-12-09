@@ -4427,3 +4427,151 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .mcp-note { font-size: 10px; color: var(--nc-text-soft); line-height: 1.5; }
 .mcp-note-dest { color: var(--nc-status-fail); }
+
+/* ---------- Sprint 95B (task-160): scripting surface (.scr-* namespace) ----------
+   The 📜 Studio card (the library rows + the safety block + the dataLoop
+   unroll preview) + the #scr-modal step editor (the two-pane builder grid on
+   the S58-B .cb-body precedent). The library rows reuse the S54-B macro-row
+   chrome (.macro-row family); the seq badges reuse .bt-preview-order; the
+   refusal banner reuses .eq-cycle-error (role="alert"); the count notes ride
+   .sh-fit-note (house classes). The .scr-* namespace was censused ZERO across
+   the renderer before this block; the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/
+   .kt-/.tt-/.cs-/.tl-/.tly-/.tp-/.dks-/.dk-/.pvc-/.mem-/.mh-/.stu-/.ppx-/
+   .lane-/.mcp-* namespaces stay with their owners. No transitions, no
+   animations, no keyframes (the S43/S67 motion stance - the card repaints
+   from actions, never in CSS; the recording state rides a STATIC tint, the
+   macro card's pulse is the macro card's own). Colors ride the house tokens
+   (no hardcoded hex, the S69-B token stance) - the caution chip + row tint
+   ride the status-fail token (the S93-B chip language), the dataLoop chip
+   the status-ok token. */
+.scr-recording {
+  /* the authoring-session tint: the macro card's recording gradient is its
+     own; this card keeps a static border tint (no motion, no new keyframe) */
+  border-color: var(--nc-status-fail);
+}
+.scr-chip {
+  font-size: 9px; font-weight: 700; letter-spacing: .03em;
+  border-radius: 999px; padding: 1px 7px; line-height: 1.6;
+  border: 1px solid var(--nc-status-ok); color: var(--nc-status-ok);
+  white-space: nowrap; flex: none;
+}
+.scr-chip-dest { border-color: var(--nc-status-fail); color: var(--nc-status-fail); }
+.scr-chip-loop { border-color: var(--nc-status-ok); color: var(--nc-status-ok); }
+.scr-row .macro-row-info { flex-wrap: wrap; }
+/* the dataLoop unroll preview (the P7 seam's glue) */
+.scr-preview {
+  margin-top: 8px; padding: 8px;
+  border: 1px dashed var(--nc-border); border-radius: 8px;
+}
+.scr-preview .export-targets-head { margin-bottom: 4px; }
+.scr-preview .fld { margin-top: 4px; }
+.scr-preview textarea {
+  width: 100%; font-family: 'Consolas', 'Menlo', monospace; font-size: 11px;
+  padding: 4px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+  resize: vertical;
+}
+.scr-preview textarea:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; }
+.scr-unroll { margin-top: 6px; display: flex; flex-direction: column; gap: 2px; }
+.scr-unroll:empty { display: none; }
+.scr-unroll-head {
+  font-size: 11px; font-weight: 800; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.scr-unroll-row {
+  font-size: 10.5px; color: var(--nc-text-soft); line-height: 1.5;
+  font-family: 'Consolas', 'Menlo', monospace;
+}
+.scr-seam-note {
+  margin-top: 6px; padding-top: 6px; font-size: 10px;
+  color: var(--nc-text-muted); line-height: 1.5;
+  border-top: 1px dashed var(--nc-border);
+}
+/* the safety block (the S93-B notes shape) */
+.scr-safety {
+  margin-top: 8px; display: flex; flex-direction: column; gap: 3px;
+  border-top: 1px solid var(--nc-border); padding-top: 6px;
+}
+.scr-safety-head {
+  font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--nc-text-muted);
+}
+.scr-safety-line { font-size: 10px; color: var(--nc-text-soft); line-height: 1.5; }
+.scr-safety-dest { color: var(--nc-status-fail); }
+/* the step editor modal (the S58-B .cb-body two-pane precedent) */
+.scr-body { display: grid; grid-template-columns: 1fr 1.1fr; gap: 22px; }
+.scr-left, .scr-right { min-width: 0; }
+.scr-left .export-targets-head, .scr-right .export-targets-head { margin-top: 13px; }
+.scr-left .export-targets-head:first-child, .scr-right .export-targets-head:first-child { margin-top: 0; }
+.scr-tools-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.scr-steps {
+  display: flex; flex-direction: column; gap: 8px; margin-top: 8px;
+  max-height: 320px; overflow-y: auto; padding: 2px;
+}
+.scr-step {
+  display: flex; flex-direction: column; gap: 6px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-radius: var(--r); padding: 7px 8px;
+}
+.scr-step-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.scr-step-head .bt-preview-order { flex: none; width: 20px; }
+.scr-step-select {
+  flex: 1; min-width: 0; font-family: inherit; font-size: 11.5px; font-weight: 700;
+  padding: 4px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+.scr-step-select:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+.scr-step-btns { display: flex; gap: 4px; flex: none; margin-left: auto; }
+.scr-step-params { display: flex; flex-direction: column; gap: 5px; }
+.scr-param {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 6px; align-items: center;
+}
+.scr-param-label {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-muted);
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.scr-param-ctrl { min-width: 0; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.scr-param-ctrl select, .scr-param-ctrl input[type="text"], .scr-param-ctrl input[type="number"] {
+  min-width: 0; width: 100%; font-family: inherit; font-size: 11px; font-weight: 700;
+  padding: 3px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+.scr-param-ctrl select:focus-visible, .scr-param-ctrl input:focus-visible {
+  outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent);
+}
+.scr-param-ctrl textarea {
+  min-width: 0; width: 100%; font-family: 'Consolas', 'Menlo', monospace;
+  font-size: 10.5px; padding: 3px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+  resize: vertical;
+}
+.scr-param-ctrl textarea:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; }
+.scr-param-note { font-size: 10px; color: var(--nc-text-muted); font-style: italic; }
+.scr-bool { margin: 0; }
+.scr-patch { display: flex; flex-direction: column; gap: 4px; width: 100%; }
+.scr-patch-slot {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px; align-items: center;
+}
+/* the verdict + warnings + summary pane */
+.scr-verdict-bad { color: var(--nc-status-fail); font-weight: 800; }
+.scr-warnings {
+  margin-top: 6px; padding: 6px 8px;
+  border: 1px solid var(--nc-border); border-radius: 8px;
+}
+.scr-warn-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-status-warn);
+  text-transform: uppercase; margin-bottom: 3px;
+}
+.scr-warn-row { font-size: 10px; color: var(--nc-text-soft); line-height: 1.5; overflow-wrap: anywhere; }
+.scr-summary {
+  margin-top: 6px; font-family: 'Consolas', 'Menlo', monospace;
+  font-size: 10.5px; color: var(--nc-text-soft); line-height: 1.6;
+  white-space: pre-line; overflow-wrap: anywhere;
+}
+.scr-policy-note {
+  margin-top: 10px; padding-top: 8px; font-size: 10.5px;
+  color: var(--nc-text-soft); border-top: 1px dashed var(--nc-border);
+}
+@media (max-width: 900px) { .scr-body { grid-template-columns: 1fr; } }

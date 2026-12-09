@@ -1842,6 +1842,50 @@
           <div id="macro-empty" class="beats-info" data-i18n="macro.empty">No macros yet — press ● Record, make your edits, then ■ Stop.</div>
         </div>
 
+        <!-- Sprint 95B (task-160): "📜 Scripting" - the SECOND GUI of phase 12
+             (Extensibility): the declarative script surface on the S95-A engine
+             (renderer/js/scriptapi.js, READ-ONLY this sprint). SURFACE DECISION
+             (documented in app.js's S95B section head): a SIBLING card directly
+             under the 🎬 macro-card (the S89-B sibling-card precedent) - a
+             script IS a declarative macro, the automation family stays adjacent
+             and the macro card stays byte-intact. The step editor rides
+             #scr-modal (the S55-B/S57-B/S58-B dialog precedent). Op names +
+             param names + enum values are ENGINE DATA (EN verbatim, the S93-B
+             stance); the surrounding labels are catalog keys. #scr-state is
+             t()-at-render (dynamic recording text), so it carries NO data-i18n
+             attribute. -->
+        <div class="card" id="scr-card">
+          <div class="card-head" data-i18n="script.title">📜 Scripting</div>
+          <div class="panel-hint" data-i18n="script.hint">Scripts are pure-JSON descriptions of macro operations — record an edit sequence or author steps, save them to the library, and run them through the existing macro playback path. Scripts describe editor operations; no code runs, ever. The library rides the app scripts.json file, never the .ncproj.</div>
+          <div class="macro-controls">
+            <button id="scr-record" class="mini pill" data-i18n="script.record" data-i18n-title="script.record.title" title="Start a recording session (or capture the active one) — your editing actions become script steps">● Record for script</button>
+            <button id="scr-stop" class="mini pill hidden" data-i18n="script.stop" data-i18n-title="script.stop.title" title="Stop the recording and open the step editor with the captured ops">■ Script it</button>
+            <button id="scr-new" class="mini pill" data-i18n="script.new" data-i18n-title="script.new.title" title="Open the step editor with an empty script">＋ New script…</button>
+            <span id="scr-state" class="macro-state" aria-live="polite"></span>
+          </div>
+          <div id="scr-list" class="macro-list" role="list"></div>
+          <div id="scr-empty" class="beats-info" data-i18n="script.empty">No scripts yet — record an edit sequence, or press ＋ New script… to author steps by hand.</div>
+          <!-- the dataLoop unroll preview (the P7 batch-from-data seam's glue):
+               sample rows ride batch.js's parseCsv; execution of row-batches
+               stays in the existing batch machinery (the seam note says so). -->
+          <div id="scr-preview" class="scr-preview hidden">
+            <div class="export-targets-head"><span data-i18n="script.preview.head">🔁 dataLoop unroll preview</span> — <b id="scr-preview-name"></b></div>
+            <label class="fld wide" for="scr-csv"><span data-i18n="script.preview.csv.label">Sample rows (CSV — the batch-from-data seam)</span>
+              <textarea id="scr-csv" rows="3" spellcheck="false" data-i18n-ph="script.preview.csv.ph" data-i18n-aria="script.preview.csv.aria" aria-label="Sample rows CSV" placeholder="trackId,mediaId,start"></textarea>
+            </label>
+            <div class="row-split">
+              <button id="scr-preview-run" class="mini pill" data-i18n="script.preview.run" data-i18n-title="script.preview.run.title" title="Unroll the dataLoop with the sample rows (an empty paste previews the script's own source rows)">🔁 Preview unroll</button>
+            </div>
+            <div id="scr-unroll-out" class="scr-unroll"></div>
+            <div class="scr-seam-note" data-i18n="script.seam.note">SEAM — row-batch execution (one deliverable per row) stays in the existing batch-from-data machinery; this surface previews the unroll and runs the unrolled steps literally.</div>
+          </div>
+          <div class="scr-safety">
+            <div class="scr-safety-head" data-i18n="script.safety.head">Safety notes</div>
+            <div class="scr-safety-line" data-i18n="script.safety.line">Scripts describe editor operations — no code, expressions or remote references ever run. Every step is validated against the engine's typing table before a run; a refused run never half-applies.</div>
+            <div class="scr-safety-line scr-safety-dest" data-i18n="script.safety.dest">Steps carrying destructive ops (deleteClip, removeTrack, clearTrack) wear a caution chip — review them before running.</div>
+          </div>
+        </div>
+
         <!-- Sprint 56B (task-99): Project Template Library card - the S56-A
              engine's gallery surface (renderer/js/projectTemplate.js, READ-ONLY
              this sprint). SURFACE DECISION (documented): rides the Studio panel
@@ -2980,6 +3024,53 @@
       <button id="cb-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
       <button id="cb-save" class="tbtn" data-i18n="chain.save" data-i18n-title="chain.save.title" aria-label="Save to chain library" title="Save this chain under its name (the library rides chains.json)">💾 Save to library</button>
       <button id="cb-apply" class="tbtn accent big" data-i18n="chain.apply" data-i18n-title="chain.apply.title" aria-label="Apply chain" title="Apply the composed patch through the recipe execution path — ONE undo step">▶ Apply chain</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sprint 95B (task-160): the script editor dialog - the step editor for the
+     📜 scripting surface (the S55-B/S57-B/S58-B dialog precedent: authoring is
+     a focused session; the library is the persistence). The step rows are
+     JS-built (scrRenderSteps): seq badge + op select (the engine's OP_NAMES
+     verbatim) + the typed param controls generated from SCRIPT_OP_SPECS +
+     ▲▼🗑. The right pane carries the engine's live verdict (normalizeScript)
+     + the warnings channel + the pure summary preview. -->
+<div id="scr-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="script.modal.aria" aria-label="Script editor">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="script.modal.title">📜 Script editor</span> <button id="scr-close" class="mini close" data-i18n-aria="script.close.aria" data-i18n-title="script.close.title" aria-label="Close script editor dialog" title="Close (Esc) — nothing is saved until you press 💾 Save to library">✕</button></div>
+    <div class="modal-body scr-body">
+      <div class="scr-left">
+        <div class="export-targets-head" data-i18n="script.name.head">Script</div>
+        <label class="fld wide" for="scr-name"><span data-i18n="script.name.label">Name</span><input type="text" id="scr-name" spellcheck="false" maxlength="120" data-autofocus></label>
+        <div class="export-targets-head" id="lbl-scr-steps" data-i18n="script.steps.head">Steps — run in order</div>
+        <div class="scr-tools-row">
+          <button id="scr-add" class="mini pill" data-i18n="script.step.add" data-i18n-title="script.step.add.title" aria-label="Add a step" title="Append a step to the script">＋ Add step</button>
+          <span id="scr-step-count" class="sh-fit-note" aria-live="polite"></span>
+        </div>
+        <!-- Step rows are JS-built (scrRenderSteps): seq badge + op select +
+             typed param controls + ▲▼🗑. The vocabulary IS the engine's
+             export (SCRIPT_OP_SPECS) - never re-derived. -->
+        <div id="scr-steps" class="scr-steps" role="list" aria-labelledby="lbl-scr-steps"></div>
+        <div id="scr-steps-empty" class="beats-info" data-i18n="script.steps.empty">No steps yet — ＋ Add step starts the script.</div>
+        <div class="scr-policy-note" data-i18n="script.policy.note">SAFE SUBSET — scripts describe editor operations; no code runs. A run never drops steps: flagged steps refuse the save until they are clean.</div>
+      </div>
+      <div class="scr-right">
+        <div class="export-targets-head" data-i18n="script.verdict.head">Verdict</div>
+        <div id="scr-verdict" class="sh-fit-note" aria-live="polite"></div>
+        <!-- the refusal (normalizeScript ok:false - the engine's first reason,
+             verbatim) rides role="alert" like #cb-preview-error. -->
+        <div id="scr-verdict-error" class="eq-cycle-error hidden" role="alert"></div>
+        <!-- the warnings channel (the engine's precise, index-addressed
+             reasons, verbatim): a run/save refuses while any remain. -->
+        <div id="scr-warnings" class="scr-warnings hidden" aria-live="polite"></div>
+        <div class="export-targets-head" data-i18n="script.summary.head">Summary</div>
+        <!-- the engine's pure human-readable summary (scriptSummary). -->
+        <div id="scr-summary" class="scr-summary"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="scr-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="scr-save" class="tbtn accent big" data-i18n="script.save" data-i18n-title="script.save.title" aria-label="Save to script library" title="Save this script under its name (the library rides scripts.json — all-or-nothing)">💾 Save to library</button>
     </div>
   </div>
 </div>
