@@ -716,6 +716,10 @@
     <button id="eq-cancel-all" class="mini pill" data-i18n="queue.cancelall" data-i18n-aria="queue.cancelall.aria" data-i18n-title="queue.cancelall.title" aria-label="Cancel all queued exports" title="Cancel every queued export">Cancel all</button>
     <button id="eq-close" class="mini" data-i18n-aria="queue.close.aria" data-i18n-title="queue.close.title" aria-label="Close export queue panel" title="Clear finished jobs and close">✕</button>
   </div>
+  <!-- Sprint 53B (task-96): Render Queue v2 cycle refusal - resolveDependencies
+       ok:false shows the cycle path here and the queue hands nothing over
+       until an edge is removed/changed. -->
+  <div id="eq-cycle-error" class="eq-cycle-error hidden" role="alert"></div>
   <div id="eq-list" class="eq-list"></div>
   <!-- Sprint 35 (task-71 item 4): jobs restored from the ui-prefs queue snapshot
        after a restart. Listed as 'interrupted'; Requeue is the only path back

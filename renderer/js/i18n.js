@@ -2263,7 +2263,31 @@ export const CATALOGS = {
     'media.group.untagged': 'Untagged',
     'media.group.toggle.title': 'Collapse or expand "{label}"',
     'help.row.mediagroup': 'Media-bin grouping — color-coded collapsible groups by kind or tag',
-    'help.row.mediagroup.keys': 'Media panel → Group ▾'
+    'help.row.mediagroup.keys': 'Media panel → Group ▾',
+
+    // ----- Sprint 53B (task-96): Render Queue v2 GUI -----
+    'queue.prio.title': 'Render priority',
+    'queue.prio.aria': 'Render priority for {label}',
+    'queue.prio.high': 'High',
+    'queue.prio.normal': 'Normal',
+    'queue.prio.low': 'Low',
+    'queue.dep.title': 'This job waits for the job you pick',
+    'queue.dep.aria': 'Dependencies for {label}',
+    'queue.dep.add': 'depends on…',
+    'queue.dep.remove.title': 'Remove this dependency',
+    'queue.dep.remove.aria': 'Remove dependency on {dep}',
+    'queue.dep.restore.count': '{n} dependency link(s) from the snapshot',
+    'queue.state.held': 'Waiting',
+    'queue.waiting': '⏳ waiting on {dep}',
+    'queue.waiting.multi': '⏳ waiting on {n} jobs',
+    'queue.waiting.title': 'This job starts when its dependencies finish',
+    'queue.cycle.error': 'Dependency cycle — the queue will not start anything: {cycle}',
+    'queue.cycle.fix': 'Remove or change a dependency to resume.',
+    'queue.cancel.held.aria': 'Remove {label} from the queue',
+    'queue.cancel.held.title': 'Remove this waiting job from the queue',
+    'queue.committed.title': 'Already handed to the renderer — priority and dependency edits apply to display and persistence only',
+    'help.row.queuev2': 'Render queue v2 — per-job priority + "depends on" links; a cycle refuses to run',
+    'help.row.queuev2.keys': '📦 queue dock → per-row controls'
   },
 
   'zh-CN': {
@@ -4481,7 +4505,31 @@ export const CATALOGS = {
     'media.group.untagged': '未加标签',
     'media.group.toggle.title': '收起或展开“{label}”',
     'help.row.mediagroup': '素材库分组 — 按类型或标签着色的可折叠分组',
-    'help.row.mediagroup.keys': '素材面板 → 分组 ▾'
+    'help.row.mediagroup.keys': '素材面板 → 分组 ▾',
+
+    // ----- Sprint 53B (task-96): 渲染队列 v2 GUI -----
+    'queue.prio.title': '渲染优先级',
+    'queue.prio.aria': '「{label}」的渲染优先级',
+    'queue.prio.high': '高',
+    'queue.prio.normal': '普通',
+    'queue.prio.low': '低',
+    'queue.dep.title': '此任务会等待你所选的任务完成',
+    'queue.dep.aria': '「{label}」的依赖',
+    'queue.dep.add': '依赖于…',
+    'queue.dep.remove.title': '移除此依赖',
+    'queue.dep.remove.aria': '移除对「{dep}」的依赖',
+    'queue.dep.restore.count': '快照带回 {n} 条依赖关系',
+    'queue.state.held': '等待中',
+    'queue.waiting': '⏳ 等待「{dep}」',
+    'queue.waiting.multi': '⏳ 等待 {n} 个任务',
+    'queue.waiting.title': '此任务会在其依赖完成后开始',
+    'queue.cycle.error': '依赖成环 — 队列不会启动任何任务：{cycle}',
+    'queue.cycle.fix': '移除或修改某个依赖即可恢复。',
+    'queue.cancel.held.aria': '将「{label}」移出队列',
+    'queue.cancel.held.title': '把这个等待中的任务移出队列',
+    'queue.committed.title': '已交给渲染器 — 优先级与依赖的修改仅影响显示与持久化',
+    'help.row.queuev2': '渲染队列 v2 — 每个任务可设优先级与「依赖」；成环时拒绝运行',
+    'help.row.queuev2.keys': '📦 队列面板 → 每行控件'
   }
 };
 

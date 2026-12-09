@@ -984,7 +984,11 @@ test('S35: queue survives restart - persistence + restore wiring is present', ()
   assert.match(appJs, /\(j\.status !== 'queued' && j\.status !== 'rendering'\)/, 'only pending jobs persist');
   assert.match(appJs, /if \(j\.project\) continue/, 'snapshot jobs are documented as non-restorable');
   assert.match(appJs, /interruptedJobs\.splice/, 'requeue/discard mutate the restored list');
-  assert.match(appJs, /enqueueExports\(\[\{ label: job\.label, path: job\.path, settings: job\.settings \}\]\)/, 'requeue is the only path back (user action)');
+  // S53-B (task-96) update: the contract stands - Requeue is the ONLY path
+  // back (user action, never automatic) - but the call site moved from the
+  // raw enqueueExports to the v2 scheduler funnel (enqueueQueueJobs), which
+  // carries the restored priority/dependsOn meta like any fresh job.
+  assert.match(appJs, /enqueueQueueJobs\(\[\{\s*\n\s*label: job\.label, path: job\.path, settings: job\.settings,/, 'requeue is the only path back (user action), now riding the S53-B funnel');
   assert.ok(htmlIds.has('eq-restore'), '#eq-restore must exist in the dock');
   assert.match(appJs, /interrupted: 'queue\.state\.interrupted'/, 'the interrupted chip is in EQ_STATE_TEXT');
   assert.match(appJs, /renderInterruptedQueue\(\)/, 'the restore renderer is wired');
@@ -2748,4 +2752,133 @@ test('S51: queue restart - the unacted interrupted list rides the snapshot; the 
   assert.match(appJs, /window\.addEventListener\('beforeunload', \(\) => \{ autosaveTick\(\); persistQueueSnapshot\(\); \}\);/);
   // the S35 contract stands: only queued/rendering live jobs persist
   assert.match(appJs, /\(j\.status !== 'queued' && j\.status !== 'rendering'\)/);
+});
+
+/* =====================================================================
+   Sprint 53B (task-96) - Render Queue v2 GUI: priority controls +
+   dependency links + cycle-error + restart persistence in the queue dock.
+   Same hermetic static-assert pattern as the blocks above (read the shipped
+   files, assert the wiring contract; nothing launches Electron). The pure
+   engine itself (queueModel.js) is pinned in tests/queueModel.test.mjs.
+   ===================================================================== */
+const i18nJs = read('renderer/js/i18n.js');
+const readmeMd = read('README.md');
+
+test('S53-B: the queue dock wires the S53-A engine (priority + dependency imports)', () => {
+  // app.js imports the pure engine surface it wires (queueModel stays READ-ONLY)
+  assert.match(appJs, /import \{[\s\S]*?QUEUE_PRIORITIES, normalizePriority, orderJobs, resolveDependencies, blockedBy[\s\S]*?\} from '\.\/queueModel\.js';/,
+    'the v2 engine import must stand');
+  // display order = orderJobs; execution = resolveDependencies; hints = blockedBy
+  assert.match(appJs, /orderJobs\(\[/, 'orderJobs drives the display order');
+  assert.match(appJs, /resolveDependencies\(view\)/, 'resolveDependencies drives execution');
+  assert.match(appJs, /blockedBy\(job, settled\)/, 'blockedBy drives the waiting-on hint');
+});
+
+test('S53-B: per-job priority control on every queue row', () => {
+  // the row builder exists and renders a priority select over the frozen tiers
+  assert.match(appJs, /function buildQueueRowControls\(job\) \{/, 'the row-control builder exists');
+  assert.match(appJs, /for \(const p of QUEUE_PRIORITIES\) \{/, 'the select rides QUEUE_PRIORITIES');
+  assert.match(appJs, /prio\.className = 'eq-prio'/, 'the select carries .eq-prio');
+  assert.match(appJs, /prio\.addEventListener\('change', \(\) => editQueueJobMeta\(job\.id, \{ priority: prio\.value \}\)\);/,
+    'changing the select edits the job meta');
+  // every row (held + live) gets the controls
+  assert.match(appJs, /row\.appendChild\(buildQueueRowControls\(job\)\);/, 'controls render on EVERY row');
+  // the edit entry point normalises priority through the engine
+  assert.match(appJs, /function editQueueJobMeta\(id, patch\) \{/, 'the meta-edit entry point exists');
+  assert.match(appJs, /pending\.priority = normalizePriority\(patch\.priority\)/, 'priority normalises via the engine');
+  // css: the control + the held row state are styled
+  assert.match(css, /\.eq-prio, \.eq-dep-pick \{/, 'the priority select is styled');
+  assert.match(css, /\.eq-row\.held \{/, 'the held row state is styled');
+});
+
+test('S53-B: dependency control - "depends on…" picker, chips, waiting-on hint', () => {
+  // the picker lists every OTHER pool/live-active job id
+  assert.match(appJs, /schedPending\.filter\(p => p\.id !== job\.id\)/, 'the picker offers the other pool jobs');
+  assert.match(appJs, /ph\.textContent = t\('queue\.dep\.add'\);/, 'the picker placeholder is "depends on…"');
+  // chips render per dep with a remove ✕; picking adds the edge
+  assert.match(appJs, /chip\.className = 'eq-dep-chip'/, 'dependency chips render');
+  assert.match(appJs, /editQueueJobMeta\(job\.id, \{ dependsOn: deps\.filter\(d => d !== depId\) \}\)/, 'the chip ✕ removes the edge');
+  assert.match(appJs, /editQueueJobMeta\(job\.id, \{ dependsOn: \[\.\.\.deps, pick\.value\] \}\)/, 'the picker adds the edge');
+  // self-dependency is dropped at the UI (an instant 1-node cycle)
+  assert.match(appJs, /\.filter\(d => typeof d === 'string' && d\.trim\(\) && d\.trim\(\) !== id\)/, 'self-deps are dropped at the UI');
+  // the waiting-on hint rides blockedBy over settled ids
+  assert.match(appJs, /function queueWaitingIds\(job\) \{/, 'the waiting-hint helper exists');
+  assert.match(appJs, /w\.className = 'eq-waiting'/, 'the waiting hint renders');
+  assert.match(appJs, /t\('queue\.waiting', \{ dep: queueJobLabel\(waiting\[0\]\) \}\)/, 'the single-dep hint names the dep');
+});
+
+test('S53-B: the runner respects priority + dependencies and refuses cycles (runs NOTHING)', () => {
+  // the funnel: every app-side enqueue rides the scheduler pool
+  assert.match(appJs, /function enqueueQueueJobs\(specs\) \{/, 'the v2 enqueue funnel exists');
+  assert.match(appJs, /id: 'eqs-' \+ \(\+\+schedSeq\)/, 'pool ids are eqs-N');
+  // the serial gate: a head is handed only while the exporter is clear
+  assert.match(appJs, /function schedPump\(\) \{/, 'the app-side runner exists');
+  assert.match(appJs, /if \(live\.some\(j => j\.status === 'queued' \|\| j\.status === 'rendering'\)\) return; \/\/ serial: one job in flight/,
+    'the hand-off waits for the serial gate');
+  // CYCLE CONTRACT: ok:false hands NOTHING over until an edge is fixed
+  assert.match(appJs, /function schedPump\(\) \{[\s\S]*?if \(queueCycle\) return;/, 'a live cycle refusal blocks the pump');
+  assert.match(appJs, /if \(!res\.ok\) \{ setQueueCycleError\(res\); return; \}/, 'ok:false shows the error and runs nothing');
+  assert.match(appJs, /function setQueueCycleError\(res\) \{/, 'the cycle-error setter exists');
+  assert.match(appJs, /banner\.textContent = t\('queue\.cycle\.error', \{ cycle: \(res\.cycle \|\| \[\]\)\.join\(' → '\) \}\) \+ ' ' \+ t\('queue\.cycle\.fix'\);/,
+    'the banner names the cycle path + the fix');
+  // an edited edge that fixes the cycle resumes the queue
+  assert.match(appJs, /function rescheduleQueue\(\) \{[\s\S]*?clearQueueCycleError\(\);/, 'a fixed cycle clears the refusal');
+  // the dock carries the banner element (role="alert" for screen readers)
+  const cyc = html.match(/<div id="eq-cycle-error"([^>]*)>/);
+  assert.ok(cyc, '#eq-cycle-error must exist in the dock');
+  assert.match(cyc[1], /role="alert"/, 'the cycle banner announces');
+  assert.match(css, /\.eq-cycle-error \{/, 'the cycle banner is styled');
+});
+
+test('S53-B: restart persistence carries priority + dependsOn (old snapshots migrate to defaults)', () => {
+  // the snapshot writer rides the pool + the v2 meta
+  const pq = appJs.match(/function persistableQueueJobs\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(pq, 'persistableQueueJobs not found');
+  assert.match(pq[1], /for \(const p of schedPending\) \{/, 'the scheduler pool rides the snapshot');
+  assert.match(pq[1], /priority: normalizePriority\(j\.priority\)/, 'priority rides every pending entry');
+  assert.match(pq[1], /Array\.isArray\(j\.dependsOn\)/, 'dependsOn rides every pending entry');
+  // the restore normaliser migrates: missing/junk fields degrade to the engine defaults
+  const np = appJs.match(/function normalizePersistedQueue\(list\) \{([\s\S]*?)\n\}/);
+  assert.ok(np, 'normalizePersistedQueue not found');
+  assert.match(np[1], /priority: normalizePriority\(j\.priority\), \/\/ migration: missing\/junk -> 'normal'/, 'old snapshots load priority = normal');
+  assert.match(np[1], /dependsOn: Array\.isArray\(j\.dependsOn\)[\s\S]*?: \[\]/, 'old snapshots load dependsOn = []');
+  // the migration is documented in the code
+  assert.match(appJs, /S53-B MIGRATION \(documented\)/, 'the migration note stands');
+  // Requeue rides the funnel so the restored meta re-enters the scheduler
+  assert.match(appJs, /priority: job\.priority, dependsOn: job\.dependsOn/, 'Requeue carries the v2 meta');
+});
+
+test('S53-B: i18n - the v2 keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'queue.prio.title', 'queue.prio.aria', 'queue.prio.high', 'queue.prio.normal', 'queue.prio.low',
+    'queue.dep.title', 'queue.dep.aria', 'queue.dep.add', 'queue.dep.remove.title', 'queue.dep.remove.aria',
+    'queue.dep.restore.count', 'queue.state.held', 'queue.waiting', 'queue.waiting.multi', 'queue.waiting.title',
+    'queue.cycle.error', 'queue.cycle.fix', 'queue.cancel.held.aria', 'queue.cancel.held.title',
+    'queue.committed.title', 'help.row.queuev2', 'help.row.queuev2.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'queue\.state\.held': '等待中'/);
+  assert.match(i18nJs, /'queue\.cycle\.error': '依赖成环 — 队列不会启动任何任务：\{cycle\}'/);
+  assert.notEqual(i18nJs.match(/'queue\.prio\.high': '([^']+)'/g)[1], "'queue.prio.high': 'High'");
+  // the help modal grows the v2 row
+  assert.match(appJs, /\[t\('help\.row\.queuev2'\), t\('help\.row\.queuev2\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Render queue v2 — priorities & dependencies \(S53-B\)/, 'the README bullet stands');
+});
+
+test('S53-B: ?dev=1 hooks expose the scheduler session for automation parity', () => {
+  // the hooks live inside the __novacut block (the devParam gate above it)
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  assert.match(dev[1], /enqueueQueueJobs, cancelHeldJob, editQueueJobMeta,/, 'the funnel + cancel + meta-edit hooks ride');
+  assert.match(dev[1], /getQueueSession: \(\) => \(\{/, 'the session-state hook rides');
+  assert.match(dev[1], /getQueueOrder: \(\) => schedResolve\(\)\.order\.map\(j => j\.id\)/, 'the resolver verdict hook rides');
+  // the raw pre-v2 exports stay as the documented escape hatch
+  assert.match(dev[1], /enqueueExports, getExportQueue, cancelExportJob, cancelAllExports, clearFinishedExports,/,
+    'the raw exporter hooks stay');
 });

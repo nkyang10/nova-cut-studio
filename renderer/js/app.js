@@ -194,6 +194,13 @@ import {
   enqueueExports, cancelExportJob, cancelAllExports, clearFinishedExports,
   getExportQueue, onExportQueueChange
 } from './exporter.js';
+// Sprint 53B (task-96): the S53-A Render Queue v2 pure engine (READ-ONLY) -
+// priority tiers + dependency resolution wired into the export dock below.
+// Pure ESM, no DOM, deterministic; it never imports exporter.js and this
+// import cannot create a cycle.
+import {
+  QUEUE_PRIORITIES, normalizePriority, orderJobs, resolveDependencies, blockedBy
+} from './queueModel.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -3398,6 +3405,9 @@ function wireLocale() {
     // Sprint 30B: the profile chips + line-break preview are t()-driven
     // JS-built DOM in the Captions tab - re-render them on locale switch.
     if (subsTab === 'subs') { renderSubtitleProfiles(); renderSubProfilePreview(); }
+    // Sprint 53B (task-96): the queue dock rows (priority selects, dep
+    // chips, waiting hints, cycle banner) are t()-driven JS-built DOM too.
+    if (!$('export-queue').classList.contains('hidden')) renderQueueDock();
   });
   applyLocaleDom();
 }
@@ -4182,8 +4192,9 @@ function startExport() {
     path: j.path,
     settings: j.settings
   }));
-  enqueueExports(specs);
-  showExportDock();
+  // Sprint 53B (task-96): the v2 funnel - jobs join the scheduler pool
+  // (priority + dependsOn meta) instead of the exporter directly.
+  enqueueQueueJobs(specs);
   setStatus(specs.length > 1
     ? t('queue.status.many', { n: specs.length })
     : t('queue.status.one'));
@@ -4195,6 +4206,240 @@ function startExport() {
 // ---------- background export queue dock (UI) ----------
 // exporter.js owns the queue model (serialized renders); this layer renders it.
 let queueDrainPending = []; // finished paths since the last drain celebration
+
+// ---------- Sprint 53B (task-96): Render Queue v2 - priority + dependencies ----------
+// The S53-A engine (queueModel.js, READ-ONLY) owns the pure model:
+// QUEUE_PRIORITIES / normalizePriority / orderJobs / resolveDependencies /
+// blockedBy. This layer wires it into the S8 dock WITHOUT touching
+// exporter.js (out of write scope): the serial pump in there picks the first
+// 'queued' job in ARRAY order and its array is module-private (no reorder /
+// dequeue API). The app-side runner therefore works like this:
+//
+//   - every app-side enqueue rides the enqueueQueueJobs() funnel: the job
+//     joins the scheduler pool (schedPending, ids 'eqs-N') WITH its priority
+//     + dependsOn meta, and is NOT handed to the exporter yet.
+//   - schedPump() is the runner: resolveDependencies() over the pool (Kahn
+//     order - dependency-valid AND priority-aware) picks the head; the head
+//     goes to the real enqueueExports() only while the exporter has nothing
+//     queued/rendering in flight (the pump renders one job at a time
+//     anyway), so execution order == resolver order exactly, including
+//     late-arriving high-priority jobs.
+//   - CYCLE CONTRACT: resolveDependencies ok:false (any cycle, self-dep
+//     included) shows the cycle error in the dock (#eq-cycle-error) + a
+//     toast and hands NOTHING over until the user removes/changes an edge -
+//     the queue "runs nothing" per the engine contract. A job already
+//     rendering when the cycle appears cannot be un-rendered; the refusal
+//     covers everything the scheduler still controls.
+//   - display order = orderJobs() (priority tiers, stable within a tier);
+//     the "waiting on ..." hint = blockedBy() over settled ids.
+//   - MISSING-DEP alignment: resolver input is the pool only; edges to ids
+//     outside the pool are stripped BEFORE the resolver sees them (a
+//     settled live job's dep is satisfied/gone - it must not deadlock the
+//     pool; a live-active dep is covered by the serial handoff gate, which
+//     never hands a head while the exporter has a queued/rendering job).
+//   - COMMITTED-JOB caveat (documented choice): a job already handed to the
+//     exporter cannot be recalled (no dequeue API). Priority/dependency
+//     edits on it still persist + shape display, but cannot gate a render
+//     that already started - the dock control carries that title.
+//   - ui-prefs persistence (S35) carries priority + dependsOn; OLD
+//     snapshots without the fields load with the engine defaults
+//     (normalizePriority -> 'normal', dependsOn -> []) - see
+//     normalizePersistedQueue.
+let schedPending = [];   // [{ id, label, path, settings, project, priority, dependsOn }] - never auto-run without schedPump
+let schedSeq = 0;
+let queueCycle = null;   // { error, cycle } - the engine's ok:false refusal, live
+const PRIO_TEXT = { high: 'queue.prio.high', normal: 'queue.prio.normal', low: 'queue.prio.low' };
+
+// One enqueue funnel: every app-side render request lands here with its
+// optional priority/dependsOn meta (extra spec fields are the engine's
+// unknowns - enqueueExports only reads label/path/settings/project).
+function enqueueQueueJobs(specs) {
+  let added = 0;
+  for (const s of Array.isArray(specs) ? specs : []) {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) continue;
+    if (typeof s.path !== 'string' || !s.path || !s.settings) continue;
+    const dependsOn = [];
+    if (Array.isArray(s.dependsOn)) {
+      const seen = new Set();
+      for (const d of s.dependsOn) {
+        if (typeof d !== 'string' || !d.trim() || seen.has(d.trim())) continue;
+        seen.add(d.trim());
+        dependsOn.push(d.trim());
+      }
+    }
+    schedPending.push({
+      id: 'eqs-' + (++schedSeq),
+      label: typeof s.label === 'string' && s.label ? s.label : s.path,
+      path: s.path,
+      settings: s.settings,
+      project: (s.project && typeof s.project === 'object') ? s.project : null,
+      priority: normalizePriority(s.priority),
+      dependsOn
+    });
+    added++;
+  }
+  if (added) {
+    schedPump();
+    showExportDock();
+    renderQueueDock();
+    scheduleQueuePersist();
+  }
+  return added;
+}
+
+// Resolver input = the pool only (the stripping is documented in the header
+// note above). Returns the verdict mapped back onto the REAL pool entries.
+function schedResolve() {
+  const poolIds = new Set(schedPending.map(p => p.id));
+  const view = schedPending.map(p => ({ ...p, dependsOn: p.dependsOn.filter(d => poolIds.has(d)) }));
+  const res = resolveDependencies(view);
+  const byId = new Map(schedPending.map(p => [p.id, p]));
+  return {
+    ok: res.ok,
+    error: res.error || null,
+    cycle: res.cycle || null,
+    warnings: res.warnings.slice(),
+    order: res.ok ? res.order.map(j => byId.get(j.id)).filter(Boolean) : []
+  };
+}
+
+function setQueueCycleError(res) {
+  queueCycle = { error: res.error, cycle: res.cycle };
+  const banner = $('eq-cycle-error');
+  if (banner) {
+    banner.textContent = t('queue.cycle.error', { cycle: (res.cycle || []).join(' → ') }) + ' ' + t('queue.cycle.fix');
+    banner.classList.remove('hidden');
+  }
+  toast(t('queue.cycle.error', { cycle: (res.cycle || []).join(' → ') }), 'bad', 8000);
+  renderQueueDock();
+}
+
+function clearQueueCycleError() {
+  if (!queueCycle) return;
+  queueCycle = null;
+  const banner = $('eq-cycle-error');
+  if (banner) { banner.textContent = ''; banner.classList.add('hidden'); }
+}
+
+// The runner: hand the resolver's head to the exporter when the serial gate
+// is clear. Called from every structural queue event, the enqueue funnel and
+// every meta edit - so the pump can never sit idle while a ready job waits.
+function schedPump() {
+  // CYCLE CONTRACT: hand NOTHING over while the engine refuses the pool.
+  if (queueCycle) return;
+  if (!schedPending.length) return;
+  const live = getExportQueue();
+  if (live.some(j => j.status === 'queued' || j.status === 'rendering')) return; // serial: one job in flight
+  const res = schedResolve();
+  if (!res.ok) { setQueueCycleError(res); return; }
+  const head = res.order[0];
+  if (!head) return;
+  schedPending.splice(schedPending.indexOf(head), 1);
+  const spec = { label: head.label, path: head.path, settings: head.settings };
+  if (head.project) spec.project = head.project;
+  const [id] = enqueueExports([spec]);
+  // Stamp the meta on the exporter's job object (a SHARED reference from
+  // getExportQueue) so the dock rows + the ui-prefs snapshot see it.
+  const job = getExportQueue().find(j => j.id === id);
+  if (job) { job.priority = head.priority; job.dependsOn = head.dependsOn.slice(); }
+  renderQueueDock();
+  scheduleQueuePersist();
+}
+
+// After a meta edit: re-check the cycle verdict (an edited edge may fix or
+// create one), then resume the pump.
+function rescheduleQueue() {
+  if (queueCycle) {
+    const res = schedResolve();
+    if (!res.ok) { setQueueCycleError(res); return; } // refresh the banner path
+    clearQueueCycleError();
+  }
+  schedPump();
+  renderQueueDock();
+  scheduleQueuePersist();
+}
+
+// The dock's per-job priority/dependency controls land here. Pool ids are
+// 'eqs-N'; live ids are the exporter's 'eqj-N'. A self-dependency is dropped
+// at the UI (an instant 1-node cycle); the engine would refuse it anyway.
+function editQueueJobMeta(id, patch) {
+  const pending = schedPending.find(p => p.id === id);
+  if (pending) {
+    if (patch.priority !== undefined) pending.priority = normalizePriority(patch.priority);
+    if (patch.dependsOn !== undefined) {
+      pending.dependsOn = [...new Set(
+        (Array.isArray(patch.dependsOn) ? patch.dependsOn : [])
+          .filter(d => typeof d === 'string' && d.trim() && d.trim() !== id)
+      )];
+    }
+    rescheduleQueue();
+    return;
+  }
+  const live = getExportQueue().find(j => j.id === id);
+  if (!live) return;
+  // COMMITTED-JOB caveat: the edit persists + shapes display, but it cannot
+  // gate a render the exporter already took (documented in the header note).
+  if (patch.priority !== undefined) live.priority = normalizePriority(patch.priority);
+  if (patch.dependsOn !== undefined) {
+    live.dependsOn = [...new Set(
+      (Array.isArray(patch.dependsOn) ? patch.dependsOn : [])
+        .filter(d => typeof d === 'string' && d.trim() && d.trim() !== id)
+    )];
+  }
+  scheduleQueuePersist();
+  renderQueueDock();
+}
+
+// Cancel a waiting (pool) job - the held-row ✕.
+function cancelHeldJob(id) {
+  const idx = schedPending.findIndex(p => p.id === id);
+  if (idx < 0) return;
+  schedPending.splice(idx, 1);
+  rescheduleQueue();
+}
+
+// Label for a dep chip / waiting hint: pool first, then the live queue; a
+// gone id shows raw (the resolver's MISSING-DEP policy drops the edge).
+function queueJobLabel(id) {
+  const p = schedPending.find(x => x.id === id);
+  if (p) return p.label;
+  const j = getExportQueue().find(x => x.id === id);
+  if (j) return j.label;
+  return id;
+}
+
+// blockedBy() drives the "waiting on ..." hint: deps whose target has
+// settled for good (done/canceled/failed live jobs) count as satisfied, so
+// only still-live targets surface as waiting.
+function queueWaitingIds(job) {
+  const settled = new Set(
+    getExportQueue()
+      .filter(j => j.status === 'done' || j.status === 'canceled' || j.status === 'failed')
+      .map(j => j.id)
+  );
+  return blockedBy(job, settled);
+}
+
+// Merged dock render: the scheduler pool (held rows) + the live exporter
+// queue. Display order = orderJobs() (priority tiers, stable within a tier)
+// over the ACTIVE set; finished live rows follow in queue order.
+function renderQueueDock() {
+  const live = getExportQueue();
+  const active = orderJobs([
+    ...schedPending.map(p => ({ ...p, status: 'held', pct: 0 })),
+    ...live.filter(j => j.status === 'queued' || j.status === 'rendering')
+  ]);
+  const finished = live.filter(j => j.status !== 'queued' && j.status !== 'rendering');
+  renderExportQueue([...active, ...finished]);
+  if (!active.length && !finished.length) {
+    // nothing left to show: keep the count chip empty (the dock-hide check
+    // in handleExportQueueEvent closes it on the next structural event)
+    const count = $('eq-count');
+    if (count) count.textContent = '';
+  }
+  const cancelAll = $('eq-cancel-all');
+  if (cancelAll) cancelAll.disabled = !(active.length || live.length);
+}
 
 function showExportDock() {
   const dock = $('export-queue');
@@ -4211,14 +4456,94 @@ function hideExportStatusBar() {
 // queue snapshot after a restart (they never auto-resume).
 const EQ_STATE_TEXT = {
   queued: 'queue.state.queued', rendering: 'queue.state.rendering', done: 'queue.state.done',
-  canceled: 'queue.state.canceled', failed: 'queue.state.failed', interrupted: 'queue.state.interrupted'
+  canceled: 'queue.state.canceled', failed: 'queue.state.failed', interrupted: 'queue.state.interrupted',
+  // Sprint 53B (task-96): the scheduler-pool rows - waiting for their turn
+  // (priority order + dependency blocking) or for a dep to finish.
+  held: 'queue.state.held'
 };
+
+// S53-B: the per-row priority select + dependency chips/picker. Built for
+// EVERY queue row (held + live); the engine keys (PRIO_TEXT) keep t() calls
+// literal for the i18n extraction tests.
+function buildQueueRowControls(job) {
+  const ctl = document.createElement('div');
+  ctl.className = 'eq-ctl';
+  if (job.status !== 'held') ctl.title = t('queue.committed.title');
+
+  // priority: a 3-option select over the frozen QUEUE_PRIORITIES tiers
+  const prio = document.createElement('select');
+  prio.className = 'eq-prio';
+  prio.setAttribute('aria-label', t('queue.prio.aria', { label: job.label }));
+  prio.title = t('queue.prio.title');
+  const cur = normalizePriority(job.priority);
+  for (const p of QUEUE_PRIORITIES) {
+    const opt = document.createElement('option');
+    opt.value = p;
+    opt.textContent = t(PRIO_TEXT[p]);
+    if (p === cur) opt.selected = true;
+    prio.appendChild(opt);
+  }
+  prio.addEventListener('change', () => editQueueJobMeta(job.id, { priority: prio.value }));
+  ctl.appendChild(prio);
+
+  // dependency chips: one per current dep, ✕ removes it
+  const deps = Array.isArray(job.dependsOn) ? job.dependsOn : [];
+  if (deps.length) {
+    const chips = document.createElement('span');
+    chips.className = 'eq-dep-chips';
+    for (const depId of deps) {
+      const chip = document.createElement('span');
+      chip.className = 'eq-dep-chip';
+      chip.textContent = queueJobLabel(depId);
+      chip.title = queueJobLabel(depId);
+      const rm = document.createElement('button');
+      rm.className = 'eq-dep-rm';
+      rm.textContent = '✕';
+      rm.setAttribute('aria-label', t('queue.dep.remove.aria', { dep: queueJobLabel(depId) }));
+      rm.title = t('queue.dep.remove.title');
+      rm.addEventListener('click', () => editQueueJobMeta(job.id, { dependsOn: deps.filter(d => d !== depId) }));
+      chip.appendChild(rm);
+      chips.appendChild(chip);
+    }
+    ctl.appendChild(chips);
+  }
+
+  // dependency picker: "depends on…" + every OTHER pool/live-active job id
+  const pick = document.createElement('select');
+  pick.className = 'eq-dep-pick';
+  pick.setAttribute('aria-label', t('queue.dep.aria', { label: job.label }));
+  pick.title = t('queue.dep.title');
+  const ph = document.createElement('option');
+  ph.value = '';
+  ph.textContent = t('queue.dep.add');
+  pick.appendChild(ph);
+  const candidates = [
+    ...schedPending.filter(p => p.id !== job.id).map(p => ({ id: p.id, label: p.label })),
+    ...getExportQueue()
+      .filter(j => j.id !== job.id && (j.status === 'queued' || j.status === 'rendering'))
+      .map(j => ({ id: j.id, label: j.label }))
+  ];
+  for (const c of candidates) {
+    const opt = document.createElement('option');
+    opt.value = c.id;
+    opt.textContent = c.label;
+    pick.appendChild(opt);
+  }
+  pick.addEventListener('change', () => {
+    if (!pick.value) return;
+    editQueueJobMeta(job.id, { dependsOn: [...deps, pick.value] });
+  });
+  ctl.appendChild(pick);
+  return ctl;
+}
 
 function renderExportQueue(jobs) {
   const list = $('eq-list');
   if (!list) return;
   list.innerHTML = '';
-  const active = jobs.filter(j => j.status === 'queued' || j.status === 'rendering');
+  // S53-B: 'held' joins the active set for the count (the dock's "waiting"
+  // readers); held rows carry no progress bar and cancel app-side.
+  const active = jobs.filter(j => j.status === 'queued' || j.status === 'rendering' || j.status === 'held');
   for (const job of jobs) {
     const row = document.createElement('div');
     row.className = 'eq-row ' + job.status;
@@ -4237,6 +4562,20 @@ function renderExportQueue(jobs) {
       ? `${s.width}×${s.height} · ${String(s.format).toUpperCase()}`
       : `${s.width}×${s.height}`;
     info.append(name, meta);
+
+    // S53-B: the "waiting on ..." hint - blockedBy() over settled ids.
+    if (job.status === 'held') {
+      const waiting = queueWaitingIds(job);
+      if (waiting.length) {
+        const w = document.createElement('span');
+        w.className = 'eq-waiting';
+        w.textContent = waiting.length === 1
+          ? t('queue.waiting', { dep: queueJobLabel(waiting[0]) })
+          : t('queue.waiting.multi', { n: waiting.length });
+        w.title = t('queue.waiting.title');
+        info.appendChild(w);
+      }
+    }
 
     const state = document.createElement('span');
     state.className = 'eq-state';
@@ -4257,6 +4596,9 @@ function renderExportQueue(jobs) {
       row.appendChild(bar);
     }
 
+    // S53-B: priority + dependency controls on every row.
+    row.appendChild(buildQueueRowControls(job));
+
     const actions = document.createElement('div');
     actions.className = 'eq-actions';
     if (job.status === 'done') {
@@ -4269,6 +4611,14 @@ function renderExportQueue(jobs) {
         if (window.api && window.api.reveal) await window.api.reveal(job.path);
       });
       actions.appendChild(reveal);
+    } else if (job.status === 'held') {
+      const cancel = document.createElement('button');
+      cancel.className = 'mini';
+      cancel.textContent = '✕';
+      cancel.setAttribute('aria-label', t('queue.cancel.held.aria', { label: job.label }));
+      cancel.title = t('queue.cancel.held.title');
+      cancel.addEventListener('click', () => cancelHeldJob(job.id));
+      actions.appendChild(cancel);
     } else if (job.status === 'queued' || job.status === 'rendering') {
       const cancel = document.createElement('button');
       cancel.className = 'mini';
@@ -4287,8 +4637,6 @@ function renderExportQueue(jobs) {
       ? t('queue.count.active', { n: active.length, m: jobs.length - active.length })
       : (jobs.length === 1 ? t('queue.count.finished.one', { n: jobs.length }) : t('queue.count.finished.many', { n: jobs.length }));
   }
-  const cancelAll = $('eq-cancel-all');
-  if (cancelAll) cancelAll.disabled = !active.length;
 }
 
 // High-frequency progress events update the active row in place (no re-render).
@@ -4332,10 +4680,17 @@ function handleExportQueueEvent(type, job) {
     }
   }
 
+  // Sprint 53B (task-96): every structural event re-runs the scheduler -
+  // a settle frees the serial gate (the pump loop picks the freshly handed
+  // head on its next scan), an add/clear re-checks the pool. Runs BEFORE
+  // the empty check below so a hand-off can keep the dock open.
+  schedPump();
+
   const jobs = getExportQueue();
-  if (!jobs.length) {
+  if (!jobs.length && !schedPending.length) {
     // S35: an empty LIVE queue no longer hides the dock while interrupted
     // (restored) jobs are still listed - the dock is the queue's home.
+    // S53-B: the scheduler pool counts too (held jobs keep the dock open).
     if (!interruptedJobs.length) {
       dock.classList.add('hidden');
       hideExportStatusBar();
@@ -4343,10 +4698,10 @@ function handleExportQueueEvent(type, job) {
     return;
   }
   showExportDock();
-  renderExportQueue(jobs);
+  renderQueueDock();
 
   const active = jobs.filter(j => j.status === 'queued' || j.status === 'rendering');
-  if (!active.length) {
+  if (!active.length && !schedPending.length) {
     // The queue drained: celebrate what finished (confetti modal, like the
     // classic single-export flow) and bookkeep the session.
     if (queueDrainPending.length) {
@@ -4393,18 +4748,36 @@ let queuePersistTimer = null;
 // it out before enqueuing), so the merge cannot duplicate. Pre-existing since
 // S35 (da1a65b) - found by the S51 restart re-verification, NOT a phase-5
 // regression (the restore half re-verified clean post-phase-5).
+// S53-B (task-96): the snapshot shape grew two optional fields - priority +
+// dependsOn ride every pending entry (pool AND live AND interrupted), so a
+// restart restores the v2 queue state. Snapshot-carrying jobs stay excluded
+// (the S35 rule above is unchanged).
 function persistableQueueJobs() {
   const out = [];
+  const metaOf = (j) => ({
+    priority: normalizePriority(j.priority),
+    dependsOn: Array.isArray(j.dependsOn)
+      ? [...new Set(j.dependsOn.filter(d => typeof d === 'string' && d.trim()))]
+      : []
+  });
+  // The scheduler pool first (it is the queue's future), then the live
+  // exporter jobs, then the unacted interrupted list (S51 merge rule).
+  for (const p of schedPending) {
+    if (!p || typeof p.path !== 'string' || !p.path) continue;
+    if (!p.settings || typeof p.settings !== 'object') continue;
+    if (p.project) continue; // snapshot jobs are not restorable (documented above)
+    out.push({ label: p.label, path: p.path, settings: p.settings, ...metaOf(p) });
+  }
   for (const j of getExportQueue()) {
     if (!j || (j.status !== 'queued' && j.status !== 'rendering')) continue;
     if (j.project) continue; // snapshot jobs are not restorable (documented above)
     if (!j.settings || typeof j.settings !== 'object') continue;
-    out.push({ label: j.label, path: j.path, settings: j.settings });
+    out.push({ label: j.label, path: j.path, settings: j.settings, ...metaOf(j) });
   }
   for (const j of interruptedJobs) {
     if (!j || typeof j.path !== 'string' || !j.path) continue;
     if (!j.settings || typeof j.settings !== 'object') continue;
-    out.push({ label: j.label, path: j.path, settings: j.settings });
+    out.push({ label: j.label, path: j.path, settings: j.settings, ...metaOf(j) });
   }
   return out;
 }
@@ -4425,6 +4798,18 @@ function scheduleQueuePersist() {
 
 // Validate a persisted list (a hand-edited prefs file is junk-tolerant input,
 // the smartAlbums precedent): only well-formed {path, settings} entries ride.
+//
+// S53-B MIGRATION (documented): the snapshot shape grew `priority` +
+// `dependsOn`. OLD snapshots (S35..S52) carry NEITHER field - they load with
+// the engine defaults: normalizePriority(undefined) -> 'normal' and a
+// missing/junk dependsOn -> []. A pre-v2 file therefore restores byte-for-
+// byte like it did before S53-B (every job normal priority, no deps), and a
+// hand-edited junk priority/dependsOn degrades exactly the way the engine
+// degrades them. NOTE (engine MISSING-DEP POLICY): the snapshot carries no
+// job ids, so a restored dependsOn edge can only point at an id that the
+// requeue re-created - edges whose target was never requeued (or was
+// requeued under a new id) are dropped by resolveDependencies with a
+// warning instead of deadlocking the dock.
 function normalizePersistedQueue(list) {
   if (!Array.isArray(list)) return [];
   const out = [];
@@ -4435,7 +4820,11 @@ function normalizePersistedQueue(list) {
     out.push({
       label: typeof j.label === 'string' && j.label ? j.label : j.path,
       path: j.path,
-      settings: j.settings
+      settings: j.settings,
+      priority: normalizePriority(j.priority), // migration: missing/junk -> 'normal'
+      dependsOn: Array.isArray(j.dependsOn)   // migration: missing/junk -> []
+        ? [...new Set(j.dependsOn.filter(d => typeof d === 'string' && d.trim()))]
+        : []
     });
     if (out.length >= QUEUE_RESTORE_MAX) break;
   }
@@ -4476,6 +4865,14 @@ function renderInterruptedQueue() {
     meta.className = 'eq-meta';
     const s = job.settings || {};
     meta.textContent = s.width ? `${s.width}×${s.height}${s.format ? ' · ' + String(s.format).toUpperCase() : ''}` : '';
+    // Sprint 53B (task-96): the restored job's v2 meta rides the snapshot -
+    // a non-normal priority gets a note, a dependency count gets one too
+    // (the edge itself is re-checked by the engine on requeue: a dep whose
+    // target was never requeued is dropped with the MISSING-DEP warning).
+    const metaBits = [];
+    if (normalizePriority(job.priority) !== 'normal') metaBits.push(t(PRIO_TEXT[normalizePriority(job.priority)]));
+    if (Array.isArray(job.dependsOn) && job.dependsOn.length) metaBits.push(t('queue.dep.restore.count', { n: job.dependsOn.length }));
+    if (metaBits.length) meta.textContent = (meta.textContent ? meta.textContent + ' · ' : '') + metaBits.join(' · ');
     info.append(name, meta);
     const state = document.createElement('span');
     state.className = 'eq-state';
@@ -4492,7 +4889,12 @@ function renderInterruptedQueue() {
     requeue.title = t('queue.restore.requeue.title');
     requeue.addEventListener('click', () => {
       interruptedJobs.splice(idx, 1);
-      enqueueExports([{ label: job.label, path: job.path, settings: job.settings }]);
+      // Sprint 53B (task-96): Requeue rides the v2 funnel, so the restored
+      // priority + dependsOn meta re-enter the scheduler like any fresh job.
+      enqueueQueueJobs([{
+        label: job.label, path: job.path, settings: job.settings,
+        priority: job.priority, dependsOn: job.dependsOn
+      }]);
       void persistQueueSnapshot();
       renderInterruptedQueue();
       toast(t('queue.restore.requeued', { label: job.label }), 'info', 4200);
@@ -4593,7 +4995,16 @@ function wireExport() {
     if (p && window.api.reveal) await window.api.reveal(p);
   });
   // background export queue dock
-  $('eq-cancel-all').addEventListener('click', () => cancelAllExports());
+  $('eq-cancel-all').addEventListener('click', () => {
+    cancelAllExports();
+    // Sprint 53B (task-96): "cancel all" empties the WHOLE queue - the
+    // scheduler pool (held jobs never reached the exporter) goes too, and a
+    // cycle refusal is moot once nothing is queued.
+    schedPending = [];
+    clearQueueCycleError();
+    renderQueueDock();
+    void persistQueueSnapshot();
+  });
   $('eq-close').addEventListener('click', () => {
     clearFinishedExports();
     // S35 (task-71 item 4): closing the dock also dismisses the restored
@@ -4604,6 +5015,14 @@ function wireExport() {
     // beforeunload/dock-close persist was dropping the unacted list instead).
     // An UNACTED list survives a clean app close (persistableQueueJobs
     // merges interruptedJobs - S51 task-89 item 7).
+    // Sprint 53B (task-96): closing the dock dismisses the scheduler pool
+    // too - a held job never started rendering, and close is the user's
+    // "I have seen the queue" action (S51 dismiss semantics). Jobs already
+    // queued/rendering in the exporter keep running as before. The clears
+    // all precede the persist (the S51 dismiss ordering stands).
+    schedPending = [];
+    clearQueueCycleError();
+    renderQueueDock();
     interruptedJobs = [];
     void persistQueueSnapshot();
     renderInterruptedQueue();
@@ -12342,8 +12761,7 @@ async function exportAllShorts() {
     }
   }
   if (!specs.length) { toast(t('shorts.exportall.nojobs'), 'bad', 4200); return; }
-  enqueueExports(specs);
-  showExportDock();
+  enqueueQueueJobs(specs); // Sprint 53B (task-96): the v2 funnel
   toast(coversWritten > 0
     ? t('shorts.exportall.queued.covers', { n: specs.length })
     : t('shorts.exportall.queued', { n: specs.length }), 'info', 3600);
@@ -12764,8 +13182,7 @@ async function queuePublishPack() {
       return;
     }
     if (specs.length) {
-      enqueueExports(specs);
-      showExportDock();
+      enqueueQueueJobs(specs); // Sprint 53B (task-96): the v2 funnel
     }
     closePublishPack();
     const parts = [];
@@ -14005,7 +14422,9 @@ function openHelp() {
       // Sprint 49 (task-87): the recent-projects quick switcher + its
       // in-app unsaved-changes guard
       [t('help.row.recent'), t('help.row.recent.keys')],
-      [t('help.row.queue'), t('help.row.queue.keys')]
+      [t('help.row.queue'), t('help.row.queue.keys')],
+      // Sprint 53B (task-96): Render Queue v2 - per-row priority + deps
+      [t('help.row.queuev2'), t('help.row.queuev2.keys')]
     ]]
   ];
   host.innerHTML = '';
@@ -15859,7 +16278,17 @@ async function boot() {
       // helpers (automation parity with the CLI `chapters` / `audio-for-asr`)
       buildSponsorBlock, insertSponsorBlock,
       prepareAsrAudio, exportChaptersDescription,
-      chaptersFromProject, descriptionSkeleton
+      chaptersFromProject, descriptionSkeleton,
+      // Sprint 53B (task-96): Render Queue v2 - the scheduler funnel, the
+      // pool/cycle session state, the resolver's execution verdict and the
+      // meta-edit entry point (automation parity; the raw enqueueExports /
+      // getExportQueue exports above stay as the pre-v2 escape hatch)
+      enqueueQueueJobs, cancelHeldJob, editQueueJobMeta,
+      getQueueSession: () => ({
+        pending: schedPending.map(p => ({ ...p, dependsOn: p.dependsOn.slice() })),
+        cycle: queueCycle ? { error: queueCycle.error, cycle: (queueCycle.cycle || []).slice() } : null
+      }),
+      getQueueOrder: () => schedResolve().order.map(j => j.id)
     };
   }
 }
