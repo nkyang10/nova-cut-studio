@@ -817,6 +817,19 @@ function colorCopy(color) {
   if (!color || typeof color !== 'object' || Array.isArray(color)) return null;
   const out = { ...color };
   if (out.lut && typeof out.lut === 'object' && !Array.isArray(out.lut)) out.lut = { ...out.lut };
+  // S72-A advanced grading keys are nested (curves = object of [x,y] arrays,
+  // colorBalance/channelMixer = objects of knobs) — deep-copy them so
+  // split/duplicate never share mutable grading state between clips.
+  if (out.curves && typeof out.curves === 'object' && !Array.isArray(out.curves)) {
+    const c = {};
+    for (const k of Object.keys(out.curves)) {
+      const v = out.curves[k];
+      c[k] = Array.isArray(v) ? v.map((pt) => (Array.isArray(pt) ? [...pt] : pt)) : v;
+    }
+    out.curves = c;
+  }
+  if (out.colorBalance && typeof out.colorBalance === 'object' && !Array.isArray(out.colorBalance)) out.colorBalance = { ...out.colorBalance };
+  if (out.channelMixer && typeof out.channelMixer === 'object' && !Array.isArray(out.channelMixer)) out.channelMixer = { ...out.channelMixer };
   return out;
 }
 

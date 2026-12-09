@@ -130,6 +130,36 @@ test('split preserves total duration and contiguous source range', () => {
   assert.equal(b.inPoint, 4);
 });
 
+test('split deep-copies nested advanced-grading color keys (S72-A colorCopy fix)', () => {
+  const color = {
+    on: true, exposure: 0.2, lut: { custom: '/a.cube' },
+    curves: { master: [[0, 0], [0.5, 0.6], [1, 1]], red: [[0, 0], [1, 1]] },
+    colorBalance: { rs: 0.5, bm: -0.3 }, channelMixer: { rr: 1.5, gb: 0.2 }
+  };
+  seed([clip('A', 'm1', 0, 10, { inPoint: 0, speed: 1, color })]);
+  const b = S.splitClipAt(S.getClip('A'), 4);
+  const a = S.getClip('A');
+  assert.ok(a && b);
+  // The two halves must NOT share mutable grading state (the S72-A fix:
+  // curves arrays, colorBalance/channelMixer objects, and the lut were
+  // shared by the old shallow colorCopy before the advanced keys existed).
+  assert.notEqual(a.color, b.color);
+  assert.notEqual(a.color.curves, b.color.curves);
+  assert.notEqual(a.color.curves.master, b.color.curves.master);
+  assert.notEqual(a.color.curves.master[0], b.color.curves.master[0]);
+  assert.notEqual(a.color.colorBalance, b.color.colorBalance);
+  assert.notEqual(a.color.channelMixer, b.color.channelMixer);
+  assert.notEqual(a.color.lut, b.color.lut);
+  // Mutating one half's grading must not touch the other.
+  a.color.curves.master[0] = [0.1, 0.1];
+  a.color.colorBalance.rs = 0.9;
+  assert.deepEqual(b.color.curves.master[0], [0, 0]);
+  assert.equal(b.color.colorBalance.rs, 0.5);
+  // Values are preserved on the mutated half.
+  assert.deepEqual(a.color.curves.master, [[0.1, 0.1], [0.5, 0.6], [1, 1]]);
+  assert.equal(a.color.colorBalance.rs, 0.9);
+});
+
 test('applyAutoCutPlan trims clips, ripple-shifts the track and undoes in one step', () => {
   seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 6, 4, { inPoint: 0 })]);
   // plan: remove 2s of silence from A (inPoint 0→2, duration 6→4), shift B left by 2s
