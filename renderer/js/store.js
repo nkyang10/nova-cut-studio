@@ -159,7 +159,17 @@ const HISTORY_MAX = 60;
 // the worst-case renderer memory bounded (~96 MB of snapshot strings, well
 // inside an Electron renderer heap). The count cap still binds for small
 // projects, so the small-project contract (tests/store.test.mjs) is unchanged.
-const HISTORY_MAX_BYTES = 96 * 1024 * 1024; // ~96 MB of JSON text
+// Sprint 51 follow-up (audit item 4, lead decision): phase 5's word-level
+// timings (S42 trEstimateAllTimings patches cue.words onto every cue) + S47
+// overdub clips inflate the same 1h+ fixture to ~4.75 MB/snapshot, so the 96 MB
+// byte cap bound at ~20 steps — eroding the S35 "60 steps on 1h+" promise on
+// exactly the transcript-heavy sessions phase 5 created. Raised to 288 MB:
+// 60 x 4.75 MB = 285 MB <= 288 MB restores the full 60-step depth on the
+// post-phase-5 reference fixture; worst-case renderer memory (~288 MB of
+// snapshot strings) stays well inside the heap, and the 60-entry COUNT cap
+// still binds for small/typical projects (unchanged memory for them). Delta
+// snapshots remain the longer-term fix if heavy projects grow past this.
+const HISTORY_MAX_BYTES = 288 * 1024 * 1024; // ~288 MB of JSON text (S51 follow-up)
 let historyBytes = 0;
 let futureBytes = 0;
 

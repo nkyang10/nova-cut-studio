@@ -116,7 +116,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
 - **Recent projects + quick switcher (S49)** — the last **12** opened projects (path + last-opened time; deduped by path, junk-tolerant, app-level prefs — never inside the `.ncproj` file) are one click away on the start screen and in the new 🕘 **Recent** toolbar switcher. Switching away from a project with unsaved changes asks **in-app** — *💾 Save & switch* / *🗑 Discard & switch* / *Cancel* — never a native dialog
-- **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away. The status bar shows when the last autosave landed, and repeated autosave failures (full disk, permissions) raise a warning instead of failing silently (S35). Undo keeps a full 60-step depth even on 1h+ transcript-heavy projects (S35: the history byte cap was raised to 96 MB after measurement showed 1h projects losing steps)
+- **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away. The status bar shows when the last autosave landed, and repeated autosave failures (full disk, permissions) raise a warning instead of failing silently (S35). Undo keeps a full 60-step depth even on 1h+ transcript-heavy projects (the history byte cap was raised to 96 MB in S35, then to 288 MB in the S51 follow-up after phase-5 word-timings inflated the snapshots ~5x — 60 steps hold on the post-phase-5 reference fixture)
 - **Export queue survives restart (S35)** — pending export jobs are persisted (app-level prefs, never inside the shared `.ncproj` file) and listed in the queue dock as *Interrupted* after a crash or restart. Nothing resumes on its own: each job has an explicit **Requeue** / **Discard**
 - **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV default to H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
 - **Encoder selection** — *Auto* ranks the best hardware H.264 encoder your machine exposes (NVIDIA NVENC, Intel QSV, AMD AMF, VAAPI — x264 fallback). The picker also lists probed **HEVC/AV1 GPU encoders** (opt-in — they never win Auto) and the CPU families **x264** (maximum compatibility) and **x265**, each with a validated preset ladder and an honest speed note ("faster than x264 medium — A/B before delivery" for hardware; "slower than x264 — pick it for file size, not speed" for software). SVT-AV1 is catalogued but not compiled into the bundled FFmpeg build (the CLI falls back to x264 with a warning). The CLI mirrors the whole surface: `--encoder`, `--encoder-preset`, `--benchmark`
@@ -466,11 +466,14 @@ grouping adds ~0.1 MB); the status-chip inks tokenized + darkened to WCAG AA
 recomputing contrast pins); autosave, relink-from-recent and the export-queue
 restart all re-verified live — and one pre-existing queue gap fixed (an
 unacked *Interrupted* list now survives a clean app close instead of being
-overwritten with the empty live queue). One deferred finding: on word-timed
-(S42) transcript-heavy 1h projects the undo snapshots grew ~5x post-phase-5,
-so the 96 MB history byte cap now binds at ~20 of the promised 60 steps —
-raising the cap (or delta snapshots) is a store.js decision outside the S51
-scope; the measurement is pinned in `tests/store.test.mjs`.
+overwritten with the empty live queue). One deferred finding was resolved
+immediately after: on word-timed (S42) transcript-heavy 1h projects the undo
+snapshots grew ~5x post-phase-5, so the 96 MB history byte cap bound at ~20 of
+the promised 60 steps — the cap was raised to **288 MB** (S51 follow-up, lead
+decision), restoring the full 60-step depth on the post-phase-5 reference
+fixture (60 × 4.75 MB = 285 MB ≤ 288 MB); the cap-agnostic mechanism + the
+restored promise are pinned in `tests/store.test.mjs`, and delta snapshots
+remain the longer-term fix if heavy projects grow past this.
 
 ## License
 

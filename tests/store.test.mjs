@@ -1368,14 +1368,17 @@ test('S48 coverPlans: the store never caps - 65 distinct plans all write (the GU
 //   - the SAME logical project as it looks post-phase-5 (S42's
 //     trEstimateAllTimings patched cue.words onto every cue - app.js
 //     `p.cue.words = p.words` - plus S47 overdub audio clips) serializes
-//     ~4.75 MB/snapshot, so the BYTE cap now binds at ~20 steps. The
-//     mechanism is exactly as designed (depth = floor(96 MB / snapshot MB));
-//     the S35 "60 steps on 1h+ transcript-heavy" HEADLINE no longer covers
-//     the inflated word-timed snapshots.
-// DEFERRED (not fixed this sprint): the fix is a store.js change (raise
-// HISTORY_MAX_BYTES or move to delta/structural snapshots) and store.js
-// LOGIC is out of the S51 scope. These pins record the mechanism + the
-// current numbers so a future cap change is a visible, deliberate edit.
+//     ~4.75 MB/snapshot, so the 96 MB BYTE cap bound at ~20 steps - eroding
+//     the S35 "60 steps on 1h+" headline on exactly the transcript-heavy
+//     sessions phase 5 created.
+// RESOLVED (S51 follow-up, lead decision): HISTORY_MAX_BYTES raised 96 MB ->
+//   288 MB (store.js). 60 x 4.75 MB = 285 MB <= 288 MB restores the full
+//   60-step depth on the post-phase-5 reference fixture; worst-case renderer
+//   memory stays well inside the heap and the 60-entry COUNT cap still binds
+//   for small/typical projects (unchanged for them). The tests below now pin
+//   the RESTORED promise + the cap-agnostic mechanism, so a future cap change
+//   is again a visible, deliberate edit. Delta snapshots remain the
+//   longer-term fix if heavy projects grow past 288 MB.
 // =====================================================================
 
 function s51WordTimedFixture() {
@@ -1420,22 +1423,22 @@ test('S51: undo depth - the S35 fixture still holds 60 steps (count cap binds)',
   assert.equal(n, 60, 'the 60-step count cap must bind on the S35-shaped project');
 });
 
-test('S51: undo depth - post-phase-5 word timings make the BYTE cap bind (mechanism recorded)', () => {
-  // the same project with S42 cue.words + S47 overdubs: the snapshot is ~5x
-  // larger, so the 96 MB byte cap now binds. The mechanism must stay exact -
-  // depth = min(60, floor(96 MB / snapshot MB)) - and the S51 audit record
-  // (~20 steps on this fixture) is what a future cap change must revisit.
+test('S51-follow: the raised 288 MB cap restores undo depth on word-timed projects', () => {
+  // the same project with S42 cue.words + S47 overdubs: ~4.75 MB/snapshot.
+  // With the S51-follow cap raise (96 MB -> 288 MB) the COUNT cap binds again
+  // (60 x 4.75 = 285 <= 288), so the S35 "60 steps" promise is restored on the
+  // post-phase-5 word-timed sessions. The mechanism stays cap-agnostic:
+  // depth = min(60, floor(CAP / snapshot MB)).
   s51WordTimedFixture();
   const snapMb = JSON.stringify(state.project).length * 2 / 1024 / 1024;
   assert.ok(snapMb > 3, `the word-timed fixture must be multi-MB (got ${snapMb.toFixed(2)} MB/snapshot)`);
-  const byteBound = Math.floor(96 / snapMb);
   for (let i = 0; i < 60; i++) S.setClipProp('big0', 'volume', 0.4 + i / 10000);
   let n = 0;
   while (S.undo()) n++;
-  assert.equal(n, Math.min(60, byteBound),
-    `the byte cap must bind exactly: snapshot ${snapMb.toFixed(2)} MB -> floor(96/${snapMb.toFixed(2)}) = ${byteBound}`);
-  assert.ok(n < 60, 'the word-timed fixture must be byte-bound (the S35 headline no longer covers it)');
-  // S51 RECORD (2026-12-10): measured depth on this fixture ~20. Raising the
-  // cap / delta snapshots is a store.js decision deferred out of S51 scope.
-  assert.ok(n >= 15 && n <= 25, `S51 record: the post-phase-5 depth sits near 20 (got ${n})`);
+  assert.equal(n, Math.min(60, Math.floor(288 / snapMb)),
+    `depth must equal min(60, floor(288/${snapMb.toFixed(2)}))`);
+  assert.equal(n, 60, 'the raised cap must restore the full 60-step promise on word-timed projects');
+  // If a future phase inflates snapshots past ~4.8 MB, the byte cap binds
+  // again and the assert above fails - a visible, deliberate signal to revisit
+  // the cap (or move to delta snapshots) rather than a silent depth erosion.
 });
