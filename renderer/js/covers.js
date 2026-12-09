@@ -1,0 +1,694 @@
+// covers.js - thumbnail & cover studio engine (Sprint 14A, engine half).
+// The pure brain of the cover modal: platform size registry, five cover
+// templates as PURE geometry layouts (cards.js introLayout/outroLayout style),
+// deterministic A/B variant sets (YouTube "Test & Compare" parity, N10
+// research) and slug-safe filenames. No DOM, no node: the only import is the
+// pure brand-kit data in presets.js.
+//
+// Block contract (consumed by the GUI renderer glue, not by this module):
+//   every layout returns an ordered list of positioned primitives, in PAINTER
+//   order - background first, decoration next, all text blocks last:
+//   { kind: 'text'|'rect'|'circle'|'arrow',
+//     role: 'background'|'panel'|'accent'|'face'|'badge'|'decoration'
+//           |'headline'|'subtext'|'caption'|'label',
+//     x, y,          // block CENTRE, px
+//     w, h,          // axis-aligned bounding box, px (arrow: w/h are the
+//                    //   in-frame box; `rotate` says which way the tip points)
+//     text?,         // text blocks only: ONE line (layouts emit one block
+//                    //   per wrapped line, so no \n ever appears in text)
+//     fontSize?, color: '#rrggbb', align: 'center', rotate? }
+//
+// Safe zones (N10 research): YouTube/Reels/Square UI covers the outer margins
+// of a frame, so every template declares an inner zone (fractions of W/H via
+// template.zone(W, H, opts)) and keeps ALL text inside it. buildCoverPlan
+// exposes the zone in px as plan.zone so tests and the GUI guide overlay can
+// draw it. Geometry is deterministic: same opts -> deep-equal plan, no
+// Math.random, no Date, junk opts are repaired (with warnings), never thrown.
+import { BRAND_PALETTES, paletteById } from './presets.js';
+
+// ---------- platform sizes ----------
+export const COVER_SIZES = {
+  youtube: { id: 'youtube', name: 'YouTube 16:9', width: 1280, height: 720 },
+  shorts: { id: 'shorts', name: 'Shorts / Reels 9:16', width: 1080, height: 1920 },
+  igSquare: { id: 'igSquare', name: 'IG Square 1:1', width: 1080, height: 1080 },
+  igPortrait: { id: 'igPortrait', name: 'IG Portrait 4:5', width: 1080, height: 1350 }
+};
+
+export const COVER_SIZE_IDS = Object.keys(COVER_SIZES);
+
+// Lookup with a youtube fallback. Returns { size, unknown } so buildCoverPlan
+// can raise the warning flag while the returned size stays a clean registry
+// entry (unknown ids also cover prototype-ish keys like 'constructor').
+export function coverSizeById(id) {
+  const known = typeof id === 'string' && Object.prototype.hasOwnProperty.call(COVER_SIZES, id);
+  const size = known ? { ...COVER_SIZES[id] } : { ...COVER_SIZES.youtube };
+  return { size, unknown: !known };
+}
+
+// ---------- text caps (code-point safe, emoji ok) ----------
+export const MAX_HEADLINE_CHARS = 60;
+export const MAX_SUBTEXT_CHARS = 48;
+export const MAX_LABEL_CHARS = 24;
+export const MAX_NUMBER_CHARS = 6;
+
+// Geometry constants shared by every layout. Text block width is estimated
+// from the character count (CHAR_W * fontSize per character), the same
+// trick cards.js uses when it sizes title blocks - no canvas measuring here.
+const CHAR_W = 0.58;
+const LINE_H = 1.22;
+
+function clamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+
+function fitSize(v, lo, hi) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return lo;
+  return Math.round(clamp(n, lo, hi));
+}
+
+// Sanitise a frame dimension; junk falls back to the 16:9 cover default.
+function safeDim(v, fallback) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n >= 64 ? n : fallback;
+}
+
+// Word wrap with code-point counting, mirroring wrapSubText in subtitles.js
+// but hardened: a single token longer than maxChars is hard-split so no line
+// (and therefore no text block) can ever exceed the zone width.
+function wrapLines(text, maxChars) {
+  const m = Math.max(4, Math.floor(maxChars));
+  const toks = [];
+  for (const t of String(text == null ? '' : text).split(/\s+/).filter(Boolean)) {
+    const chars = [...t];
+    if (chars.length <= m) toks.push(t);
+    else for (let i = 0; i < chars.length; i += m) toks.push(chars.slice(i, i + m).join(''));
+  }
+  const lines = [];
+  let cur = '';
+  for (const t of toks) {
+    if (!cur) cur = t;
+    else if ([...(cur + ' ' + t)].length <= m) cur += ' ' + t;
+    else { lines.push(cur); cur = t; }
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [''];
+}
+
+// Shrink the font until the wrapped block fits maxH (character-count
+// estimates only - deterministic, never throws).
+function fitTextLines(text, size, maxW, maxH, minSize) {
+  const t = String(text == null ? '' : text);
+  const wrap = sz => wrapLines(t, maxW / (sz * CHAR_W));
+  let s = Math.max(minSize, Math.round(size));
+  let lines = wrap(s);
+  let guard = 0;
+  while (lines.length * s * LINE_H > maxH && s > minSize && guard++ < 60) {
+    s = Math.max(minSize, Math.round(s * 0.88));
+    lines = wrap(s);
+  }
+  return { lines, size: s };
+}
+
+// One text block per line, centred on (cx, topY + i*lh + lh/2).
+function stackTextBlocks(lines, size, cx, topY, color, role, opts = {}) {
+  const lh = size * (opts.lh || LINE_H);
+  const out = [];
+  lines.forEach((ln, i) => {
+    if (!ln) return;
+    out.push({
+      kind: 'text', role,
+      x: Math.round(cx),
+      y: Math.round(topY + lh * i + lh / 2),
+      w: Math.max(1, Math.round([...ln].length * size * CHAR_W)),
+      h: Math.max(1, Math.round(lh)),
+      text: ln,
+      fontSize: Math.max(1, Math.round(size)),
+      color,
+      align: 'center'
+    });
+  });
+  return out;
+}
+
+function rectBlock(cx, cy, w, h, color, role) {
+  return {
+    kind: 'rect', role,
+    x: Math.round(cx), y: Math.round(cy),
+    w: Math.max(1, Math.round(w)), h: Math.max(1, Math.round(h)),
+    color
+  };
+}
+
+function circleBlock(cx, cy, d, color, role) {
+  return {
+    kind: 'circle', role,
+    x: Math.round(cx), y: Math.round(cy),
+    w: Math.max(1, Math.round(d)), h: Math.max(1, Math.round(d)),
+    color
+  };
+}
+
+// rotate: degrees, 0 = tip points right, 90 = down, 180 = left, 270 = up.
+// w/h stay the axis-aligned in-frame bounding box whatever the rotation.
+function arrowBlock(cx, cy, len, thickness, rotate, color) {
+  const horizontal = rotate === 0 || rotate === 180;
+  return {
+    kind: 'arrow', role: 'decoration',
+    x: Math.round(cx), y: Math.round(cy),
+    w: Math.max(1, Math.round(horizontal ? len : thickness)),
+    h: Math.max(1, Math.round(horizontal ? thickness : len)),
+    rotate,
+    color
+  };
+}
+
+function bgRect(w, h, palette) {
+  return {
+    kind: 'rect', role: 'background',
+    x: Math.round(w / 2), y: Math.round(h / 2), w, h,
+    color: palette.from
+  };
+}
+
+// Keep text blocks inside the declared safe zone (and, transitively, the
+// frame); shapes only need to stay in-frame.
+function clampIntoZone(b, Z) {
+  const loX = Z.x + b.w / 2, hiX = Z.x + Z.w - b.w / 2;
+  b.x = Math.round(hiX >= loX ? clamp(b.x, loX, hiX) : Z.x + Z.w / 2);
+  const loY = Z.y + b.h / 2, hiY = Z.y + Z.h - b.h / 2;
+  b.y = Math.round(hiY >= loY ? clamp(b.y, loY, hiY) : Z.y + Z.h / 2);
+}
+
+function clampIntoFrame(b, w, h) {
+  b.x = Math.round(clamp(b.x, b.w / 2, w - b.w / 2));
+  b.y = Math.round(clamp(b.y, b.h / 2, h - b.h / 2));
+}
+
+function sealBlocks(blocks, Z, w, h) {
+  for (const b of blocks) {
+    if (b.kind === 'text') clampIntoZone(b, Z);
+    else if (b.role !== 'background') clampIntoFrame(b, w, h);
+  }
+  return blocks;
+}
+
+function zonePx(f, w, h) {
+  return {
+    x: Math.round(f.x * w), y: Math.round(f.y * h),
+    w: Math.round(f.w * w), h: Math.round(f.h * h)
+  };
+}
+
+// Palette a layout draws with (buildCoverPlan always passes a resolved one;
+// direct layout() callers may not, so fall back to the first brand palette).
+function pal(opts) {
+  return opts && opts.palette && typeof opts.palette === 'object' ? opts.palette : BRAND_PALETTES[0];
+}
+
+// ---------- shared face-side geometry (face-circle + arrow-callout) ----------
+// The text zone is the inner safe rectangle on the side OPPOSITE the face:
+// 16:9/square -> face right, text left (mirrored: face left, text right);
+// vertical -> face top, text below (mirrored: face bottom, text above).
+function sideZoneFrac(vertical, mirror) {
+  if (!vertical) {
+    return mirror ? { x: 0.50, y: 0.12, w: 0.44, h: 0.76 } : { x: 0.06, y: 0.12, w: 0.44, h: 0.76 };
+  }
+  return mirror ? { x: 0.08, y: 0.10, w: 0.84, h: 0.30 } : { x: 0.08, y: 0.50, w: 0.84, h: 0.26 };
+}
+
+function faceCore(opts, w, h) {
+  const vertical = h > w;
+  const mirror = !!(opts && opts.mirror);
+  const unit = Math.min(w, h);
+  const d = Math.round(unit * (vertical ? 0.48 : 0.38));
+  const m = Math.round(unit * 0.06);
+  let fcx, fcy;
+  if (!vertical) {
+    fcx = mirror ? m + d / 2 : w - m - d / 2;
+    fcy = h / 2;
+  } else {
+    fcx = w / 2;
+    fcy = mirror ? h - m - d / 2 : m + d / 2;
+  }
+  return { vertical, mirror, unit, d, fcx: clamp(fcx, d / 2, w - d / 2), fcy: clamp(fcy, d / 2, h - d / 2) };
+}
+
+// Text stack (headline + optional subtext) centred inside the zone.
+function sideText(opts, Z, w, headlineFactor, minSize) {
+  const gap = Math.max(8, Math.round(Math.min(w, Z.h) * 0.03));
+  const hasSub = typeof opts.subtext === 'string' && opts.subtext.trim() !== '';
+  const subSize = hasSub ? fitSize(w * 0.04, 14, 72) : 0;
+  const subLines = hasSub ? wrapLines(opts.subtext, Z.w / (subSize * CHAR_W)) : [];
+  const subH = subLines.length * subSize * 1.35;
+  const availH = Math.max(24, Z.h - (hasSub ? subH + gap : 0));
+  const hl = fitTextLines(opts.headline, w * headlineFactor, Z.w, availH, minSize);
+  const hlH = hl.lines.length * hl.size * LINE_H;
+  const totalH = hlH + (hasSub ? gap + subH : 0);
+  const stackTop = totalH <= Z.h ? Z.y + (Z.h - totalH) / 2 : Z.y;
+  const cx = Z.x + Z.w / 2;
+  const blocks = stackTextBlocks(hl.lines, hl.size, cx, stackTop, opts.palette ? opts.palette.ink : BRAND_PALETTES[0].ink, 'headline');
+  let cursor = stackTop + hlH;
+  if (hasSub) {
+    cursor += gap;
+    blocks.push(...stackTextBlocks(subLines, subSize, cx, cursor, opts.palette ? opts.palette.ink : BRAND_PALETTES[0].ink, 'subtext'));
+  }
+  return blocks;
+}
+
+// ---------- layouts ----------
+// bold-banner: giant headline lower-third + accent bar + optional subtext.
+// The whole stack is bottom-aligned inside the zone; the accent bar sits
+// below it (default) or above it (variant alternation via opts.accentPos).
+function boldBannerLayout(opts, W, H) {
+  const w = safeDim(W, 1280), h = safeDim(H, 720);
+  const p = pal(opts);
+  const unit = Math.min(w, h);
+  const Z = zonePx({ x: 0.08, y: 0.08, w: 0.84, h: 0.84 }, w, h);
+  const gap = Math.max(8, Math.round(unit * 0.035));
+  const barH = Math.max(6, Math.round(unit * 0.024));
+  const barW = Math.round(Math.min(Z.w * 0.52, w * 0.44));
+  const above = opts.accentPos === 'above';
+  const hasSub = typeof opts.subtext === 'string' && opts.subtext.trim() !== '';
+  const subSize = hasSub ? fitSize(w * 0.042, 14, 84) : 0;
+  const subLines = hasSub ? wrapLines(opts.subtext, Z.w / (subSize * CHAR_W)) : [];
+  const subH = subLines.length * subSize * 1.35;
+  const barSlot = barH + gap;
+  const subSlot = hasSub ? subH + gap : 0;
+  const availH = Math.max(24, Z.h - (above ? 0 : barSlot) - subSlot);
+  const hl = fitTextLines(opts.headline, w * ([...String(opts.headline == null ? '' : opts.headline)].length > 16 ? 0.08 : 0.108), Z.w, availH, 20);
+  const hlH = hl.lines.length * hl.size * LINE_H;
+  const totalH = hlH + subSlot + (above ? 0 : barSlot);
+  const stackTop = totalH <= Z.h ? Z.y + Z.h - totalH : Z.y; // lower third
+  const cx = Z.x + Z.w / 2;
+  const texts = [];
+  let cursor = stackTop;
+  texts.push(...stackTextBlocks(hl.lines, hl.size, cx, cursor, p.ink, 'headline'));
+  cursor += hlH;
+  if (hasSub) {
+    cursor += gap;
+    texts.push(...stackTextBlocks(subLines, subSize, cx, cursor, p.ink, 'subtext'));
+  }
+  // shapes before text (painter order): the bar sits above or below the stack
+  const blocks = [bgRect(w, h, p)];
+  blocks.push(above
+    ? rectBlock(cx, Z.y + barH / 2, barW, barH, p.accent, 'accent')
+    : rectBlock(cx, Z.y + Z.h - barH / 2, barW, barH, p.accent, 'accent'));
+  blocks.push(...texts);
+  return sealBlocks(blocks, Z, w, h);
+}
+
+// face-circle: circular face frame (right side for 16:9/square, top for
+// vertical; mirrored variants flip the side) + headline left/below.
+function faceCircleLayout(opts, W, H) {
+  const w = safeDim(W, 1280), h = safeDim(H, 720);
+  const p = pal(opts);
+  const core = faceCore(opts, w, h);
+  const Z = zonePx(sideZoneFrac(core.vertical, core.mirror), w, h);
+  const innerD = Math.round(core.d * 0.5);
+  const blocks = [
+    bgRect(w, h, p),
+    circleBlock(core.fcx, core.fcy, core.d, p.accent, 'face'),
+    circleBlock(core.fcx, core.fcy, innerD, p.to, 'decoration'),
+    ...sideText(opts, Z, w, core.vertical ? 0.085 : 0.075, 16)
+  ];
+  return sealBlocks(blocks, Z, w, h);
+}
+
+// arrow-callout: arrow shape pointing at the face circle + bold text in the
+// zone on the opposite side. Mirror flips the whole composition.
+function arrowCalloutLayout(opts, W, H) {
+  const w = safeDim(W, 1280), h = safeDim(H, 720);
+  const p = pal(opts);
+  const core = faceCore(opts, w, h);
+  const Z = zonePx(sideZoneFrac(core.vertical, core.mirror), w, h);
+  const innerD = Math.round(core.d * 0.5);
+  const minLen = Math.max(12, Math.round(core.unit * 0.06));
+  const maxLen = Math.round(core.unit * 0.45);
+  const thickness = Math.max(8, Math.round(core.unit * 0.045));
+  let arrow;
+  if (!core.vertical) {
+    // horizontal: tip points at the face (right by default, left mirrored)
+    const from = core.mirror ? core.fcx + core.d / 2 : Z.x + Z.w;
+    const to = core.mirror ? Z.x : core.fcx - core.d / 2;
+    const len = clamp(to - from, minLen, maxLen);
+    arrow = arrowBlock((from + to) / 2, core.fcy, len, thickness, core.mirror ? 180 : 0, p.accent);
+  } else {
+    // vertical: tip points up at a top face (default) or down at a bottom one
+    const from = core.mirror ? Z.y + Z.h : core.fcy + core.d / 2;
+    const to = core.mirror ? core.fcy - core.d / 2 : Z.y;
+    const len = clamp(to - from, minLen, maxLen);
+    arrow = arrowBlock(core.fcx, (from + to) / 2, len, thickness, core.mirror ? 90 : 270, p.accent);
+  }
+  const blocks = [
+    bgRect(w, h, p),
+    circleBlock(core.fcx, core.fcy, core.d, p.accent, 'face'),
+    circleBlock(core.fcx, core.fcy, innerD, p.to, 'decoration'),
+    arrow,
+    ...sideText(opts, Z, w, core.vertical ? 0.085 : 0.075, 16)
+  ];
+  return sealBlocks(blocks, Z, w, h);
+}
+
+// split-compare: two panels (before/after labels) + a central VS badge, with
+// an optional headline strip on top. Panels sit side by side on 16:9/square,
+// stacked on vertical sizes.
+function splitCompareLayout(opts, W, H) {
+  const w = safeDim(W, 1280), h = safeDim(H, 720);
+  const p = pal(opts);
+  const unit = Math.min(w, h);
+  const vertical = h > w;
+  const Z = zonePx({ x: 0.08, y: 0.10, w: 0.84, h: 0.72 }, w, h);
+  const gap = Math.max(8, Math.round(unit * 0.03));
+  const before = String(opts.before == null || opts.before === '' ? 'BEFORE' : opts.before);
+  const after = String(opts.after == null || opts.after === '' ? 'AFTER' : opts.after);
+  // optional headline strip at the top of the zone
+  const hl = opts.headline ? fitTextLines(opts.headline, w * 0.05, Z.w, Z.h * 0.22, 14) : null;
+  const hlH = hl ? hl.lines.length * hl.size * LINE_H : 0;
+  const panelTop = Z.y + (hl ? hlH + gap : 0);
+  const panelAreaH = Math.max(48, Z.y + Z.h - panelTop);
+  let panels;
+  if (!vertical) {
+    const pw = Math.round((Z.w - gap) / 2);
+    const ph = Math.round(panelAreaH);
+    panels = [
+      { cx: Z.x + pw / 2, cy: panelTop + ph / 2, w: pw, h: ph },
+      { cx: Z.x + Z.w - pw / 2, cy: panelTop + ph / 2, w: pw, h: ph }
+    ];
+  } else {
+    const ph = Math.round((panelAreaH - gap) / 2);
+    panels = [
+      { cx: Z.x + Z.w / 2, cy: panelTop + ph / 2, w: Math.round(Z.w), h: ph },
+      { cx: Z.x + Z.w / 2, cy: panelTop + panelAreaH - ph / 2, w: Math.round(Z.w), h: ph }
+    ];
+  }
+  // labels hug the top of each panel
+  const labelSize = fitSize(Math.min(panels[0].w * 0.14, panels[0].h * 0.2), 14, 76);
+  const labelChars = panels[0].w * 0.84 / (labelSize * CHAR_W);
+  const labelLines = [wrapLines(before, labelChars), wrapLines(after, labelChars)];
+  // VS badge at the centre of the panel area
+  const badgeD = Math.max(Math.round(unit * 0.14), Math.round(Math.min(Z.w, panelAreaH) * 0.24));
+  const badgeCx = Z.x + Z.w / 2;
+  const badgeCy = Math.round(panelTop + panelAreaH / 2);
+  const vsSize = Math.max(12, Math.round(badgeD * 0.4));
+  const blocks = [
+    bgRect(w, h, p),
+    rectBlock(panels[0].cx, panels[0].cy, panels[0].w, panels[0].h, p.to, 'panel'),
+    rectBlock(panels[1].cx, panels[1].cy, panels[1].w, panels[1].h, p.accent, 'panel'),
+    circleBlock(badgeCx, badgeCy, badgeD, p.ink, 'badge')
+  ];
+  if (hl) blocks.push(...stackTextBlocks(hl.lines, hl.size, badgeCx, Z.y, p.ink, 'headline'));
+  panels.forEach((panel, i) => {
+    const topY = panel.cy - panel.h / 2 + Math.round(unit * 0.04);
+    blocks.push(...stackTextBlocks(labelLines[i], labelSize, panel.cx, topY, p.ink, 'label', { lh: 1.3 }));
+  });
+  blocks.push(...stackTextBlocks(['VS'], vsSize, badgeCx, badgeCy - (vsSize * LINE_H) / 2, p.from, 'label'));
+  return sealBlocks(blocks, Z, w, h);
+}
+
+// big-number: giant numeral (opts.number) + accent bar + caption line, the
+// whole stack centred in the zone.
+function bigNumberLayout(opts, W, H) {
+  const w = safeDim(W, 1280), h = safeDim(H, 720);
+  const p = pal(opts);
+  const unit = Math.min(w, h);
+  const Z = zonePx({ x: 0.08, y: 0.10, w: 0.84, h: 0.72 }, w, h);
+  const gap = Math.max(8, Math.round(unit * 0.035));
+  const barH = Math.max(6, Math.round(unit * 0.022));
+  const barW = Math.round(Math.min(Z.w * 0.4, w * 0.36));
+  const num = String(opts.number == null || opts.number === '' ? '10' : opts.number);
+  let size = fitSize(Math.min(Z.w * 0.45, Z.h * 0.55), 40, Math.round(h * 0.42));
+  let guard = 0;
+  while ([...num].length * size * 0.6 > Z.w && size > 40 && guard++ < 40) {
+    size = Math.max(40, Math.round(size * 0.9));
+  }
+  const numH = Math.round(size * 1.15);
+  const hasCap = typeof opts.caption === 'string' && opts.caption.trim() !== '';
+  const capSize = hasCap ? fitSize(w * 0.045, 16, 84) : 0;
+  const capLines = hasCap ? wrapLines(opts.caption, Z.w / (capSize * CHAR_W)) : [];
+  const capH = capLines.length * capSize * 1.35;
+  const totalH = numH + gap + barH + (hasCap ? gap + capH : 0);
+  const stackTop = totalH <= Z.h ? Z.y + (Z.h - totalH) / 2 : Z.y;
+  const cx = Z.x + Z.w / 2;
+  const barCy = stackTop + numH + gap + barH / 2;
+  const capTop = stackTop + numH + gap + barH + gap;
+  // shapes before text (painter order)
+  const blocks = [bgRect(w, h, p), rectBlock(cx, barCy, barW, barH, p.accent, 'accent')];
+  blocks.push(...stackTextBlocks([num], size, cx, stackTop, p.ink, 'headline', { lh: 1.15 }));
+  if (hasCap) blocks.push(...stackTextBlocks(capLines, capSize, cx, capTop, p.ink, 'caption'));
+  return sealBlocks(blocks, Z, w, h);
+}
+
+// ---------- template catalogue ----------
+// Each template is { id, name, description, defaults, zone(W,H,opts),
+// layout(opts, W, H) -> blocks }. `defaults.headline` is the fallback used
+// when no headline is given; `optionalHeadline` templates simply skip the
+// headline block instead of warning.
+export const COVER_TEMPLATES = [
+  {
+    id: 'bold-banner',
+    name: 'Bold banner',
+    description: 'Giant lower-third headline with an accent bar and optional subtext - the classic clicky cover.',
+    defaults: { headline: 'BOLD IDEA HERE' },
+    zone: () => ({ x: 0.08, y: 0.08, w: 0.84, h: 0.84 }),
+    layout: boldBannerLayout
+  },
+  {
+    id: 'face-circle',
+    name: 'Face circle',
+    description: 'Circular face frame on the side (16:9) or top (vertical) with the headline beside/below it.',
+    defaults: { headline: 'MEET ME' },
+    zone: (W, H, opts) => sideZoneFrac(H > W, !!(opts && opts.mirror)),
+    layout: faceCircleLayout
+  },
+  {
+    id: 'arrow-callout',
+    name: 'Arrow callout',
+    description: 'Bold arrow pointing at the face circle with punchy text on the opposite side.',
+    defaults: { headline: 'LOOK HERE' },
+    zone: (W, H, opts) => sideZoneFrac(H > W, !!(opts && opts.mirror)),
+    layout: arrowCalloutLayout
+  },
+  {
+    id: 'split-compare',
+    name: 'Split compare',
+    description: 'Two before/after panels with a central VS badge - optional headline strip on top.',
+    defaults: { headline: '', optionalHeadline: true },
+    zone: () => ({ x: 0.08, y: 0.10, w: 0.84, h: 0.72 }),
+    layout: splitCompareLayout
+  },
+  {
+    id: 'big-number',
+    name: 'Big number',
+    description: 'Giant numeral with an accent bar and a caption line - listicles and countdowns.',
+    defaults: { headline: '', optionalHeadline: true, caption: 'reasons you need this' },
+    zone: () => ({ x: 0.08, y: 0.10, w: 0.84, h: 0.72 }),
+    layout: bigNumberLayout
+  }
+];
+
+export const COVER_TEMPLATE_IDS = COVER_TEMPLATES.map(t => t.id);
+
+function templateByIdLocal(id) {
+  return COVER_TEMPLATES.find(t => t.id === id) || null;
+}
+
+// ---------- option repair helpers ----------
+// Code-point-safe cap (emoji count as one character), whitespace-normalised,
+// same philosophy as capText in templates.js.
+function capCodepoints(v, max, label, warnings) {
+  const s = String(v == null ? '' : v).replace(/\s+/g, ' ').trim();
+  const chars = [...s];
+  if (chars.length > max) {
+    warnings.push(`${label}: text truncated from ${chars.length} to ${max} characters`);
+    return chars.slice(0, max).join('');
+  }
+  return s;
+}
+
+// Palette resolution via paletteById: unknown ids fall back to the first
+// brand palette (with a warning); custom {from,to,accent,ink} objects are
+// accepted when all four stops are valid #rrggbb.
+function resolveCoverPalette(v, warnings) {
+  if (v == null || v === '') return { ...paletteById() };
+  if (typeof v === 'string') {
+    if (!BRAND_PALETTES.some(p => p.id === v)) {
+      warnings.push(`palette "${v}" is unknown - falling back to "${BRAND_PALETTES[0].id}"`);
+    }
+    return { ...paletteById(v) };
+  }
+  if (typeof v === 'object') {
+    const hex = s => typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s.trim());
+    if (hex(v.from) && hex(v.to) && hex(v.accent) && hex(v.ink)) {
+      return {
+        id: typeof v.id === 'string' && v.id ? v.id : 'custom',
+        from: v.from.trim(), to: v.to.trim(), accent: v.accent.trim(), ink: v.ink.trim()
+      };
+    }
+    warnings.push(`palette object needs valid #rrggbb from/to/accent/ink - falling back to "${BRAND_PALETTES[0].id}"`);
+    return { ...paletteById() };
+  }
+  warnings.push('palette must be a palette id or object - falling back to the default palette');
+  return { ...paletteById() };
+}
+
+// Numeral sanitiser for big-number: keeps digits/%/./+ and short latin
+// tokens, caps length, and repairs junk to the default with a warning.
+function sanitizeNumber(v, warnings) {
+  if (v == null || v === '') return '10';
+  if (typeof v === 'number') {
+    if (!Number.isFinite(v)) {
+      warnings.push('number: value is not finite - using "10"');
+      return '10';
+    }
+    return String(Math.trunc(v));
+  }
+  const s = String(v).trim();
+  const cleaned = [...s].filter(ch => /[0-9%+.a-zA-Z]/.test(ch)).slice(0, MAX_NUMBER_CHARS).join('');
+  if (!cleaned || !/[0-9]/.test(cleaned)) {
+    warnings.push('number: value is junk - using "10"');
+    return '10';
+  }
+  return cleaned;
+}
+
+// ---------- plan builder ----------
+/**
+ * Build a cover plan. Pure + deterministic: same input -> deep-equal plan.
+ * @param {object} [input]
+ * @param {string} [input.template]  one of COVER_TEMPLATE_IDS (unknown -> first + warning)
+ * @param {string} [input.size]      one of COVER_SIZE_IDS (unknown -> youtube + warning)
+ * @param {string} [input.headline]  capped at MAX_HEADLINE_CHARS code points (emoji ok)
+ * @param {string} [input.subtext]   optional supporting line
+ * @param {number|string} [input.number]  big-number numeral
+ * @param {string|object} [input.palette] brand palette id or {from,to,accent,ink}
+ * @param {number|string} [input.variant] variant index: odd -> mirrored layout
+ *   (face-circle / arrow-callout) and accent bar above the headline
+ *   (bold-banner); even -> defaults.
+ * @param {string} [input.before] [input.after]  split-compare panel labels
+ * @param {string} [input.caption]  big-number caption (headline is used when absent)
+ * @returns {{template: string, size: object, blocks: object[], zone: object,
+ *   warnings: string[], headline: string, variant: (number|null)}}
+ */
+export function buildCoverPlan(input = {}) {
+  const opts = input && typeof input === 'object' ? input : {};
+  const warnings = [];
+
+  // template (unknown -> first, with a warning unless nothing was given)
+  let template = templateByIdLocal(opts.template);
+  if (!template) {
+    if (opts.template != null && opts.template !== '') {
+      warnings.push(`template "${String(opts.template)}" is unknown - using "${COVER_TEMPLATES[0].id}"`);
+    }
+    template = COVER_TEMPLATES[0];
+  }
+
+  // size (absent -> youtube silently; unknown -> youtube with a warning flag)
+  const sizeRes = coverSizeById(opts.size);
+  if (sizeRes.unknown && opts.size != null && opts.size !== '') {
+    warnings.push(`size "${String(opts.size)}" is unknown - using "youtube"`);
+  }
+  const W = sizeRes.size.width, H = sizeRes.size.height;
+
+  // variant index (junk -> ignored)
+  let variant = null;
+  if (opts.variant != null && opts.variant !== '') {
+    const v = Number(opts.variant);
+    if (Number.isFinite(v)) variant = Math.max(0, Math.round(v));
+    else warnings.push(`variant "${String(opts.variant)}" is not a number - ignoring`);
+  }
+  const mirror = variant != null && variant % 2 === 1;
+
+  // palette
+  const palette = resolveCoverPalette(opts.palette, warnings);
+
+  // texts (code-point capped, repaired not thrown)
+  let headline = capCodepoints(opts.headline, MAX_HEADLINE_CHARS, 'headline', warnings);
+  if (!headline && !template.defaults.optionalHeadline) {
+    headline = template.defaults.headline || '';
+    warnings.push(`headline missing - using default "${headline}"`);
+  }
+  const subtext = capCodepoints(opts.subtext, MAX_SUBTEXT_CHARS, 'subtext', warnings);
+  const before = capCodepoints(opts.before, MAX_LABEL_CHARS, 'before label', warnings) || 'BEFORE';
+  const after = capCodepoints(opts.after, MAX_LABEL_CHARS, 'after label', warnings) || 'AFTER';
+  let caption = capCodepoints(opts.caption, MAX_SUBTEXT_CHARS, 'caption', warnings);
+  if (!caption) caption = headline || template.defaults.caption || '';
+
+  const layoutOpts = {
+    headline, subtext, palette,
+    number: template.id === 'big-number' ? sanitizeNumber(opts.number, warnings) : undefined,
+    mirror,
+    accentPos: variant != null && variant % 2 === 1 ? 'above' : 'below',
+    before, after,
+    caption: template.id === 'big-number' ? caption : undefined
+  };
+
+  const blocks = template.layout(layoutOpts, W, H);
+  const zone = zonePx(template.zone(W, H, layoutOpts), W, H);
+  return {
+    template: template.id,
+    size: { ...sizeRes.size },
+    blocks,
+    zone,
+    warnings,
+    headline,
+    variant
+  };
+}
+
+// ---------- A/B variant sets ----------
+const VARIANT_LETTERS = 'ABCDE';
+
+/**
+ * Deterministic A/B variant set for Test & Compare style export. Variants
+ * alternate (index-driven, never random):
+ *   - palette rotation: the next palettes in BRAND_PALETTES from the base
+ *     palette (base palette id wins; unknown/absent starts at the first),
+ *   - headline case: as-is on even indices, UPPERCASE on odd ones,
+ *   - layout mirror: odd indices mirror face-circle / arrow-callout,
+ *   - accent bar position: odd indices move the bold-banner bar above.
+ * @param {number} [count=3]  clamped to 1..5
+ * @param {object} [base]     buildCoverPlan opts (minus variant)
+ * @returns {{name: string, plan: object}[]} names like "Cover A"
+ */
+export function buildVariantSet(count = 3, base = {}) {
+  let n = Math.floor(Number(count));
+  if (!Number.isFinite(n)) n = 3;
+  n = clamp(n, 1, 5);
+  const b = base && typeof base === 'object' ? base : {};
+  let idx = 0;
+  if (typeof b.palette === 'string') {
+    const i = BRAND_PALETTES.findIndex(p => p.id === b.palette);
+    if (i >= 0) idx = i;
+  } else if (b.palette && typeof b.palette === 'object') {
+    const i = BRAND_PALETTES.findIndex(p => p.id === b.palette.id);
+    if (i >= 0) idx = i;
+  }
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const palette = BRAND_PALETTES[(idx + i) % BRAND_PALETTES.length];
+    const headline = i % 2 === 1 && typeof b.headline === 'string' ? b.headline.toUpperCase() : b.headline;
+    const plan = buildCoverPlan({ ...b, variant: i, palette: palette.id, headline });
+    out.push({ name: `Cover ${VARIANT_LETTERS[i]}`, plan });
+  }
+  return out;
+}
+
+// ---------- filename slug (mirrors cardFileName in cards.js) ----------
+function slugify(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+/**
+ * Slug-safe filename for a cover plan, e.g. "10-tips-tonight-cover-youtube".
+ * Falls back to "cover" when the headline slugs to nothing (emoji-only etc).
+ */
+export function coverFileName(plan, sizeId) {
+  let headline = plan && plan.headline != null ? String(plan.headline) : '';
+  if (!headline && plan && Array.isArray(plan.blocks)) {
+    const first = plan.blocks.find(b => b && b.kind === 'text' && b.text);
+    if (first) headline = String(first.text);
+  }
+  const base = slugify(headline).slice(0, 40) || 'cover';
+  const sizeRaw = sizeId != null && sizeId !== '' ? sizeId : (plan && plan.size && plan.size.id) || 'youtube';
+  const size = slugify(sizeRaw) || 'cover';
+  return `${base}-cover-${size}`;
+}
