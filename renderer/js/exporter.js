@@ -6,7 +6,8 @@ import {
   TITLE_ANIM_IDS, clamp, normalizeColor, hexToRgb
 } from './util.js';
 import {
-  wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns
+  wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns,
+  hasWordTimings, sanitizeWordTimings
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
 import { keyframeExpr } from './keyframes.js';
@@ -166,14 +167,71 @@ function assDialogueText(tokens, primary, highlight) {
   return out;
 }
 
+// Karaoke fade tag shared by the emphasis and karaoke event paths: mirrors
+// the drawtext alpha envelope (linear in/out ramps) with \fad, anchored on
+// the event window [start, end]. pop/slideup keep their y offsets only on
+// the drawtext path (plain cues), which libass cannot express here.
+function assFadTag(start, end, anim) {
+  if (anim === 'none') return '';
+  const dur = end - start;
+  const entrance = Math.min(0.5, Math.max(0.12, dur * 0.25));
+  const fadeOut = Math.min(entrance, dur / 2);
+  return `{\\fad(${Math.round(entrance * 1000)},${Math.round(fadeOut * 1000)})}`;
+}
+
+// ---------- karaoke events (Sprint 11A: word-timed captions) ----------
+// A cue carrying cue.words burns through ASS KARAOKE instead of the emphasis
+// path: every word gets a {\kf<centiseconds>} tag and libass fills it from
+// SecondaryColour (unfilled) to PrimaryColour (fill progress). The NovaKar
+// style maps secondary = the cue colour, primary = the Sprint-2 accent
+// (highlightColor), so the fill reads as the same highlight the emphasis
+// path uses. Word i's duration spans until word i+1 STARTS (the last word:
+// until its own end), which makes every fill boundary land exactly on the
+// next word's start while a pause leaves the previous word's fill in
+// progress - continuous karaoke flow. PRECEDENCE: on word-timed cues the
+// timing highlight REPLACES *markup* emphasis (word texts are stripped of
+// markup here); the preview applies the same rule.
+function assKaraokeDialogue(words, uppercase) {
+  let out = '';
+  let first = true;
+  for (let i = 0; i < words.length; i++) {
+    let t = assTextSafe(stripEmphasis(words[i].word));
+    if (uppercase) t = t.toUpperCase();
+    if (!t) continue;
+    const next = i + 1 < words.length ? words[i + 1].start : words[i].end;
+    const cs = Math.max(1, Math.round((next - words[i].start) * 100));
+    if (!first) out += ' ';
+    first = false;
+    out += `{\\kf${cs}}${t}`;
+  }
+  return out;
+}
+
+// Word timings outside the cue window clamp into it; a clamped-to-zero span
+// gets a 10ms floor so every word keeps a renderable \kf duration.
+function clampWordsToWindow(words, winStart, winEnd) {
+  const out = [];
+  for (const w of words) {
+    let s = clamp(w.start, winStart, winEnd);
+    let e = clamp(w.end, winStart, winEnd);
+    if (e - s < 0.01) e = Math.min(winEnd, s + 0.01);
+    if (e <= s) { s = Math.max(winStart, winEnd - 0.01); e = winEnd; }
+    out.push({ word: w.word, start: s, end: e });
+  }
+  return out;
+}
+
 // Builds the ASS document for every cue of the project that carries emphasis
-// markup. Returns null when there is nothing to burn (style off / no marked
-// cues). Style mirrors DEFAULT_CAPTION like the drawtext path does.
+// markup or word timings. Returns null when there is nothing to burn (style
+// off / no marked or timed cues). Style mirrors DEFAULT_CAPTION like the
+// drawtext path does. Emphasis-only projects produce a byte-identical
+// document to the Sprint 2 builder (the NovaKar style line only appears when
+// at least one karaoke event exists).
 export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) {
   const st = Object.assign({}, DEFAULT_CAPTION, (project && project.subtitleStyle) || {}, style || {});
   if (st.on === false) return null;
   const cues = ((project && project.subtitles) || []).filter(
-    c => c && typeof c.text === 'string' && c.text.length && hasEmphasis(c.text));
+    c => c && typeof c.text === 'string' && c.text.length && (hasEmphasis(c.text) || hasWordTimings(c)));
   if (!cues.length) return null;
   const Wn = Math.max(2, Math.round(num(W, 1920)));
   const Hn = Math.max(2, Math.round(num(H, 1080)));
@@ -192,10 +250,27 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
   const backColor = assColor(st.bgColor, 1 - clamp(num(st.bgOpacity, 0.9), 0, 1));
   const bold = st.bold ? -1 : 0;
 
-  const events = [];
+  const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
+
+  const emphEvents = [];
+  const karEvents = [];
   for (const cue of cues) {
     const start = Math.max(0, num(cue.start, 0));
     const end = Math.max(start + 0.05, num(cue.end, start + 1));
+    if (hasWordTimings(cue)) {
+      // karaoke event: window [first word start, cue end] - the caption stays
+      // fully filled from the last word's end until the cue ends. (With a
+      // lead-in silence the fade anchors on the first word instead of the cue
+      // start; \fad cannot express a delayed start.)
+      const words = clampWordsToWindow(sanitizeWordTimings(cue.words), start, end);
+      if (!words.length) continue;
+      const text = assKaraokeDialogue(words, !!st.uppercase);
+      if (!text) continue;
+      const evStart = words[0].start;
+      const evEnd = Math.max(end, evStart + 0.01);
+      karEvents.push(`Dialogue: 0,${assTime(evStart)},${assTime(evEnd)},NovaKar,,0,0,0,,${assFadTag(evStart, evEnd, anim)}${text}`);
+      continue;
+    }
     const raw = String(cue.text);
     const runs = parseEmphasis(st.uppercase ? raw.toUpperCase() : raw);
     const text = wrapSubRuns(runs, cpl)
@@ -203,20 +278,18 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
       .filter(t => t.length)
       .join('\\N');
     if (!text) continue;
-    // Mirror the drawtext alpha envelope (linear in/out ramps) with \fad so
-    // marked cues fade like the preview does; pop/slideup keep their y offsets
-    // only on the drawtext path (plain cues), which libass cannot express here.
-    const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
-    let fad = '';
-    if (anim !== 'none') {
-      const dur = end - start;
-      const entrance = Math.min(0.5, Math.max(0.12, dur * 0.25));
-      const fadeOut = Math.min(entrance, dur / 2);
-      fad = `{\\fad(${Math.round(entrance * 1000)},${Math.round(fadeOut * 1000)})}`;
-    }
-    events.push(`Dialogue: 0,${assTime(start)},${assTime(end)},NovaCap,,0,0,0,,${fad}${text}`);
+    emphEvents.push(`Dialogue: 0,${assTime(start)},${assTime(end)},NovaCap,,0,0,0,,${assFadTag(start, end, anim)}${text}`);
   }
-  if (!events.length) return null;
+  if (!emphEvents.length && !karEvents.length) return null;
+
+  const styleFormat = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding';
+  const styleFields = (name, pc, sc) =>
+    `Style: ${name},Arial,${size},${pc},${sc},${outlineColor},${backColor},${bold},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginX},${marginX},${bottom},1`;
+  const styleLines = [styleFormat];
+  if (emphEvents.length) styleLines.push(styleFields('NovaCap', primary, '&H000000FF'));
+  // Karaoke style: libass fills \kf words SecondaryColour -> PrimaryColour,
+  // so unfilled = cue colour, fill progress = the Sprint-2 accent.
+  if (karEvents.length) styleLines.push(styleFields('NovaKar', highlight, primary));
 
   return [
     '[Script Info]',
@@ -228,12 +301,12 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
     'ScaledBorderAndShadow: yes',
     '',
     '[V4+ Styles]',
-    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: NovaCap,Arial,${size},${primary},&H000000FF,${outlineColor},${backColor},${bold},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginX},${marginX},${bottom},1`,
+    ...styleLines,
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
-    ...events,
+    ...emphEvents,
+    ...karEvents,
     ''
   ].join('\r\n');
 }
@@ -274,13 +347,15 @@ export function collectTexts(project) {
   }
   for (const id of lutIds) out.push({ id: 'lut:' + id, text: lutById(id).cubeText() });
   if (st.on !== false) {
-    let hasMarked = false;
+    let hasAss = false;
     for (const cue of project.subtitles || []) {
       if (!cue || typeof cue.text !== 'string' || !cue.text.length) continue;
-      if (hasEmphasis(cue.text)) { hasMarked = true; continue; } // ASS path, not drawtext
+      // Sprint 11A: marked OR word-timed cues burn through the ASS document
+      // (emphasis {\c} overrides / karaoke {\kf}), never through drawtext.
+      if (hasEmphasis(cue.text) || hasWordTimings(cue)) { hasAss = true; continue; }
       out.push({ id: 's:' + cue.id, text: captionText(cue, st, W) });
     }
-    if (hasMarked) {
+    if (hasAss) {
       const doc = buildAssSubtitleFile(project, W, num(project.height, 1080), st);
       if (doc) out.push({ id: ASS_TEXT_ID, text: doc });
     }
@@ -515,17 +590,21 @@ function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
   const bottom = Math.max(0, Math.round(num(st.bottom, 60)));
   const fontDir = opts.fontDir || '';
   const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
-  // Marked cues are covered by one ass= filter over the prepared ASS document
-  // (see buildAssSubtitleFile); without that file they degrade to plain
-  // drawtext with the markup stripped, so an export never silently loses them.
+  // Marked AND word-timed cues are covered by one ass= filter over the
+  // prepared ASS document (see buildAssSubtitleFile); without that file they
+  // degrade to plain drawtext (markup stripped / karaoke skipped), so an
+  // export never silently loses them.
   const assFile = textFiles && typeof textFiles[ASS_TEXT_ID] === 'string' && textFiles[ASS_TEXT_ID]
     ? textFiles[ASS_TEXT_ID] : null;
   let drewAss = false;
   cues.forEach((cue, i) => {
     const marked = hasEmphasis(cue.text);
-    if (marked && assFile) { drewAss = true; return; }
+    const timed = hasWordTimings(cue);
+    if ((marked || timed) && assFile) { drewAss = true; return; }
     if (marked) {
       warnings.push(`Cue ${cue.id}: emphasis markup present but no ${ASS_TEXT_ID} text file available - drawing without emphasis`);
+    } else if (timed) {
+      warnings.push(`Cue ${cue.id}: word timings present but no ${ASS_TEXT_ID} text file available - drawing without karaoke`);
     }
     const cStart = Math.max(0, num(cue.start, 0));
     const cEnd = Math.max(cStart + 0.05, num(cue.end, cStart + 1));

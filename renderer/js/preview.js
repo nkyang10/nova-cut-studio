@@ -5,7 +5,7 @@ import { clamp, rgba, normalizeColor, hexToRgb, FIT_IDS, TITLE_ANIM_IDS, fontFor
 // through the same helpers or WYSIWYG drifts (fitRect = clamped placement).
 import { fitRect, captionFontFamily, titleFontFamily } from './exporter.js';
 import { safeZonesFor } from './presets.js';
-import { wrapSubText, parseEmphasis, hasEmphasis, wrapSubRuns } from './subtitles.js';
+import { wrapSubText, parseEmphasis, hasEmphasis, wrapSubRuns, stripEmphasis, hasWordTimings, sanitizeWordTimings } from './subtitles.js';
 // Sprint 9: keyframe motion. resolveTransform() applies the keyframes of a
 // clip at the current clip-relative time on top of the static transform;
 // without keyframes it returns the static values unchanged.
@@ -687,6 +687,9 @@ function drawTextBlock(opts) {
 // measured with ctx.measureText and centred exactly like drawTextBlock, but
 // emphasized words paint in the style's highlight colour while normal words
 // keep the cue colour - the canvas mirror of the exporter's ASS {\c} overrides.
+// Sprint 11A: word-timed cues reuse this layout too - drawSubtitles flags the
+// tokens whose karaoke fill has progressed (emphasized: t >= word.start) so
+// the active-word highlight rides the same colour path.
 // Emoji are ordinary glyphs here: measureText/fillText handle them and the
 // wrap counts code points, so nothing can crash the layout.
 function drawCaptionRuns(lines, opts) {
@@ -801,7 +804,40 @@ function drawSubtitles(t) {
     const face = textFace(raw, family);
     const cpl = charsPerLine(canvas.width, size);
     ctx.globalAlpha = clamp(alpha, 0, 1);
-    if (hasEmphasis(raw)) {
+    // Sprint 11A: word-timed cues render through the word-run path.
+    // PRECEDENCE (documented): the timing highlight WINS over *markup*
+    // emphasis - on a cue with valid cue.words the markup colouring is
+    // suppressed entirely (word texts are drawn markup-stripped) and each
+    // word paints in highlightColor from its start time onward. That is
+    // karaoke fill progress at word granularity: it mirrors the ASS \kf
+    // export (unfilled = cue colour -> filled = highlight) exactly, so the
+    // preview stays WYSIWYG. Before the first word starts every word keeps
+    // the cue colour; after the last word the line stays fully filled until
+    // the cue ends. Cues WITHOUT words keep the untouched markup/plain
+    // paths below.
+    const words = hasWordTimings(cue) ? sanitizeWordTimings(cue.words) : null;
+    if (words) {
+      const runs = words.map(w => {
+        const text = stripEmphasis(w.word);
+        return { text: upper ? text.toUpperCase() : text, emphasized: t >= w.start };
+      });
+      const lines = wrapSubRuns(runs, cpl);
+      // Same bottom anchor as the emphasis path (H - bottom - block/2).
+      const y = canvas.height - bottom - (lines.length * size * 1.22) / 2 + dy;
+      drawCaptionRuns(lines, {
+        x: canvas.width / 2,
+        y,
+        size,
+        color: st.color || '#ffffff',
+        highlight,
+        family: face,
+        weight: 700,
+        bg: !!st.bg,
+        bgColor: st.bgColor,
+        bgOpacity: st.bgOpacity,
+        outline: st.outline !== false
+      });
+    } else if (hasEmphasis(raw)) {
       // Word-by-word layout: emphasized words keep the style's highlight
       // colour, normal words keep the cue colour (WYSIWYG with the ASS
       // burn-in the exporter produces for marked cues).

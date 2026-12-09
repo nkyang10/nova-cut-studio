@@ -6,6 +6,10 @@ import { uid, TRANSITION_LIST, FIT_IDS, TITLE_ANIM_IDS, normalizeColor } from '.
 import { presetIdFor, PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
 import { normalizeKeyframes } from './keyframes.js';
 import { normalizeClipColor } from './color.js';
+// Sprint 11A: cue.words (word-level caption timings) share the pure shape
+// helpers with the rest of the caption pipeline. subtitles.js is
+// dependency-free, so this import cannot create a cycle.
+import { sanitizeWordTimings, MAX_WORDS_PER_CUE } from './subtitles.js';
 
 export const MIN_TRANSITION = 0.1;
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500 };
@@ -530,6 +534,32 @@ export function normalizeProject(input) {
       warn(`Repaired subtitle cue ${cue.id}: end was not after start (now ${cue.start} -> ${cue.end}).`);
     }
     if (typeof cue.text !== 'string') cue.text = cue.text == null ? '' : String(cue.text);
+    // ---- word timings (Sprint 11A) ----
+    // cue.words = [{ word, start, end }] timeline seconds. ABSENT STAYS
+    // ABSENT (the key is never seeded, so legacy projects round-trip
+    // byte-stable); a present field is cleaned through the shared
+    // sanitizeWordTimings shape helper, clamped to the project time ceiling
+    // like cue times, and invalid entries are dropped with one warning.
+    if ('words' in cue) {
+      if (!Array.isArray(cue.words)) {
+        warn(`Subtitle cue ${cue.id}: words is not an array; ignored.`);
+        delete cue.words;
+      } else {
+        const rawCount = cue.words.length;
+        const cleaned = sanitizeWordTimings(cue.words)
+          .map((w) => ({
+            word: w.word,
+            start: clampNum(w.start, 0, MAX_TIME),
+            end: clampNum(w.end, 0, MAX_TIME)
+          }))
+          .filter((w) => w.end > w.start);
+        if (cleaned.length) cue.words = cleaned;
+        else delete cue.words;
+        if (cleaned.length !== rawCount) {
+          warn(`Subtitle cue ${cue.id}: dropped ${rawCount - cleaned.length} of ${rawCount} word-timing entries (invalid or beyond the ${MAX_WORDS_PER_CUE}-per-cue cap).`);
+        }
+      }
+    }
     keptCues.push(cue);
   }
   if (keptCues.length !== project.subtitles.length) project.subtitles = keptCues;

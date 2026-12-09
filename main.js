@@ -885,6 +885,59 @@ handle('media:scenes', async (_e, { src, threshold, mediaDuration }) => {
   return { scenes: parseSceneShowinfo(stderr) };
 });
 
+// Color Studio frame statistics (Sprint 10B): one signalstats sample at a
+// seek time for the ✨ Auto color button. Minimal metadata parser - single
+// source of truth (the renderer receives PARSED NUMBERS over IPC, so unlike
+// the silencedetect/showinfo mirrors above there is no renderer twin to keep
+// in sync; the lavfi.signalstats.* key names below are the metadata=print
+// output, verified by running the exact command against the bundled
+// FFmpeg 6.1.1-essentials build). Keep the key list in sync with what
+// signalstats emits if the filter ever renames a metadata key.
+// >>> signalstats parser (kept in sync: FFmpeg signalstats/metadata=print keys) >>>
+function parseSignalStats(text) {
+  // FIRST frame block wins: '-frames:v 1' still lets the filtergraph read a
+  // few frames ahead (measured: ~18 metadata blocks on a 10s clip), so the
+  // stream can carry more than one frame - the first block is the seek point.
+  const out = { yAvg: null, yMin: null, yMax: null, saturationAvg: null };
+  const keys = { YAVG: 'yAvg', YMIN: 'yMin', YMAX: 'yMax', SATAVG: 'saturationAvg' };
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = line.match(/lavfi\.signalstats\.([A-Z]+)=(-?\d+(?:\.\d+)?)/);
+    if (!m) continue;
+    const field = keys[m[1]];
+    if (!field || out[field] !== null) continue; // unknown key, or a later frame
+    const v = parseFloat(m[2]);
+    if (Number.isFinite(v)) out[field] = v;
+  }
+  return out;
+}
+// <<< signalstats parser <<<
+
+handle('media:colorstats', async (_e, { src, time }) => {
+  // same absolute-local-path policy as media:silences / media:scenes
+  if (typeof src !== 'string' || !src || !path.isAbsolute(src)) {
+    throw new Error('media:colorstats requires an absolute local media path');
+  }
+  // time: finite and >= 0, clamped to a sane maximum (1e7 s ~ 115 days beats
+  // any real clip; junk input falls back to 0 like the silences defaults).
+  let t = Number.isFinite(Number(time)) ? Number(time) : 0;
+  t = Math.min(1e7, Math.max(0, t));
+  // metadata=print:file=- writes the frame metadata to STDOUT (verified on the
+  // bundled build; the default metadata=print would go to stderr instead).
+  const args = ['-hide_banner', '-ss', String(t), '-i', src, '-frames:v', '1',
+    '-vf', 'signalstats,metadata=print:file=-', '-f', 'null', '-'];
+  const { code, stdout, stderr } = await runProcess(ffmpegPath, args);
+  if (code !== 0) throw new Error('colorstats failed: ' + String(stderr).slice(-400));
+  const stats = parseSignalStats(stdout);
+  const any = (s) => s.yAvg !== null || s.yMin !== null || s.yMax !== null || s.saturationAvg !== null;
+  // stderr fallback: a build that routes metadata=print to stderr (the
+  // pre-6.1 default) still parses; nothing lost when stdout already has it.
+  if (!any(stats)) {
+    const fallback = parseSignalStats(stderr);
+    if (any(fallback)) return fallback;
+  }
+  return stats;
+});
+
 // ---------- proxy media (Sprint 8A): low-res preview proxies ----------
 // Heavy/4K footage is previewed (and thumbnailed when the import-time thumb
 // never landed) from a 480p H.264 proxy rendered into userData/proxies; the

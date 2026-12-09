@@ -134,6 +134,86 @@ export function stripEmphasis(text) {
   return parseEmphasis(text).map(r => r.text).join('');
 }
 
+// ---------- word timings (Sprint 11A: transcript-era captions) ----------
+// A cue may carry per-word timings: cue.words = [{ word, start, end }] in
+// TIMELINE seconds (word = display text, *emphasis* markup allowed - it is
+// stripped at render time). The engine that produces them lives in
+// wordtiming.js (tokenizeCue / estimateWordTimings / alignWordTimings /
+// parseWordTimings); this module owns the cue-side SHAPE only, so it stays
+// dependency-free and serialize-safe:
+//   - words ride ordinary project JSON (store history + save files need no
+//     changes - cues flow through addSubtitleCue/updateSubtitleCue/
+//     replaceSubtitleCues like any other field),
+//   - standard SRT/VTT export ignores words (the formats have no word layer),
+//   - validate.js normalizes the field on load (see sanitizeWordTimings).
+// The helpers below are PURE: they return new cue objects and never mutate
+// their input, so UI code can hand the result to updateSubtitleCue(id, ...).
+
+export const MAX_WORDS_PER_CUE = 200; // per-cue entry cap (validate + attach)
+const WORD_MAX_LEN = 80; // code points per word atom (generous: phrase atoms)
+
+// Word text sanitizer: control characters (including newlines - a word atom
+// never spans lines) become spaces, whitespace collapses, the string is
+// trimmed and capped. Markup asterisks are LEGITIMATE characters here (they
+// round-trip the emphasis information); renderers strip them when drawing.
+function sanitizeWordText(w) {
+  let s = String(w == null ? '' : w)
+    .replace(/[\x00-\x1F\x7F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const cps = [...s];
+  if (cps.length > WORD_MAX_LEN) s = cps.slice(0, WORD_MAX_LEN).join('');
+  return s;
+}
+
+// Clean a raw words list into [{ word, start, end }] (new objects, no extra
+// keys). Drops non-object entries, empty words, non-finite/negative times and
+// end <= start; caps at MAX_WORDS_PER_CUE. Never throws; returns [] for junk.
+export function sanitizeWordTimings(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const w of list) {
+    if (out.length >= MAX_WORDS_PER_CUE) break;
+    if (!w || typeof w !== 'object' || Array.isArray(w)) continue;
+    const word = sanitizeWordText(w.word);
+    if (!word) continue;
+    const start = Number(w.start);
+    const end = Number(w.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (start < 0 || !(end > start)) continue;
+    out.push({ word, start, end });
+  }
+  return out;
+}
+
+// True when the cue carries at least one usable word timing.
+export function hasWordTimings(cue) {
+  return !!(cue && Array.isArray(cue.words) && cue.words.length)
+    && sanitizeWordTimings(cue.words).length > 0;
+}
+
+// Attach timings to a cue: returns a NEW cue with `words` set to the cleaned
+// list (absent when nothing survives cleaning). Pure - the input cue is never
+// mutated; wire it through the store like any other patch, e.g.
+//   updateSubtitleCue(id, attachWords(cue, timings).words)  // or spread the cue
+// `timings` may be any raw list (parseWordTimings/estimateWordTimings output);
+// junk entries are dropped by sanitizeWordTimings.
+export function attachWords(cue, timings) {
+  const base = cue && typeof cue === 'object' ? { ...cue } : {};
+  const words = sanitizeWordTimings(timings);
+  if (words.length) base.words = words;
+  else delete base.words;
+  return base;
+}
+
+// Remove word timings: returns a NEW cue without the `words` key (absent
+// stays absent - the key is never seeded with an empty array).
+export function clearWords(cue) {
+  const base = cue && typeof cue === 'object' ? { ...cue } : {};
+  delete base.words;
+  return base;
+}
+
 // Wrap parsed runs into lines of word tokens for canvas layout: each token is
 // { text, emphasized }, whitespace becomes the gap between tokens (layout
 // measures it) and explicit newlines force line breaks. Emphasis never spans

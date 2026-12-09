@@ -9,6 +9,10 @@ import {
   hasKeyframes, evaluate, addKeyframe, removeKeyframe,
   keyframesForProp, kenBurnsPunchIn, drift, spinIn
 } from './keyframes.js';
+// Sprint 10B (Color Studio): the shipped grading engine - defaults, the LUT
+// pack list and the auto-color math. color.js is dependency-free (util.js
+// only), DOM-free and already used by store.js/preview.js/exporter.js.
+import { COLOR_DEFAULTS, listLuts, computeAutoColor } from './color.js';
 
 const $ = (id) => document.getElementById(id);
 let suppress = false; // avoid feedback loops when programmatically setting inputs
@@ -67,6 +71,7 @@ export function initProps() {
 
   bindChromaControls();
   bindMotionControls();
+  bindColorControls(); // lands after Motion (each section inserts ahead of #sec-transition)
   renderProps();
 }
 
@@ -501,7 +506,8 @@ function ensureMotionSection() {
   }
 
   // insert ahead of the transition section when present (Chroma lands before
-  // it too, so the panel reads ... Title, Chroma, Motion, Transition)
+  // it too, so the panel reads ... Title, Chroma, Motion, Transition; Color
+  // binds after Motion and lands between Motion and Transition)
   const trans = $('sec-transition');
   if (trans && trans.parentNode === form) form.insertBefore(sec, trans);
   else form.appendChild(sec);
@@ -639,6 +645,304 @@ function updateMotionLive(clip) {
   }
 }
 
+// ---------- color grading section (Sprint 10B, Color Studio GUI) ----------
+// The GUI half of renderer/js/color.js: per-clip exposure/contrast/saturation/
+// temperature sliders, a LUT pack picker, Reset, a before/after compare toggle
+// and a "✨ Auto color" button that samples the frame at the playhead through
+// the media:colorstats IPC (preload.js colorStats -> main.js signalstats
+// parse) and applies computeAutoColor()'s corrective deltas. Same on-demand
+// pattern as Chroma/Motion: created with document.createElement (index.html
+// carries no color ids), direct element refs only - the static ui-wiring id
+// contract stays intact. Every mutation routes through
+// setClipProp(clipId, 'color', patch): the store deep-merges partial patches
+// and sanitises/clamps them, so one click = exactly one undo step.
+//
+// COMPARE is a transient VIEW state, deliberately NOT project data: the button
+// flips clip.color.on (false = show the ungraded original, true = the grade)
+// and remembers only "the user asked to see BEFORE". Each flip is one undoable
+// setClipProp step; the flag is never saved, and every render re-derives the
+// pressed styling from (flag && model says off) - so undo/redo, the master
+// checkbox and clip switches can never leave it stuck.
+
+const COLOR_SLIDERS = [
+  { key: 'exposure', label: 'Exposure', title: 'Luma lift - brighter or darker' },
+  { key: 'contrast', label: 'Contrast', title: 'Contrast around mid-grey' },
+  { key: 'saturation', label: 'Saturation', title: 'Colour intensity' },
+  { key: 'temperature', label: 'Temperature', title: 'White balance - cool (-) to warm (+)' }
+];
+
+let colorSection = null;
+// Direct references to the runtime-created controls (see chromaEls note).
+const colorEls = {};
+// transient compare view state (see the block comment above)
+let colorCompare = false;
+let colorCompareClipId = null;
+
+function ensureColorSection() {
+  if (colorSection) return colorSection;
+  const form = $('props-form');
+  if (!form) return null;
+  const sec = el('div', 'prop-section hidden');
+  sec.id = 'sec-color';
+  sec.append(el('div', 'prop-head', '🎨 Color'));
+  sec.append(el('div', 'prop-hint', 'Grade this clip - every knob is per-clip and undoable. ✨ Auto color samples the frame at the playhead; Compare peeks at the original.'));
+
+  // enable
+  const onRow = el('div', 'prop-row');
+  onRow.append(el('label', null, 'Color grading'));
+  const onBox = el('input');
+  onBox.type = 'checkbox';
+  onBox.id = 'prop-color-on';
+  onRow.append(onBox);
+  sec.append(onRow);
+  colorEls.on = onBox;
+
+  // sliders with readouts (-1..1, step 0.05)
+  for (const def of COLOR_SLIDERS) {
+    const row = el('div', 'prop-row');
+    row.append(el('label', null, def.label));
+    const range = el('input');
+    range.type = 'range';
+    range.id = `prop-color-${def.key}`;
+    range.min = '-1';
+    range.max = '1';
+    range.step = '0.05';
+    range.title = def.title;
+    const val = el('span', 'prop-static color-val');
+    val.id = `prop-color-${def.key}-val`;
+    row.append(range, val);
+    sec.append(row);
+    colorEls[def.key] = range;
+    colorEls[`${def.key}Val`] = val;
+  }
+
+  // LUT pack picker: chips from listLuts() ('none' first by contract). The
+  // pack is static, so the chips are built once; only the active state is
+  // re-derived per render. Pack LUTs are export-only in v1 (ctx.filter cannot
+  // load .cube files) - the preview approximates the sliders, the export is
+  // the reference (color.js header).
+  const lutRow = el('div', 'prop-row');
+  lutRow.append(el('label', null, 'LUT look'));
+  const luts = el('div', 'color-luts');
+  colorEls.lutChips = [];
+  for (const lut of listLuts()) {
+    const b = el('button', 'mini pill', lut.name);
+    b.type = 'button';
+    b.title = lut.id === 'none'
+      ? 'No LUT - the sliders alone'
+      : `Apply the "${lut.name}" look on export`;
+    b.dataset.colorLut = lut.id;
+    b.addEventListener('click', () => {
+      if (suppress) return;
+      const c = selectedClip();
+      if (c) setClipProp(c.id, 'color', { lut: lut.id });
+    });
+    luts.appendChild(b);
+    colorEls.lutChips.push({ id: lut.id, btn: b });
+  }
+  lutRow.append(luts);
+  sec.append(lutRow);
+
+  // actions: auto color / reset / compare
+  const actions = el('div', 'prop-row color-actions');
+  const auto = el('button', 'mini pill', '✨ Auto color');
+  auto.type = 'button';
+  auto.title = 'Sample the frame at the playhead and apply corrective exposure/contrast/saturation (one undo step)';
+  auto.addEventListener('click', () => { if (suppress) return; applyAutoColor(); });
+  const reset = el('button', 'mini pill', '↺ Reset');
+  reset.type = 'button';
+  reset.title = 'Back to the neutral defaults - keeps the on/off switch as it is';
+  reset.addEventListener('click', () => {
+    if (suppress) return;
+    const c = selectedClip();
+    if (!c) return;
+    const cc = (c.color && typeof c.color === 'object' && !Array.isArray(c.color)) ? c.color : null;
+    // one step: every knob back to neutral, the master switch untouched
+    setClipProp(c.id, 'color', { ...COLOR_DEFAULTS, on: !!(cc && cc.on) });
+    setStatus('Color reset to defaults');
+  });
+  const compare = el('button', 'mini pill', '👁 Compare');
+  compare.type = 'button';
+  compare.title = 'Show the ungraded original, then click again to return to your grade';
+  compare.addEventListener('click', () => { if (suppress) return; toggleColorCompare(); });
+  actions.append(auto, reset, compare);
+  sec.append(actions);
+  colorEls.auto = auto;
+  colorEls.compare = compare;
+
+  // insert ahead of the transition section when present (Chroma and Motion
+  // land before it too, so the panel reads ... Title, Chroma, Motion, Color, Transition)
+  const trans = $('sec-transition');
+  if (trans && trans.parentNode === form) form.insertBefore(sec, trans);
+  else form.appendChild(sec);
+  colorSection = sec;
+  return sec;
+}
+
+function bindColorControls() {
+  const sec = ensureColorSection();
+  if (!sec) return;
+  colorEls.on.addEventListener('change', e => {
+    if (suppress) return;
+    const c = selectedClip();
+    if (c) setClipProp(c.id, 'color', { on: e.target.checked });
+  });
+  const fmt2 = v => v.toFixed(2);
+  for (const def of COLOR_SLIDERS) {
+    bindColorRange(colorEls[def.key], colorEls[`${def.key}Val`], def.key, fmt2);
+  }
+}
+
+// Slider binding for color fields: the exact bindChromaRange() gesture rule
+// (one history entry per drag, live mutation without per-tick commits), with
+// patches going through the merging setClipProp('color', ...) path. Takes the
+// elements directly (no id lookups - see colorEls).
+function bindColorRange(rangeEl, valEl, field, fmt) {
+  if (!rangeEl) return;
+  let gesture = false;
+  rangeEl.addEventListener('pointerdown', () => { gesture = false; });
+  rangeEl.addEventListener('keydown', () => { gesture = false; });
+  rangeEl.addEventListener('input', () => {
+    if (suppress) return;
+    const c = selectedClip();
+    if (!c) return;
+    const v = parseFloat(rangeEl.value);
+    if (!Number.isFinite(v)) return;
+    if (!gesture) { pushHistory(); gesture = true; }
+    if (valEl) valEl.textContent = fmt(v);
+    setClipProp(c.id, 'color', { [field]: v }, false);
+  });
+  rangeEl.addEventListener('change', () => { gesture = false; });
+  rangeEl.addEventListener('blur', () => { gesture = false; });
+}
+
+// Compare toggle: flips clip.color.on between the grade (true) and the
+// ungraded original (false), one undo step per flip, with the transient
+// colorCompare flag driving the pressed styling (see the section block
+// comment). Needs grading ON to have an "after" worth returning to.
+function toggleColorCompare() {
+  const c = selectedClip();
+  if (!c) return;
+  const cc = (c.color && typeof c.color === 'object' && !Array.isArray(c.color)) ? c.color : null;
+  if (!colorCompare) {
+    if (!cc || cc.on !== true) {
+      setStatus('Color grading is off - switch it on first, then compare before/after');
+      return;
+    }
+    colorCompareClipId = c.id;
+    colorCompare = true;
+    setClipProp(c.id, 'color', { on: false });
+    setStatus('Showing the ORIGINAL - click Compare again for your grade');
+  } else {
+    colorCompare = false;
+    setClipProp(c.id, 'color', { on: true });
+    setStatus('Showing your GRADE');
+  }
+}
+
+function autoColorSupported() {
+  return !!(window.api && typeof window.api.colorStats === 'function');
+}
+
+const fmtDelta = (v) => `${v >= 0 ? '+' : ''}${Number(v).toFixed(2)}`;
+
+// ✨ Auto color: one signalstats sample of the frame the preview shows at the
+// playhead -> computeAutoColor() corrective deltas -> ONE setClipProp step.
+// on:true rides along in the patch so the result is visible even when grading
+// was off (still exactly one undo step - the store merges the whole patch).
+async function applyAutoColor() {
+  const c = selectedClip();
+  if (!c) return;
+  const media = getMedia(c.mediaId);
+  if (!media || !media.path) {
+    kfToast('This clip has no source file to analyze', 'warn');
+    return;
+  }
+  if (!autoColorSupported()) {
+    setStatus('Auto color is unavailable in this build');
+    return;
+  }
+  colorEls.auto.disabled = true;
+  setStatus('✨ Auto color - reading the frame at the playhead…');
+  try {
+    // Source time of the frame the preview shows (the same mapping preview.js
+    // uses): inPoint + clip-relative playhead time * speed. Images are a
+    // single frame -> 0. Clamped below the duration so a playhead parked at
+    // the very end still samples a real frame.
+    const speed = Number.isFinite(Number(c.speed)) && Number(c.speed) > 0 ? Number(c.speed) : 1;
+    const inPoint = Number.isFinite(Number(c.inPoint)) ? Math.max(0, Number(c.inPoint)) : 0;
+    let t = media.kind === 'image' ? 0 : inPoint + Math.max(0, state.playhead - (c.start || 0)) * speed;
+    if (Number.isFinite(Number(media.duration)) && Number(media.duration) > 0.1) {
+      t = Math.min(t, Math.max(0, Number(media.duration) - 0.05));
+    }
+    const stats = await window.api.colorStats(media.path, t);
+    // the selection may have moved while ffmpeg ran: only patch the clip analyzed
+    const now = selectedClip();
+    if (!now || now.id !== c.id) return;
+    const s = (stats && typeof stats === 'object') ? stats : null;
+    const hasAny = !!(s && (s.yAvg != null || s.yMin != null || s.yMax != null || s.saturationAvg != null));
+    if (!hasAny) {
+      kfToast('Could not read frame statistics from this file', 'warn');
+      setStatus('Auto color: no frame statistics available');
+      return;
+    }
+    const fix = computeAutoColor(s);
+    setClipProp(c.id, 'color', { ...fix, on: true });
+    const parts = [];
+    if (fix.exposure) parts.push(`exposure ${fmtDelta(fix.exposure)}`);
+    if (fix.contrast) parts.push(`contrast ${fmtDelta(fix.contrast)}`);
+    if (fix.saturation) parts.push(`saturation ${fmtDelta(fix.saturation)}`);
+    if (parts.length) {
+      kfToast(`✨ Auto color applied - ${parts.join(', ')}`, 'good', 3200);
+      setStatus(`Auto color applied (${parts.join(', ')})`);
+    } else {
+      kfToast('✨ That frame already looks balanced - grading switched on, knobs neutral', 'info', 3200);
+      setStatus('Auto color: frame already balanced');
+    }
+  } catch (e) {
+    kfToast('Auto color failed: ' + ((e && e.message) || e), 'bad', 5000);
+    setStatus('Auto color failed - see the toast for details');
+  } finally {
+    // re-enable unless the IPC is missing (renderColorInputs re-syncs anyway)
+    colorEls.auto.disabled = !autoColorSupported();
+  }
+}
+
+// Populate the section for the selected clip (called under suppress = true).
+function renderColorInputs(clip) {
+  // compare view-state hygiene (see the section block comment): drop the flag
+  // when the viewing clip changes or the model says grading is back on
+  // (undo/redo or the master checkbox) - the styling re-derives from it.
+  if (colorCompareClipId !== clip.id) { colorCompareClipId = clip.id; colorCompare = false; }
+  const cc = (clip.color && typeof clip.color === 'object' && !Array.isArray(clip.color)) ? clip.color : null;
+  const on = !!(cc && cc.on);
+  if (colorCompare && on) colorCompare = false;
+
+  colorEls.on.checked = on;
+  for (const def of COLOR_SLIDERS) {
+    const raw = cc ? Number(cc[def.key]) : 0;
+    const v = Number.isFinite(raw) ? clampNum(raw, -1, 1) : 0;
+    colorEls[def.key].value = v;
+    colorEls[`${def.key}Val`].textContent = v.toFixed(2);
+  }
+  // only a known pack id lights a chip; a {custom} lut (loaded project / CLI)
+  // or no color data at all simply lights nothing
+  const lut = (cc && typeof cc.lut === 'string' && cc.lut !== '') ? cc.lut : null;
+  for (const { id, btn } of colorEls.lutChips) btn.classList.toggle('active', id === lut);
+  // compare pressed styling = "the preview is showing the ungraded original"
+  const showingBefore = colorCompare && !on;
+  colorEls.compare.classList.toggle('active', showingBefore);
+  colorEls.compare.title = showingBefore
+    ? 'Viewing the ORIGINAL - click to return to your grade'
+    : 'Show the ungraded original, then click again to return to your grade';
+  // auto color availability (the IPC may be missing in odd hosts)
+  const ok = autoColorSupported();
+  colorEls.auto.disabled = !ok;
+  colorEls.auto.title = ok
+    ? 'Sample the frame at the playhead and apply corrective exposure/contrast/saturation (one undo step)'
+    : 'Auto color is unavailable in this build (no colorStats IPC)';
+}
+
 // ---------- multi-selection helper panel (created on demand) ----------
 let multiPanel = null;
 function ensureMultiPanel() {
@@ -711,6 +1015,10 @@ function renderProps() {
   const transClip = state.selectedTransition ? getClip(state.selectedTransition) : null;
   const empty = $('props-empty'), form = $('props-form');
   const selCount = state.selection.size;
+
+  // the color compare flag is transient view state: it only lives while a
+  // single clip is selected (selectedClip() is null for multi/none/transition)
+  if (!clip) { colorCompare = false; colorCompareClipId = null; }
 
   // multi-selection gets its own little panel
   const multi = ensureMultiPanel();
@@ -786,6 +1094,15 @@ function renderProps() {
       if (showMotion) renderMotionInputs(clip);
     }
 
+    // color section: video AND image clips (grading applies to pictures;
+    // audio clips have none)
+    const colorSec = ensureColorSection();
+    if (colorSec) {
+      const showColor = !!(media && (media.kind === 'video' || media.kind === 'image'));
+      colorSec.classList.toggle('hidden', !showColor);
+      if (showColor) renderColorInputs(clip);
+    }
+
     // transition section: show if this clip has an outgoing transition
     const hasTrans = !!clip.transition;
     $('sec-transition').classList.toggle('hidden', !hasTrans);
@@ -801,6 +1118,7 @@ function renderProps() {
     $('sec-title').classList.add('hidden');
     if (chromaSection) chromaSection.classList.add('hidden');
     if (motionSection) motionSection.classList.add('hidden');
+    if (colorSection) colorSection.classList.add('hidden');
     $('sec-transition').classList.remove('hidden');
     if (transClip.transition) {
       $('prop-trans-type').value = transClip.transition.type;

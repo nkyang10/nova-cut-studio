@@ -3335,6 +3335,7 @@ function openHelp() {
       ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
       ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
       ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
+      ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
       ['Save frame / thumbnail', 'Ctrl + Shift + E'],
       ['Safe-zone guides', 'Ctrl + Shift + G'],

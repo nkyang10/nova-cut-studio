@@ -102,7 +102,7 @@ S9 (keyframes) unblocks motion-heavy work elsewhere; S10/S11/S12 are independent
 | Sprint | Theme | Status |
 |---|---|---|
 | 9 | Keyframes & Motion Studio | ✅ done — engine (keyframes.js: interpolation + FFmpeg time-expression export, byte-identical regression, 40 tests) + GUI (Motion inspector, ◆ add-key-at-playhead, Ken Burns/Drift/Spin-in presets, timeline diamonds with click-to-seek, Ctrl+Shift+K, 44 tests); backlog: keyframe t-remapping on split (both halves currently share un-offset lists) |
-| 10 | Color Studio | ⚪ planned |
+| 10 | Color Studio | ✅ done — engine (color.js: eq/colortemperature/lut3d verified vs FFmpeg 6.1.1, 5 procedural .cube looks, auto-color math, ctx.filter preview, 40 tests + golden byte-identity) + GUI (🎨 inspector: sliders, LUT chips, Reset, Compare toggle, ✨ Auto color via signalstats IPC — first-block-wins parser quirk handled); 9/9 wiring |
 | 11 | Transcript-Era Captions | ⚪ planned |
 | 12 | Voice Kit (TTS) → v1.3.0 | ⚪ planned |
 | 13 | Multicam & Sync | ⚪ planned |

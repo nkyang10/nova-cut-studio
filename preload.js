@@ -54,6 +54,8 @@ contextBridge.exposeInMainWorld('api', {
   waveform: (src, mediaId) => ipcRenderer.invoke('media:waveform', { src, mediaId }),
   silences: (src, opts) => ipcRenderer.invoke('media:silences', { src, ...opts }),
   scenes: (src, opts) => ipcRenderer.invoke('media:scenes', { src, ...opts }),
+  // Sprint 10B (Color Studio): one signalstats frame sample for ✨ Auto color
+  colorStats: (src, time) => ipcRenderer.invoke('media:colorstats', { src, time }),
   sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
   sessionGet: () => ipcRenderer.invoke('session:get'),
   sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),

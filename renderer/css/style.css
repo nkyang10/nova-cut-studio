@@ -639,6 +639,12 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .kf-chip-del:hover { color: #FF6B6B; }
 
+/* color studio inspector section (Sprint 10B) */
+.color-val { min-width: 40px; text-align: right; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.color-luts { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+.color-actions { flex-wrap: wrap; }
+.color-actions .mini:disabled { opacity: .55; cursor: default; transform: none; }
+
 /* ---------------------------------------------------------------- timeline */
 #timeline-panel {
   height: 322px; flex-shrink: 0;
