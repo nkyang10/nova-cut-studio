@@ -118,6 +118,15 @@ try {
   recipesLib = await import(pathToFileURL(CORE + 'recipes.js').href);
 } catch { /* optional module */ }
 
+// Review & Feedback engine (renderer/js/feedback.js, Sprint 17A). Loaded
+// optionally like the engines above: an older install may not ship it, and
+// `feedback-import` then reports "feedback module unavailable" (exit 2)
+// instead of taking down every other command at startup.
+let feedbackLib = null;
+try {
+  feedbackLib = await import(pathToFileURL(CORE + 'feedback.js').href);
+} catch { /* optional module */ }
+
 // Encoder catalog engine (renderer/js/encoders.js, Sprint 11A; wired into the
 // export surface by Sprint 15B task-32). exporter.js imports it statically, so
 // a working install always has it; loaded optionally here anyway so an older
@@ -156,7 +165,7 @@ const FFPROBE = process.env.NOVACUT_FFPROBE || req('ffprobe-static').path;
 const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
-  'subtitle-list', 'transcript-import', 'export', 'frame',
+  'subtitle-list', 'transcript-import', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
   'sfx', 'tts', 'shorts', 'recipe'
 ];
@@ -573,6 +582,7 @@ function cmdHelp() {
       'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
       'node cli/cli.mjs transcript-import --project project.ncproj --file words.json',
+      'node cli/cli.mjs feedback-import --project project.ncproj --file review.json --dry-run',
       'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
       'node cli/cli.mjs mix --project project.ncproj --noise-remove true --voice-preset podcast',
@@ -594,6 +604,7 @@ function cmdHelp() {
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
+      'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached as project markers labelled "💬 author · label: text" (markers are the only pin-like store today; the 120-char label cap can truncate long text, and annotations are validated but not stored yet - a richer comment store is an S17-B gap). data { imported, comments, warnings, markersAdded }. --dry-run previews without writing (--no-save also works).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
@@ -1066,6 +1077,67 @@ async function cmdTranscriptImport(args, command) {
     const unused = parsed.length - matched;
     if (unused > 0) warnings.push(`${unused} file word${unused === 1 ? '' : 's'} matched no caption text`);
     return { imported, cues: cues.length, warnings };
+  });
+}
+
+// feedback-import (Sprint 17A, task-36): ingest a Review & Feedback Lite file
+// (format 'novacut-review', hardened by renderer/js/feedback.js) and attach
+// its comments to the project. STORAGE DECISION: the project model has no
+// comment store yet - timeline markers ARE the only pin-like store - so each
+// comment becomes a marker labelled "💬 author · label: text" via the shared
+// reviewMarkerLabel helper (marker labels cap at 120 chars; the full comment
+// text can be truncated there). Annotations are parsed and validated but NOT
+// attached: a richer comment/annotation store is a documented S17-B gap.
+// Comment times are clamped to [0, timeline duration]; the 500-marker project
+// cap (LIMITS.markers in validate.js) bounds how many fit.
+// data: { imported, comments, warnings, markersAdded }.
+// --dry-run previews without writing (the house --no-save flag also works).
+async function cmdFeedbackImport(args, command) {
+  if (!feedbackLib) throw new CliError('feedback module unavailable');
+  const file = need(args, 'file', command);
+  if (!fs.existsSync(file)) throw new CliError(`review file not found: ${file}`);
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read review file ${file}: ${e.message}`);
+  }
+  const parsed = feedbackLib.parseReviewDocument(raw);
+  if (!parsed.doc || parsed.errors.length) {
+    throw new CliError(`invalid review file ${file}: ${parsed.errors.join('; ')}`);
+  }
+  const doc = parsed.doc;
+  // --dry-run reuses the mutateProject no-write path (same as --no-save).
+  const effectiveArgs = bool(args['dry-run']) ? { ...args, 'no-save': true } : args;
+  return mutateProject(effectiveArgs, command, () => {
+    const warnings = [...parsed.warnings];
+    const project = store.state.project;
+    if (typeof doc.project === 'string' && doc.project && doc.project !== project.name) {
+      warnings.push(`review was authored for project "${doc.project}" but imported into "${project.name}"`);
+    }
+    const duration = store.timelineDuration();
+    const pins = feedbackLib.mapReviewCommentsToPins(doc, { projectDuration: duration });
+    // mapReviewCommentsToPins preserves order, so zip against the doc's own
+    // comments to report what the duration clamp moved.
+    const docComments = Array.isArray(doc.comments) ? doc.comments : [];
+    for (let i = 0; i < pins.length && i < docComments.length; i++) {
+      const srcTime = docComments[i] ? Number(docComments[i].time) : NaN;
+      if (Number.isFinite(srcTime) && srcTime > duration && pins[i].time !== srcTime) {
+        warnings.push(`comment at ${srcTime}s is beyond the ${duration}s timeline; clamped to ${pins[i].time}s`);
+      }
+    }
+    const MARKER_CAP = 500; // LIMITS.markers in validate.js: normalizeProject throws past it
+    const room = Math.max(0, MARKER_CAP - (project.markers || []).length);
+    const accepted = pins.slice(0, room);
+    if (pins.length > room) {
+      warnings.push(`only ${room} of ${pins.length} comments fit under the ${MARKER_CAP}-marker project cap; the rest were skipped`);
+    }
+    let markersAdded = 0;
+    for (const pin of accepted) {
+      store.addMarker(pin.time, feedbackLib.reviewMarkerLabel(pin));
+      markersAdded++;
+    }
+    return { imported: pins.length, comments: docComments.length, warnings, markersAdded };
   });
 }
 
@@ -2789,6 +2861,7 @@ async function run(command, args) {
     case 'subtitle-add': return cmdSubtitleAdd(args, command);
     case 'subtitle-list': return cmdSubtitleList(args, command);
     case 'transcript-import': return cmdTranscriptImport(args, command);
+    case 'feedback-import': return cmdFeedbackImport(args, command);
     case 'export': return cmdExport(args, command);
     case 'frame': return cmdFrame(args, command);
     case 'preset': return cmdPreset(args, command);

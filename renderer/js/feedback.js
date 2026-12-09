@@ -1,0 +1,588 @@
+// feedback.js - Review & Feedback Lite engine for NovaCut Studio (Sprint 17A).
+// The creator-collab loop without servers: reviewers leave time-stamped
+// comments (Flask.do-style annotated feedback, research signal N13) that an
+// editor imports headlessly. A review file is plain JSON:
+//
+//   { format: 'novacut-review', version: 1,
+//     project?: string,
+//     comments: [ { time, author, label?, text, id? }, ... ],
+//     annotations: [ { id?, pinId?, time,
+//                      ops: [ { kind: 'arrow'|'text'|'rect'|'blur', ... }, ... ] }, ... ] }
+//
+// All annotation geometry is fraction-of-frame (0..1) so the GUI canvas, the
+// contact-sheet renderer and external review tools share ONE coordinate space.
+//
+// Pure ESM and dependency-free: no DOM, no Node runtime imports, not even the
+// other renderer modules. Everything repairs junk with warnings instead of
+// throwing, with the same hardened schema patterns as recipes.js/validate.js:
+// forbidden __proto__/constructor/prototype keys are refused anywhere in the
+// tree, nesting is depth-capped, every field is type- and range-checked, and
+// text caps count CODE POINTS (emoji-safe), never UTF-16 units.
+
+export const REVIEW_FORMAT = 'novacut-review';
+export const REVIEW_VERSION = 1;
+export const OP_KINDS = ['arrow', 'text', 'rect', 'blur'];
+
+// Hard caps (untrusted input). markerLabel mirrors the project marker cap in
+// store.js/validate.js - review comments ride markers until S17-B ships a
+// richer comment store.
+export const FEEDBACK_LIMITS = {
+  author: 40,
+  label: 24,
+  text: 500,
+  annotationText: 200,
+  id: 64,
+  projectName: 120,
+  pins: 500,
+  annotations: 500,
+  opsPerAnnotation: 200,
+  sheetCells: 1000,
+  markerLabel: 120
+};
+
+const MAX_TIME = 1e7; // seconds; same guard as validate.js
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_DEPTH = 32;
+const MIN_ZONE = 0.01;          // smallest sane zone extent (fraction of frame)
+const TEXT_SIZE_DEFAULT = 0.05; // fraction of frame height
+const TEXT_SIZE_MIN = 0.005;
+const BLUR_RADIUS_DEFAULT = 0.05;
+const SHEET_DEFAULTS = { frameW: 320, frameH: 180, gap: 8, margin: 16 };
+const SHEET_MAX_COLS = 6;
+
+const r3 = (x) => Math.round(x * 1000) / 1000;
+const r6 = (x) => Math.round(x * 1e6) / 1e6;
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toNum = (v) => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim() !== '') return Number(v);
+  return NaN;
+};
+
+// Short, safe rendering of an arbitrary value for messages (recipes.js style).
+const show = (v) => {
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? String(v) : s.slice(0, 60);
+  } catch {
+    return String(v);
+  }
+};
+
+// Control characters never survive into a marker label or a rendered overlay.
+const stripControl = (s) => s.replace(/[\u0000-\u001f\u007f]/g, '');
+
+// Emoji-safe cap: count and cut CODE POINTS, so a 500-cap never splits a
+// surrogate pair or a ZWJ sequence mid-grapheme-cluster boundary.
+function clipCodePoints(s, max) {
+  const cps = Array.from(s);
+  if (cps.length <= max) return { text: s, truncated: false };
+  return { text: cps.slice(0, max).join(''), truncated: true };
+}
+
+// Same forbidden-key walk as recipes.js/validate.js: throws, and every public
+// entry point catches into its errors/warnings arrays (never throws at caller).
+function assertSafe(value, path = 'review', depth = 0, seen = new Set()) {
+  if (depth > MAX_DEPTH) throw new Error(`review nesting too deep at ${path}`);
+  if (value === null || typeof value !== 'object') return;
+  if (seen.has(value)) return;
+  seen.add(value);
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) throw new Error(`forbidden key "${key}" at ${path}`);
+    assertSafe(value[key], `${path}.${key}`, depth + 1, seen);
+  }
+}
+
+// ---------- comment pins ----------
+
+// Repair one free-text field: coerce, strip control chars, trim, code-point cap.
+function repairString(value, max, what, warnings) {
+  if (value == null) return '';
+  let s;
+  if (typeof value === 'string') s = value;
+  else { s = String(value); warnings.push(`${what} is not a string; coerced`); }
+  s = stripControl(s).trim();
+  const clipped = clipCodePoints(s, max);
+  if (clipped.truncated) warnings.push(`${what} truncated to ${max} characters`);
+  return clipped.text;
+}
+
+// normalizeFeedbackPin({time, author, label, text, id?}) -> { pin, warnings }.
+// Junk is repaired, never thrown: a non-object entry yields pin:null plus a
+// warning; bad times fall back to 0 (clamped into [0, MAX_TIME]); text caps are
+// emoji-safe code-point caps. pin = { time, author, label, text, id? }.
+export function normalizeFeedbackPin(input) {
+  const warnings = [];
+  if (!isObj(input)) {
+    return { pin: null, warnings: ['entry is not an object; dropped'] };
+  }
+  const KNOWN = ['time', 'author', 'label', 'text', 'id'];
+  for (const key of Object.keys(input)) {
+    if (!KNOWN.includes(key)) warnings.push(`unknown key "${key}" ignored`);
+  }
+  let t = toNum(input.time);
+  if (!Number.isFinite(t)) {
+    warnings.push(`invalid time ${show(input.time)}; using 0`);
+    t = 0;
+  } else {
+    if (t < 0) { warnings.push(`negative time ${t} clamped to 0`); t = 0; }
+    if (t > MAX_TIME) { warnings.push(`time ${t} clamped to ${MAX_TIME}`); t = MAX_TIME; }
+  }
+  const pin = { time: r3(t) };
+  pin.author = repairString(input.author, FEEDBACK_LIMITS.author, 'author', warnings);
+  pin.label = repairString(input.label, FEEDBACK_LIMITS.label, 'label', warnings);
+  pin.text = repairString(input.text, FEEDBACK_LIMITS.text, 'text', warnings);
+  if (input.id !== undefined) {
+    if (typeof input.id === 'string' && input.id.trim()) {
+      const s = input.id.trim();
+      pin.id = s.length > FEEDBACK_LIMITS.id ? s.slice(0, FEEDBACK_LIMITS.id) : s;
+      if (pin.id.length !== s.length) warnings.push(`id truncated to ${FEEDBACK_LIMITS.id} characters`);
+    } else {
+      warnings.push('id is not a non-empty string; ignored');
+    }
+  }
+  return { pin, warnings };
+}
+
+// normalizeFeedbackPins(list, opts={maxPins:500}) -> { pins, warnings }.
+// Repairs each entry, sorts by time (deterministic tie-break: author, text),
+// drops duplicates of an already-kept (r3-rounded time + author) pin and caps
+// the list at maxPins. Non-array input yields no pins + a warning.
+export function normalizeFeedbackPins(list, opts = {}) {
+  const warnings = [];
+  let maxPins = FEEDBACK_LIMITS.pins;
+  if (opts && opts.maxPins !== undefined) {
+    const n = toNum(opts.maxPins);
+    if (Number.isInteger(n) && n >= 1) maxPins = n;
+    else warnings.push(`invalid maxPins ${show(opts.maxPins)}; using ${FEEDBACK_LIMITS.pins}`);
+  }
+  if (!Array.isArray(list)) {
+    warnings.push('pin list is not an array; returning no pins');
+    return { pins: [], warnings };
+  }
+  const pins = [];
+  for (let i = 0; i < list.length; i++) {
+    const entry = list[i];
+    if (!isObj(entry)) { warnings.push(`pin ${i}: not an object; dropped`); continue; }
+    const { pin, warnings: w } = normalizeFeedbackPin(entry);
+    for (const msg of w) warnings.push(`pin ${i}: ${msg}`);
+    pins.push(pin);
+  }
+  pins.sort((a, b) =>
+    (a.time - b.time) ||
+    (a.author < b.author ? -1 : a.author > b.author ? 1 : 0) ||
+    (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  const seen = new Set();
+  const deduped = [];
+  for (const pin of pins) {
+    const key = `${pin.time}\u0000${pin.author}`;
+    if (seen.has(key)) {
+      warnings.push(`duplicate pin (time ${pin.time} + author "${pin.author}"); dropped`);
+      continue;
+    }
+    seen.add(key);
+    deduped.push(pin);
+  }
+  let out = deduped;
+  if (out.length > maxPins) {
+    warnings.push(`too many pins (${out.length} > ${maxPins}); kept the first ${maxPins}`);
+    out = out.slice(0, maxPins);
+  }
+  return { pins: out, warnings };
+}
+
+// ---------- annotation geometry builders (pure, deterministic) ----------
+// Fraction-of-frame coords: every builder clamps into 0..1 (or repairs a junk
+// dimension) with warnings and returns { op, warnings }. Inputs are never
+// mutated, and the same input always yields the same op.
+
+// One fraction coord: finite-check first (NaN must not reach the clamp), then
+// clamp into 0..1, rounded to 6 decimals so repeated math stays stable.
+function coord(value, warnings, what) {
+  let v = toNum(value);
+  if (!Number.isFinite(v)) {
+    warnings.push(`${what} is not a finite number; using 0`);
+    v = 0;
+  }
+  const c = Math.min(1, Math.max(0, v));
+  if (c !== v) warnings.push(`${what} ${v} clamped to ${c}`);
+  return r6(c);
+}
+
+// One zone extent: must be finite and > 0, else repaired to MIN_ZONE.
+function extent(value, warnings, what) {
+  let v = toNum(value);
+  if (!Number.isFinite(v) || v <= 0) {
+    warnings.push(`${what} must be > 0; using ${MIN_ZONE}`);
+    v = MIN_ZONE;
+  }
+  return v;
+}
+
+// Shared x/y/w/h repair for rect + blur zones: clamp the origin into the
+// frame, then shrink w/h so the zone never spills past the right/bottom edge.
+function zoneXYWH(src, warnings) {
+  const x = coord(src.x, warnings, 'x');
+  const y = coord(src.y, warnings, 'y');
+  let w = extent(src.w, warnings, 'w');
+  let h = extent(src.h, warnings, 'h');
+  const maxW = Math.max(0, 1 - x);
+  if (w > maxW) { warnings.push(`w ${w} clamped to ${r6(maxW)} (frame edge)`); w = maxW; }
+  const maxH = Math.max(0, 1 - y);
+  if (h > maxH) { warnings.push(`h ${h} clamped to ${r6(maxH)} (frame edge)`); h = maxH; }
+  return { x, y, w: r6(w), h: r6(h) };
+}
+
+// arrowFromTo({x1,y1,x2,y2}) -> { op: {kind:'arrow', x1, y1, x2, y2}, warnings }
+export function arrowFromTo(input) {
+  const warnings = [];
+  const src = isObj(input) ? input : {};
+  if (!isObj(input)) warnings.push('arrow input is not an object; coordinates defaulted');
+  return {
+    op: {
+      kind: 'arrow',
+      x1: coord(src.x1, warnings, 'x1'),
+      y1: coord(src.y1, warnings, 'y1'),
+      x2: coord(src.x2, warnings, 'x2'),
+      y2: coord(src.y2, warnings, 'y2')
+    },
+    warnings
+  };
+}
+
+// textBlock({x, y, text, size?}) -> { op: {kind:'text', x, y, text, size}, warnings }
+// size is a fraction of frame height (default 0.05, clamped 0.005..1) so the
+// contact-sheet renderer can scale it with the thumbnail.
+export function textBlock(input) {
+  const warnings = [];
+  const src = isObj(input) ? input : {};
+  if (!isObj(input)) warnings.push('text input is not an object; values defaulted');
+  const x = coord(src.x, warnings, 'x');
+  const y = coord(src.y, warnings, 'y');
+  let text = '';
+  if (typeof src.text === 'string') text = src.text;
+  else if (src.text != null) { text = String(src.text); warnings.push('text is not a string; coerced'); }
+  text = stripControl(text).trim();
+  const clipped = clipCodePoints(text, FEEDBACK_LIMITS.annotationText);
+  if (clipped.truncated) warnings.push(`text truncated to ${FEEDBACK_LIMITS.annotationText} characters`);
+  text = clipped.text;
+  let size = TEXT_SIZE_DEFAULT;
+  if (src.size !== undefined) {
+    const s = toNum(src.size);
+    if (!Number.isFinite(s) || s <= 0) warnings.push(`size must be > 0; using ${TEXT_SIZE_DEFAULT}`);
+    else {
+      const c = Math.min(1, Math.max(TEXT_SIZE_MIN, s));
+      if (c !== s) warnings.push(`size ${s} clamped to ${c}`);
+      size = r6(c);
+    }
+  }
+  return { op: { kind: 'text', x, y, text, size }, warnings };
+}
+
+// rectZone({x, y, w, h}) -> { op: {kind:'rect', x, y, w, h}, warnings }
+export function rectZone(input) {
+  const warnings = [];
+  const src = isObj(input) ? input : {};
+  if (!isObj(input)) warnings.push('rect input is not an object; values defaulted');
+  const { x, y, w, h } = zoneXYWH(src, warnings);
+  return { op: { kind: 'rect', x, y, w, h }, warnings };
+}
+
+// blurZone({x, y, w, h, radius?}) -> { op: {kind:'blur', x, y, w, h, radius}, warnings }
+// radius is a fraction of the frame width (default 0.05, clamped 0..1).
+export function blurZone(input) {
+  const warnings = [];
+  const src = isObj(input) ? input : {};
+  if (!isObj(input)) warnings.push('blur input is not an object; values defaulted');
+  const { x, y, w, h } = zoneXYWH(src, warnings);
+  let radius = BLUR_RADIUS_DEFAULT;
+  if (src.radius !== undefined) {
+    const rr = toNum(src.radius);
+    if (!Number.isFinite(rr) || rr < 0) warnings.push(`radius must be >= 0; using ${BLUR_RADIUS_DEFAULT}`);
+    else {
+      const c = Math.min(1, rr);
+      if (c !== rr) warnings.push(`radius ${rr} clamped to ${c}`);
+      radius = r6(c);
+    }
+  }
+  return { op: { kind: 'blur', x, y, w, h, radius }, warnings };
+}
+
+// ---------- contact-sheet layout (pure grid math) ----------
+
+// contactSheetLayout({count, cols, frameW, frameH, gap, margin}) ->
+//   { cells: [{x, y, w, h, col, row}], width, height, warnings }
+// cols auto = ceil(sqrt(count)) capped to 1..SHEET_MAX_COLS when omitted or
+// junk; count 0 yields an empty sheet; every junk field repairs with a warning.
+// Cell thumbnails keep the frame aspect ratio; tiny frames grow the sheet so
+// cells never collapse below 1px. Deterministic: same input, same layout.
+export function contactSheetLayout(input) {
+  const warnings = [];
+  const src = isObj(input) ? input : {};
+  if (!isObj(input)) warnings.push('layout input is not an object; using defaults');
+
+  let count = 0;
+  if (src.count !== undefined) {
+    const n = toNum(src.count);
+    if (!Number.isFinite(n) || n < 0) warnings.push(`count ${show(src.count)} is invalid; using 0`);
+    else {
+      count = Math.trunc(n);
+      if (count > FEEDBACK_LIMITS.sheetCells) {
+        warnings.push(`count ${count} capped to ${FEEDBACK_LIMITS.sheetCells}`);
+        count = FEEDBACK_LIMITS.sheetCells;
+      }
+    }
+  }
+
+  let cols = null;
+  if (src.cols !== undefined) {
+    const n = toNum(src.cols);
+    if (!Number.isInteger(n) || n < 1) { warnings.push(`cols ${show(src.cols)} is invalid; auto`); }
+    else if (n > SHEET_MAX_COLS) { warnings.push(`cols ${n} clamped to ${SHEET_MAX_COLS}`); cols = SHEET_MAX_COLS; }
+    else cols = n;
+  }
+  if (cols === null) cols = count > 0 ? Math.min(SHEET_MAX_COLS, Math.max(1, Math.ceil(Math.sqrt(count)))) : 1;
+
+  const positive = (key, fallback) => {
+    if (src[key] === undefined) return fallback;
+    const n = toNum(src[key]);
+    if (!Number.isFinite(n) || n <= 0) { warnings.push(`${key} ${show(src[key])} is invalid; using ${fallback}`); return fallback; }
+    return n;
+  };
+  const nonNeg = (key, fallback) => {
+    if (src[key] === undefined) return fallback;
+    const n = toNum(src[key]);
+    if (!Number.isFinite(n) || n < 0) { warnings.push(`${key} ${show(src[key])} is invalid; using ${fallback}`); return fallback; }
+    return n;
+  };
+  const frameW = positive('frameW', SHEET_DEFAULTS.frameW);
+  const frameH = positive('frameH', SHEET_DEFAULTS.frameH);
+  const gap = nonNeg('gap', SHEET_DEFAULTS.gap);
+  const margin = nonNeg('margin', SHEET_DEFAULTS.margin);
+
+  if (!count) return { cells: [], width: frameW, height: r3(2 * margin), warnings };
+
+  const rows = Math.ceil(count / cols);
+  let cellW = (frameW - 2 * margin - (cols - 1) * gap) / cols;
+  if (cellW < 1) cellW = 1; // tiny frames: keep cells visible, the sheet grows
+  const cellH = Math.max(1, (cellW * frameH) / frameW);
+  const width = Math.max(frameW, 2 * margin + cols * cellW + (cols - 1) * gap);
+  const height = 2 * margin + rows * cellH + (rows - 1) * gap;
+  const cells = [];
+  for (let i = 0; i < count; i++) {
+    const col = i % cols;
+    const row = Math.floor(i / cols);
+    cells.push({
+      x: r3(margin + col * (cellW + gap)),
+      y: r3(margin + row * (cellH + gap)),
+      w: r3(cellW),
+      h: r3(cellH),
+      col,
+      row
+    });
+  }
+  return { cells, width: r3(width), height: r3(height), warnings };
+}
+
+// ---------- import bridge ----------
+
+// mapReviewCommentsToPins(doc, {projectDuration}) -> [{time, author, label, text}]
+// Clamps every comment time into [0, projectDuration] (an invalid or missing
+// duration means "no upper bound"; pins still pass through pin normalization).
+// Order is preserved so the CLI can zip the result against doc.comments.
+export function mapReviewCommentsToPins(doc, opts = {}) {
+  const comments = isObj(doc) && Array.isArray(doc.comments) ? doc.comments : [];
+  const rawDur = opts && opts.projectDuration !== undefined ? toNum(opts.projectDuration) : NaN;
+  const duration = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : null;
+  const out = [];
+  for (const c of comments) {
+    const { pin } = normalizeFeedbackPin(c);
+    if (!pin) continue; // defensive: junk entries were dropped at parse time
+    if (duration !== null && pin.time > duration) pin.time = r3(duration);
+    out.push({ time: pin.time, author: pin.author, label: pin.label, text: pin.text });
+  }
+  return out;
+}
+
+// reviewMarkerLabel(pin) -> string: the marker label a review comment becomes
+// ("💬 author · label: text", trimmed of empty parts, capped at the project's
+// 120-char marker-label limit). Shared by the CLI import and any future GUI
+// surface so both write identical labels.
+export function reviewMarkerLabel(pin) {
+  const p = isObj(pin) ? pin : {};
+  const author = typeof p.author === 'string' ? p.author.trim() : '';
+  const label = typeof p.label === 'string' ? p.label.trim() : '';
+  const text = typeof p.text === 'string' ? p.text : '';
+  let prefix = '💬';
+  if (author) prefix += ` ${author}`;
+  if (label) prefix += author ? ` · ${label}` : ` ${label}`;
+  const body = text ? `${prefix}: ${text}` : prefix;
+  return body.slice(0, FEEDBACK_LIMITS.markerLabel);
+}
+
+// ---------- review file parsing ----------
+
+const TOP_KEYS = ['format', 'version', 'project', 'comments', 'annotations'];
+const ANNOTATION_KEYS = ['id', 'pinId', 'time', 'ops'];
+const OP_KEYS = {
+  arrow: ['kind', 'x1', 'y1', 'x2', 'y2'],
+  text: ['kind', 'x', 'y', 'text', 'size'],
+  rect: ['kind', 'x', 'y', 'w', 'h'],
+  blur: ['kind', 'x', 'y', 'w', 'h', 'radius']
+};
+
+// One annotation op through its geometry builder (same clamps the GUI gets).
+// Arrows additionally require BOTH endpoints present and finite (a half-arrow
+// paints nothing -> dropped); text ops require usable text.
+function parseOp(raw, label, warnings) {
+  if (!isObj(raw)) { warnings.push(`${label}: op is not an object; dropped`); return null; }
+  const kind = raw.kind;
+  if (typeof kind !== 'string' || !OP_KINDS.includes(kind)) {
+    warnings.push(`${label}: unknown op kind ${show(kind)}; dropped`);
+    return null;
+  }
+  for (const key of Object.keys(raw)) {
+    if (!OP_KEYS[kind].includes(key)) warnings.push(`${label}: unknown key "${key}" on ${kind} op ignored`);
+  }
+  let res;
+  if (kind === 'arrow') {
+    for (const key of ['x1', 'y1', 'x2', 'y2']) {
+      if (!Number.isFinite(toNum(raw[key]))) {
+        warnings.push(`${label}: arrow endpoint ${key} is missing or not finite; op dropped`);
+        return null;
+      }
+    }
+    res = arrowFromTo(raw);
+  } else if (kind === 'text') {
+    if (typeof raw.text !== 'string' || !stripControl(raw.text).trim()) {
+      warnings.push(`${label}: text op has no usable text; dropped`);
+      return null;
+    }
+    res = textBlock(raw);
+  } else if (kind === 'rect') {
+    res = rectZone(raw);
+  } else {
+    res = blurZone(raw);
+  }
+  for (const w of res.warnings) warnings.push(w);
+  return res.op;
+}
+
+function parseAnnotation(raw, index, warnings) {
+  const label = `annotation ${index}`;
+  if (!isObj(raw)) { warnings.push(`${label}: not an object; dropped`); return null; }
+  for (const key of Object.keys(raw)) {
+    if (!ANNOTATION_KEYS.includes(key)) warnings.push(`${label}: unknown key "${key}" ignored`);
+  }
+  const rawTime = toNum(raw.time);
+  if (!Number.isFinite(rawTime) || rawTime < 0) {
+    warnings.push(`${label}: invalid time ${show(raw.time)}; dropped`);
+    return null;
+  }
+  const out = { time: r3(Math.min(rawTime, MAX_TIME)) };
+  for (const key of ['id', 'pinId']) {
+    const v = raw[key];
+    if (v === undefined) continue;
+    if (typeof v === 'string' && v.trim()) {
+      const s = v.trim();
+      out[key] = s.length > FEEDBACK_LIMITS.id ? s.slice(0, FEEDBACK_LIMITS.id) : s;
+      if (out[key].length !== s.length) warnings.push(`${label}: ${key} truncated to ${FEEDBACK_LIMITS.id} characters`);
+    } else {
+      warnings.push(`${label}: ${key} is not a non-empty string; ignored`);
+    }
+  }
+  const opsIn = raw.ops === undefined ? [] : raw.ops;
+  const ops = [];
+  if (!Array.isArray(opsIn)) {
+    warnings.push(`${label}: ops is not an array; using none`);
+  } else {
+    const shown = Math.min(opsIn.length, FEEDBACK_LIMITS.opsPerAnnotation);
+    if (opsIn.length > shown) warnings.push(`${label}: ops beyond ${FEEDBACK_LIMITS.opsPerAnnotation} were not validated`);
+    for (let i = 0; i < shown; i++) {
+      const op = parseOp(opsIn[i], `${label} op ${i}`, warnings);
+      if (op) ops.push(op);
+    }
+  }
+  out.ops = ops;
+  return out;
+}
+
+// parseReviewDocument(text) -> { doc, errors, warnings }; never throws.
+// Accepts a JSON string (BOM tolerated) or an already-parsed object. Fatal
+// problems (bad JSON, non-object, wrong format/version, forbidden keys,
+// nesting over the depth cap) yield doc:null + errors; per-item junk is
+// repaired or dropped with warnings, and unknown keys are dropped with
+// warnings. On success doc = { format, version, project?, comments, annotations }.
+export function parseReviewDocument(input) {
+  const errors = [];
+  const warnings = [];
+  let doc = null;
+  try {
+    let raw = input;
+    if (typeof raw === 'string') {
+      const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+      try {
+        raw = JSON.parse(text);
+      } catch (e) {
+        errors.push(`review doc is not valid JSON: ${e.message}`);
+        return { doc: null, errors, warnings };
+      }
+    }
+    if (!isObj(raw)) {
+      errors.push('review doc must be an object');
+      return { doc: null, errors, warnings };
+    }
+    assertSafe(raw);
+    if (raw.format !== REVIEW_FORMAT) {
+      errors.push(`format must be "${REVIEW_FORMAT}" (got ${show(raw.format)})`);
+      return { doc: null, errors, warnings };
+    }
+    if (raw.version !== REVIEW_VERSION) {
+      errors.push(`version must be ${REVIEW_VERSION} (got ${show(raw.version)})`);
+      return { doc: null, errors, warnings };
+    }
+    for (const key of Object.keys(raw)) {
+      if (!TOP_KEYS.includes(key)) warnings.push(`unknown top-level key "${key}" ignored`);
+    }
+    doc = { format: REVIEW_FORMAT, version: REVIEW_VERSION };
+    if (raw.project !== undefined) {
+      if (typeof raw.project === 'string' && raw.project.trim()) {
+        doc.project = raw.project.trim().slice(0, FEEDBACK_LIMITS.projectName);
+      } else {
+        warnings.push('project is not a non-empty string; ignored');
+      }
+    }
+    let commentsIn = raw.comments;
+    if (commentsIn === undefined) {
+      warnings.push('no comments array; using none');
+      commentsIn = [];
+    } else if (!Array.isArray(commentsIn)) {
+      warnings.push('comments is not an array; using none');
+      commentsIn = [];
+    }
+    const norm = normalizeFeedbackPins(commentsIn, { maxPins: FEEDBACK_LIMITS.pins });
+    for (const w of norm.warnings) warnings.push(w);
+    doc.comments = norm.pins;
+
+    let annIn = raw.annotations;
+    if (annIn === undefined) annIn = [];
+    else if (!Array.isArray(annIn)) {
+      warnings.push('annotations is not an array; using none');
+      annIn = [];
+    }
+    if (annIn.length > FEEDBACK_LIMITS.annotations) {
+      warnings.push(`too many annotations (${annIn.length} > ${FEEDBACK_LIMITS.annotations}); kept the first ${FEEDBACK_LIMITS.annotations}`);
+      annIn = annIn.slice(0, FEEDBACK_LIMITS.annotations);
+    }
+    const annotations = [];
+    for (let i = 0; i < annIn.length; i++) {
+      const a = parseAnnotation(annIn[i], i, warnings);
+      if (a) annotations.push(a);
+    }
+    doc.annotations = annotations;
+  } catch (e) {
+    errors.push((e && e.message) || String(e));
+    return { doc: null, errors, warnings };
+  }
+  return { doc, errors, warnings };
+}

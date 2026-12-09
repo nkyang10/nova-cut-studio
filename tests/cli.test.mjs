@@ -1816,3 +1816,171 @@ test('export --encoder is MP4/MOV-only: webm warns and ignores it', () => {
     JSON.stringify(r.json.data.warnings));
   assert.equal(r.json.data.encoder, 'libx264', 'no encoder selection rides in settings for webm');
 });
+
+// ---------------------------------------------------------------------------
+// feedback-import - Sprint 17A, task-36. Hermetic: a synthetic project with a
+// 5s timeline (one media entry + one clip, no ffprobe) + a novacut-review JSON
+// temp file. Comments land as 💬 markers - the project model's only pin-like
+// store until S17-B ships a richer comment store - asserted through the saved
+// project JSON plus the documented data contract
+// { imported, comments, warnings, markersAdded }.
+// ---------------------------------------------------------------------------
+
+const feedbackFixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 'feedback-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        {
+          id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+          clips: [{
+            id: 'clip_1', mediaId: 'media_1', start: 0, inPoint: 0, duration: 5, speed: 1,
+            volume: 1, opacity: 1, muted: false,
+            transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+            title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+          }]
+        }
+      ],
+      media: [{
+        id: 'media_1', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 10,
+        width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null
+      }],
+      subtitles: [],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+const reviewJson = (name, doc) => {
+  const p = nodePath.join(TMP, name);
+  fs.writeFileSync(p, typeof doc === 'string' ? doc : JSON.stringify(doc));
+  return p;
+};
+
+test('feedback-import attaches comments as 💬 markers and saves', () => {
+  const p = feedbackFixture('t-feedback-main.ncproj');
+  const f = reviewJson('t-feedback-main.json', {
+    format: 'novacut-review', version: 1, project: 'feedback-fixture',
+    comments: [
+      { time: 2.5, author: 'Bob', text: 'trim this' },
+      { time: 1, author: 'Alice', label: 'hook', text: 'punchier intro' }
+    ],
+    annotations: []
+  });
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.imported, 2);
+  assert.equal(r.json.data.comments, 2);
+  assert.equal(r.json.data.markersAdded, 2);
+  assert.deepEqual(r.json.data.warnings, []);
+  assert.notEqual(fs.readFileSync(p, 'utf8'), before, 'the project must be saved');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const labels = saved.project.markers.map(m => m.label);
+  assert.ok(labels.includes('💬 Alice · hook: punchier intro'), JSON.stringify(labels));
+  assert.ok(labels.includes('💬 Bob: trim this'), JSON.stringify(labels));
+  // markers are sorted by time even though the file listed Bob first
+  assert.deepEqual(saved.project.markers.map(m => m.time), [1, 2.5]);
+});
+
+test('feedback-import --dry-run reports without writing (--no-save too)', () => {
+  const p = feedbackFixture('t-feedback-dry.ncproj');
+  const f = reviewJson('t-feedback-dry.json', {
+    format: 'novacut-review', version: 1,
+    comments: [{ time: 1, author: 'A', text: 'x' }]
+  });
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['feedback-import', '--project', p, '--file', f, '--dry-run']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.markersAdded, 1);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+  const r2 = run(['feedback-import', '--project', p, '--file', f, '--no-save']);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write either');
+  // and a normal run after the dry runs does write
+  const r3 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r3.code, 0, r3.json && r3.json.error);
+  assert.notEqual(fs.readFileSync(p, 'utf8'), before);
+});
+
+test('feedback-import clamps comments beyond the timeline and warns', () => {
+  const p = feedbackFixture('t-feedback-clamp.ncproj');
+  const f = reviewJson('t-feedback-clamp.json', {
+    format: 'novacut-review', version: 1,
+    comments: [{ time: 99, author: 'Late', text: 'way past the end' }]
+  });
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.markersAdded, 1);
+  assert.ok(r.json.data.warnings.some(w => /clamp/i.test(w)), JSON.stringify(r.json.data.warnings));
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(saved.project.markers.length, 1);
+  assert.equal(saved.project.markers[0].time, 5); // clamped to the 5s timeline
+});
+
+test('feedback-import warns when the review names a different project', () => {
+  const p = feedbackFixture('t-feedback-mismatch.ncproj');
+  const f = reviewJson('t-feedback-mismatch.json', {
+    format: 'novacut-review', version: 1, project: 'Some Other Cut',
+    comments: [{ time: 1, author: 'A', text: 'x' }]
+  });
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.ok(r.json.data.warnings.some(w => /Some Other Cut/.test(w)), JSON.stringify(r.json.data.warnings));
+});
+
+test('feedback-import rejects bad review documents and usage errors (exit 2)', () => {
+  const p = feedbackFixture('t-feedback-bad.ncproj');
+  const cases = [
+    ['t-feedback-bad1.json', 'this is not json'],
+    ['t-feedback-bad2.json', JSON.stringify({ format: 'nope', version: 1, comments: [] })],
+    ['t-feedback-bad3.json', JSON.stringify({ format: 'novacut-review', version: 9, comments: [] })],
+    ['t-feedback-bad4.json', '{"format":"novacut-review","version":1,"comments":[],"__proto__":{"polluted":true}}']
+  ];
+  for (const [name, content] of cases) {
+    const f = nodePath.join(TMP, name);
+    fs.writeFileSync(f, content);
+    const r = run(['feedback-import', '--project', p, '--file', f]);
+    assert.equal(r.code, 2, `${name} must exit 2, got ${r.code}`);
+    assert.equal(r.json.ok, false);
+    assert.ok(/review/i.test(r.json.error || ''), `error must explain: ${r.json && r.json.error}`);
+  }
+  const missingFile = run(['feedback-import', '--project', p, '--file', nodePath.join(TMP, 'does-not-exist.json')]);
+  assert.equal(missingFile.code, 2);
+  const missingProject = run(['feedback-import', '--file', nodePath.join(TMP, 't-feedback-bad1.json')]);
+  assert.equal(missingProject.code, 2);
+  const missingFileArg = run(['feedback-import', '--project', p]);
+  assert.equal(missingFileArg.code, 2);
+  // the project was never touched by any failed run
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(saved.project.markers.length, 0);
+});
+
+test('feedback-import on a comment-less review imports zero with a warning', () => {
+  const p = feedbackFixture('t-feedback-empty.ncproj');
+  const f = reviewJson('t-feedback-empty.json', { format: 'novacut-review', version: 1 });
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.imported, 0);
+  assert.equal(r.json.data.markersAdded, 0);
+  assert.ok(r.json.data.warnings.length > 0);
+});
+
+test('help lists feedback-import and documents its contract', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('feedback-import'), 'help must list feedback-import');
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('feedback-import --project'), 'help must carry an example');
+  assert.ok(blob.includes('novacut-review'), 'help must document the review format');
+  assert.ok(blob.includes('markersAdded'), 'help must document the data shape');
+});
