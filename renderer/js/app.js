@@ -63,11 +63,16 @@ import {
 } from './scenes.js';
 // Sprint 13B (task-33): the shipped multicam engine + the GUI helpers and
 // switch-preview session cache appended to it in S13-B.
+// Sprint 33B (task-67): the S33-A podcast auto-switch engine (audioEnergyPlan
+// + driftCorrection) + the pure GUI helpers appended to it in S33-B
+// (extractWarnings/planStats/driftStats) + the preview-cache reader the
+// apply flow uses for the cached proposal.
 import {
   correlationSync, planAngleSwitches, flattenMulticamPlan,
-  setSwitchPreview, clearSwitchPreview,
+  setSwitchPreview, clearSwitchPreview, getSwitchPreview,
   angleBadgeLabel, groupColor, planDurationForGroup, planBoundariesForGroup,
-  multicamFragmentLayout, MULTICAM_NAME_MAX
+  multicamFragmentLayout, MULTICAM_NAME_MAX,
+  audioEnergyPlan, driftCorrection, extractWarnings, planStats, driftStats
 } from './multicam.js';
 // Sprint 14B (task-34): the shipped cover engine + the pure GUI helpers
 // appended to it in S14-B (field visibility, preview-fit math, cover-crop
@@ -6103,10 +6108,38 @@ function renderBrollSuggestions() {
 // one clip are NOT contiguous on the timeline (other angles play between
 // them - the tape-pause model) and applyAutoCutPlan lays fragments
 // back-to-back from a single shift. Locked tracks veto the whole apply.
+//
+// SPRINT 33B (task-67) ADDITIONS - the podcast auto-switch surface:
+//   ⚡ Auto-switch plan  runs the S33-A audioEnergyPlan over the group's
+//     program span, every angle decoded through the SAME getWordAudio PCM
+//     path the sync action uses. The plan is a PROPOSAL: it lands in the
+//     switch-preview session cache (the ruler-tick overlay the existing
+//     controls already read/write) and is NEVER auto-applied. Both S33-A
+//     engine functions return a BARE array with the warnings attached as an
+//     own `warnings` property (documented S33-A quirk) - extractWarnings()
+//     pulls them for the toasts.
+//   🎯 Correct drift    runs the S33-A driftCorrection against angle[0]'s
+//     samples; results are session-only (mcDriftResults) and rendered as an
+//     old -> new + delta + confidence panel; the explicit apply writes the
+//     refined offsets in ONE history step through the same bulk pattern as
+//     sync (the store still exposes no offset setter - see above).
+//   ✂ Apply cut plan now applies the CACHED PROPOSAL when one exists (the
+//     ruler ticks the user sees are exactly what gets cut; 👁 Preview plan
+//     and ⚡ Auto-switch plan are the only writers) and flattens THE PLAN
+//     BEING APPLIED (a group view with switches := plan) instead of the
+//     stored group.switches - the stored list can be empty (never applied
+//     yet) or stale, and the applied plan is persisted on the group in the
+//     same step, so flattening the stored list would desync the rebuilt
+//     program from the project record.
 
-let mcRunId = 0;                 // sync-run guard (superseded runs bail out)
+let mcRunId = 0;                 // sync/auto/drift-run guard (superseded runs bail out)
 const mcSyncResults = new Map(); // groupId -> { [clipId]: { offsetSec, confidence, ok, note? } }
 const mcPlanPrefs = new Map();   // groupId -> { intervalSec, snap } (survives card re-renders)
+// Sprint 33B (task-67): the drift-correction panel state (session-only, like
+// mcSyncResults - the data model persists offsetSec, not confidence) and a
+// snapshot of the last ⚡ run for the ?dev=1 hooks.
+const mcDriftResults = new Map(); // groupId -> [{ clipId, oldOffsetSec, newOffsetSec, deltaSec, confidence, warnings }]
+let mcLastAutoPlan = null;        // { groupId, plan, warnings, stats } | null
 
 function findMcGroup(id) {
   const groups = Array.isArray(state.project.multicamGroups) ? state.project.multicamGroups : [];
@@ -6286,6 +6319,12 @@ function buildMulticamCard(group, gIndex) {
   }
   card.appendChild(rows);
 
+  // ---- drift-correction results panel (Sprint 33B; session-only) ----
+  const drift = mcDriftResults.get(group.id);
+  if (Array.isArray(drift) && drift.length) {
+    card.appendChild(buildMcDriftPanel(group, drift));
+  }
+
   // ---- sync action ----
   const actions = document.createElement('div');
   actions.className = 'mc-card-actions';
@@ -6294,7 +6333,20 @@ function buildMulticamCard(group, gIndex) {
   syncBtn.textContent = t('multicam.sync');
   syncBtn.title = t('multicam.sync.title');
   syncBtn.addEventListener('click', () => syncGroupAngles(group));
-  actions.appendChild(syncBtn);
+  // Sprint 33B (task-67): the two podcast auto-switch actions sit next to
+  // the sync action - both decode every angle through the SAME getWordAudio
+  // PCM path (see autoSwitchPlan / correctGroupDrift).
+  const autoBtn = document.createElement('button');
+  autoBtn.className = 'tbtn mc-auto';
+  autoBtn.textContent = t('multicam.auto');
+  autoBtn.title = t('multicam.auto.title');
+  autoBtn.addEventListener('click', () => autoSwitchPlan(group));
+  const driftBtn = document.createElement('button');
+  driftBtn.className = 'tbtn mc-drift';
+  driftBtn.textContent = t('multicam.drift');
+  driftBtn.title = t('multicam.drift.title');
+  driftBtn.addEventListener('click', () => correctGroupDrift(group));
+  actions.append(syncBtn, autoBtn, driftBtn);
   card.appendChild(actions);
 
   // ---- switch plan controls ----
@@ -6387,6 +6439,7 @@ function deleteMulticamGroup(group) {
   if (!removeMulticamGroup(group.id)) { toast(t('multicam.delete.fail'), 'warn'); return; }
   clearSwitchPreview(group.id);
   mcSyncResults.delete(group.id);
+  mcDriftResults.delete(group.id); // Sprint 33B: the drift panel is session-only
   mcPlanPrefs.delete(group.id);
   renderMulticamGroups();
   renderMcSelection();
@@ -6512,6 +6565,247 @@ async function syncGroupAngles(group) {
   setStatus(t('multicam.sync.status', { name: group.name, parts: parts.join(', ') }));
 }
 
+// ---------- Sprint 33B (task-67): podcast multicam auto-switch ----------
+// "⚡ Auto-switch plan" + "🎯 Correct drift" - the phase-4 pain #5 answers
+// ("cutting a 60-min 2-cam episode angle-by-angle is still grind work").
+// Both actions decode every angle's media through getWordAudio - the SAME
+// PCM path the sync action uses (/__media/ fetch -> decodeAudioData -> mono
+// mixdown, cached per mediaId - see the wordtiming section above) - and feed
+// the S33-A engine. The engine's bare-array + attached-`warnings` return
+// shape is unwrapped with multicam.js extractWarnings/planStats/driftStats.
+
+// "⚡ Auto-switch plan": run audioEnergyPlan over the group's program span.
+// The plan is a PROPOSAL - it lands in the switch-preview session cache (the
+// ruler-tick overlay timeline.js paints; 👁 Preview plan writes the same
+// cache), so the user can inspect/adjust it and ✂ Apply cut plan is the only
+// thing that materialises it. NOTHING is written to the project here.
+async function autoSwitchPlan(group) {
+  const runId = ++mcRunId;
+  const g = findMcGroup(group.id);
+  if (!g) { renderMulticamGroups(); return; }
+  if (g.angles.length < 2) { toast(t('multicam.auto.need'), 'warn'); return; }
+  setStatus(t('multicam.auto.decoding', { n: g.angles.length }));
+  toast(t('multicam.auto.start', { n: g.angles.length, name: g.name }), 'info', 2400);
+  // Decode every angle (the sync action's loop shape). Angles without audio
+  // (or with a failed decode) are simply absent from samplesByMedia - the
+  // engine warns per angle ("it can never win a window") and keeps planning.
+  const samplesByMedia = {};
+  let failed = 0;
+  for (let k = 0; k < g.angles.length; k++) {
+    if (runId !== mcRunId) return; // superseded by a newer sync/auto/drift run
+    const angle = g.angles[k];
+    const clip = getClip(angle.clipId);
+    const media = clip ? getMedia(clip.mediaId) : null;
+    const hasAudio = !!media && media.kind !== 'image' && media.hasAudio !== false;
+    if (!hasAudio) { failed++; continue; }
+    let audio;
+    try {
+      audio = await getWordAudio(media);
+    } catch (e) {
+      if (runId !== mcRunId) return;
+      failed++;
+      continue;
+    }
+    if (runId !== mcRunId) return;
+    if (audio && clip) {
+      samplesByMedia[clip.mediaId] = { samples: audio.samples, sampleRate: audio.sampleRate };
+    }
+    if (runId === mcRunId) setStatus(t('multicam.auto.progress', { i: k + 1, total: g.angles.length }));
+  }
+  if (runId !== mcRunId) return;
+  // The run survived awaits: re-find the group (an undo during the run
+  // replaced state.project wholesale) before writing the proposal.
+  const gNow = findMcGroup(group.id);
+  if (!gNow) {
+    clearSwitchPreview(group.id);
+    renderMulticamGroups();
+    toast(t('multicam.run.changed'), 'warn', 3800);
+    return;
+  }
+  const plan = audioEnergyPlan({ group: gNow, clips: allClips(), samplesByMedia });
+  const warnings = extractWarnings(plan); // bare array + attached .warnings quirk
+  const stats = planStats(plan);
+  mcLastAutoPlan = { groupId: gNow.id, plan: plan.map(s => ({ start: s.start, end: s.end, angleIndex: s.angleIndex })), warnings, stats };
+  if (stats.windows) {
+    setSwitchPreview(gNow.id, plan); // the proposal overlay: ruler ticks
+  } else {
+    clearSwitchPreview(gNow.id); // nothing to propose: drop any stale ticks
+  }
+  if (stats.windows) {
+    const wins = stats.windows === 1 ? t('multicam.windows.one') : t('multicam.windows.many', { n: stats.windows });
+    const sw = stats.switches === 1 ? t('multicam.switches.one') : t('multicam.switches.many', { n: stats.switches });
+    toast(t('multicam.auto.done', { wins, switches: sw }) + t('multicam.auto.proposal'), 'good', 5600);
+    setStatus(t('multicam.auto.done.status', { name: gNow.name, n: stats.windows }));
+  } else {
+    toast(t('multicam.auto.empty'), 'warn', 4600);
+    setStatus(t('multicam.auto.empty.status', { name: gNow.name }));
+  }
+  if (failed) toast(t('multicam.auto.failed', { n: failed }), 'warn', 4200);
+  for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  if (warnings.length > 3) toast(warnings.length - 3 === 1 ? t('multicam.morewarn.one') : t('multicam.morewarn.many', { n: warnings.length - 3 }), 'warn', 5200);
+}
+
+// "🎯 Correct drift": run driftCorrection against angle[0]'s samples (the
+// group reference - its offset is 0 by convention and excluded from the
+// output). The results are SESSION-ONLY (mcDriftResults): the card renders
+// an old -> new + delta + confidence panel; the explicit apply below is the
+// only thing that writes them, in ONE history step.
+async function correctGroupDrift(group) {
+  const runId = ++mcRunId;
+  const g = findMcGroup(group.id);
+  if (!g) { renderMulticamGroups(); return; }
+  if (g.angles.length < 2) { toast(t('multicam.drift.need'), 'warn'); return; }
+  setStatus(t('multicam.drift.decoding', { n: g.angles.length }));
+  toast(t('multicam.drift.start', { n: g.angles.length, name: g.name }), 'info', 2400);
+  // Decode every angle in angle order: decoded[0] is the reference, the rest
+  // feed samplesByAngle (the engine's PCM contract shape per media).
+  const decoded = [];
+  let failed = 0;
+  for (let k = 0; k < g.angles.length; k++) {
+    if (runId !== mcRunId) return; // superseded by a newer sync/auto/drift run
+    const angle = g.angles[k];
+    const clip = getClip(angle.clipId);
+    const media = clip ? getMedia(clip.mediaId) : null;
+    const hasAudio = !!media && media.kind !== 'image' && media.hasAudio !== false;
+    if (!hasAudio) { failed++; decoded.push(null); continue; }
+    let audio;
+    try {
+      audio = await getWordAudio(media);
+    } catch (e) {
+      if (runId !== mcRunId) return;
+      failed++;
+      decoded.push(null);
+      continue;
+    }
+    if (runId !== mcRunId) return;
+    decoded.push(audio ? { samples: audio.samples, sampleRate: audio.sampleRate } : null);
+    if (runId === mcRunId) setStatus(t('multicam.drift.progress', { i: k + 1, total: g.angles.length }));
+  }
+  if (runId !== mcRunId) return;
+  // The run survived awaits: re-find the group before writing the panel.
+  const gNow = findMcGroup(group.id);
+  if (!gNow) {
+    mcDriftResults.delete(group.id);
+    renderMulticamGroups();
+    toast(t('multicam.run.changed'), 'warn', 3800);
+    return;
+  }
+  const ref = decoded[0];
+  const samplesByRef = ref || { samples: null, sampleRate: 0 }; // engine warns when invalid
+  const samplesByAngle = {};
+  for (let k = 1; k < gNow.angles.length; k++) {
+    const hit = decoded[k];
+    if (hit) samplesByAngle[gNow.angles[k].clipId] = hit;
+  }
+  const corr = driftCorrection({ group: gNow, samplesByRef, samplesByAngle });
+  const warnings = extractWarnings(corr); // bare array + attached .warnings quirk
+  mcDriftResults.set(gNow.id, corr.map(e => ({ ...e }))); // fresh copies for the panel
+  renderMulticamGroups();
+  const stats = driftStats(corr);
+  const kind = stats.refined ? ((failed || stats.kept) ? 'warn' : 'good') : ((failed || stats.total) ? 'warn' : 'info');
+  toast(t('multicam.drift.done', { refined: stats.refined, kept: stats.kept })
+    + (failed ? ' · ' + t('multicam.sync.failed', { n: failed }) : ''), kind, 4600);
+  setStatus(t('multicam.drift.done.status', { name: gNow.name, refined: stats.refined, total: stats.total }));
+  for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  if (warnings.length > 3) toast(warnings.length - 3 === 1 ? t('multicam.morewarn.one') : t('multicam.morewarn.many', { n: warnings.length - 3 }), 'warn', 5200);
+}
+
+// Write the refined offsets in ONE history step (the S13-B bulk pattern -
+// see the section header): the store exposes NO per-angle offset setter, and
+// remove+re-add would reorder the rotation and burn extra undo steps. Only
+// angles whose refined offset differs are patched; the panel clears after
+// the write (its numbers are now the stored ones).
+function applyDriftOffsets(group) {
+  const g = findMcGroup(group.id);
+  const results = mcDriftResults.get(group.id);
+  if (!g || !Array.isArray(results) || !results.length) { renderMulticamGroups(); return; }
+  // The angles whose refined offset ACTUALLY differs - collected with a loop
+  // (not some()/filter() side effects: some() short-circuits and would
+  // undercount the toast). Kept entries (deltaSec 0) are no-ops here.
+  const pending = [];
+  for (const a of g.angles) {
+    const hit = results.find(r => r && r.clipId === a.clipId);
+    if (hit && Number.isFinite(hit.newOffsetSec) && hit.newOffsetSec !== Number(a.offsetSec)) {
+      pending.push({ angle: a, newOffsetSec: hit.newOffsetSec });
+    }
+  }
+  if (!pending.length) {
+    toast(t('multicam.drift.nochange'), 'info', 3600);
+    return;
+  }
+  pushHistory();
+  for (const p of pending) p.angle.offsetSec = p.newOffsetSec;
+  emit('change');
+  mcDriftResults.delete(group.id);
+  renderMulticamGroups();
+  toast(t('multicam.drift.applied', { n: pending.length }), 'good', 4200);
+  setStatus(t('multicam.drift.applied.status', { name: g.name, n: pending.length }));
+}
+
+// The 🎯 drift results panel: one row per non-reference angle (badge, clip
+// name, old -> new offset, delta title, confidence chip - kept entries wear
+// the low-conf chip + their per-entry warning line), then the two exits:
+// ✔ write the refined offsets (one undo step) or dismiss (clear the panel -
+// nothing was written yet).
+function buildMcDriftPanel(group, results) {
+  const panel = document.createElement('div');
+  panel.className = 'mc-drift';
+  const head = document.createElement('div');
+  head.className = 'export-targets-head';
+  head.textContent = t('multicam.drift.panel.head');
+  panel.appendChild(head);
+  const fmt = (v) => `${Number(v) > 0 ? '+' : ''}${Number(v)}s`;
+  for (const entry of results) {
+    const row = document.createElement('div');
+    row.className = 'mc-drift-row';
+    const ai = group.angles.findIndex(a => a && a.clipId === entry.clipId);
+    const badge = document.createElement('span');
+    badge.className = 'mc-badge';
+    badge.textContent = ai >= 0 ? angleBadgeLabel(ai) : '?';
+    const name = document.createElement('span');
+    name.className = 'mc-clipname';
+    name.textContent = mcAngleClipName(entry.clipId);
+    const change = document.createElement('span');
+    change.className = 'mc-drift-change';
+    change.textContent = `${fmt(entry.oldOffsetSec)} → ${fmt(entry.newOffsetSec)}`;
+    change.title = t('multicam.drift.change.title', { delta: fmt(entry.deltaSec) });
+    const conf = document.createElement('span');
+    const moved = Number(entry.deltaSec) !== 0;
+    const pct = Math.round((Number(entry.confidence) || 0) * 100);
+    conf.className = 'mc-conf ' + (moved ? 'ok' : 'warn');
+    conf.textContent = moved ? `✓ ${pct}%` : t('multicam.conf.low', { pct });
+    conf.title = moved ? t('multicam.drift.conf.ok.title') : t('multicam.drift.conf.kept.title');
+    row.append(badge, name, change, conf);
+    panel.appendChild(row);
+    const warnList = Array.isArray(entry.warnings) ? entry.warnings : [];
+    if (warnList.length) {
+      const warn = document.createElement('div');
+      warn.className = 'mc-drift-warn';
+      warn.textContent = warnList[0];
+      warn.title = warnList.join('\n');
+      panel.appendChild(warn);
+    }
+  }
+  const foot = document.createElement('div');
+  foot.className = 'mc-drift-actions';
+  const applyBtn = document.createElement('button');
+  applyBtn.className = 'tbtn accent mc-drift-apply';
+  applyBtn.textContent = t('multicam.drift.apply');
+  applyBtn.title = t('multicam.drift.apply.title');
+  applyBtn.addEventListener('click', () => applyDriftOffsets(group));
+  const dismissBtn = document.createElement('button');
+  dismissBtn.className = 'tbtn mc-drift-dismiss';
+  dismissBtn.textContent = t('multicam.drift.dismiss');
+  dismissBtn.title = t('multicam.drift.dismiss.title');
+  dismissBtn.addEventListener('click', () => {
+    mcDriftResults.delete(group.id);
+    renderMulticamGroups();
+  });
+  foot.append(applyBtn, dismissBtn);
+  panel.appendChild(foot);
+  return panel;
+}
+
 // Shared by Preview + Apply: the plan from the card's current controls.
 // Duration = the latest angle-clip end (planDurationForGroup); boundaries
 // come from the scenes.js session cache when the snap box is checked.
@@ -6596,10 +6890,25 @@ function mcFragmentFrom(clip) {
 function applyMulticamPlan(group, ctl) {
   const g = findMcGroup(group.id);
   if (!g) { renderMulticamGroups(); return; }
-  const res = multicamPlanForGroup(g, ctl);
-  if (!res) return;
-  const plan = res.plan;
-  const { ops, warnings } = flattenMulticamPlan({ group: g, clips: allClips() });
+  // Sprint 33B: the plan to apply = the cached PROPOSAL when one exists
+  // (👁 Preview plan or ⚡ Auto-switch plan wrote it - the ruler ticks the
+  // user sees are exactly this), otherwise a fresh plan from the card's
+  // controls. The flatten below consumes THE PLAN BEING APPLIED (a group
+  // view with switches := plan), not the stored group.switches: the stored
+  // list can be empty (never applied yet) or stale, and the applied plan is
+  // persisted on the group in this same step - flattening the stored list
+  // would desync the rebuilt program from the project record (the S13-B
+  // original flattened g.switches; the two only matched after a prior apply).
+  const cached = getSwitchPreview(g.id);
+  let plan;
+  if (cached && cached.length) {
+    plan = cached;
+  } else {
+    const res = multicamPlanForGroup(g, ctl);
+    if (!res) return;
+    plan = res.plan;
+  }
+  const { ops, warnings } = flattenMulticamPlan({ group: { ...g, switches: plan }, clips: allClips() });
   if (!ops.length) {
     toast(t('multicam.plan.nofragments', { w: warnings[0] || t('multicam.plan.nothing') }), 'warn', 4600);
     return;
@@ -6652,7 +6961,8 @@ function applyMulticamPlan(group, ctl) {
   // Persist the applied plan on the group IN THE SAME history step: the
   // project then records what the program is (setGroupSwitches would burn a
   // second undo step; the plan is valid by construction - planAngleSwitches
-  // output, angleIndex within range).
+  // or the cached ⚡/👁 proposal, angleIndex within range: angle removal
+  // clears the preview cache, and the engine indexes the same angle list).
   g.switches = plan.map(s => ({ start: s.start, end: s.end, angleIndex: s.angleIndex }));
   clearSwitchPreview(g.id); // plan materialised - the preview ticks go away
   state.selection.clear();
@@ -9086,6 +9396,9 @@ function openHelp() {
       [t('help.row.autocutreview'), t('help.row.autocutreview.keys')],
       [t('help.row.scenecuts'), 'Ctrl + Shift + D'],
       [t('help.row.multicam'), t('help.row.multicam.keys')],
+      // Sprint 33B: podcast multicam auto-switch + drift correction (inside the
+      // Multicam modal - ⚡ Audio-switch plan, 🎯 Drift correction)
+      [t('help.row.multicam.auto'), t('help.row.multicam.auto.keys')],
       [t('help.row.covers'), t('help.row.covers.keys')],
       // Sprint 23B: context previews live inside the Covers modal
       [t('help.row.ctxpreview'), t('help.row.ctxpreview.keys')],
@@ -10029,7 +10342,11 @@ async function boot() {
       // Sprint 26C (task-58): batch relink wizard
       openRelinkBatch, closeRelinkBatch, relinkMediaBatch,
       // Sprint 27 (task-59): project health report
-      openProjectHealth, closeProjectHealth, getProjectHealthReport: () => healthLast
+      openProjectHealth, closeProjectHealth, getProjectHealthReport: () => healthLast,
+      // Sprint 33B (task-67): podcast multicam auto-switch - the two card
+      // actions + session inspection (last ⚡ plan snapshot, drift panel state)
+      autoSwitchPlan, correctGroupDrift, applyDriftOffsets,
+      getMcAutoPlan: () => mcLastAutoPlan, getMcDriftResults: () => mcDriftResults
     };
   }
 }

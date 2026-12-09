@@ -2151,3 +2151,42 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .sub-preview-line + .sub-preview-line {
   border-top: 1px dashed rgba(255, 61, 127, .25); padding-top: 2px;
 }
+
+/* =====================================================================
+   Sprint 33B (task-67): podcast multicam auto-switch - the ⚡/🎯 card
+   actions share the .tbtn look, so only the 3-button action row and the
+   🎯 drift results panel need new rules. No new animations: everything
+   rides existing transitions, which the S8 reduced-motion collapse gates.
+   ===================================================================== */
+/* Three actions (sync / auto-switch / drift) share one row: wrap instead
+   of squeezing when the card is narrow (later rule wins over the S13-B
+   flex:1 row). */
+.mc-card-actions { flex-wrap: wrap; }
+.mc-card-actions .tbtn { flex: 1 1 auto; min-width: 108px; }
+/* 🎯 drift results panel: one compact old -> new row per non-reference
+   angle + the write/dismiss exits. Session-only, so it reads as a draft:
+   dashed border, muted head. */
+.mc-drift {
+  margin: 8px 0;
+  background: var(--nc-surface);
+  border: 1px dashed var(--nc-border-strong);
+  border-radius: var(--r-sm);
+  padding: 6px 8px;
+}
+.mc-drift .export-targets-head { margin-bottom: 5px; }
+.mc-drift-row {
+  display: flex; align-items: center; gap: 7px;
+  font-size: 11.5px; font-weight: 700;
+  padding: 2px 0;
+}
+.mc-drift-change {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.mc-drift-warn {
+  font-size: 10px; font-weight: 700; color: #B7791F;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0 0 3px 25px;
+}
+.mc-drift-actions { display: flex; gap: 7px; margin-top: 6px; }
+.mc-drift-actions .tbtn { flex: 1; }

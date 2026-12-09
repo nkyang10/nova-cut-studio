@@ -1158,3 +1158,49 @@ export function driftCorrection(args = {}, opts = {}) {
     return finish([]);
   }
 }
+
+// =====================================================================
+// S33-B (task-67) - GUI-side PURE helpers for the podcast auto-switch
+// surface (the Multicam dialog). Same contract as the S13-B additions
+// above: DOM-free, pure, node --test unit-testable. They wrap the S33-A
+// engine's documented RETURN-SHAPE QUIRK - audioEnergyPlan/driftCorrection
+// return a BARE array with the module warnings attached as an own
+// `warnings` property - so app.js never re-derives it at a call site.
+// =====================================================================
+
+// extractWarnings(result): fresh copy of the attached `warnings` array of an
+// audioEnergyPlan/driftCorrection result (both return a BARE array - the
+// property rides along as an own key, it is NOT an entry, so a plain
+// deepEqual against a literal would fail; the GUI extracts instead).
+// Junk-tolerant like the rest of the module: a non-array result, or a
+// missing/non-array `warnings`, yields []. Entries pass through as-is (the
+// engine only ever pushes strings). Pure.
+export function extractWarnings(result) {
+  if (!Array.isArray(result)) return [];
+  const w = result.warnings;
+  return Array.isArray(w) ? w.slice() : [];
+}
+
+// planStats(plan): { windows, switches } counts for the auto-switch toast /
+// status line - windows = plan entries, switches = the INTERIOR boundaries
+// (windows - 1, floored at 0 - exactly the ruler ticks timeline.js paints
+// from the preview cache). Junk -> { windows: 0, switches: 0 }. Pure.
+export function planStats(plan) {
+  const n = Array.isArray(plan) ? plan.length : 0;
+  return { windows: n, switches: Math.max(0, n - 1) };
+}
+
+// driftStats(results): { total, refined, kept } counts for the drift
+// correction toast / status line. An entry counts as REFINED when its
+// deltaSec is a non-zero finite number (the engine keeps deltaSec at
+// exactly 0 on kept offsets so callers can diff cheaply); everything else
+// counts as kept. Junk -> zeros, never throws. Pure.
+export function driftStats(results) {
+  const list = Array.isArray(results) ? results : [];
+  let refined = 0;
+  for (const e of list) {
+    const d = isObj(e) ? Number(e.deltaSec) : NaN;
+    if (Number.isFinite(d) && d !== 0) refined++;
+  }
+  return { total: list.length, refined, kept: list.length - refined };
+}

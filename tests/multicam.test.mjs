@@ -1217,3 +1217,92 @@ test('driftCorrection: deterministic + pure', () => {
   assert.equal(checksum(ref), sumRef);
   assert.equal(checksum(d), sumD);
 });
+
+// ---------------------------------------------------------------------------
+// S33-B (task-67): GUI-side pure helpers - extractWarnings / planStats /
+// driftStats + the proposal -> preview-cache round-trip. Hermetic like the
+// rest of this file: pure DOM-free helpers, S33-A synthetic fixtures above.
+// ---------------------------------------------------------------------------
+
+// The loud-angle fixture from the S33-A block (A wins [0, 10.5), B [10.5, 24)).
+function s33bSamples(dur = 24) {
+  return {
+    ma: { samples: ampSignal(dur, SR_T, [{ from: 0, to: 10.5, amp: 0.8 }, { from: 10.5, to: dur, amp: 0.05 }]), sampleRate: SR_T },
+    mb: { samples: ampSignal(dur, SR_T, [{ from: 0, to: 10.5, amp: 0.05 }, { from: 10.5, to: dur, amp: 0.8 }]), sampleRate: SR_T }
+  };
+}
+
+test('extractWarnings: pulls the attached warnings off a bare-array result', () => {
+  // audioEnergyPlan returns a BARE array with `warnings` riding along as an
+  // own property - the GUI must extract them (documented S33-A quirk).
+  const plan = MC.audioEnergyPlan({ group: epGroup(), clips: epClips() }); // no samples -> warnings
+  assert.ok(plan.warnings.length >= 1);
+  const w = MC.extractWarnings(plan);
+  assert.deepEqual(w, plan.warnings);
+  assert.notEqual(w, plan.warnings, 'a fresh copy - callers cannot mutate the result');
+  // driftCorrection results carry the same shape (per-entry warnings ride on
+  // the entries themselves, the module-level ones on the array)
+  const corr = MC.driftCorrection({
+    group: { angles: [{ clipId: 'a', offsetSec: 0 }, { clipId: 'b', offsetSec: 0 }] },
+    samplesByRef: { samples: new Float32Array(SR * 5), sampleRate: SR }
+  });
+  assert.deepEqual(MC.extractWarnings(corr), corr.warnings);
+  // junk: non-array results and missing/non-array properties degrade to []
+  for (const junk of [undefined, null, 'nope', 42, {}, []]) {
+    assert.deepEqual(MC.extractWarnings(junk), []);
+  }
+  const bare = [];
+  assert.deepEqual(MC.extractWarnings(bare), []);
+  bare.warnings = 'not an array';
+  assert.deepEqual(MC.extractWarnings(bare), []);
+});
+
+test('planStats: windows + interior switches, junk-safe', () => {
+  assert.deepEqual(MC.planStats([]), { windows: 0, switches: 0 });
+  assert.deepEqual(MC.planStats([{ start: 0, end: 8, angleIndex: 0 }]), { windows: 1, switches: 0 });
+  const two = [{ start: 0, end: 8, angleIndex: 0 }, { start: 8, end: 24, angleIndex: 1 }];
+  assert.deepEqual(MC.planStats(two), { windows: 2, switches: 1 });
+  // the real engine output feeds it unchanged
+  const plan = MC.audioEnergyPlan({ group: epGroup(), clips: epClips(24), samplesByMedia: s33bSamples() });
+  assert.deepEqual(MC.planStats(plan), { windows: 2, switches: 1 });
+  for (const junk of [undefined, null, 'nope', 42]) {
+    assert.deepEqual(MC.planStats(junk), { windows: 0, switches: 0 });
+  }
+});
+
+test('driftStats: refined = non-zero delta, kept = everything else', () => {
+  assert.deepEqual(MC.driftStats([]), { total: 0, refined: 0, kept: 0 });
+  const results = [
+    { clipId: 'b', oldOffsetSec: 0, newOffsetSec: 0.75, deltaSec: 0.75, confidence: 0.9, warnings: [] },
+    { clipId: 'c', oldOffsetSec: 1.2, newOffsetSec: 1.2, deltaSec: 0, confidence: 0.1, warnings: ['kept'] }
+  ];
+  assert.deepEqual(MC.driftStats(results), { total: 2, refined: 1, kept: 1 });
+  // junk entries / non-array input degrade, never throw
+  assert.deepEqual(MC.driftStats([null, 'x', { deltaSec: 'nope' }]), { total: 3, refined: 0, kept: 3 });
+  for (const junk of [undefined, null, 42]) {
+    assert.deepEqual(MC.driftStats(junk), { total: 0, refined: 0, kept: 0 });
+  }
+  // the real engine output feeds it unchanged (delayed angle = refined)
+  const ref = speechLike(20, SR, 11);
+  const corr = MC.driftCorrection({
+    group: { angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0.2 }] },
+    samplesByRef: { samples: ref, sampleRate: SR },
+    samplesByAngle: { cb: { samples: delayed(ref, SR, 0.75), sampleRate: SR } }
+  });
+  assert.deepEqual(MC.driftStats(corr), { total: 1, refined: 1, kept: 0 });
+});
+
+test('S33-B: the audio-energy plan feeds the preview cache unchanged', () => {
+  // the GUI flow: ⚡ auto-switch writes the engine plan straight into the
+  // switch-preview session cache (the ruler-tick overlay). cleanSwitches
+  // must not alter the engine output (ms-rounded, contiguous from 0, valid
+  // indices by construction), and the cache reads back identically.
+  const plan = MC.audioEnergyPlan({ group: epGroup(), clips: epClips(24), samplesByMedia: s33bSamples() });
+  assert.ok(plan.length >= 2, 'fixture must produce a multi-window plan');
+  MC.setSwitchPreview('g-auto', plan);
+  const cached = MC.getSwitchPreview('g-auto');
+  assert.deepEqual(cached, plan.map(({ start, end, angleIndex }) => ({ start, end, angleIndex })));
+  assert.deepEqual(MC.allSwitchPreviews()['g-auto'], cached);
+  MC.clearSwitchPreview('g-auto');
+  assert.equal(MC.getSwitchPreview('g-auto'), null);
+});
