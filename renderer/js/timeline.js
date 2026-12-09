@@ -115,6 +115,187 @@ function pxPerSec() { return 50 * state.zoom; }
 function timeToX(t) { return HEADER_W + t * pxPerSec(); }
 function xToTime(x) { return (x - HEADER_W) / pxPerSec(); }
 
+// >>> LOD pure helpers (Sprint 15C / task-35) >>>
+// Level-of-detail decisions for painting 1000+ clip timelines. Everything
+// between the markers is a PURE function of its inputs - no browser globals,
+// no module state, no timers, no module loader calls - so
+// tests/timeline-lod.test.mjs can slice this block out, evaluate it, and
+// unit-test the threshold matrix and the perf-guard hysteresis hermetically
+// (the rest of timeline.js binds browser globals at import time and cannot be
+// loaded in Node). Keep the block browser-global-free.
+
+// Threshold constants. Widths are AVERAGE pixels available per visible clip
+// rect (pxPerClip); counts are visible clip counts. Every threshold documented.
+const LOD = Object.freeze({
+  // --- width tiers (avg px per visible clip rect) ---
+  TITLE_MIN_W: 24,   // avg width < 24px -> tier 1: title text + fit/speed badges dropped
+  THUMB_MIN_W: 8,    // avg width < 8px  -> a thumb tile is a sub-8px sliver; tier 1 drops tiles
+  FLAT_MIN_W: 4,     // avg width < 4px  -> tier 2: flat colored rect + thin border only
+  KF_KEEP_W: 16,     // tier 2 keeps editing-aid badges (keyframe diamonds, multicam angle
+                     // badge) only when avg width >= 16px ("generous")
+  // --- aggregate-density escalation (paint cost scales with clip COUNT even when
+  //     each rect is wide enough to decorate) ---
+  DENSE_TIER1_COUNT: 400,   // visible clips >= 400  -> at least tier 1
+  DENSE_TIER2_COUNT: 1500,  // visible clips >= 1500 -> at least tier 2
+  DETAIL_ZOOM: 4,           // zoom >= 4: the user is inspecting fine detail; density-only
+                            // escalation is suppressed there (width tiers still apply)
+  // --- perf guard (paint-time budget, milliseconds) ---
+  PAINT_BUDGET_MS: 12,      // a paint slower than this is an "overrun" (~half a 60fps frame)
+  DEGRADE_AFTER: 2,         // DEGRADE_AFTER consecutive overruns degrade the tier by one
+  RECOVER_FRAMES: 90        // RECOVER_FRAMES consecutive clean paints recover one tier.
+                            // Hysteresis: fast to degrade (2 frames), slow to recover (90),
+                            // and at most ONE tier per recovery interval - the clean counter
+                            // resets on every step, so the tier cannot oscillate.
+});
+
+// Base tier from geometry alone (no perf-guard history). Deterministic + pure:
+// the same viewport state always yields the same tier, whichever way it was
+// reached (zoom, scroll, track layout).
+function lodTier({ visibleClipCount = 0, pxPerClip = 0, zoom = 1, decorationFlags = {} } = {}) {
+  const count = Number.isFinite(visibleClipCount) ? Math.max(0, Math.floor(visibleClipCount)) : 0;
+  if (count === 0) return 0; // nothing painted -> decoration is free
+  const avgW = Number.isFinite(pxPerClip) ? Math.max(0, pxPerClip) : 0;
+  const z = Number.isFinite(zoom) ? zoom : 1; // junk zoom normalizes to 1: density stays active
+  const flags = decorationFlags && typeof decorationFlags === 'object' ? decorationFlags : {};
+  // Assume decoration is present unless explicitly flagged off (worst case).
+  // decorationFlags is advisory: it tells the decision which decoration layers
+  // the view actually carries, so aggregate-density escalation (which exists to
+  // bound per-clip decoration cost) can stand down on a bare view.
+  const costly = flags.titles !== false || flags.thumbs !== false
+    || flags.keyframes !== false || flags.transitions !== false;
+
+  // Width-driven tier. Both the <24px (no title) and <8px (no thumb tiles)
+  // cutoffs land in tier 1, which drops title text AND thumbnail tiles; <4px
+  // is tier 2 (flat rects). The three cutoffs are the legibility ladder.
+  let widthTier = 0;
+  if (avgW < LOD.FLAT_MIN_W) widthTier = 2;
+  else if (avgW < LOD.THUMB_MIN_W) widthTier = 1;
+  else if (avgW < LOD.TITLE_MIN_W) widthTier = 1;
+
+  // Aggregate-density escalation, suppressed on a view with no costly
+  // decoration layers or when zoomed in hard (detail viewing).
+  let tier = widthTier;
+  const densityActive = costly && z < LOD.DETAIL_ZOOM;
+  if (densityActive) {
+    if (count >= LOD.DENSE_TIER2_COUNT) tier = Math.max(tier, 2);
+    else if (count >= LOD.DENSE_TIER1_COUNT) tier = Math.max(tier, 1);
+  }
+  return tier;
+}
+
+// Per-clip decoration allowances for a tier. drawClip consults this; every
+// field is transparently true at tier 0, so a small project paints the exact
+// same calls as before LOD existed.
+function lodClipDetail(tier, pxPerClip = 0) {
+  const t = Math.max(0, Math.min(2, Number.isFinite(tier) ? tier | 0 : 0));
+  const generous = (Number.isFinite(pxPerClip) ? pxPerClip : 0) >= LOD.KF_KEEP_W;
+  return {
+    flat: t >= 2,                  // flat fill instead of gradient
+    shadow: t <= 1,                // selection drop-shadow only below tier 2
+    thumb: t === 0,                // thumbnail / waveform tiles
+    title: t === 0,                // title text + fit/speed/mute badges
+    stripes: t <= 1,               // Auto Cut silence stripes
+    sceneTicks: t <= 1,            // per-clip scene-change ticks
+    badge: t <= 1 || generous,     // multicam angle badge (drawClip also needs w >= 24)
+    diamonds: t <= 1 || generous,  // keyframe diamonds (tier 2 only when generous)
+    handles: t <= 1                // trim handles
+  };
+}
+
+// Perf-guard initial state. Session-only (module state), never persisted.
+function createLodGuard() {
+  return { penalty: 0, over: 0, clean: 0 };
+}
+
+// Advance the perf-guard hysteresis state machine by one paint sample.
+// Fast to degrade: DEGRADE_AFTER consecutive over-budget paints add +1 penalty
+// (capped at 2). Slow to recover: RECOVER_FRAMES consecutive clean paints remove
+// -1 penalty, at most one step per interval (the clean counter resets on every
+// step), and any overrun resets the clean counter - so the effective tier can
+// never oscillate. Pure reducer: returns a NEW state, never mutates the input.
+function advanceLodGuard(state, paintMs, opts = {}) {
+  const s = state && typeof state === 'object' ? state : createLodGuard();
+  const budget = Number.isFinite(opts.budgetMs) && opts.budgetMs > 0 ? opts.budgetMs : LOD.PAINT_BUDGET_MS;
+  const degradeAfter = Number.isFinite(opts.degradeAfter) && opts.degradeAfter > 0
+    ? Math.floor(opts.degradeAfter) : LOD.DEGRADE_AFTER;
+  const recoverFrames = Number.isFinite(opts.recoverFrames) && opts.recoverFrames > 0
+    ? Math.floor(opts.recoverFrames) : LOD.RECOVER_FRAMES;
+  let penalty = Math.max(0, Math.min(2, s.penalty | 0));
+  let over = Math.max(0, s.over | 0);
+  let clean = Math.max(0, s.clean | 0);
+
+  if (Number.isFinite(paintMs) && paintMs > budget) {
+    over += 1;
+    clean = 0;
+    if (over >= degradeAfter) {
+      if (penalty < 2) penalty += 1; // flat (tier 2) is the floor - keep counting, stay capped
+      over = 0;
+    }
+  } else {
+    clean += 1;
+    over = 0;
+    if (penalty > 0 && clean >= recoverFrames) {
+      penalty -= 1;
+      clean = 0;
+    }
+  }
+  return { penalty, over, clean };
+}
+
+// Effective tier = geometry base + guard penalty, clamped to [0, 2].
+function lodEffectiveTier(baseTier, guard) {
+  const base = Math.max(0, Math.min(2, Number.isFinite(baseTier) ? baseTier | 0 : 0));
+  const penalty = guard && Number.isFinite(guard.penalty)
+    ? Math.max(0, Math.min(2, guard.penalty | 0)) : 0;
+  return Math.max(0, Math.min(2, base + penalty));
+}
+// <<< LOD pure helpers <<<
+
+export { LOD, lodTier, lodClipDetail, createLodGuard, advanceLodGuard, lodEffectiveTier };
+
+// --- LOD runtime (Sprint 15C) ---
+// Session-only perf-guard state + the per-paint LOD snapshot that drawClip and
+// drawRuler read. Both are recomputed at the top of every paint; nothing here
+// is persisted with the project.
+let lodGuardState = createLodGuard();
+let lodTierNow = 0;    // effective tier for the paint in progress
+let lodPxPerClip = 0;  // avg visible clip-rect width for the paint in progress
+
+// Visible-clip metrics for the current viewport, in content coordinates.
+// "Visible" = the clip rect intersects the on-screen timeline region
+// [sl + HEADER_W, sl + clientWidth]: the sticky header covers the leftmost
+// HEADER_W px of the scroll viewport. pxPerClip is the average ON-SCREEN width
+// of the visible clip rects (the "available pixel width" the LOD ladder reads).
+// The decoration flags say which layers the view actually carries; they are
+// advisory to lodTier (see the pure block). One cheap arithmetic pass per paint;
+// getMedia/hasKeyframes only run for clips that survive the viewport cull.
+function computeLodMetrics(sl) {
+  const viewLeft = sl + HEADER_W;
+  const viewRight = sl + scrollEl.clientWidth;
+  let count = 0;
+  let sumW = 0;
+  let thumbs = false, keyframes = false, transitions = false;
+  const pps = pxPerSec();
+  for (const track of state.project.tracks) {
+    for (const clip of track.clips) {
+      const x = HEADER_W + clip.start * pps;
+      const x1 = x + clip.duration * pps;
+      if (x1 < viewLeft || x > viewRight) continue; // fully off-screen: cheapest cull first
+      count += 1;
+      sumW += Math.min(x1, viewRight) - Math.max(x, viewLeft);
+      const media = getMedia(clip.mediaId);
+      if (media && ((media.hasVideo && media.thumbUrl) || media.kind === 'audio')) thumbs = true;
+      if (hasKeyframes(clip)) keyframes = true;
+      if (clip.transition) transitions = true;
+    }
+  }
+  return {
+    visibleClipCount: count,
+    pxPerClip: count > 0 ? sumW / count : 0,
+    decorationFlags: { titles: count > 0, thumbs, keyframes, transitions }
+  };
+}
+
 function trackY(track) {
   let y = RULER_H;
   for (const t of state.project.tracks) {
@@ -146,11 +327,34 @@ function resize() {
 // Content is therefore drawn at absolute coordinates; only the sticky chrome
 // (headers at x = sl, ruler at y = st) is positioned from the scroll offsets and
 // repainted on scroll.
+// Paint entry point (Sprint 15C): times the paint and feeds the session perf
+// guard. The guard degrades the LOD tier by one when paints keep exceeding the
+// budget and recovers slowly (hysteresis - see advanceLodGuard in the pure
+// block). Every repaint path (event hooks, scheduleDraw, redrawTimeline) goes
+// through here, so app.js needs no timing wiring.
 function draw() {
+  const t0 = performance.now();
+  paintTimeline();
+  lodGuardState = advanceLodGuard(lodGuardState, performance.now() - t0);
+}
+
+function paintTimeline() {
   resize();
   const p = state.project;
   if (!p) return;
   const sl = scrollEl.scrollLeft, st = scrollEl.scrollTop;
+
+  // LOD decision (Sprint 15C): pick this paint's detail tier from the visible
+  // clip geometry, folded with the session perf-guard penalty. drawClip and
+  // drawRuler read lodTierNow/lodPxPerClip below.
+  const lodMetrics = computeLodMetrics(sl);
+  lodPxPerClip = lodMetrics.pxPerClip;
+  lodTierNow = lodEffectiveTier(lodTier({
+    visibleClipCount: lodMetrics.visibleClipCount,
+    pxPerClip: lodMetrics.pxPerClip,
+    zoom: state.zoom,
+    decorationFlags: lodMetrics.decorationFlags
+  }), lodGuardState);
 
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -422,80 +626,98 @@ function drawClip(clip, track, ty, sl) {
     ? groupColor(Math.max(0, (state.project.multicamGroups || []).indexOf(mcGroup)))
     : null;
 
+  // LOD (Sprint 15C): this paint's decoration allowances. At tier 0 every
+  // field is true, so the blocks below run exactly as they did pre-LOD.
+  const detail = lodClipDetail(lodTierNow, lodPxPerClip);
+
   ctx.save();
-  // soft sticker shadow under selected clips
-  if (selected) {
+  // soft sticker shadow under selected clips (skipped at tier 2: the selection
+  // border color carries the selection there, and shadows are costly in bulk)
+  if (selected && detail.shadow) {
     ctx.shadowColor = 'rgba(255,61,127,.35)';
     ctx.shadowBlur = 10;
   }
   roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
-  const grad = ctx.createLinearGradient(0, y, 0, y + h);
-  grad.addColorStop(0, c1);
-  grad.addColorStop(1, c2);
-  ctx.fillStyle = grad;
+  if (detail.flat) {
+    // tier 2: flat colored rect (first gradient stop), no per-clip gradient
+    ctx.fillStyle = c1;
+  } else {
+    const grad = ctx.createLinearGradient(0, y, 0, y + h);
+    grad.addColorStop(0, c1);
+    grad.addColorStop(1, c2);
+    ctx.fillStyle = grad;
+  }
   ctx.fill();
   ctx.shadowBlur = 0;
   ctx.restore();
 
-  // thumbnails / waveforms
-  if (media) {
-    if (media.hasVideo && media.thumbUrl) ensureThumb(media, clip);
-    else if (media.hasVideo && media.kind !== 'image') ensureProxyThumb(media);
-    if (media.kind === 'audio') ensureWaveform(media);
+  // thumbnails / waveforms (tier >= 1: skipped entirely - including the lazy
+  // load requests, so a degraded paint never triggers thumb/waveform IPC)
+  if (detail.thumb) {
+    if (media) {
+      if (media.hasVideo && media.thumbUrl) ensureThumb(media, clip);
+      else if (media.hasVideo && media.kind !== 'image') ensureProxyThumb(media);
+      if (media.kind === 'audio') ensureWaveform(media);
+    }
   }
-  const thumb = media ? thumbImgs.get(media.id) : null;
-  const wave = media ? waveImgs.get(media.id) : null;
-  ctx.save();
-  roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
-  ctx.clip();
-  if (thumb && thumb.complete && x + w > headerRight) {
-    const startAt = Math.max(x, headerRight + 1);
-    ctx.globalAlpha = 0.55;
-    if (media.kind === 'image') {
-      // a still fills the whole clip, cover-cropped so it never stretches
-      const scale = Math.max(w / thumb.width, h / thumb.height);
-      const dw = thumb.width * scale, dh = thumb.height * scale;
-      ctx.drawImage(thumb, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-    } else {
-      // filmstrip: tiles are offset by the clip's in-point so the strip really
-      // shows the footage at that part of the clip
-      const th = h;
-      const tw = Math.max(8, th * (thumb.width / Math.max(1, thumb.height)));
-      const srcDur = Math.max(0.001, media.duration || 1);
-      const offset = ((clip.inPoint || 0) / srcDur) * tw;
-      for (let tx = startAt - (offset % tw); tx < x + w; tx += tw) {
-        ctx.drawImage(thumb, tx, y, tw, th);
+  if (detail.thumb) {
+    const thumb = media ? thumbImgs.get(media.id) : null;
+    const wave = media ? waveImgs.get(media.id) : null;
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    if (thumb && thumb.complete && x + w > headerRight) {
+      const startAt = Math.max(x, headerRight + 1);
+      ctx.globalAlpha = 0.55;
+      if (media.kind === 'image') {
+        // a still fills the whole clip, cover-cropped so it never stretches
+        const scale = Math.max(w / thumb.width, h / thumb.height);
+        const dw = thumb.width * scale, dh = thumb.height * scale;
+        ctx.drawImage(thumb, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+      } else {
+        // filmstrip: tiles are offset by the clip's in-point so the strip really
+        // shows the footage at that part of the clip
+        const th = h;
+        const tw = Math.max(8, th * (thumb.width / Math.max(1, thumb.height)));
+        const srcDur = Math.max(0.001, media.duration || 1);
+        const offset = ((clip.inPoint || 0) / srcDur) * tw;
+        for (let tx = startAt - (offset % tw); tx < x + w; tx += tw) {
+          ctx.drawImage(thumb, tx, y, tw, th);
+        }
       }
+      ctx.globalAlpha = 1;
+      // pastel wash keeps the name/badges readable over busy footage
+      const wash = ctx.createLinearGradient(0, y, 0, y + h);
+      wash.addColorStop(0, 'rgba(255,255,255,.22)');
+      wash.addColorStop(1, 'rgba(255,255,255,.06)');
+      ctx.fillStyle = wash;
+      ctx.fillRect(startAt, y, w, h);
+    } else if (wave && wave.complete && media.kind !== 'image') {
+      ctx.globalAlpha = 0.75;
+      const wh = h - 8;
+      const dw = Math.max(4, w);
+      // The waveform picture spans the whole file, but the clip only shows its
+      // source window [inPoint, inPoint + duration*speed]: crop that slice of
+      // the image instead of squeezing the full envelope into the clip's width.
+      const srcDur = media.duration || 0;
+      if (srcDur > 0) {
+        const sx = clamp(((clip.inPoint || 0) / srcDur) * wave.width, 0, wave.width);
+        const sw = Math.min(((clip.duration * (clip.speed || 1)) / srcDur) * wave.width, wave.width - sx);
+        if (sw > 0) ctx.drawImage(wave, sx, 0, sw, wave.height, x, y + 4, dw, wh);
+      } else {
+        ctx.drawImage(wave, x, y + 4, dw, wh); // no usable duration: whole picture
+      }
+      ctx.globalAlpha = 1;
     }
-    ctx.globalAlpha = 1;
-    // pastel wash keeps the name/badges readable over busy footage
-    const wash = ctx.createLinearGradient(0, y, 0, y + h);
-    wash.addColorStop(0, 'rgba(255,255,255,.22)');
-    wash.addColorStop(1, 'rgba(255,255,255,.06)');
-    ctx.fillStyle = wash;
-    ctx.fillRect(startAt, y, w, h);
-  } else if (wave && wave.complete && media.kind !== 'image') {
-    ctx.globalAlpha = 0.75;
-    const wh = h - 8;
-    const dw = Math.max(4, w);
-    // The waveform picture spans the whole file, but the clip only shows its
-    // source window [inPoint, inPoint + duration*speed]: crop that slice of
-    // the image instead of squeezing the full envelope into the clip's width.
-    const srcDur = media.duration || 0;
-    if (srcDur > 0) {
-      const sx = clamp(((clip.inPoint || 0) / srcDur) * wave.width, 0, wave.width);
-      const sw = Math.min(((clip.duration * (clip.speed || 1)) / srcDur) * wave.width, wave.width - sx);
-      if (sw > 0) ctx.drawImage(wave, sx, 0, sw, wave.height, x, y + 4, dw, wh);
-    } else {
-      ctx.drawImage(wave, x, y + 4, dw, wh); // no usable duration: whole picture
-    }
-    ctx.globalAlpha = 1;
+    ctx.restore();
   }
-  ctx.restore();
 
   // Auto Cut: stripe the parts of this clip that hold detected silence,
   // so the creator sees exactly what "Apply cuts" would remove.
-  const acSilences = state.autoCut && state.autoCut.byMedia ? state.autoCut.byMedia[clip.mediaId] : null;
+  // (LOD: tier 2 drops the stripes - the per-silence fillRects scale with the
+  // analyzed-media count and are the first thing to go in a flat view.)
+  const acSilences = detail.stripes && state.autoCut && state.autoCut.byMedia
+    ? state.autoCut.byMedia[clip.mediaId] : null;
   if (acSilences && acSilences.length && media && media.kind !== 'image') {
     ctx.save();
     roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
@@ -516,7 +738,9 @@ function drawClip(clip, track, ty, sl) {
   // Scene cuts (S3): subtle vertical ticks where this clip changes shots, so the
   // creator sees the scene map without opening the dialog. Source scene times are
   // converted with the clip's inPoint/speed exactly like the Auto Cut stripes.
-  const clipScenes = media && media.kind !== 'image' ? getSceneData(clip.mediaId) : null;
+  // (LOD: tier >= 1 skips getSceneData entirely - the cache copy + per-scene
+  // strokes scale with clips x scenes; the ruler keeps scene ticks down to tier 1.)
+  const clipScenes = detail.sceneTicks && media && media.kind !== 'image' ? getSceneData(clip.mediaId) : null;
   if (clipScenes && clipScenes.length) {
     ctx.save();
     roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
@@ -541,8 +765,9 @@ function drawClip(clip, track, ty, sl) {
   // Multicam angle badge (S13-B): a small group-colored disc with the angle
   // letter (A/B/C...) in the clip's top-right corner - the same paint
   // convention as the keyframe diamonds (clipped to the clip rect, own
-  // save/restore). Skipped on clips too narrow to carry it.
-  if (mcColor && w >= 24) {
+  // save/restore). Skipped on clips too narrow to carry it. LOD: an editing
+  // aid - kept at tier 2 only when the average clip width is generous.
+  if (mcColor && w >= 24 && detail.badge) {
     ctx.save();
     roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
     ctx.clip();
@@ -568,8 +793,10 @@ function drawClip(clip, track, ty, sl) {
   // Keyframe diamonds (Sprint 9B): one per unique key time along the clip's
   // top edge. The selected clip's keys accent pink, the others stay muted.
   // No keyframes -> nothing drawn (byte-identical to before Sprint 9B).
-  const kfLayout = kfDiamondLayout(clip, x, w, y);
-  if (kfLayout.pos.length) {
+  // LOD: an editing aid - kept at tier 2 only when the average clip width is
+  // generous (lodClipDetail.diamonds); the layout is not even computed then.
+  const kfLayout = detail.diamonds ? kfDiamondLayout(clip, x, w, y) : null;
+  if (kfLayout && kfLayout.pos.length) {
     ctx.save();
     for (const d of kfLayout.pos) {
       ctx.save();
@@ -585,37 +812,42 @@ function drawClip(clip, track, ty, sl) {
     ctx.restore();
   }
 
-  // label chip
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(Math.max(x, headerRight + 1), y, w, h);
-  ctx.clip();
-  const label = media ? media.name : 'clip';
-  ctx.font = "600 11.5px Fredoka, Nunito, 'Segoe UI', sans-serif";
-  ctx.fillStyle = COLORS.clipText;
-  ctx.fillText(label, x + 9, y + 15);
+  // label chip (LOD: tier >= 1 drops the title text + badge row - fillText and
+  // the badges array are the per-clip text cost this tier exists to remove)
+  if (detail.title) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(Math.max(x, headerRight + 1), y, w, h);
+    ctx.clip();
+    const label = media ? media.name : 'clip';
+    ctx.font = "600 11.5px Fredoka, Nunito, 'Segoe UI', sans-serif";
+    ctx.fillStyle = COLORS.clipText;
+    ctx.fillText(label, x + 9, y + 15);
 
-  const badges = [];
-  if (clip.speed !== 1) badges.push(`×${clip.speed}`);
-  if (clip.title && clip.title.on) badges.push('T');
-  if (clip.fit && clip.fit !== 'contain') badges.push(clip.fit === 'blur' ? 'BLUR' : clip.fit === 'cover' ? 'FILL' : 'STRETCH');
-  if (clip.muted) badges.push('🔇');
-  if (badges.length) {
-    ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
-    ctx.fillStyle = COLORS.clipSub;
-    ctx.fillText(badges.join(' · '), x + 9, y + h - 7);
+    const badges = [];
+    if (clip.speed !== 1) badges.push(`×${clip.speed}`);
+    if (clip.title && clip.title.on) badges.push('T');
+    if (clip.fit && clip.fit !== 'contain') badges.push(clip.fit === 'blur' ? 'BLUR' : clip.fit === 'cover' ? 'FILL' : 'STRETCH');
+    if (clip.muted) badges.push('🔇');
+    if (badges.length) {
+      ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
+      ctx.fillStyle = COLORS.clipSub;
+      ctx.fillText(badges.join(' · '), x + 9, y + h - 7);
+    }
+    ctx.restore();
   }
-  ctx.restore();
 
   // border (multicam angles wear their group color while unselected; the
-  // selection border always wins)
+  // selection border always wins). LOD: the border is base chrome - drawn at
+  // EVERY tier (tier 2 is "flat rect + thin border"; selection stays visible).
   ctx.lineWidth = selected ? 2.5 : 1.5;
   ctx.strokeStyle = selected ? COLORS.selBorder : (mcColor || COLORS.clipBorder);
   roundRect(Math.max(x, headerRight + 1) + 0.75, y + 0.75, w - 1.5, h - 1.5, 9);
   ctx.stroke();
 
-  // trim handles
-  if (selected || (hover && hover.id === clip.id && (hover.type === 'edge-l' || hover.type === 'edge-r'))) {
+  // trim handles (LOD: dropped at tier 2 - selection is carried by the border
+  // color there; handles only ever paint for selected/hovered clips anyway)
+  if (detail.handles && (selected || (hover && hover.id === clip.id && (hover.type === 'edge-l' || hover.type === 'edge-r')))) {
     ctx.fillStyle = COLORS.selBorder;
     roundRect(x + 2, y + 4, 4, h - 8, 2);
     ctx.fill();
@@ -637,13 +869,17 @@ function drawTransition(a, b, ty) {
   ctx.clip();
   ctx.fillStyle = selected ? 'rgba(255,201,77,.55)' : 'rgba(255,201,77,.34)';
   ctx.fillRect(x0, y, x1 - x0, h);
-  ctx.strokeStyle = 'rgba(224,166,58,.55)';
-  ctx.lineWidth = 1.5;
-  for (let x = x0 - h; x < x1; x += 9) {
-    ctx.beginPath();
-    ctx.moveTo(x, y + h);
-    ctx.lineTo(x + h, y);
-    ctx.stroke();
+  // LOD: the diagonal hatch is a per-9px stroke loop - tier 2 keeps the flat
+  // fill + the diamond icon (the transition stays identifiable) and drops it.
+  if (lodTierNow <= 1) {
+    ctx.strokeStyle = 'rgba(224,166,58,.55)';
+    ctx.lineWidth = 1.5;
+    for (let x = x0 - h; x < x1; x += 9) {
+      ctx.beginPath();
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(x + h, y);
+      ctx.stroke();
+    }
   }
   ctx.restore();
   // diamond icon
@@ -700,16 +936,19 @@ function drawRuler(sl, st) {
     ctx.stroke();
     ctx.fillStyle = COLORS.rulerText;
     ctx.fillText(fmtTC(t, state.project.fps).slice(3), x + 4, st + 13);
-    // minor ticks
-    const minor = step / 5;
-    ctx.strokeStyle = '#FFECF4';
-    ctx.lineWidth = 1;
-    for (let m = 1; m < 5; m++) {
-      const mx = timeToX(t + m * minor);
-      ctx.beginPath();
-      ctx.moveTo(mx + 0.5, st + RULER_H - 4);
-      ctx.lineTo(mx + 0.5, st + RULER_H);
-      ctx.stroke();
+    // minor ticks (LOD: decorative - tier >= 1 keeps the labeled major ticks
+    // only; 4 extra strokes per major tick add up in dense views)
+    if (lodTierNow === 0) {
+      const minor = step / 5;
+      ctx.strokeStyle = '#FFECF4';
+      ctx.lineWidth = 1;
+      for (let m = 1; m < 5; m++) {
+        const mx = timeToX(t + m * minor);
+        ctx.beginPath();
+        ctx.moveTo(mx + 0.5, st + RULER_H - 4);
+        ctx.lineTo(mx + 0.5, st + RULER_H);
+        ctx.stroke();
+      }
     }
   }
 
@@ -727,7 +966,9 @@ function drawRuler(sl, st) {
     ctx.lineTo(mx - 5, st + RULER_H - 6);
     ctx.closePath();
     ctx.fill();
-    if (marker.label) {
+    // LOD: the label chip (measureText + rounded chip + text) is decoration -
+    // tier 2 keeps the flag shape only.
+    if (marker.label && lodTierNow <= 1) {
       ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
       const tw = ctx.measureText(marker.label).width;
       ctx.fillStyle = 'rgba(111,179,242,.16)';
@@ -740,7 +981,9 @@ function drawRuler(sl, st) {
   }
 
   // scene-change ticks (S3): small purple marks under the ruler labels
-  const sceneTicks = sceneRulerTicks();
+  // (LOD: tier 2 skips sceneRulerTicks() entirely - it copies the scene cache
+  // and strokes one mark per scene change; tier 0/1 keep them)
+  const sceneTicks = lodTierNow <= 1 ? sceneRulerTicks() : [];
   if (sceneTicks.length) {
     ctx.save();
     ctx.strokeStyle = COLORS.sceneTick;
