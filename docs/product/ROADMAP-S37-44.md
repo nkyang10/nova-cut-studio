@@ -58,7 +58,7 @@ Full QA sweep (all suites + export-smoke + perf-probe + live CDP smoke over phas
 | Sprint | Theme | Status |
 |---|---|---|
 | 37 | Spoken-Word Footage Search | ⚪ planned (engine wave 1) |
-| 38 | Beat-Synced Cutting | ⚪ planned (engine wave 1) |
+| 38 | Beat-Synced Cutting | 🟡 engine ✅ (task-73: beat.js append — beatGrid onset peak-picking (adaptive threshold + min-interval + parabolic refinement; ±20ms verified 90–140bpm, 120/120 on 60s synthetic, 9.2ms runtime) + snapTimesToBeats; montage.js append — montageToBeats applier-compatible plan (cuts ms-exact on beats); 18/18; commit 91e3c32; test registration pending package.json release); GUI queued (S38-B, wave 2) |
 | 39 | Retention & Pacing Toolkit | ⚪ planned |
 | 40 | Audio Chain Builder | ⚪ planned (engine wave 1) |
 | 41 | Phase-4 Backlog Bundle | ⚪ planned |
