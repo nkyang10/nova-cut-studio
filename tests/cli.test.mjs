@@ -2163,3 +2163,176 @@ test('S15-D: help documents the expanded catalog', () => {
     'help must carry the new ids');
   assert.ok(!blob.includes('not in the encoders.js catalog yet'), 'the S15-B exit-2 note must be gone');
 });
+
+// ---------------------------------------------------------------------------
+// Follow-up A (task-40): feedback-import comment-attachment upgrade. Same
+// hermetic fixtures as the S17-A section above (feedbackFixture / reviewJson /
+// run). The command now attaches full-fidelity project.comments entries
+// ALONGSIDE the untouched 💬 marker writes: dedupe via commentDedupeKey
+// (r3 time + author + text) against the existing store AND within the batch,
+// annotations persisted via attachAnnotationsToComments (pinId -> exact time
+// -> nearest within 2s), legacy-absent comments seeded only on an actual
+// write. data gains { commentsAdded, commentsSkipped }.
+// ---------------------------------------------------------------------------
+
+test('Follow-up A: valid review attaches full comments AND the 💬 markers, saved in one write', () => {
+  const p = feedbackFixture('t-fb-comments-main.ncproj');
+  const f = reviewJson('t-fb-comments-main.json', {
+    format: 'novacut-review', version: 1, project: 'feedback-fixture',
+    comments: [
+      { id: 'pin_bob', time: 2.5, author: 'Bob', text: 'trim this' },
+      { id: 'pin_alice', time: 1, author: 'Alice', label: 'hook', text: 'punchier intro' }
+    ],
+    annotations: []
+  });
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  // documented data contract: the S17-A keys stay, the new pair rides along
+  assert.equal(r.json.data.imported, 2);
+  assert.equal(r.json.data.comments, 2);
+  assert.equal(r.json.data.markersAdded, 2, 'marker writes must stay exactly as-is');
+  assert.equal(r.json.data.commentsAdded, 2);
+  assert.equal(r.json.data.commentsSkipped, 0);
+  assert.deepEqual(r.json.data.warnings, []);
+  assert.notEqual(fs.readFileSync(p, 'utf8'), before, 'the project must be saved');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  // comments: seeded, sorted by (time, author, text), canonical key order,
+  // doc ids preserved, no empty annotations key
+  assert.ok(Array.isArray(saved.project.comments), 'the legacy-absent array must be seeded on write');
+  assert.equal(saved.project.comments.length, 2);
+  assert.deepEqual(saved.project.comments.map(c => c.time), [1, 2.5]);
+  const alice = saved.project.comments.find(c => c.author === 'Alice');
+  const bob = saved.project.comments.find(c => c.author === 'Bob');
+  assert.equal(alice.id, 'pin_alice', 'doc comment ids survive when they do not collide');
+  assert.equal(bob.id, 'pin_bob');
+  assert.equal(alice.label, 'hook');
+  assert.deepEqual(Object.keys(alice), ['id', 'time', 'author', 'label', 'text'],
+    'canonical key order {id, time, author, label, text, annotations?}');
+  assert.ok(!('annotations' in alice), 'empty annotation lists stay absent');
+  // markers: the S17A ride-along is untouched (jump-compat)
+  const labels = saved.project.markers.map(m => m.label);
+  assert.ok(labels.includes('💬 Alice · hook: punchier intro'), JSON.stringify(labels));
+  assert.ok(labels.includes('💬 Bob: trim this'), JSON.stringify(labels));
+  assert.deepEqual(saved.project.markers.map(m => m.time), [1, 2.5]);
+});
+
+test('Follow-up A: re-importing the same review file dedupes comments (markers still ride)', () => {
+  const p = feedbackFixture('t-fb-comments-dedupe.ncproj');
+  const f = reviewJson('t-fb-comments-dedupe.json', {
+    format: 'novacut-review', version: 1,
+    comments: [
+      { time: 1, author: 'A', text: 'first' },
+      { time: 2, author: 'B', text: 'second' },
+      { time: 3, author: 'A', text: 'third' }
+    ]
+  });
+  const r1 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r1.code, 0, r1.json && r1.json.error);
+  assert.equal(r1.json.data.commentsAdded, 3);
+  assert.equal(r1.json.data.commentsSkipped, 0);
+  const r2 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  assert.equal(r2.json.data.commentsAdded, 0, 're-import must not duplicate comments');
+  assert.equal(r2.json.data.commentsSkipped, 3, 'skipped entries are counted, not silently dropped');
+  assert.ok(r2.json.data.warnings.filter(w => /duplicate comment/.test(w)).length === 3,
+    JSON.stringify(r2.json.data.warnings));
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.equal(saved.project.comments.length, 3, 'the comment store must not grow');
+  // markers keep their S17A behavior (additive ride-along, no dedupe there)
+  assert.equal(saved.project.markers.length, 6, 'marker writes stay exactly as-is');
+});
+
+test('Follow-up A: annotations persist on matching comments (pinId / exact time / nearest)', () => {
+  const p = feedbackFixture('t-fb-comments-ann.ncproj');
+  const f = reviewJson('t-fb-comments-ann.json', {
+    format: 'novacut-review', version: 1,
+    comments: [
+      { id: 'c1', time: 1, author: 'A', text: 'one' },
+      { time: 3, author: 'B', text: 'two' }
+    ],
+    annotations: [
+      { pinId: 'c1', time: 9, ops: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] }, // pinId wins over time
+      { time: 3, ops: [{ kind: 'text', x: 0.2, y: 0.2, text: 'fix me' }] },               // exact r3 time
+      { time: 4.5, ops: [{ kind: 'arrow', x1: 0.1, y1: 0.1, x2: 0.3, y2: 0.3 }] },        // nearest within 2s -> B
+      { time: 40, ops: [{ kind: 'rect', x: 0, y: 0, w: 0.1, h: 0.1 }] }                   // orphan (>2s from all)
+    ]
+  });
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.commentsAdded, 2);
+  assert.equal(r.json.data.commentsSkipped, 0);
+  assert.ok(r.json.data.warnings.some(w => /annotation 3: matches no comment.*orphaned/.test(w)),
+    'orphans are counted + warned, never fatal: ' + JSON.stringify(r.json.data.warnings));
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const c1 = saved.project.comments.find(c => c.id === 'c1');
+  const b = saved.project.comments.find(c => c.author === 'B');
+  assert.equal(c1.annotations.length, 1);
+  assert.equal(c1.annotations[0].kind, 'rect');
+  // two annotations matched to one comment merge (ops are independent geometry)
+  assert.deepEqual(b.annotations.map(o => o.kind), ['text', 'arrow']);
+  assert.equal(b.text, 'two', 'full 500-char-cap text survives (marker labels truncate)');
+});
+
+test('Follow-up A: legacy project seeds comments only when a comment actually lands', () => {
+  const p = feedbackFixture('t-fb-comments-legacy.ncproj');
+  assert.ok(!('comments' in JSON.parse(fs.readFileSync(p, 'utf8')).project),
+    'the fixture must be a legacy project without the comments key');
+  const f = reviewJson('t-fb-comments-legacy.json', {
+    format: 'novacut-review', version: 1,
+    comments: [{ time: 1, author: 'A', text: 'x' }]
+  });
+  // --no-save: the in-memory batch lands, the file (and its absent key) must not
+  const r1 = run(['feedback-import', '--project', p, '--file', f, '--no-save']);
+  assert.equal(r1.code, 0, r1.json && r1.json.error);
+  assert.equal(r1.json.data.commentsAdded, 1);
+  assert.ok(!('comments' in JSON.parse(fs.readFileSync(p, 'utf8')).project),
+    'a --no-save run must not seed the legacy-absent array');
+  // an empty batch never seeds either
+  const p2 = feedbackFixture('t-fb-comments-legacy2.ncproj');
+  const f2 = reviewJson('t-fb-comments-legacy2.json', { format: 'novacut-review', version: 1 });
+  const r2 = run(['feedback-import', '--project', p2, '--file', f2]);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  assert.equal(r2.json.data.commentsAdded, 0);
+  assert.equal(r2.json.data.commentsSkipped, 0);
+  assert.ok(!('comments' in JSON.parse(fs.readFileSync(p2, 'utf8')).project),
+    'an empty batch must not seed project.comments (absent stays absent)');
+  // the real run seeds correctly
+  const r3 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r3.code, 0, r3.json && r3.json.error);
+  assert.equal(r3.json.data.commentsAdded, 1);
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.ok(Array.isArray(saved.project.comments));
+  assert.equal(saved.project.comments.length, 1);
+  assert.equal(saved.project.comments[0].author, 'A');
+});
+
+test('Follow-up A: junk review docs keep the exit-2 behavior and leave the project untouched', () => {
+  const p = feedbackFixture('t-fb-comments-junk.ncproj');
+  const cases = [
+    ['t-fb-comments-junk1.json', 'this is not json'],
+    ['t-fb-comments-junk2.json', JSON.stringify({ format: 'nope', version: 1, comments: [] })],
+    ['t-fb-comments-junk3.json', '{"format":"novacut-review","version":1,"comments":[],"__proto__":{"polluted":true}}']
+  ];
+  for (const [name, content] of cases) {
+    const f = nodePath.join(TMP, name);
+    fs.writeFileSync(f, content);
+    const r = run(['feedback-import', '--project', p, '--file', f]);
+    assert.equal(r.code, 2, `${name} must exit 2, got ${r.code}`);
+    assert.equal(r.json.ok, false);
+    assert.ok(/review/i.test(r.json.error || ''), `error must explain: ${r.json && r.json.error}`);
+  }
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.ok(!('comments' in saved.project), 'a failed import must not touch or seed the project');
+  assert.equal(saved.project.markers.length, 0);
+});
+
+test('Follow-up A: help documents the comment-attachment contract', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('commentsAdded') && blob.includes('commentsSkipped'),
+    'help must document the new data keys');
+  assert.ok(blob.includes('project.comments'), 'help must mention the comment store');
+  assert.ok(blob.includes('markersAdded'), 'the S17A data keys must stay documented');
+});

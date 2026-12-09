@@ -605,7 +605,7 @@ function cmdHelp() {
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
-      'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached as project markers labelled "💬 author · label: text" (markers are the only pin-like store today; the 120-char label cap can truncate long text, and annotations are validated but not stored yet - a richer comment store is an S17-B gap). data { imported, comments, warnings, markersAdded }. --dry-run previews without writing (--no-save also works).',
+      'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text,id?}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached twice - as project markers labelled "💬 author · label: text" (kept for click-to-seek jump-compat; the 120-char label cap can truncate long text) AND as full-fidelity project.comments entries ({id,time,author,label,text,annotations?}: full 500-char text, doc comment ids preserved when they do not collide, annotations matched pinId -> exact time -> nearest comment within 2s and persisted, orphans warned). Re-imports dedupe on r3 time + author + text against the existing comment store - skipped entries are counted in commentsSkipped, not silently dropped (markers still ride along for jump-compat). Legacy projects without a comments array are seeded only when a comment actually lands. data { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }. --dry-run previews without writing (--no-save also works).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
@@ -1081,18 +1081,119 @@ async function cmdTranscriptImport(args, command) {
   });
 }
 
-// feedback-import (Sprint 17A, task-36): ingest a Review & Feedback Lite file
-// (format 'novacut-review', hardened by renderer/js/feedback.js) and attach
-// its comments to the project. STORAGE DECISION: the project model has no
-// comment store yet - timeline markers ARE the only pin-like store - so each
-// comment becomes a marker labelled "💬 author · label: text" via the shared
-// reviewMarkerLabel helper (marker labels cap at 120 chars; the full comment
-// text can be truncated there). Annotations are parsed and validated but NOT
-// attached: a richer comment/annotation store is a documented S17-B gap.
+// feedback-import (Sprint 17A, task-36; Follow-up A, task-40): ingest a Review
+// & Feedback Lite file (format 'novacut-review', hardened by
+// renderer/js/feedback.js) and attach its comments to the project. Since
+// S17-B the project model HAS a full-fidelity comment store
+// (project.comments = [{id, time, author, label, text, annotations?}]), so
+// each comment is now attached twice:
+//   - as a 💬 marker via the shared reviewMarkerLabel helper (kept EXACTLY as
+//     the S17-A ride-along for click-to-seek jump-compat; the 120-char label
+//     cap can truncate long text there);
+//   - as a full-fidelity comment entry in project.comments (500-char text,
+//     persisted annotations, stable ids) - the CLI writes the project object
+//     directly and saves once through the house mutateProject/atomic pattern.
+// The comment path mirrors store.js importReviewComments (read for reference
+// ONLY - store.js behaviour is mirrored here, not imported): normalizeFeedbackPin
+// fields (r3 times, emoji-safe caps, control chars stripped), clamp to the
+// timeline, commentDedupeKey (r3 time + author + text) dedupe against the
+// EXISTING project.comments AND within the batch (skipped entries are counted
+// and warned, never silently dropped), doc comment ids kept when they do not
+// collide (pinId annotation matching relies on them) else a fresh uid,
+// annotations matched via attachAnnotationsToComments (pinId -> exact r3 time
+// -> nearest comment within 2s; orphans counted + warned, never fatal) and
+// validated per comment via normalizeCommentOps, FEEDBACK_LIMITS.pins cap,
+// canonical key order {id, time, author, label, text, annotations?} and the
+// deterministic (time, author, text) sort. The legacy-absent comments array is
+// seeded only when something is actually written (validate.js keeps
+// absent-absent, the multicamGroups precedent).
 // Comment times are clamped to [0, timeline duration]; the 500-marker project
-// cap (LIMITS.markers in validate.js) bounds how many fit.
-// data: { imported, comments, warnings, markersAdded }.
+// cap (LIMITS.markers in validate.js) bounds how many markers fit.
+// data: { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }.
 // --dry-run previews without writing (the house --no-save flag also works).
+
+// Mirror of store.js importReviewComments (S17-B) for the CLI path: build the
+// comment batch from a parsed review doc and write it into the raw project
+// object (store.state.project). Returns { commentsAdded, commentsSkipped,
+// warnings }. Nothing is seeded when the batch is empty, so legacy projects
+// that never receive a comment stay byte-stable.
+function importReviewCommentsToProject(doc, project, rawDuration) {
+  const warnings = [];
+  const duration = Number.isFinite(rawDuration) && rawDuration >= 0 ? rawDuration : null;
+  const docComments = Array.isArray(doc.comments) ? doc.comments : [];
+  const existing = Array.isArray(project.comments) ? project.comments : [];
+
+  // 1. normalize (idempotent on parser output) + clamp + dedupe.
+  //    commentDedupeKey = r3(time) + author + text: the S17-A marker ride-along
+  //    could not express this (markers only ever saw the 120-char label).
+  const seen = new Set(existing.map(c => feedbackLib.commentDedupeKey(c)));
+  const accepted = [];
+  for (let i = 0; i < docComments.length; i++) {
+    const { pin, warnings: w } = feedbackLib.normalizeFeedbackPin(docComments[i]);
+    for (const msg of w) warnings.push(`comment ${i}: ${msg}`);
+    if (!pin) continue; // defensive: the parser already dropped junk entries
+    if (duration !== null && pin.time > duration) {
+      warnings.push(`comment ${i}: time ${pin.time} clamped to the project duration ${Math.round(duration * 1000) / 1000}`);
+      pin.time = Math.round(duration * 1000) / 1000;
+    }
+    const key = feedbackLib.commentDedupeKey(pin);
+    if (seen.has(key)) {
+      warnings.push(`duplicate comment (time ${pin.time} + author "${pin.author}" + text); skipped`);
+      continue;
+    }
+    seen.add(key);
+    accepted.push(pin);
+  }
+
+  // 2. ids: keep a doc id when it does not collide (pinId annotation matching
+  //    relies on the store ids being unique), else a fresh uid (store's rule).
+  const usedIds = new Set();
+  for (const c of existing) if (c && typeof c.id === 'string' && c.id) usedIds.add(c.id);
+  for (const pin of accepted) {
+    if (typeof pin.id === 'string' && pin.id && !usedIds.has(pin.id)) usedIds.add(pin.id);
+    else { pin.id = util.uid(); usedIds.add(pin.id); }
+  }
+
+  // 3. annotations -> per-comment raw ops (pinId -> exact r3 time -> nearest
+  //    within tolerance; orphans counted + warned), validated per comment.
+  const { assignments, warnings: aw } = feedbackLib.attachAnnotationsToComments(
+    accepted,
+    Array.isArray(doc.annotations) ? doc.annotations : []
+  );
+  for (const msg of aw) warnings.push(msg);
+  for (let i = 0; i < accepted.length; i++) {
+    if (!assignments[i].length) continue;
+    const { ops, warnings: ow } = feedbackLib.normalizeCommentOps(assignments[i]);
+    for (const msg of ow) warnings.push(`comment ${i}: ${msg}`);
+    if (ops.length) accepted[i].annotations = ops; // empty stays absent
+  }
+
+  // 4. cap: the store never exceeds FEEDBACK_LIMITS.pins comments in total.
+  let batch = accepted;
+  const remaining = feedbackLib.FEEDBACK_LIMITS.pins - existing.length;
+  if (batch.length > remaining) {
+    warnings.push(`too many comments (${existing.length + batch.length} > ${feedbackLib.FEEDBACK_LIMITS.pins}); kept the first ${Math.max(0, remaining)}`);
+    batch = batch.slice(0, Math.max(0, remaining));
+  }
+
+  // skipped counts everything that did not land: duplicates AND cap trims.
+  const commentsSkipped = docComments.length - batch.length;
+  if (!batch.length) return { commentsAdded: 0, commentsSkipped, warnings };
+
+  // 5. write: seed the legacy-absent array only now; canonical key order +
+  //    deterministic sort (time, author, text - the store/validate comparator).
+  if (!Array.isArray(project.comments)) project.comments = [];
+  for (const pin of batch) {
+    const comment = { id: pin.id, time: pin.time, author: pin.author, label: pin.label, text: pin.text };
+    if (pin.annotations) comment.annotations = pin.annotations;
+    project.comments.push(comment);
+  }
+  project.comments.sort((a, b) =>
+    (a.time - b.time) ||
+    (a.author < b.author ? -1 : a.author > b.author ? 1 : 0) ||
+    (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  return { commentsAdded: batch.length, commentsSkipped, warnings };
+}
 async function cmdFeedbackImport(args, command) {
   if (!feedbackLib) throw new CliError('feedback module unavailable');
   const file = need(args, 'file', command);
@@ -1138,7 +1239,19 @@ async function cmdFeedbackImport(args, command) {
       store.addMarker(pin.time, feedbackLib.reviewMarkerLabel(pin));
       markersAdded++;
     }
-    return { imported: pins.length, comments: docComments.length, warnings, markersAdded };
+    // Follow-up A (task-40): the full-fidelity comment attachment rides along
+    // with the markers (additive - the marker writes above stay untouched).
+    // Mirrors store.importReviewComments on the raw project object; one save.
+    const commentAttach = importReviewCommentsToProject(doc, project, duration);
+    warnings.push(...commentAttach.warnings);
+    return {
+      imported: pins.length,
+      comments: docComments.length,
+      warnings,
+      markersAdded,
+      commentsAdded: commentAttach.commentsAdded,
+      commentsSkipped: commentAttach.commentsSkipped
+    };
   });
 }
 
