@@ -27,6 +27,12 @@
 //   applier deletes them), clampSelectionRange() (drag/shift-click selection
 //   normalization) and computeChipWindow() (the virtualized chip-flow window
 //   math - N20: 10k-word transcripts scroll without lag).
+//   S42 Round-2 session helpers (task-81, appended at the bottom):
+//   bulkTimingTargets() (the cues lacking word timings -> the bulk auto-
+//   timing target list), runBulkEstimation() (the injected-estimator batch
+//   driver: one result object, per-cue failure isolation, cancel, progress)
+//   and hitsToCueIndexes() (footageSearch hits -> the highlighted cue
+//   positions of the transcript search box).
 //
 // Clip semantics mirror store.js / autocut.js / multicam.js:
 //   clip.start / clip.duration  -> TIMELINE seconds
@@ -769,4 +775,217 @@ export function computeChipWindow(totalWords, metrics = {}) {
   to = clamp(to, 0, total - 1);
   if (to < from) to = from; // never invert (overscan 0 + edge scroll positions)
   return { from, to, offsetTop: from * pxPerWord, totalHeight };
+}
+
+// =====================================================================
+// Sprint 42 (task-81): Transcript Round 2 - pure GUI session helpers,
+// appended below. Same policy as the S22 block: PURE, DOM-free, the panel
+// in app.js drives them and the hermetic test suite pins them. Nothing here
+// touches the DOM, files or the store - the async bulk driver takes the PCM
+// estimation step as an INJECTED callback (the getWordAudio path lives in
+// app.js), so the batch semantics (shape, failure isolation, cancel, one
+// result object) are testable without a decoder.
+// =====================================================================
+
+// ---------- 10. bulkTimingTargets ----------
+// The S42 bulk auto-timing target list: every cue that LACKS usable word
+// timings and carries speakable text. A cue is a target when
+//   - it is a valid cue (object, finite window with end > start - the
+//     buildTranscriptModel reader rules; junk is skipped with a warning), AND
+//   - tokenizeCue(cue.text) yields at least one atom (a wordless cue has
+//     nothing to time and is NOT a target - it stays wordless), AND
+//   - it carries no usable cue.words entry (absent, empty, or every entry
+//     invalid: non-object / empty word / non-finite or inverted times - the
+//     same validity rule buildTranscriptModel applies). A cue with at least
+//     one valid word entry is LEFT ALONE (the bulk pass never re-times).
+// Targets come back in TIMELINE order - the same sort buildTranscriptModel
+// and footageSearch.buildSearchIndex share (start, String(id), original
+// index) - so the GUI's progress counter and the applied patches follow the
+// document order. PURE: the project is never mutated; targets carry the
+// tokenizeCue() atoms so the caller estimates without re-tokenizing.
+//
+//   bulkTimingTargets(project)
+//   -> { targets: [{ id, index, text, start, end, tokens }], warnings }
+//
+//   id    = cue.id verbatim (the patch applier looks cues up by it),
+//   index = the cue's position in project.subtitles (original order).
+export function bulkTimingTargets(project) {
+  const warnings = [];
+  const p = isObj(project) ? project : {};
+  const rawCues = Array.isArray(p.subtitles) ? p.subtitles : null;
+  if (!rawCues) {
+    warnings.push('project has no subtitles array; nothing to estimate.');
+    return { targets: [], warnings };
+  }
+  const valid = [];
+  for (let idx = 0; idx < rawCues.length; idx++) {
+    const cue = rawCues[idx];
+    if (!isObj(cue)) { warnings.push(`subtitle cue #${idx} is not an object; skipped.`); continue; }
+    const start = Number(cue.start);
+    const end = Number(cue.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) {
+      warnings.push(`subtitle cue ${cue.id || `#${idx}`}: invalid window; skipped.`);
+      continue;
+    }
+    const tokens = tokenizeCue(cue.text);
+    if (!tokens.length) continue; // wordless cue: nothing to time (documented)
+    let hasUsableWords = false;
+    if (Array.isArray(cue.words) && cue.words.length) {
+      for (const w of cue.words) {
+        if (!isObj(w)) continue;
+        const word = typeof w.word === 'string' ? w.word : '';
+        const ws = Number(w.start);
+        const we = Number(w.end);
+        if (word && Number.isFinite(ws) && Number.isFinite(we) && we > ws) { hasUsableWords = true; break; }
+      }
+    }
+    if (hasUsableWords) continue; // already timed: the bulk pass never re-times
+    valid.push({ cue, idx, start, end, tokens });
+  }
+  valid.sort((a, b) => (a.start - b.start)
+    || (String(a.cue.id) < String(b.cue.id) ? -1 : String(a.cue.id) > String(b.cue.id) ? 1 : 0)
+    || (a.idx - b.idx));
+  const targets = valid.map(v => ({
+    id: v.cue.id,
+    index: v.idx,
+    text: typeof v.cue.text === 'string' ? v.cue.text : '',
+    start: v.start,
+    end: v.end,
+    tokens: v.tokens
+  }));
+  return { targets, warnings };
+}
+
+// ---------- 11. runBulkEstimation ----------
+// The S42 batch driver: runs the injected per-cue estimator over the target
+// list and collects ONE result object. The GUI applies result.patches under
+// a SINGLE pushHistory (the timeAllCues bulk precedent), so the whole batch
+// is one undo step by construction - this driver never touches the store.
+//
+//   runBulkEstimation(targets, estimateOne, hooks = { onProgress, isCancelled })
+//   -> Promise<{ patches, timed, failed, failedIds, cancelled, done, total, warnings }>
+//
+//   - estimateOne(target) -> the word spans for the cue: a non-empty array
+//     of { word, start, end } is a TIMED cue; null/undefined/empty/throwing
+//     is a FAILURE (warned, skipped - a single bad cue NEVER aborts the
+//     batch; the estimator may be async).
+//   - hooks.onProgress(done, total, target): called once up front with
+//     done = 0, then after EVERY target (success or failure) with the
+//     completed count - the GUI paints "n/m" and yields to the event loop
+//     after each call so the progress UI stays live between decodes.
+//   - hooks.isCancelled() -> true: checked BEFORE each target; the batch
+//     stops at the next boundary and result.cancelled flips. Patches
+//     collected so far are KEPT (the GUI decides: partial results still
+//     apply as the one history step).
+//   - Warnings use the house cue-id wording; the result is deterministic
+//     (target order in, patch order out). Junk targets (non-objects) are
+//     skipped without counting.
+export async function runBulkEstimation(targets, estimateOne, hooks = {}) {
+  const list = (Array.isArray(targets) ? targets : []).filter(isObj);
+  const h = isObj(hooks) ? hooks : {};
+  const total = list.length;
+  const patches = [];
+  const failedIds = [];
+  const warnings = [];
+  let failed = 0;
+  let cancelled = false;
+  if (typeof h.onProgress === 'function') {
+    try { h.onProgress(0, total, null); } catch (e) { /* progress is cosmetic */ }
+  }
+  for (let i = 0; i < total; i++) {
+    if (typeof h.isCancelled === 'function' && h.isCancelled() === true) {
+      cancelled = true;
+      break;
+    }
+    const target = list[i];
+    let words = null;
+    try {
+      const out = typeof estimateOne === 'function' ? await estimateOne(target) : null;
+      if (Array.isArray(out) && out.length) words = out;
+    } catch (e) {
+      words = null; // a throwing cue is a failure, never a batch abort
+    }
+    if (words) patches.push({ id: target.id, words });
+    else {
+      failed++;
+      failedIds.push(target.id);
+      const label = target.id == null || target.id === '' ? `#${target.index}` : target.id;
+      warnings.push(`cue ${label}: estimation failed; skipped.`);
+    }
+    if (typeof h.onProgress === 'function') {
+      try { h.onProgress(i + 1, total, target); } catch (e) { /* cosmetic */ }
+      // yield between cues so the progress UI can paint (and a cancel click
+      // can land) - tests pass no onProgress and never pay the tick
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+  return {
+    patches,
+    timed: patches.length,
+    failed,
+    failedIds,
+    cancelled,
+    done: patches.length + failed,
+    total,
+    warnings
+  };
+}
+
+// ---------- 12. hitsToCueIndexes ----------
+// The S42 transcript-search bridge: footageSearch.querySearch hits -> the
+// sorted cue positions (cueIndex values) the Transcript panel highlights.
+// The sort is the ONE convention buildTranscriptModel, buildSearchIndex and
+// querySearch share (start, String(id), original index), so the returned
+// positions line up with model.words[].cueIndex AND the search index's own
+// cueIndex semantics.
+//
+// Mapping per hit: the cue whose timeline window [start, end] contains
+// hit.time (the anchor word's START - estimated and given words both live
+// inside the cue window in practice). Junk hits (non-objects, non-finite
+// time) are skipped; a hit that lands in NO window falls back to a TEXT
+// match (hit.text === cue.text) - given cue.words can in theory carry times
+// outside the cue window - and an unmatchable hit counts as unmatched.
+//
+//   hitsToCueIndexes(hits, project)
+//   -> { cueIndexes: number[] (sorted, deduped), unmatched: number }
+//
+// PURE; a project without a subtitles array matches nothing. Junk hits and
+// a junk project degrade safely (never throws).
+export function hitsToCueIndexes(hits, project) {
+  const p = isObj(project) ? project : {};
+  const rawCues = Array.isArray(p.subtitles) ? p.subtitles : [];
+  const cues = [];
+  for (let idx = 0; idx < rawCues.length; idx++) {
+    const cue = rawCues[idx];
+    if (!isObj(cue)) continue;
+    const start = Number(cue.start);
+    const end = Number(cue.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) continue;
+    cues.push({ cue, idx, start, end });
+  }
+  cues.sort((a, b) => (a.start - b.start)
+    || (String(a.cue.id) < String(b.cue.id) ? -1 : String(a.cue.id) > String(b.cue.id) ? 1 : 0)
+    || (a.idx - b.idx));
+  const seen = new Set();
+  let unmatched = 0;
+  for (const hit of (Array.isArray(hits) ? hits : [])) {
+    if (!isObj(hit)) { unmatched++; continue; }
+    const time = Number(hit.time);
+    if (!Number.isFinite(time)) { unmatched++; continue; }
+    let position = -1;
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      if (time >= c.start - EPS && time <= c.end + EPS) { position = i; break; }
+    }
+    if (position < 0 && typeof hit.text === 'string') {
+      // text fallback: the anchor time landed outside every window (given
+      // words with out-of-window times) - match the cue by its caption text
+      for (let i = 0; i < cues.length; i++) {
+        if (cues[i].cue.text === hit.text) { position = i; break; }
+      }
+    }
+    if (position < 0) { unmatched++; continue; }
+    seen.add(position);
+  }
+  return { cueIndexes: [...seen].sort((a, b) => a - b), unmatched };
 }

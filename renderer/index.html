@@ -914,6 +914,20 @@
         </label>
         <label class="chk"><input type="checkbox" id="tr-highlight" checked> <span data-i18n="transcript.highlight">Highlight fillers</span></label>
       </div>
+      <!-- Sprint 42 (task-81): cue-scoped transcript search (the S37 engine
+           feeds this box; matching cues highlight in the chip flow) + the ⏱
+           bulk-estimation progress row (n/m, cancelable). -->
+      <div class="tr-toolbar tr-searchrow">
+        <label class="fld"><span data-i18n="transcript.search"> Search</span>
+          <input type="text" id="tr-search" data-i18n-ph="transcript.search.ph" data-i18n-aria="transcript.search.aria" data-i18n-title="transcript.search.title" placeholder="Search the transcript…" aria-label="Search the transcript" title="Cue-scoped search over the transcript: matching cues are highlighted and clicking a chip seeks to it. For footage-scoped search — finding which raw clip a spoken moment lives in — use 🔍 Find moment." spellcheck="false">
+        </label>
+        <span id="tr-search-count" class="tr-search-count" aria-live="polite"></span>
+        <span class="tb-spacer"></span>
+        <span id="tr-bulk-progress" class="tr-bulk hidden" role="status">
+          <span id="tr-bulk-text" aria-live="polite"></span>
+          <button id="tr-bulk-cancel" class="mini" data-i18n="transcript.estimate.cancel" data-i18n-aria="transcript.estimate.cancel.aria" aria-label="Cancel bulk estimation" title="Cancel the bulk estimation run">Cancel</button>
+        </span>
+      </div>
       <div id="tr-flow" class="tr-flow" tabindex="0" data-i18n-aria="transcript.flow.aria" aria-label="Transcript word chips — drag to select, click to seek">
         <div id="tr-canvas" class="tr-canvas">
           <div id="tr-window" class="tr-window"></div>
@@ -927,6 +941,10 @@
     </div>
     <div class="modal-actions">
       <button id="tr-cancel" class="tbtn" data-i18n="transcript.cancel">Close</button>
+      <button id="tr-estimate" class="tbtn" data-i18n="transcript.estimate" data-i18n-title="transcript.estimate.title" title="Estimate word timings for every cue that lacks them (PCM envelope when audio is available) — ONE undo step, cancelable">⏱ Estimate all timings</button>
+      <span class="tb-spacer"></span>
+      <input type="text" id="tr-replace-text" class="tr-replace-text" data-i18n-ph="transcript.replace.ph" data-i18n-aria="transcript.replace.aria" placeholder="Replacement text…" aria-label="Replacement text for voice replace" spellcheck="false">
+      <button id="tr-replace" class="tbtn" data-i18n="transcript.replace" data-i18n-title="transcript.replace.title" title="Synthesize the replacement text with the local voice engine and place it on the Overdub track, aligned to the selection (overlay — the original audio stays)">🔊 Replace with voice</button>
       <button id="tr-clean" class="tbtn" data-i18n="transcript.clean" data-i18n-title="transcript.clean.title" title="Detect fillers + long pauses and cut them out (one undo step)">🧹 Clean fillers</button>
       <button id="tr-delete" class="tbtn accent big" disabled data-i18n="transcript.delete" data-i18n-title="transcript.delete.title" title="Delete the selected word range from the timeline (one undo step)">✂ Delete selection</button>
     </div>

@@ -2097,6 +2097,24 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .tr-chip.pause { border-style: dashed; border-color: var(--sky-300); background: var(--sky-100); color: #1F5E9E; }
 .tr-chip.orphan { opacity: 0.55; border-style: dashed; }
+/* Sprint 42 (task-81): transcript round 2 - the search highlight is the
+   third chip paint (filler / pause / search-hit): mint ring, readable in
+   both locales. Plus the search row, the ⏱ bulk progress row and the
+   🔊 voice-replace field in the modal actions. */
+.tr-chip.search-hit {
+  border-color: var(--mint-300); background: var(--mint-100);
+  color: #1F6E5C; font-weight: 700;
+}
+.tr-searchrow .fld input[type=text] { width: 260px; }
+.tr-search-count { font-size: 12px; font-weight: 700; color: var(--nc-text-soft); white-space: nowrap; }
+.tr-bulk {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12px; font-weight: 700; color: var(--nc-text-soft); white-space: nowrap;
+}
+.tr-replace-text {
+  width: 220px; border: 1.5px solid var(--nc-border); border-radius: var(--r-sm);
+  padding: 6px 10px; font-size: 13px; background: #fff; color: var(--nc-text);
+}
 .tr-selinfo { font-size: 12px; color: var(--nc-text-muted); min-height: 16px; }
 .tr-flow .empty-state { position: absolute; inset: 0; }
 

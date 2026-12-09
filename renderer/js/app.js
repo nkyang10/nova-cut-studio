@@ -44,12 +44,16 @@ import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } 
 // GUI session helpers appended to it in S22 (planRemovedClipIds - the
 // fully-consumed clips a plan deletes; clampSelectionRange - drag/shift-click
 // selection math; computeChipWindow - the virtualized chip-flow window math).
+// Sprint 42 (task-81) appends the Round-2 helpers: bulkTimingTargets +
+// runBulkEstimation (the ⏱ bulk auto-timing batch) and hitsToCueIndexes
+// (the transcript-search box maps footageSearch hits onto cue highlights).
 // Pure ESM (imports wordtiming.js + util.js only), so it runs in the
 // renderer, the headless CLI and the hermetic tests alike.
 import {
   buildTranscriptModel, deleteWordRange, findFillerWords, planFillerCuts,
   summarizeTranscript, normalizeFillerList, FILLER_WORDS,
-  planRemovedClipIds, clampSelectionRange, computeChipWindow
+  planRemovedClipIds, clampSelectionRange, computeChipWindow,
+  bulkTimingTargets, runBulkEstimation, hitsToCueIndexes
 } from './transcript.js';
 import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
 import {
@@ -13280,6 +13284,8 @@ function openHelp() {
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
       [t('help.row.transcript'), t('help.row.transcript.keys')],
+      // Sprint 42 (task-81): transcript round 2 (bulk timing, cue search, voice replace)
+      [t('help.row.transcript2'), t('help.row.transcript2.keys')],
       [t('help.row.sfx'), t('help.row.sfx.keys')],
       [t('help.row.noise'), t('help.row.noise.keys')],
       [t('help.row.export'), 'Ctrl + E'],
@@ -13382,7 +13388,13 @@ const trSession = {
   anchor: null,       // shift-click / drag anchor index
   dragging: false,
   pxPerWord: 0,       // measured average chip footprint (EMA); 0 = unmeasured
-  scrollRaf: 0
+  scrollRaf: 0,
+  // Sprint 42 (task-81): bulk auto-timing + transcript search session state.
+  bulkRunning: false, // the ⏱ batch is in flight (re-entrance guard)
+  bulkCancel: false,  // cancel flag the batch checks between cues
+  search: null        // { query, cueIndexes: Set<number>, hitCount } - null = off.
+                     // The Set can go STALE after cue edits (positions shift);
+                     // the next search rebuilds - the fmRunSearch freshness rule.
 };
 
 // The active filler list: the built-in lists for the picked language(s) +
@@ -13470,6 +13482,10 @@ function trRenderChips() {
     const mark = marks.get(i);
     if (mark === 'filler') { el.classList.add('filler'); el.title = t('transcript.chip.filler'); }
     else if (mark === 'pause') { el.classList.add('pause'); el.title = t('transcript.chip.pause'); }
+    // Sprint 42: cue-scoped transcript-search hits paint as a third highlight
+    // (the search Set holds sorted-cue positions = word.cueIndex semantics)
+    const search = trSession.search;
+    if (search && search.cueIndexes.has(word.cueIndex)) el.classList.add('search-hit');
     if (word.clipId == null) {
       // orphan word (its midpoint lies outside every clip): visually marked,
       // deleting it is a documented no-op with a toast
@@ -13643,6 +13659,262 @@ function trCleanFillers() {
   trRefresh();
 }
 
+// ---------- Sprint 42 (task-81): Transcript Round 2 ----------
+// Three panel actions on the same chip flow: ⏱ bulk auto-timing, 🔊 voice
+// replace (the Overdub-style stretch) and the cue-scoped search box.
+//
+// BULK TIMING PATH DECISION (documented per the task brief): the PCM ENVELOPE
+// path. Every target cue runs findSpeechClip + sliceCueWindow +
+// estimateWordTimings through getWordAudio - the S33-B decode cache (one
+// fetch + decodeAudioData per media per project session; a re-run is instant).
+// Cues with no audio underneath, or media that fails to decode, are SKIPPED
+// with a warning and counted (the timeAllCues failedMedia precedent: a source
+// that failed once is not retried within the run) - the batch never writes
+// even-distribution fake timings into cue.words, because word-level captions
+// (karaoke highlighting, ASS output) would present them as real. The pure
+// batch semantics (target selection, failure isolation, cancel, ONE result
+// object) live in transcript.js (bulkTimingTargets + runBulkEstimation) and
+// are pinned by tests/transcript.test.mjs; this section is the wiring.
+//
+// HISTORY/BATCH SEMANTICS: runBulkEstimation collects every patch into ONE
+// result object; the apply below does exactly ONE pushHistory for the whole
+// batch (the timeAllCues house bulk pattern), then patches cue.words by cue
+// id and emits 'change' once. A cancelled batch keeps the patches collected
+// so far - they still apply as the single undo step.
+//
+// VOICE REPLACE (the stretch) DECISION (documented loudly): shipped as the
+// honest minimum viable OVERLAY - the synthesized wav is imported like any
+// media and placed as a clip on a DEDICATED "Overdub" audio track (reused
+// across runs), aligned to the selected word's start. NO destructive clip
+// surgery: the original speech stays underneath, and the overdub clip can be
+// trimmed/moved/deleted like any clip. Destructive segment replacement was
+// NOT attempted: deleteWordRange + planFillerCuts cut the ORIGINAL track,
+// but an in-place source swap (trim the spoken span, ripple the track, drop
+// the wav at the same timeline position as ONE step) would need new store
+// surface - out of the contained scope for this sprint. Everything the
+// overlay needs already exists (tts:speak IPC, importMedia, makeClip), so
+// main.js/preload.js stay untouched.
+const OVERDUB_TRACK_NAME = 'Overdub'; // stable data token - never locale-translated
+
+function trShowBulkProgress(done, total) {
+  const box = $('tr-bulk-progress');
+  const txt = $('tr-bulk-text');
+  if (txt) txt.textContent = t('transcript.estimate.progress', { done, total });
+  if (box) box.classList.remove('hidden');
+}
+
+function trHideBulkProgress() {
+  const box = $('tr-bulk-progress');
+  if (box) box.classList.add('hidden');
+}
+
+// ⏱ Estimate all timings: every cue lacking word timings -> the PCM envelope
+// estimate, batched with a cancelable n/m progress row. ONE undo step.
+async function trEstimateAllTimings() {
+  if (trSession.bulkRunning) return; // re-entrance guard (the button stays live)
+  const { targets } = bulkTimingTargets(state.project);
+  if (!targets.length) { toast(t('tr.toast.bulk.none'), 'info'); return; }
+  trSession.bulkRunning = true;
+  trSession.bulkCancel = false;
+  const estBtn = $('tr-estimate');
+  if (estBtn) estBtn.disabled = true; // the batch owns the button while it runs
+  setStatus(t('subs.autotime.status'));
+  // A source that fails to decode once is not retried within this run
+  // (the timeAllCues failedMedia precedent).
+  const failedMedia = new Set();
+  const estimateOne = async (target) => {
+    const found = findSpeechClip(target.start, target.end);
+    if (!found || failedMedia.has(found.media.id)) return null; // skip, never abort
+    let audio;
+    try {
+      audio = await getWordAudio(found.media);
+    } catch (e) {
+      failedMedia.add(found.media.id);
+      return null;
+    }
+    const samples = sliceCueWindow(audio, found, target.start, target.end);
+    const timings = estimateWordTimings({
+      samples, sampleRate: audio.sampleRate, words: target.tokens, cueStart: target.start, cueEnd: target.end
+    });
+    return timings.length ? timings : null;
+  };
+  let result;
+  try {
+    result = await runBulkEstimation(targets, estimateOne, {
+      onProgress: (done, total) => trShowBulkProgress(done, total),
+      isCancelled: () => trSession.bulkCancel
+    });
+  } finally {
+    trSession.bulkRunning = false;
+    trSession.bulkCancel = false;
+    trHideBulkProgress();
+    if (estBtn) estBtn.disabled = false;
+  }
+  if (!result.patches.length) {
+    toast(result.cancelled
+      ? t('tr.toast.bulk.cancelled')
+      : t('tr.toast.bulk.nofit', { n: result.failed }), 'warn', 5200);
+    setStatus(t('subs.autotime.status.none'));
+    return;
+  }
+  pushHistory(); // ONE undo step for the whole batch (house bulk pattern)
+  const cues = Array.isArray(state.project.subtitles) ? state.project.subtitles : [];
+  for (const p of result.patches) {
+    const cue = cues.find(c => c && c.id === p.id);
+    if (cue) cue.words = p.words;
+  }
+  emit('change');
+  renderSubs(); // the Captions tab list repaints too (timeAllCues parity)
+  let msg = result.cancelled
+    ? t('tr.toast.bulk.cancelled.partial', { done: result.done, total: result.total, n: result.timed })
+    : (result.timed === 1 ? t('tr.toast.bulk.done.one') : t('tr.toast.bulk.done.many', { n: result.timed }));
+  if (result.failed) msg += t('subs.autotime.skipped', { n: result.failed });
+  toast(msg, 'good', 5600);
+  setStatus(result.timed === 1 ? t('subs.autotime.status.one', { n: result.timed }) : t('subs.autotime.status.many', { n: result.timed }));
+}
+
+// 🔊 Replace with voice (Overdub-style stretch, overlay variant): the
+// selected word range -> local TTS synthesis (the S12 kit, default voice) ->
+// the wav lands on the dedicated "Overdub" track aligned to the selection's
+// start. First use creates the track + places the clip in ONE history step
+// (the createShortTracks direct-build pattern); later runs reuse the track
+// (addClipToTrack carries its own single step).
+function findOverdubTrack() {
+  return (Array.isArray(state.project.tracks) ? state.project.tracks : [])
+    .find(tr => tr && tr.kind === 'audio' && !tr.locked
+      && String(tr.name || '').toLowerCase().startsWith('overdub')) || null;
+}
+
+async function trReplaceWithVoice() {
+  const sel = trSession.selection;
+  const model = trSession.model;
+  if (!sel || !model || !model.words.length) { toast(t('tr.toast.replace.noselection'), 'warn'); return; }
+  const input = $('tr-replace-text');
+  const clean = sanitizeTtsText(input ? input.value : '');
+  if (!clean.text) { toast(t('tr.toast.replace.needtext'), 'warn'); return; }
+  if (!window.api || typeof window.api.ttsSpeak !== 'function') {
+    toast(t('tts.voices.unavailable'), 'bad');
+    return;
+  }
+  const btn = $('tr-replace');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  const label = btn.textContent;
+  btn.textContent = t('tr.toast.replace.generating');
+  setStatus(t('tr.toast.replace.status'));
+  try {
+    const ud = await window.api.userData();
+    if (!ud) throw new Error('the app data folder is unavailable');
+    // forward slashes everywhere: main.js confines the output to userData/tts
+    const outPath = ud.replace(/\\/g, '/') + '/tts/overdub-' + Date.now() + '.wav';
+    const res = await window.api.ttsSpeak({ text: clean.text, outPath, rate: 0, pitch: 0 });
+    let [m] = await importMedia([res.outPath]);
+    if (!m) {
+      // already imported from an earlier run: find it by normalised path
+      const norm = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
+      m = state.project.media.find(x => norm(x.path) === norm(res.outPath));
+    }
+    if (!m) throw new Error('the generated voice could not be imported');
+    // alignment: the selection's first word start (the playhead as fallback)
+    const w = model.words[sel.from];
+    const start = w && Number.isFinite(Number(w.start)) ? Number(w.start) : state.playhead;
+    const track = findOverdubTrack();
+    let clip;
+    let trackName;
+    if (track) {
+      // existing dedicated track: the store call carries its own ONE step
+      clip = addClipToTrack(track.id, m.id, start);
+      trackName = track.name;
+    } else {
+      // first overdub: track + clip together in ONE history step
+      // (createShortTracks direct-build pattern - addTrack/addClipToTrack
+      // would each push their own entry)
+      pushHistory();
+      const newTrack = {
+        id: uid(), kind: 'audio', name: OVERDUB_TRACK_NAME,
+        height: 48, muted: false, locked: false, visible: true, clips: [],
+        role: 'voice' // spoken replacement: ducking + voice presets apply
+      };
+      state.project.tracks.push(newTrack);
+      clip = makeClip(m, start);
+      newTrack.clips.push(clip);
+      reconcileTrack(newTrack);
+      trackName = newTrack.name;
+      clearSelection();
+      state.selection.add(clip.id);
+      emit('change'); emit('selection');
+    }
+    if (!clip) throw new Error('the generated voice could not be placed');
+    if (input) input.value = '';
+    toast(t('tr.toast.replace.added', { name: trackName, tc: fmtTC(start) }), 'good', 5600);
+    toast(t('tr.toast.replace.overlay'), 'info', 6000); // overlay, not surgery
+    for (const wmsg of ((res && res.warnings) || [])) toast(wmsg, 'warn', 4600);
+    setStatus(t('tr.toast.replace.done', { name: trackName }));
+  } catch (e) {
+    // never leave a phantom clip: the placement above only runs after a
+    // successful ttsSpeak + import, so a failure here means nothing touched
+    // the timeline (the generateNarration precedent).
+    toast(t('tr.toast.replace.fail', { message: e.message }), 'bad');
+    setStatus(t('tts.failstatus'));
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+// Transcript search (cue-scoped): the S37 engine feeds the panel - a fresh
+// buildSearchIndex per query (the fmRunSearch freshness precedent: cues mutate
+// between searches), querySearch ranks the hits, hitsToCueIndexes maps them
+// onto the sorted-cue positions the chip flow highlights. CLICK = seek: the
+// existing chip-click behavior already seeks the playhead to the clicked
+// word, so a highlighted chip click lands inside the matched cue (the
+// cue-scoped vs footage-scoped distinction is documented in the search box
+// title + the help row: 🔍 Find moment searches RAW FOOTAGE by spoken words;
+// this box searches the CAPTION transcript of the current edit).
+const TR_SEARCH_DEBOUNCE_MS = 250; // the Find moment cadence
+let trSearchDebounce = null;
+
+function trRunSearch() {
+  const input = $('tr-search');
+  const countEl = $('tr-search-count');
+  const query = String(input ? input.value : '').trim();
+  if (!query) {
+    if (trSearchDebounce) { clearTimeout(trSearchDebounce); trSearchDebounce = null; }
+    trSession.search = null;
+    if (countEl) countEl.textContent = '';
+    trRenderChips();
+    return;
+  }
+  const index = buildSearchIndex(state.project); // fresh per query (documented above)
+  const res = querySearch(index, state.project, query, { maxResults: 200 });
+  const { cueIndexes } = hitsToCueIndexes(res.hits, state.project);
+  trSession.search = { query, cueIndexes: new Set(cueIndexes), hitCount: res.hits.length };
+  if (countEl) {
+    countEl.textContent = res.hits.length
+      ? t('tr.search.count', { n: cueIndexes.length, hits: res.hits.length })
+      : t('tr.search.nomatch');
+  }
+  trScrollToFirstMatch(cueIndexes);
+  trRenderChips();
+}
+
+// Scroll the chip flow to the first word of the first matching cue (the
+// virtualized window math: pxPerWord is the measured average, the same
+// fallback computeChipWindow uses when nothing was measured yet).
+function trScrollToFirstMatch(cueIndexes) {
+  const flow = $('tr-flow');
+  if (!flow || !cueIndexes.length) return;
+  const words = (trSession.model && trSession.model.words) || [];
+  const set = new Set(cueIndexes);
+  let first = -1;
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] && set.has(words[i].cueIndex)) { first = i; break; }
+  }
+  if (first < 0) return;
+  const px = trSession.pxPerWord > 0 ? trSession.pxPerWord : 44;
+  flow.scrollTop = Math.max(0, first * px - 96);
+}
+
 function wireTranscript() {
   $('btn-transcript').addEventListener('click', openTranscript);
   $('tr-close').addEventListener('click', closeTranscript);
@@ -13663,6 +13935,27 @@ function wireTranscript() {
   });
   $('tr-delete').addEventListener('click', trDeleteSelection);
   $('tr-clean').addEventListener('click', trCleanFillers);
+  // Sprint 42 (task-81): ⏱ bulk estimation (+ its cancel), 🔊 voice replace
+  // (Enter in the text field fires it, like the other dialog inputs) and the
+  // cue-scoped search box (~250ms debounce; Enter runs immediately).
+  $('tr-estimate').addEventListener('click', () => { trEstimateAllTimings(); });
+  $('tr-bulk-cancel').addEventListener('click', () => { trSession.bulkCancel = true; });
+  $('tr-replace').addEventListener('click', () => { trReplaceWithVoice(); });
+  $('tr-replace-text').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); trReplaceWithVoice(); }
+  });
+  $('tr-search').addEventListener('input', () => {
+    if (trSearchDebounce) clearTimeout(trSearchDebounce);
+    trSearchDebounce = setTimeout(() => { trSearchDebounce = null; trRunSearch(); }, TR_SEARCH_DEBOUNCE_MS);
+  });
+  $('tr-search').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      if (trSearchDebounce) { clearTimeout(trSearchDebounce); trSearchDebounce = null; }
+      trRunSearch();
+    }
+  });
 
   const flow = $('tr-flow');
   // scroll -> windowed re-render (rAF-throttled)
@@ -14517,6 +14810,9 @@ async function boot() {
       protectPauseAtPlayhead,
       // Sprint 22 (transcript editor): open/close + session inspection
       openTranscript, closeTranscript, getTranscriptSession: () => trSession,
+      // Sprint 42 (task-81): transcript round 2 - the bulk estimation run,
+      // the voice-replace action and the cue-scoped search for automation parity
+      trEstimateAllTimings, trReplaceWithVoice, trRunSearch,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
       // Sprint 24B (Repurposing GUI): plan + control inspection and the two

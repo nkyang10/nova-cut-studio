@@ -1672,3 +1672,121 @@ test('S41: the new key family resolves in both catalogs', () => {
   }
   assert.deepEqual(missing, [], 'S41 keys missing from the catalogs');
 });
+
+// =====================================================================
+// Sprint 42 (task-81) - Transcript Round 2: bulk auto-timing (ONE undo
+// step + cancelable progress), the Overdub-style voice replace (overlay on
+// a dedicated track, existing TTS IPC only) and the cue-scoped transcript
+// search. Same hermetic static-assert pattern: read the shipped files,
+// pin the contracts. Nothing launches Electron.
+// =====================================================================
+
+test('S42: the transcript round-2 controls exist in index.html AND are wired in app.js', () => {
+  const ids = ['tr-estimate', 'tr-bulk-progress', 'tr-bulk-text', 'tr-bulk-cancel',
+    'tr-search', 'tr-search-count', 'tr-replace-text', 'tr-replace'];
+  const missingHtml = ids.filter(id => !htmlIds.has(id));
+  assert.deepEqual(missingHtml, [], 'S42 ids missing from index.html');
+  const missingWire = ids.filter(id => !appJs.includes(`$('${id}')`));
+  assert.deepEqual(missingWire, [], 'S42 ids never looked up by app.js');
+  // the bulk cancel actually flips the cancel flag the batch checks
+  assert.match(appJs, /\$\('tr-bulk-cancel'\)\.addEventListener\('click', \(\) => \{ trSession\.bulkCancel = true; \}\)/);
+  // the search box debounces (~250ms, the Find moment cadence) and Enter runs now
+  assert.match(appJs, /TR_SEARCH_DEBOUNCE_MS = 250/);
+  assert.match(appJs, /\$\('tr-search'\)\.addEventListener\('input'/);
+});
+
+test('S42: the bulk estimation batch is ONE history step (static contract)', () => {
+  // extract the runner body: lazy match to the first column-0 closing brace
+  const m = appJs.match(/async function trEstimateAllTimings\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'trEstimateAllTimings not found in app.js');
+  const body = m[1];
+  const pushes = (body.match(/pushHistory\(\)/g) || []).length;
+  assert.equal(pushes, 1, `the whole batch must push exactly ONE history step (got ${pushes})`);
+  // the pure driver carries the batch semantics (hooks + one result object)
+  assert.match(body, /runBulkEstimation\(targets, estimateOne, \{/);
+  assert.match(body, /onProgress: \(done, total\) => trShowBulkProgress\(done, total\)/);
+  assert.match(body, /isCancelled: \(\) => trSession\.bulkCancel/);
+  // the PCM envelope path: findSpeechClip + sliceCueWindow + estimateWordTimings
+  assert.match(body, /findSpeechClip\(target\.start, target\.end\)/);
+  assert.match(body, /sliceCueWindow\(audio, found, target\.start, target\.end\)/);
+  assert.match(body, /estimateWordTimings\(\{/);
+  // a failed decode is never retried within the run (timeAllCues precedent)
+  assert.match(body, /failedMedia\.has\(found\.media\.id\)/);
+  assert.match(body, /failedMedia\.add\(found\.media\.id\)/);
+  // patches land by cue id, then ONE emit
+  assert.match(body, /cues\.find\(c => c && c\.id === p\.id\)/);
+  assert.equal((body.match(/emit\('change'\)/g) || []).length, 1, 'exactly one emit for the batch');
+  // the targets come from the pure engine helper
+  assert.match(body, /bulkTimingTargets\(state\.project\)/);
+});
+
+test('S42: the voice replace ships the overlay variant on the dedicated Overdub track', () => {
+  const m = appJs.match(/async function trReplaceWithVoice\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'trReplaceWithVoice not found in app.js');
+  const body = m[1];
+  // the S12 TTS kit surface (no new IPC: main.js/preload.js stay untouched)
+  assert.match(body, /window\.api\.ttsSpeak\(\{ text: clean\.text, outPath, rate: 0, pitch: 0 \}\)/);
+  assert.match(body, /userData\/tts|\/tts\/overdub-/, 'the wav rides the userData/tts confinement');
+  assert.match(body, /importMedia\(\[res\.outPath\]\)/);
+  // dedicated track: reuse by name, create once (track + clip = ONE step)
+  assert.match(appJs, /const OVERDUB_TRACK_NAME = 'Overdub'/);
+  assert.match(appJs, /function findOverdubTrack\(\)/);
+  const pushes = (body.match(/pushHistory\(\)/g) || []).length;
+  assert.equal(pushes, 1, `track creation must push exactly ONE history step (got ${pushes})`);
+  assert.match(body, /addClipToTrack\(track\.id, m\.id, start\)/, 'the reuse path rides the store call');
+  // alignment: the selection's first word start
+  assert.match(body, /model\.words\[sel\.from\]/);
+  // NO destructive surgery anywhere in the path
+  assert.ok(!/applyTranscriptPlan|splitClipAt|deleteWordRange/.test(body),
+    'the stretch must stay a non-destructive overlay');
+});
+
+test('S42: the transcript search reuses the S37 engine and paints cue highlights', () => {
+  assert.match(appJs, /function trRunSearch\(\)/);
+  const m = appJs.match(/function trRunSearch\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'trRunSearch body not found');
+  const body = m[1];
+  // fresh index per query (the fmRunSearch freshness precedent) + the engine
+  assert.match(body, /buildSearchIndex\(state\.project\)/);
+  assert.match(body, /querySearch\(index, state\.project, query/);
+  assert.match(body, /hitsToCueIndexes\(res\.hits, state\.project\)/);
+  // the chip flow paints the match + scrolls to the first hit
+  assert.match(appJs, /search\.cueIndexes\.has\(word\.cueIndex\)/);
+  assert.match(appJs, /classList\.add\('search-hit'\)/);
+  assert.match(appJs, /function trScrollToFirstMatch\(/);
+  // the css actually defines the highlight
+  assert.match(css, /\.tr-chip\.search-hit/);
+});
+
+test('S42: the new key family resolves in both catalogs (natural zh, not transliteration)', () => {
+  const keys = [
+    'transcript.search', 'transcript.search.ph', 'transcript.search.aria', 'transcript.search.title',
+    'tr.search.count', 'tr.search.nomatch',
+    'transcript.estimate', 'transcript.estimate.title', 'transcript.estimate.progress',
+    'transcript.estimate.cancel', 'transcript.estimate.cancel.aria',
+    'tr.toast.bulk.none', 'tr.toast.bulk.nofit', 'tr.toast.bulk.cancelled',
+    'tr.toast.bulk.cancelled.partial', 'tr.toast.bulk.done.one', 'tr.toast.bulk.done.many',
+    'transcript.replace', 'transcript.replace.title', 'transcript.replace.ph', 'transcript.replace.aria',
+    'tr.toast.replace.noselection', 'tr.toast.replace.needtext', 'tr.toast.replace.generating',
+    'tr.toast.replace.status', 'tr.toast.replace.added', 'tr.toast.replace.overlay',
+    'tr.toast.replace.done', 'tr.toast.replace.fail',
+    'help.row.transcript2', 'help.row.transcript2.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S42 keys missing from the catalogs');
+  // headline terms in natural product Chinese
+  assert.equal(I18N.CATALOGS.en['transcript.estimate'], '⏱ Estimate all timings');
+  assert.equal(I18N.CATALOGS['zh-CN']['transcript.estimate'], '⏱ 估算全部时间');
+  assert.equal(I18N.CATALOGS['zh-CN']['transcript.replace'], '🔊 用配音替换');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['tr.toast.bulk.done.many'], I18N.CATALOGS.en['tr.toast.bulk.done.many']);
+  // the help row is wired into the help dialog
+  assert.match(appJs, /t\('help\.row\.transcript2'\), t\('help\.row\.transcript2\.keys'\)/);
+  // ?dev=1 automation parity: the round-2 entry points are exposed
+  assert.match(appJs, /trEstimateAllTimings, trReplaceWithVoice, trRunSearch,/);
+});

@@ -526,3 +526,177 @@ test('computeChipWindow: windows the viewport + overscan (N20 virtualization mat
   const cover = computeChipWindow(1000, { pxPerWord: 40, viewportHeight: 400, scrollTop: 8000, overscanWords: 0 });
   assert.ok(cover.from <= 200 && cover.to >= 210, JSON.stringify(cover));
 });
+
+// =====================================================================
+// Sprint 42 (task-81) - Transcript Round 2 session helpers: bulk auto-
+// timing target selection + the injected-estimator batch driver + the
+// transcript-search hit->cue bridge. Same hermetic pattern as the blocks
+// above: plain in-memory projects, no DOM, no files, no ffmpeg.
+// =====================================================================
+const { bulkTimingTargets, runBulkEstimation, hitsToCueIndexes } = T;
+
+// ---------- 10. bulkTimingTargets ----------
+
+test('S42 bulkTimingTargets: only cues lacking usable words, in timeline order', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'qLate', start: 4, end: 5, text: 'late cue here' },        // no words -> target
+    { id: 'qTimed', start: 0, end: 2, text: 'timed cue', words: [
+      { word: 'timed', start: 0.1, end: 0.5 }, { word: 'cue', start: 0.6, end: 1 }
+    ] },                                                              // has words -> NOT a target
+    { id: 'qEarly', start: 0, end: 1, text: 'early cue here' }        // no words -> target (first in timeline order)
+  ] });
+  const { targets, warnings } = bulkTimingTargets(p);
+  assert.deepEqual(warnings, []);
+  assert.deepEqual(targets.map(t => t.id), ['qEarly', 'qLate'], 'timeline order (start, id, index)');
+  assert.deepEqual(targets.map(t => t.index), [2, 0], 'index = position in project.subtitles');
+  assert.deepEqual(targets.map(t => [t.start, t.end]), [[0, 1], [4, 5]]);
+  assert.deepEqual(targets[0].tokens.map(w => w.word), ['early', 'cue', 'here'], 'tokens ride the target');
+  // the project is never mutated
+  assert.equal(p.subtitles[0].id, 'qLate');
+});
+
+test('S42 bulkTimingTargets: invalid-words cues are targets; wordless cues are not; junk warns', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'qJunkWords', start: 0, end: 1, text: 'alpha beta', words: [
+      { word: '', start: 0, end: 1 },          // empty word
+      { word: 'inverted', start: 2, end: 1 },  // end <= start
+      'not-an-object'
+    ] },                                        // no USABLE entry -> target
+    { id: 'qEmpty', start: 1, end: 2, text: '   ' }, // wordless -> not a target (nothing to time)
+    'not-a-cue',                                 // junk -> warning, skipped
+    { id: 'qBadWin', start: 5, end: 5, text: 'zero window' } // invalid window -> warning, skipped
+  ] });
+  const { targets, warnings } = bulkTimingTargets(p);
+  assert.deepEqual(targets.map(t => t.id), ['qJunkWords']);
+  assert.ok(warnings.some(w => /not an object; skipped/.test(w)), JSON.stringify(warnings));
+  assert.ok(warnings.some(w => /invalid window; skipped/.test(w)), JSON.stringify(warnings));
+  // junk project degrades safely
+  const none = bulkTimingTargets({});
+  assert.deepEqual(none.targets, []);
+  assert.ok(none.warnings.some(w => /no subtitles array/.test(w)));
+  assert.deepEqual(bulkTimingTargets(null).targets, []);
+});
+
+// ---------- 11. runBulkEstimation ----------
+
+const estTargets = [
+  { id: 'q1', index: 0, text: 'one two', start: 0, end: 2, tokens: [] },
+  { id: 'q2', index: 1, text: 'three', start: 2, end: 4, tokens: [] },
+  { id: 'q3', index: 2, text: 'four', start: 4, end: 6, tokens: [] }
+];
+const spansFor = (t) => [{ word: 'x', start: t.start, end: t.end }];
+
+test('S42 runBulkEstimation: ONE result object carries every patch (the batch shape)', async () => {
+  const res = await runBulkEstimation(estTargets, async (t) => spansFor(t));
+  assert.equal(res.timed, 3);
+  assert.equal(res.total, 3);
+  assert.equal(res.done, 3);
+  assert.equal(res.failed, 0);
+  assert.equal(res.cancelled, false);
+  assert.deepEqual(res.warnings, []);
+  // patches follow target order and carry { id, words }
+  assert.deepEqual(res.patches.map(p => p.id), ['q1', 'q2', 'q3']);
+  assert.deepEqual(res.patches[0].words, [{ word: 'x', start: 0, end: 2 }]);
+  // the GUI applies these under a SINGLE pushHistory - the driver itself
+  // never touches the store, so one result object = one undo step
+});
+
+test('S42 runBulkEstimation: per-cue failures warn and skip, never abort', async () => {
+  const res = await runBulkEstimation(estTargets, async (t) => {
+    if (t.id === 'q2') throw new Error('decode exploded'); // throwing cue
+    if (t.id === 'q3') return null;                        // null = failure
+    return spansFor(t);
+  });
+  assert.equal(res.timed, 1);
+  assert.equal(res.failed, 2);
+  assert.deepEqual(res.failedIds, ['q2', 'q3'], 'target order');
+  assert.equal(res.done, 3, 'the batch ran to completion');
+  assert.deepEqual(res.patches.map(p => p.id), ['q1']);
+  assert.equal(res.warnings.length, 2);
+  assert.ok(res.warnings.every(w => /estimation failed; skipped/.test(w)), JSON.stringify(res.warnings));
+  assert.ok(res.warnings.some(w => /q2/.test(w)) && res.warnings.some(w => /q3/.test(w)));
+  // an empty-array result is a failure too; a non-function estimator fails every cue
+  const empty = await runBulkEstimation(estTargets, async () => []);
+  assert.equal(empty.timed, 0);
+  assert.equal(empty.failed, 3);
+  const noFn = await runBulkEstimation(estTargets, null);
+  assert.equal(noFn.failed, 3);
+});
+
+test('S42 runBulkEstimation: cancel stops at the next boundary, keeps collected patches', async () => {
+  let checks = 0;
+  const res = await runBulkEstimation(estTargets, async (t) => spansFor(t), {
+    isCancelled: () => ++checks > 2 // cancel lands before the 3rd target
+  });
+  assert.equal(res.cancelled, true);
+  assert.deepEqual(res.patches.map(p => p.id), ['q1', 'q2'], 'partial patches are KEPT');
+  assert.equal(res.done, 2);
+  assert.equal(res.total, 3);
+  assert.equal(checks, 3, 'cancel is checked before every target');
+  // cancel before the first target: nothing runs at all
+  const pre = await runBulkEstimation(estTargets, async (t) => spansFor(t), { isCancelled: () => true });
+  assert.equal(pre.cancelled, true);
+  assert.deepEqual(pre.patches, []);
+  assert.equal(pre.done, 0);
+});
+
+test('S42 runBulkEstimation: onProgress reports 0 up front then n/m per cue', async () => {
+  const seen = [];
+  const res = await runBulkEstimation(estTargets, async (t) => (t.id === 'q2' ? null : spansFor(t)), {
+    onProgress: (done, total, target) => seen.push([done, total, target ? target.id : null])
+  });
+  // (0, total) first, then one report per processed target - including failures
+  assert.deepEqual(seen, [
+    [0, 3, null],
+    [1, 3, 'q1'],
+    [2, 3, 'q2'],
+    [3, 3, 'q3']
+  ]);
+  assert.equal(res.failed, 1);
+  // a throwing onProgress hook is cosmetic, never fatal
+  const ok = await runBulkEstimation(estTargets.slice(0, 1), async (t) => spansFor(t), {
+    onProgress: () => { throw new Error('UI exploded'); }
+  });
+  assert.equal(ok.timed, 1);
+  // junk targets are filtered without counting
+  const junk = await runBulkEstimation([null, 'x', estTargets[0]], async (t) => spansFor(t));
+  assert.equal(junk.total, 1);
+  assert.equal(junk.timed, 1);
+});
+
+// ---------- 12. hitsToCueIndexes ----------
+
+test('S42 hitsToCueIndexes: hit times map onto sorted cue positions (deduped)', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'qLate', start: 4, end: 6, text: 'late words' },
+    { id: 'qEarly', start: 0, end: 2, text: 'early words' },
+    { id: 'qMid', start: 2, end: 4, text: 'mid words' }
+  ] });
+  // sorted positions: qEarly=0, qMid=1, qLate=2
+  const res = hitsToCueIndexes([
+    { time: 4.5, text: 'late words' },  // -> position 2
+    { time: 0.5, text: 'early words' }, // -> position 0
+    { time: 1.0, text: 'early words' }  // -> position 0 again (dedupe)
+  ], p);
+  assert.deepEqual(res.cueIndexes, [0, 2]);
+  assert.equal(res.unmatched, 0);
+});
+
+test('S42 hitsToCueIndexes: text fallback + junk tolerance', () => {
+  const p = mkProject({ subtitles: [
+    { id: 'q1', start: 0, end: 2, text: 'alpha beta' }
+  ] });
+  // anchor time outside every window (given words with out-of-window times):
+  // the text match still lands the cue
+  const fb = hitsToCueIndexes([{ time: 99, text: 'alpha beta' }], p);
+  assert.deepEqual(fb.cueIndexes, [0]);
+  assert.equal(fb.unmatched, 0);
+  // junk hits + a project without cues degrade safely
+  const junk = hitsToCueIndexes([null, 'x', { time: NaN }, { time: 99, text: 'nope' }], p);
+  assert.deepEqual(junk.cueIndexes, []);
+  assert.equal(junk.unmatched, 4, 'null/string/NaN-time hits and the unmatchable hit count');
+  const noCues = hitsToCueIndexes([{ time: 0.5, text: 'x' }], {});
+  assert.deepEqual(noCues.cueIndexes, []);
+  assert.equal(noCues.unmatched, 1);
+  assert.deepEqual(hitsToCueIndexes(null, p).cueIndexes, []);
+});
