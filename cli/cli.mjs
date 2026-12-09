@@ -127,6 +127,15 @@ try {
   transcriptLib = await import(pathToFileURL(CORE + 'transcript.js').href);
 } catch { /* optional module */ }
 
+// Spoken-Word Footage Search engine (renderer/js/footageSearch.js, Sprint 37A).
+// Loaded optionally like the engines above: an older install may not ship it,
+// and `transcript-search` then reports "footage search module unavailable"
+// (exit 2) instead of taking down every other command at startup.
+let footageLib = null;
+try {
+  footageLib = await import(pathToFileURL(CORE + 'footageSearch.js').href);
+} catch { /* optional module */ }
+
 // Recipe engine (renderer/js/recipes.js, Sprint 16). Loaded optionally like
 // autocut/scenes/sfx: an older install may not ship it, and `recipe` then
 // reports "recipe module unavailable" (exit 2) instead of taking down every
@@ -213,7 +222,7 @@ const FFPROBE = process.env.NOVACUT_FFPROBE || req('ffprobe-static').path;
 const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
-  'subtitle-list', 'transcript-import', 'transcript-clean', 'feedback-import', 'export', 'frame',
+  'subtitle-list', 'transcript-import', 'transcript-clean', 'transcript-search', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
   'sfx', 'tts', 'shorts', 'recipe', 'covers', 'chapters', 'audio-for-asr'
 ];
@@ -633,6 +642,7 @@ function cmdHelp() {
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
       'node cli/cli.mjs transcript-import --project project.ncproj --file words.json',
       'node cli/cli.mjs transcript-clean --project project.ncproj --fillers en --min-pause 0.5 --dry-run',
+      'node cli/cli.mjs transcript-search --project project.ncproj --query "beach sunset" --limit 10',
       'node cli/cli.mjs feedback-import --project project.ncproj --file review.json --dry-run',
       'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
@@ -662,6 +672,7 @@ function cmdHelp() {
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
       'transcript-clean is the text-based editing core (Sprint 21A): builds the transcript model from the caption cues (cue.words when present, else tokenizeCue + even distribution), detects filler words and cuts them like autocut cuts silences. --fillers "en,zh" selects the built-in lists or pass a csv list of literal fillers (default: both built-in lists; en phrases match consecutive words case-insensitively, zh matches atoms exactly/substring). --min-pause S (default 0.4) also flags same-cue silence gaps >= S as confidence-0 "pause" candidates. Each cut region is padded by --pad S (default 0.05, clamped to neighbors); adjacent fillers closer than 0.15s merge; a cut that would leave a fragment < 0.35s merges into its neighbor and a fully consumed clip is removed (locked tracks are left untouched). data { words (model summary {wordCount,cueCount,clipCount,fillerCount}), cutCount, removedSec, fillers (detection results [{from,to,filler,start,end,confidence}]), warnings }. Exit 2 on a missing project, no transcript words or an unresolvable --fillers.',
+      'transcript-search is the Spoken-Word Footage Search engine (Sprint 37A; research signal N22 - Resolve IntelliSearch / Reelback / ClipCatalog): it builds a per-media word index from the caption cues (cue.words verbatim when whisper-timed, else tokenizeCue + estimateWordTimings estimation) and returns ranked cue-level hits - a hit is a cue where EVERY query term matched (multi-term AND; whole-word matches outrank substring matches; diacritic/case tolerant; CJK matches by substring inside the word atom). --media nameOrId restricts the search to one media (id, name or file name; unknown media is exit 2); --limit N caps the hits (positive integer); --whole-word requires whole-word matches only. READ-ONLY - the project file is never written. data { query, hits: [{mediaId, clipId, time, text, context (an ~12-word snippet with *term* markers), score}], warnings, indexedMedia: [{id,name}], unindexedMedia: [{id,name}] } - media without cues cannot be searched (run audio-for-asr + transcript-import, or add cue.words). Exit 2 on a missing project/query, an unknown --media or a junk --limit.',
       'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text,id?}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached twice - as project markers labelled "💬 author · label: text" (kept for click-to-seek jump-compat; the 120-char label cap can truncate long text) AND as full-fidelity project.comments entries ({id,time,author,label,text,annotations?}: full 500-char text, doc comment ids preserved when they do not collide, annotations matched pinId -> exact time -> nearest comment within 2s and persisted, orphans warned). Re-imports dedupe on r3 time + author + text against the existing comment store - skipped entries are counted in commentsSkipped, not silently dropped (markers still ride along for jump-compat). Legacy projects without a comments array are seeded only when a comment actually lands. data { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }. --dry-run previews without writing (--no-save also works).',
       'autocut removes silences (ffmpeg silencedetect) with a ripple trim. Sprint 29A (Auto Cut Review Flow): --presets talkinghead|vlog|podcast layers a sensitivity preset over the engine defaults (talkinghead -25dB/0.35s = aggressive; vlog -35dB/0.5s = moderate, the defaults; podcast -45dB/0.8s = conservative); explicit --threshold-db/--min-silence flags still override the preset (flag > preset > default). --list previews the review list - data { list:true, dryRun:true, items: one entry per planned cut {id, clipId, inPoint (source s), duration, start, end (timeline s), removedSec, accepted:true}, ... } - without applying or saving anything. Protected pauses (media.protectedPauses, GUI-marked never-cut regions, ± pad) are respected: silences overlapping them are skipped with a warning. The `silence` command honours --presets too (shared settings helper).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
@@ -2637,6 +2648,106 @@ async function cmdTranscriptClean(args, command) {
   return mutateProject(args, command, planAndMaybeApply);
 }
 
+// ---------- transcript-search (Spoken-Word Footage Search engine) - Sprint 37A ----------
+// Core engine: renderer/js/footageSearch.js (buildSearchIndex, querySearch,
+// suggestBrollFromQuery), loaded optionally at startup as footageLib.
+// N22 research (Resolve IntelliSearch / Reelback / ClipCatalog): find footage
+// by what was SAID in it.
+//
+// READ-ONLY like status/subtitle-list: the project is loaded, searched and
+// returned - the project file is NEVER written (no lock, no save).
+// data: { query, hits, warnings, indexedMedia, unindexedMedia } - hits are the
+// engine's ranked cue-level hits { mediaId, clipId, time, text, context, score };
+// indexedMedia/unindexedMedia split the project's media by transcript coverage
+// (the unindexed list is the GUI/agent guidance: audio-for-asr +
+// transcript-import first, or add cue.words).
+
+function requireFootage() {
+  if (!footageLib || typeof footageLib.buildSearchIndex !== 'function'
+    || typeof footageLib.querySearch !== 'function') {
+    throw new CliError('footage search module unavailable (renderer/js/footageSearch.js)');
+  }
+  return footageLib;
+}
+
+// --media nameOrId resolution (the add/import convention): exact media id,
+// else a case-insensitive media name, else a case-insensitive file basename.
+// An unmatched value is a usage error (exit 2) - a silent empty result set
+// would hide the typo.
+function resolveMediaForSearch(mediaList, spec) {
+  const trimmed = String(spec).trim();
+  const low = trimmed.toLowerCase();
+  const byId = mediaList.find(m => m && typeof m === 'object' && String(m.id) === trimmed);
+  if (byId) return byId;
+  const byName = mediaList.find(m => m && typeof m === 'object' && String(m.name || '').toLowerCase() === low);
+  if (byName) return byName;
+  return mediaList.find(m => m && typeof m === 'object' && baseName(String(m.path || '')).toLowerCase() === low) || null;
+}
+
+function cmdTranscriptSearch(args, command) {
+  const lib = requireFootage();
+  loadProject(args, command); // read-only: no lock, no save
+  const query = need(args, 'query', command);
+
+  // --limit: positive integer (the house strict-flag policy; junk exits 2)
+  let maxResults;
+  if (args.limit !== undefined) {
+    if (args.limit === true || String(args.limit).trim() === '') {
+      throw new CliError(`missing value for --limit for command "${command}"`);
+    }
+    const n = Number(args.limit);
+    if (!Number.isInteger(n) || n <= 0) {
+      throw new CliError(`--limit must be a positive integer (got ${args.limit})`);
+    }
+    maxResults = n;
+  }
+  const wholeWord = bool(args['whole-word']);
+
+  const project = store.state.project;
+  const mediaList = Array.isArray(project.media) ? project.media : [];
+
+  // --media: restrict the search to one media (hits AND the index passed to
+  // the engine); indexedMedia/unindexedMedia stay project-wide (they describe
+  // the project, not the filter).
+  let filterMediaId = null;
+  if (args.media !== undefined && args.media !== true && String(args.media).trim() !== '') {
+    const hit = resolveMediaForSearch(mediaList, args.media);
+    if (!hit) {
+      throw new CliError(`media not found: ${args.media} (pass a media id, name or file name)`);
+    }
+    filterMediaId = String(hit.id);
+  }
+
+  const built = lib.buildSearchIndex(project);
+  const warnings = [...(built.warnings || [])];
+  let index = built;
+  if (filterMediaId !== null) {
+    const entry = built.byMedia instanceof Map ? built.byMedia.get(filterMediaId) : null;
+    index = { byMedia: new Map(entry ? [[filterMediaId, entry]] : []) };
+    if (!entry) {
+      warnings.push(`media "${filterMediaId}" has no indexed cues - add caption cues (or import word timings) first.`);
+    }
+  }
+
+  const q = lib.querySearch(index, project, query, {
+    wholeWord,
+    ...(maxResults !== undefined ? { maxResults } : {})
+  });
+  const hits = Array.isArray(q.hits) ? q.hits : [];
+  warnings.push(...(q.warnings || []));
+
+  const indexedMedia = [];
+  const unindexedMedia = [];
+  for (const m of mediaList) {
+    if (!m || typeof m !== 'object') continue;
+    const id = typeof m.id === 'string' ? m.id : (m.id == null ? '' : String(m.id));
+    const row = { id, name: typeof m.name === 'string' ? m.name : '' };
+    const has = built.byMedia instanceof Map && built.byMedia.has(id);
+    (has ? indexedMedia : unindexedMedia).push(row);
+  }
+  return { query: String(query), hits, warnings, indexedMedia, unindexedMedia };
+}
+
 // ---------- scene commands (scenes) ----------
 // Core engine: renderer/js/scenes.js (SCENE_DEFAULTS, parseSceneShowinfo,
 // detectScenes, planSceneMarkers), loaded optionally at startup as scenesLib.
@@ -3930,6 +4041,7 @@ async function run(command, args) {
     case 'subtitle-list': return cmdSubtitleList(args, command);
     case 'transcript-import': return cmdTranscriptImport(args, command);
     case 'transcript-clean': return cmdTranscriptClean(args, command);
+    case 'transcript-search': return cmdTranscriptSearch(args, command);
     case 'feedback-import': return cmdFeedbackImport(args, command);
     case 'export': return cmdExport(args, command);
     case 'frame': return cmdFrame(args, command);

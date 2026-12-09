@@ -1388,6 +1388,166 @@ test('help lists transcript-import and documents its contract', () => {
 });
 
 // ---------------------------------------------------------------------------
+// transcript-search - Sprint 37A (task-72), Spoken-Word Footage Search (N22:
+// Resolve IntelliSearch / Reelback / ClipCatalog). Hermetic: a synthetic
+// project written directly (timed cue.words + estimated cues + an unindexed
+// media), searched through the public command seam. READ-ONLY contract: the
+// project file must stay byte-identical. data { query, hits, warnings,
+// indexedMedia, unindexedMedia }; exit-2 shapes standard.
+// ---------------------------------------------------------------------------
+
+const searchFixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const clipShape = (id, mediaId, start, duration) => ({
+    id, mediaId, start, inPoint: 0, duration, speed: 1, volume: 1, opacity: 1, muted: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+  });
+  const mediaShape = (id, file, name, kind, extra = {}) => ({
+    id, path: `${MEDIA}/${file}`, name, kind, duration: kind === 'audio' ? 30 : 10,
+    width: kind === 'audio' ? 0 : 1920, height: kind === 'audio' ? 0 : 1080,
+    fps: kind === 'audio' ? 0 : 30, hasVideo: kind !== 'audio', hasAudio: kind !== 'image', thumbUrl: null, ...extra
+  });
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 'search-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true, clips: [clipShape('clip_1', 'med_a', 0, 4), clipShape('clip_2', 'med_b', 4, 4)] },
+        { id: 'track_a1', kind: 'audio', name: 'Voice', role: 'voice', height: 48, muted: false, locked: false, visible: true, clips: [] }
+      ],
+      media: [
+        mediaShape('med_a', 'clip1.mp4', 'interview.mp4', 'video', { tags: ['interview'], keywords: ['talk'] }),
+        mediaShape('med_b', 'clip2.mp4', 'beach.mp4', 'video', { tags: ['beach'], keywords: ['sunset'] }),
+        mediaShape('med_c', 'music.mp3', 'music.mp3', 'audio') // no clips -> no cues -> unindexed
+      ],
+      subtitles: [
+        { id: 'cue_1', start: 0, end: 2, text: 'hello bright world', words: [
+          { word: 'hello', start: 0, end: 0.5 }, { word: 'bright', start: 0.6, end: 1.1 }, { word: 'world', start: 1.2, end: 1.9 }
+        ] },
+        { id: 'cue_2', start: 2, end: 4, text: 'second cue here' },
+        { id: 'cue_3', start: 4, end: 6, text: 'beach sunset vibes' }
+      ],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+test('transcript-search returns ranked hits with the documented data shape', () => {
+  const p = searchFixture('t-search-main.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['transcript-search', '--project', p, '--query', 'bright']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  assert.equal(d.query, 'bright');
+  assert.equal(d.hits.length, 1);
+  assert.deepEqual(d.hits[0], {
+    mediaId: 'med_a', clipId: 'clip_1', time: 0.6,
+    text: 'hello bright world', context: 'hello *bright* world', score: 2
+  });
+  assert.deepEqual(d.warnings, []);
+  assert.deepEqual(d.indexedMedia, [{ id: 'med_a', name: 'interview.mp4' }, { id: 'med_b', name: 'beach.mp4' }]);
+  assert.deepEqual(d.unindexedMedia, [{ id: 'med_c', name: 'music.mp3' }]);
+  // READ-ONLY: the project file must stay byte-identical
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'transcript-search must never write');
+});
+
+test('transcript-search --media filters by id, name or file name; unknown media is exit 2', () => {
+  const p = searchFixture('t-search-media.ncproj');
+  // by name
+  const byName = run(['transcript-search', '--project', p, '--query', 'beach', '--media', 'beach.mp4']);
+  assert.equal(byName.code, 0, byName.json && byName.json.error);
+  assert.equal(byName.json.data.hits.length, 1);
+  assert.equal(byName.json.data.hits[0].mediaId, 'med_b');
+  // by id
+  const byId = run(['transcript-search', '--project', p, '--query', 'hello', '--media', 'med_a']);
+  assert.equal(byId.code, 0);
+  assert.ok(byId.json.data.hits.every(h => h.mediaId === 'med_a'));
+  // by file basename (the path name)
+  const byFile = run(['transcript-search', '--project', p, '--query', 'sunset', '--media', 'clip2.mp4']);
+  assert.equal(byFile.code, 0);
+  assert.equal(byFile.json.data.hits.length, 1);
+  // filtering to a media WITHOUT cues: no hits + guidance warning (still exit 0)
+  const unindexed = run(['transcript-search', '--project', p, '--query', 'music', '--media', 'med_c']);
+  assert.equal(unindexed.code, 0);
+  assert.equal(unindexed.json.data.hits.length, 0);
+  assert.ok(unindexed.json.data.warnings.some(w => /no indexed cues/.test(w)), JSON.stringify(unindexed.json.data.warnings));
+  // unknown media is a usage error
+  const unknown = run(['transcript-search', '--project', p, '--query', 'x', '--media', 'nope.mp4']);
+  assert.equal(unknown.code, 2);
+  assert.ok(/media not found/.test(unknown.json.error || ''), unknown.json && unknown.json.error);
+});
+
+test('transcript-search --limit caps the hits; junk limits are exit 2', () => {
+  const p = searchFixture('t-search-limit.ncproj');
+  // 'e' matches hello/second/cue/here/beach/sunset/vibes -> several cue hits
+  const all = run(['transcript-search', '--project', p, '--query', 'e']);
+  assert.equal(all.code, 0);
+  assert.ok(all.json.data.hits.length >= 2, 'fixture must produce several hits');
+  const capped = run(['transcript-search', '--project', p, '--query', 'e', '--limit', '2']);
+  assert.equal(capped.code, 0);
+  assert.equal(capped.json.data.hits.length, 2);
+  for (const bad of ['abc', '0', '-1', '1.5', '']) {
+    const r = run(['transcript-search', '--project', p, '--query', 'e', '--limit', bad]);
+    assert.equal(r.code, 2, `--limit ${bad} must exit 2, got ${r.code}`);
+  }
+});
+
+test('transcript-search --whole-word restricts matches to whole words', () => {
+  const p = searchFixture('t-search-ww.ncproj');
+  // 'brigh' matches 'bright' by substring only
+  const sub = run(['transcript-search', '--project', p, '--query', 'brigh']);
+  assert.equal(sub.code, 0);
+  assert.equal(sub.json.data.hits.length, 1);
+  const ww = run(['transcript-search', '--project', p, '--query', 'brigh', '--whole-word']);
+  assert.equal(ww.code, 0);
+  assert.equal(ww.json.data.hits.length, 0);
+  // 'bright' is a whole word: still hits under --whole-word
+  const whole = run(['transcript-search', '--project', p, '--query', 'bright', '--whole-word']);
+  assert.equal(whole.code, 0);
+  assert.equal(whole.json.data.hits.length, 1);
+  // an unparseable flag value is a usage error (house bool policy)
+  const bad = run(['transcript-search', '--project', p, '--query', 'bright', '--whole-word', 'maybe']);
+  assert.equal(bad.code, 2);
+});
+
+test('transcript-search usage errors are exit 2 (missing project/query, unknown project)', () => {
+  const p = searchFixture('t-search-usage.ncproj');
+  const missingProject = run(['transcript-search', '--query', 'x']);
+  assert.equal(missingProject.code, 2);
+  const missingQuery = run(['transcript-search', '--project', p]);
+  assert.equal(missingQuery.code, 2);
+  const unknownProject = run(['transcript-search', '--project', nodePath.join(TMP, 't-search-does-not-exist.ncproj'), '--query', 'x']);
+  assert.equal(unknownProject.code, 2);
+  assert.ok(/project file not found/.test(unknownProject.json.error || ''));
+});
+
+test('transcript-search junk queries stay exit 0 with warnings (engine junk-safe)', () => {
+  const p = searchFixture('t-search-junk.ncproj');
+  const r = run(['transcript-search', '--project', p, '--query', '***']);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.json.data.hits, []);
+  assert.ok(r.json.data.warnings.length > 0);
+});
+
+test('help lists transcript-search and documents its contract', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('transcript-search'), 'help must list transcript-search');
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('transcript-search --project'), 'help must carry an example');
+  assert.ok(blob.includes('--whole-word'), 'help must document --whole-word');
+  assert.ok(blob.includes('unindexedMedia'), 'help must document the data shape');
+});
+
+// ---------------------------------------------------------------------------
 // Voice Kit tts command - Sprint 12B, task-29. Headless twin of the GUI's
 // 🗣 Narrate button: Windows SAPI via powershell.exe (engine + script builders
 // from renderer/js/ttspipeline.js, text rules from renderer/js/tts.js). Flag
