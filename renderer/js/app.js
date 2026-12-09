@@ -46,6 +46,12 @@ import {
   cuesToVttProfiled,
   profileById, profileMaxLineChars, breakCjkLine, hasCjk
 } from './subtitles.js';
+// Sprint 79B (task-137): isCjkChar - the karaoke preview's inter-word gap
+// rule (a space is kept UNLESS both neighbours are CJK atoms - the engine's
+// karaokeAssText / Sprint 30A CJK rule, mirrored in the preview). A SEPARATE
+// import statement on purpose: the S41 import pin requires the
+// cuesToVttProfiled -> profileById adjacency inside the S30-B block.
+import { isCjkChar } from './subtitles.js';
 import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings, wordRangeBounds } from './wordtiming.js';
 // Sprint 22 (task-50): the shipped Transcript Editing engine (S21-A) + the
 // GUI session helpers appended to it in S22 (planRemovedClipIds - the
@@ -97,6 +103,24 @@ import {
   textTemplateById, templateToTitlePatch, normalizeTextTemplate,
   normalizeTitleState, serializeTextTemplateLibrary, deserializeTextTemplateLibrary
 } from './texttemplates.js';
+// Sprint 79B (task-137): the S79-A subtitle styling & burn-in engine
+// (renderer/js/subtitlestyle.js - READ-ONLY this sprint, commit 551a173).
+// Pure ESM, empirically verified against the bundled FFmpeg 6.1.1 (zero
+// libass warnings): normalizeSubtitleStyle is the SINGLE style write path
+// (junk-tolerant, deterministic, warnings channel), the karaoke model rides
+// subtitles.js word-timings verbatim (karaokeTiming/activeKaraokeWord), and
+// softTrackArgs/buildBurnInConfig carry the burn-in vs soft-track decision
+// incl. the container-constrained mux rules (an ASS stream cannot mux into
+// mp4 - the GUI surfaces that refusal instead of proceeding silently).
+// NAMED imports (no collisions - every name is subtitle/burn prefixed or
+// unique in this file).
+import {
+  SUBTITLE_FONT_IDS, SUBTITLE_ANIM_IDS, SUBTITLE_ALIGNMENTS, SUBTITLE_ALIGNMENT_IDS,
+  BURN_MODE_IDS, BURN_FORMATS,
+  normalizeSubtitleStyle, assOutlineWidth,
+  karaokeTiming, activeKaraokeWord,
+  softTrackArgs, buildBurnInConfig
+} from './subtitlestyle.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -144,6 +168,10 @@ import {
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
   BRAND_PALETTES, PRESET_IDS, // PRESET_IDS: the chain builder's preset-step selector (S58-B)
+  // CAPTION_STYLE_IDS: the S79-B card's legacy-id gate (project.subtitleStyle
+  // .style stays a CAPTION_STYLES id - the legacy contract; the same list
+  // validate.js repairs a junk value to 'custom' against).
+  CAPTION_STYLE_IDS,
   presetIdFor, aspectLabel, getPreset, captionStyle, paletteById
 } from './presets.js';
 // Sprint 38B (task-77): snapClipBoundaries + beatCoverage are the pure GUI
@@ -16968,6 +16996,8 @@ function openHelp() {
       [t('help.row.kinetic'), t('help.row.kinetic.keys')],
       // Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title)
       [t('help.row.texttemplates'), t('help.row.texttemplates.keys')],
+      // Sprint 79B (task-137): Subtitle Styling & Burn-in GUI (legacy base presets + the S79-A knobs + karaoke preview + burn-mode/format with the soft-track refusal surfaced)
+      [t('help.row.captionstyle'), t('help.row.captionstyle.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22790,6 +22820,605 @@ function wireTextTemplatesCard() {
   renderTtAll();
 }
 
+// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------
+// PLACEMENT: this section rides ABOVE the S77B section on purpose (the S78-B
+// precedent) - BUT unlike S78-B it carries ZERO setClipProp call sites: every
+// write here is PROJECT-level (pushHistory once + direct state.project
+// mutation + emit('change'), the makeItAShort direct-mutation precedent), so
+// the golden slice pins are untouched from EITHER side - the S77-B "exactly
+// two" pin (S77B marker -> S69B marker), the S71-B "exactly two" pin (its
+// marker -> EOF) and the S78-B "exactly one" pin (S78B marker -> S77B marker,
+// whose slice includes this section and gains no setClipProp lines from it).
+//
+// The GUI half of renderer/js/subtitlestyle.js (the S79-A engine, READ-ONLY,
+// commit 551a173, empirically verified against the bundled FFmpeg 6.1.1 with
+// zero libass warnings): a 🎨 Caption style & burn-in card in the Captions
+// tab, directly under the legacy caption controls.
+//
+// UI PLACEMENT DECISION (documented): the card extends the Captions tab (the
+// task's candidate A) rather than riding the Studio panel's text cluster
+// (candidate B), because subtitle styling is a PROJECT-level decision that
+// already lives in this tab - the S30-B profile picker (project.subtitleProfile)
+// and the legacy CAPTION_STYLES chips (project.subtitleStyle.style) are both
+// here, and the karaoke preview needs the cue/word-timing context (subtitles
+// list + playhead) that only this tab owns. The Studio text cluster is
+// clip-LEVEL (title knobs on a selected clip); putting project-level caption
+// styling there would split one concern across two tabs.
+//
+// THE LEGACY CONTRACT (preserved, never broken): project.subtitleStyle.style
+// stays a CAPTION_STYLES id (validate.js repairs a junk value to 'custom'
+// against CAPTION_STYLE_IDS - the same gate the card rides), the chip row
+// (#sub-styles) and the legacy controls (#subs-style) above the card are
+// UNTOUCHED, and the card's base-style select applies a preset patch through
+// the SAME csWriteStyle path as every other knob (ONE undo step). The S79-A
+// extension keys (fontFamily/outlineWidth/outlineColor/marginLeft/marginRight/
+// alignment/italic/karaoke) are ADDITIVE on project.subtitleStyle: the legacy
+// exporter merges Object.assign({}, DEFAULT_CAPTION, project.subtitleStyle)
+// and ignores them - writing them changes nothing today (the documented seam
+// for a later export-wiring sprint).
+//
+// THE SINGLE WRITE PATH: every style knob goes through csWriteStyle -
+// merge(patch) OVER the current project style -> normalizeSubtitleStyle
+// (the engine's junk-tolerant normalizer; its warnings array is surfaced to
+// the user, never swallowed) -> the legacy .style id re-attached (the
+// normalizer's canonical key set drops unknown keys - style is re-gated
+// against CAPTION_STYLE_IDS with the validate.js 'custom' fallback) ->
+// pushHistory ONCE + Object.assign in place (the object identity other
+// readers hold stays valid) + emit('change'). ONE undo step per action burst
+// (the house bulk-API precedent - every control rides 'change', never
+// 'input', so one gesture = one history entry, the S30-B sub-color comment's
+// stance). Unnormalized state is NEVER written.
+//
+// THE BURN-IN KEY (project.subtitleBurn - a NEW additive top-level key):
+//   { mode: 'burn' | 'soft', format: 'ass' | 'srt' }   (BURN_MODE_IDS /
+//   BURN_FORMATS from the engine). validate/store findings (probed
+// 2026-12-10 against the real modules): validate.js PASSES unknown top-level
+// project keys through untouched (zero warnings, byte-stable round-trip -
+// the keyframes/comments/multicamGroups absent-stays-absent stance), and
+// timeline.js serializeProject + the history snapshots are whole-project
+// JSON, so the key survives save/autosave/undo like every project field.
+// ABSENT STAYS ABSENT until the first write (the subtitleProfile precedent);
+// the effective default is { burn, ass }. Read-side junk degrades SILENTLY to
+// the defaults (csBurnRaw); the write side REJECTS unknown ids with no
+// history step (the setSubtitleProfile stance) - the UI only offers verified
+// ids, so rejection is unreachable from the UI. This sprint is UI/flow only:
+// the exporter stays UNTOUCHED; the key is the documented seam for a later
+// export-wiring sprint.
+//
+// THE BURN REFUSAL (the critical honesty case): the app's export paths ride
+// .mp4 everywhere (exportDialog('shorts.mp4') / pack / batch - CS_EXPORT_
+// CONTAINER), and the engine's softTrackArgs REFUSES an ASS stream into
+// mp4/mov/m4v (warning + null - only mkv carries ass). In soft mode the
+// verdict runs softTrackArgs(format, 'mp4', warnings) and a refusal shows an
+// inline block: the engine's own warning message verbatim + the sensible
+// alternatives (mkv container, or the 💡 one-click "use SRT instead" fix -
+// SRT rides mov_text into mp4). Nothing proceeds silently.
+//
+// KARAOKE PREVIEW (honest timing, never faked): the karaoke switch maps to
+// the engine's 'auto'/'off' string. The preview sources the cue under the
+// playhead (else the first cue - subPreviewSource, the S30-B shared source)
+// and runs karaokeTiming(cue) - the engine returns null when the cue carries
+// NO word-timings (the attachWords/hasWordTimings shape), and the preview
+// says exactly that (cs.karaoke.nowords) instead of inventing words. When
+// timings exist, activeKaraokeWord(timing, t) picks the fill word at a
+// scrubbable sample time: the playhead wins inside the cue window, else the
+// scrub slider is the time; the inter-word gap mirrors the engine's CJK rule
+// (isCjkChar - a space is kept UNLESS both neighbours are CJK atoms).
+//
+// THE STYLED PREVIEW is UI-preview ONLY (HTML, not the exporter's rendering):
+// a sample line with the normalized style applied - size/colour/outline (a
+// text-shadow stand-in at the engine's bord width)/bg box (bgColor at
+// bgOpacity)/margins (null = the engine's 6%-of-width auto)/alignment (the
+// \an1..9 grid mapped to flex)/bold/italic/uppercase/font all visibly apply,
+// scaled by CS_PREVIEW_SCALE (PlayRes px -> preview px, illustrative).
+//
+// FLOWS
+//   - BASE: the base-style select applies a CAPTION_STYLES preset patch +
+//     id in ONE undo step; the chip row above re-syncs via 'change'.
+//   - KNOBS: font (rounded/ui) + explicit family name (empty = the engine's
+//     per-script routing), size, bottom, outline toggle + width (0 = auto,
+//     labeled) + colour, highlight colour, bg box + colour + opacity, side
+//     margins (empty = auto), the 3x3 \an1..9 position grid, bold/italic/
+//     uppercase, animation (SUBTITLE_ANIM_IDS) and the karaoke switch.
+//   - BURN: mode (burn/soft) + format (ass/srt) persist on
+//     project.subtitleBurn; the verdict line + refusal block ride every
+//     change.
+//   - ESCAPE SWEEP: the card opens NO dialog/overlay (no new surface for the
+//     S19-B sweep) - its controls are plain tab-panel controls; the global
+//     Esc sweep (wireKeys) is untouched. The S19-B [data-autofocus]
+//     convention applies to dialog roots (.modal/.overlay/#tour - the S78-B
+//     card precedent: a tab-panel card carries none).
+const CS_EXPORT_CONTAINER = 'mp4'; // the app's export paths ride .mp4 (documented above)
+const CS_PREVIEW_SCALE = 0.45;     // PlayRes px -> preview px (illustrative; the exporter is the authority)
+const CS_PREVIEW_SAMPLE = 'NovaCut captions preview — 字幕效果预览';
+
+// The alignment grid labels ride an EXPLICIT literal-key map (the i18n
+// extraction scans literal t() keys - the S70-B LUT_KIND_KEYS / S73-B
+// LK_CAT_KEYS / S78-B TT_CAT_KEYS precedent; the grid is built FROM the
+// engine's SUBTITLE_ALIGNMENTS order, 1..9).
+const CS_ALIGN_KEYS = {
+  1: 'cs.align.1', 2: 'cs.align.2', 3: 'cs.align.3',
+  4: 'cs.align.4', 5: 'cs.align.5', 6: 'cs.align.6',
+  7: 'cs.align.7', 8: 'cs.align.8', 9: 'cs.align.9'
+};
+
+let csKaraokeSentinel = null;  // cue|window|active-word key - guards the DOM rebuild
+let csKaraokeScrubTime = null; // manual scrub offset (null = follow the playhead)
+
+// ---------- read side (pure; never writes) ----------
+// The normalized style of the CURRENT project state (the engine's own
+// normalizer over project.subtitleStyle - warnings dropped on the read path:
+// validate.js repairs on load and the write path normalizes + surfaces, so a
+// warning here would mean hand-edited state; the write path is where the
+// channel lives).
+function csCurrentStyle() {
+  return normalizeSubtitleStyle(state.project ? state.project.subtitleStyle : null);
+}
+
+// The effective burn choice. ABSENT/junk degrades SILENTLY to the defaults
+// (the documented read-side stance - the UI only offers verified ids and the
+// write path rejects unknown ones; the engine-verbatim junk warnings ride the
+// csBurnConfigNow dev hook instead).
+function csBurnRaw() {
+  const b = state.project ? state.project.subtitleBurn : null;
+  const has = b && typeof b === 'object' && !Array.isArray(b);
+  return {
+    mode: has && BURN_MODE_IDS.includes(b.mode) ? b.mode : 'burn',
+    format: has && BURN_FORMATS.includes(b.format) ? b.format : 'ass'
+  };
+}
+
+// The soft-track verdict against the app's export container (CS_EXPORT_
+// CONTAINER): softTrackArgs is the ENGINE's mux rule - a null + warning means
+// the combination is REFUSED (ass into mp4/mov/m4v), and the refusal must be
+// surfaced, never proceeded past.
+function csBurnVerdict() {
+  const b = csBurnRaw();
+  const warnings = [];
+  let soft = null;
+  if (b.mode === 'soft') soft = softTrackArgs(b.format, CS_EXPORT_CONTAINER, warnings);
+  return { mode: b.mode, format: b.format, soft, refused: b.mode === 'soft' && soft === null, warnings };
+}
+
+// ---------- write side (the ONE style path + the ONE burn path) ----------
+// THE SINGLE STYLE WRITE PATH (the task's contract): merge the patch over the
+// current project style, normalize through the engine (warnings surfaced to
+// the user - toast + inline warn row, never swallowed), re-attach the legacy
+// .style id (the normalizer's canonical key set drops it - the legacy
+// contract), commit as ONE undo step (pushHistory ONCE - the house bulk-API
+// precedent) and emit('change'). Unnormalized state is never written.
+function csWriteStyle(patch) {
+  const cur = state.project && state.project.subtitleStyle &&
+    typeof state.project.subtitleStyle === 'object' && !Array.isArray(state.project.subtitleStyle)
+    ? state.project.subtitleStyle : {};
+  const warnings = [];
+  const merged = { ...cur, ...patch };
+  const next = normalizeSubtitleStyle(merged, warnings);
+  // the legacy contract: project.subtitleStyle.style stays a CAPTION_STYLES id
+  // (the validate.js 'custom' fallback gate - CAPTION_STYLE_IDS).
+  const styleId = typeof patch.style === 'string' ? patch.style : cur.style;
+  next.style = CAPTION_STYLE_IDS.includes(styleId) ? styleId : 'custom';
+  pushHistory(); // ONE undo step per action burst
+  if (!state.project.subtitleStyle || typeof state.project.subtitleStyle !== 'object' || Array.isArray(state.project.subtitleStyle)) {
+    state.project.subtitleStyle = {};
+  }
+  Object.assign(state.project.subtitleStyle, next); // in place: the object identity other readers hold stays valid
+  emit('change');
+  csSurfaceWarnings(warnings);
+  return warnings;
+}
+
+// THE BURN WRITE PATH: unknown mode/format is REJECTED with no history step
+// (the setSubtitleProfile stance - the UI only offers verified ids), an
+// identical choice is a no-op (no history step), and a real change is ONE
+// undo step on the additive project.subtitleBurn key.
+function csWriteBurn(mode, format) {
+  const m = BURN_MODE_IDS.includes(mode) ? mode : null;
+  const f = BURN_FORMATS.includes(format) ? format : null;
+  if (!m || !f) return false; // unknown id: reject, no history step
+  const cur = csBurnRaw();
+  if (cur.mode === m && cur.format === f) return false; // same choice: no-op, no history step
+  pushHistory(); // ONE undo step
+  state.project.subtitleBurn = { mode: m, format: f };
+  emit('change');
+  return true;
+}
+
+// The warnings channel: the inline warn row keeps the LAST warning visible
+// and the toast announces it (the house announce contract - the S59-B/S67
+// precedent; an empty channel clears the row).
+function csSurfaceWarnings(warnings) {
+  const el = $('cs-warn');
+  if (!warnings.length) {
+    if (el) { el.textContent = ''; el.classList.add('hidden'); }
+    return;
+  }
+  if (el) {
+    el.textContent = warnings.length > 1
+      ? t('cs.warnline', { message: warnings[0] }) + ' (+' + (warnings.length - 1) + ')'
+      : t('cs.warnline', { message: warnings[0] });
+    el.classList.remove('hidden');
+  }
+  toast(t('cs.repair.warn', { message: warnings[0] }), 'warn', 6000);
+}
+
+// ---------- render ----------
+function renderCsControls() {
+  const st = csCurrentStyle();
+  const set = (id, prop, val) => { const el = $(id); if (el) el[prop] = val; };
+  set('cs-font', 'value', st.font);
+  set('cs-family', 'value', st.fontFamily);
+  set('cs-size', 'value', st.size);
+  set('cs-bottom', 'value', st.bottom);
+  set('cs-outlinewidth', 'value', st.outlineWidth);
+  // margins: null (auto) rides an EMPTY input (the placeholder says auto)
+  set('cs-mleft', 'value', st.marginLeft == null ? '' : st.marginLeft);
+  set('cs-mright', 'value', st.marginRight == null ? '' : st.marginRight);
+  set('cs-color', 'value', /^#[0-9a-fA-F]{6}$/.test(st.color || '') ? st.color : '#ffffff');
+  set('cs-hlcolor', 'value', /^#[0-9a-fA-F]{6}$/.test(st.highlightColor || '') ? st.highlightColor : '#FF5C93');
+  set('cs-outlinecolor', 'value', /^#[0-9a-fA-F]{6}$/.test(st.outlineColor || '') ? st.outlineColor : '#000000');
+  set('cs-bgcolor', 'value', /^#[0-9a-fA-F]{6}$/.test(st.bgColor || '') ? st.bgColor : '#FF8FC7');
+  set('cs-bgopacity', 'value', st.bgOpacity);
+  set('cs-outline', 'checked', st.outline);
+  set('cs-bold', 'checked', st.bold);
+  set('cs-italic', 'checked', st.italic);
+  set('cs-upper', 'checked', st.uppercase);
+  set('cs-bg', 'checked', st.bg);
+  set('cs-karaoke', 'checked', st.karaoke === 'auto');
+  set('cs-anim', 'value', st.animation);
+  // the base-style select mirrors the legacy id (project.subtitleStyle.style)
+  const base = $('cs-base');
+  if (base) {
+    const cur = state.project.subtitleStyle && typeof state.project.subtitleStyle.style === 'string'
+      ? state.project.subtitleStyle.style : 'classic';
+    base.value = CAPTION_STYLE_IDS.includes(cur) ? cur : 'classic';
+  }
+  // the alignment grid marks the active \an code
+  const grid = $('cs-align');
+  if (grid) {
+    for (const b of grid.children) b.setAttribute('aria-pressed', String(Number(b.dataset.an) === st.alignment));
+  }
+  // the burn pickers mirror project.subtitleBurn (absent = the defaults)
+  const burn = csBurnRaw();
+  set('cs-mode', 'value', burn.mode);
+  set('cs-format', 'value', burn.format);
+}
+
+// \an1..9 -> flex placement (1..3 bottom row, 4..6 middle, 7..9 top;
+// column 1/2/3 = left/center/right - the engine's SUBTITLE_ALIGNMENTS grid).
+function csAlignFlex(n) {
+  const col = ((n - 1) % 3) + 1;
+  const row = Math.ceil(n / 3);
+  return {
+    justify: col === 1 ? 'flex-start' : col === 2 ? 'center' : 'flex-end',
+    align: row === 1 ? 'flex-end' : row === 2 ? 'center' : 'flex-start'
+  };
+}
+
+// A CSS rgba() for the bg box stand-in: hex rides the alpha, a named colour
+// (normalizeColor passes names through) degrades to the plain colour - the
+// opacity is illustrative-only in that case (documented deviation).
+function csAlphaColor(color, alpha) {
+  const s = String(color == null ? '' : color).trim();
+  const m = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.exec(s);
+  if (!m) return s || 'transparent';
+  let h = m[1];
+  if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+  const n = parseInt(h, 16);
+  const a = Math.round(clamp(Number(alpha) || 0, 0, 1) * 1000) / 1000;
+  return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+}
+
+// The live styled preview (UI-only HTML - the exporter's rendering is the
+// authority at export time): every visible knob applies to a sample line.
+function renderCsPreview() {
+  const box = $('cs-preview');
+  if (!box) return;
+  box.innerHTML = '';
+  const st = csCurrentStyle();
+  const W = state.project ? Math.max(2, state.project.width) : 1920;
+  const boxW = box.clientWidth > 0 ? box.clientWidth : 256;
+  const scale = CS_PREVIEW_SCALE;
+  const align = csAlignFlex(st.alignment);
+  box.style.display = 'flex';
+  box.style.justifyContent = align.justify;
+  box.style.alignItems = align.align;
+  // margins: explicit values scale like the size; null rides the engine's
+  // 6%-of-width auto rule (styleToAssOverrides' auto math).
+  const ml = st.marginLeft != null ? st.marginLeft : Math.round(W * 0.06);
+  const mr = st.marginRight != null ? st.marginRight : Math.round(W * 0.06);
+  box.style.paddingLeft = Math.round(Math.min(boxW * 0.4, ml * scale)) + 'px';
+  box.style.paddingRight = Math.round(Math.min(boxW * 0.4, mr * scale)) + 'px';
+  box.style.paddingBottom = st.alignment <= 3 ? Math.round(Math.min(boxW * 0.4, st.bottom * scale)) + 'px' : '6px';
+  const wrap = document.createElement('div');
+  wrap.className = 'cs-preview-box';
+  if (st.bg) {
+    wrap.style.background = csAlphaColor(st.bgColor, st.bgOpacity);
+    wrap.style.padding = '4px 10px';
+    wrap.style.borderRadius = '6px';
+  }
+  const ink = document.createElement('span');
+  ink.className = 'cs-preview-ink';
+  ink.textContent = st.uppercase ? CS_PREVIEW_SAMPLE.toUpperCase() : CS_PREVIEW_SAMPLE;
+  ink.style.color = st.color;
+  ink.style.fontSize = Math.max(10, Math.round(st.size * scale)) + 'px';
+  ink.style.fontWeight = st.bold ? '700' : '400';
+  ink.style.fontStyle = st.italic ? 'italic' : 'normal';
+  if (st.uppercase) ink.style.textTransform = 'uppercase';
+  // the explicit family name wins; the font preset picks the preview face
+  // ('rounded' = the bundled Fredoka, 'ui' = the house sans - the @font-face
+  // pairs style.css already loads). The engine strips braces/control chars
+  // from fontFamily; quotes are stripped too so the CSS parser stays safe.
+  const family = st.fontFamily
+    ? '"' + st.fontFamily.replace(/["']/g, '') + '",'
+    : '';
+  ink.style.fontFamily = st.font === 'rounded'
+    ? family + " 'Fredoka', 'Nunito', sans-serif"
+    : family + " 'Nunito', 'Segoe UI', system-ui, sans-serif";
+  // outline stand-in: a text-shadow ring at the engine's bord width (the
+  // exporter paints a real border; the preview approximates - documented).
+  if (st.outline !== false) {
+    const bord = assOutlineWidth(st);
+    if (bord > 0 && !st.bg) {
+      const w = Math.max(1, Math.round(bord * scale));
+      ink.style.textShadow = w + 'px 0 ' + st.outlineColor + ', -' + w + 'px 0 ' + st.outlineColor +
+        ', 0 ' + w + 'px ' + st.outlineColor + ', 0 -' + w + 'px ' + st.outlineColor;
+    }
+  }
+  wrap.appendChild(ink);
+  box.appendChild(wrap);
+}
+
+// The burn verdict line + the refusal block (the critical honesty case: an
+// ASS soft track into the app's mp4 export container is REFUSED by the
+// engine - the UI shows the refusal + the engine's own message + the fix).
+function renderCsBurn() {
+  const status = $('cs-burn-status');
+  const refuse = $('cs-refuse');
+  const refuseText = $('cs-refuse-text');
+  const refuseDetail = $('cs-refuse-detail');
+  const fix = $('cs-refuse-fix');
+  if (!status || !refuse) return;
+  const v = csBurnVerdict();
+  if (v.refused) {
+    refuse.classList.remove('hidden');
+    refuseText.textContent = t('cs.burn.refused');
+    refuseDetail.textContent = v.warnings.length ? t('cs.warnline', { message: v.warnings[0] }) : '';
+    // the one-click fix rides the SRT format (SRT muxes into mp4 via
+    // mov_text); an srt refusal (unverified container) has no fix here.
+    fix.classList.toggle('hidden', v.format !== 'ass');
+    status.textContent = t('cs.burn.status.softblocked');
+  } else {
+    refuse.classList.add('hidden');
+    status.textContent = v.mode === 'soft'
+      ? t('cs.burn.status.soft', { format: v.format.toUpperCase(), container: CS_EXPORT_CONTAINER.toUpperCase() })
+      : t('cs.burn.status.burn');
+  }
+}
+
+// The karaoke preview (honest timing - never faked). Source: the cue under
+// the playhead else the first cue (subPreviewSource - the S30-B shared
+// source). NO word-timings -> karaokeTiming returns null and the preview
+// says so (the engine's stance). Timings -> activeKaraokeWord picks the
+// fill word at the scrub time (the playhead wins inside the cue window,
+// else the manual scrub offset); the inter-word gap mirrors the engine's
+// CJK rule (isCjkChar). The DOM rebuild rides a sentinel (the playhead
+// fires ~60x/s - the updateActiveCueHighlight precedent).
+function renderCsKaraoke(force) {
+  const wrap = $('cs-karaoke');
+  const line = $('cs-karaoke-line');
+  const scrub = $('cs-karaoke-scrub');
+  const warn = $('cs-karaoke-warn');
+  if (!wrap || !line || !scrub || !warn) return;
+  const st = csCurrentStyle();
+  if (st.karaoke !== 'auto') {
+    wrap.classList.add('hidden');
+    csKaraokeSentinel = null;
+    return;
+  }
+  wrap.classList.remove('hidden');
+  const cue = subPreviewSource();
+  const timing = cue ? karaokeTiming(cue) : null;
+  if (!timing) {
+    // HONESTY (the critical case): the engine returns null for a cue with no
+    // word-timings - the preview states it instead of inventing words.
+    line.innerHTML = '';
+    line.textContent = cue ? String(cue.text || '') : '';
+    warn.textContent = cue ? t('cs.karaoke.nowords') : t('cs.karaoke.nocues');
+    warn.classList.remove('hidden');
+    scrub.classList.add('hidden');
+    csKaraokeSentinel = null;
+    return;
+  }
+  warn.classList.add('hidden');
+  scrub.classList.remove('hidden');
+  const hi = Math.max(0.01, Math.round((timing.end - timing.start) * 100) / 100);
+  scrub.min = '0';
+  scrub.max = String(hi);
+  let off = csKaraokeScrubTime != null ? csKaraokeScrubTime : Number(scrub.value);
+  if (!Number.isFinite(off) || off < 0 || off > hi) off = 0;
+  // the playhead wins inside the cue window (and re-syncs the scrub)
+  if (state.playhead >= timing.start && state.playhead <= timing.end) {
+    off = Math.min(hi, Math.max(0, Math.round((state.playhead - timing.start) * 100) / 100));
+    csKaraokeScrubTime = null;
+  }
+  scrub.value = String(off);
+  const idx = activeKaraokeWord(timing, timing.start + off);
+  const key = (cue ? cue.id : '?') + '|' + timing.start + '|' + timing.end + '|' + (idx == null ? '-' : idx);
+  if (!force && key === csKaraokeSentinel) return;
+  csKaraokeSentinel = key;
+  line.innerHTML = '';
+  for (let i = 0; i < timing.words.length; i++) {
+    const w = timing.words[i];
+    const span = document.createElement('span');
+    span.className = 'cs-kw' + (idx != null && i <= idx ? ' cs-kw-filled' : '');
+    span.textContent = st.uppercase ? w.word.toUpperCase() : w.word;
+    span.style.color = idx != null && i <= idx ? st.highlightColor : st.color;
+    line.appendChild(span);
+    if (i + 1 < timing.words.length) {
+      // the engine's inter-word gap rule: a space is kept UNLESS both
+      // neighbours are CJK atoms (karaokeAssText parity).
+      const prevCh = [...w.word].pop();
+      const nextCh = [...timing.words[i + 1].word][0];
+      const cjkPair = prevCh != null && nextCh != null && isCjkChar(prevCh) && isCjkChar(nextCh);
+      if (!cjkPair) line.appendChild(document.createTextNode(' '));
+    }
+  }
+}
+
+function renderCsStatus() {
+  const el = $('cs-status');
+  if (!el || !state.project) return;
+  const st = csCurrentStyle();
+  const cur = state.project.subtitleStyle;
+  const styleId = cur && typeof cur.style === 'string' ? cur.style : 'classic';
+  const gate = CAPTION_STYLE_IDS.includes(styleId) ? styleId : 'classic';
+  const rec = CAPTION_STYLES.find((s) => s.id === gate);
+  const styleName = dataLabel('capstyle', gate, null, rec ? rec.label : 'Classic');
+  const burn = csBurnRaw();
+  el.textContent = t('cs.status', {
+    style: styleName,
+    mode: burn.mode === 'soft' ? t('cs.burn.mode.soft') : t('cs.burn.mode.burn'),
+    karaoke: st.karaoke === 'auto' ? t('cs.yes') : t('cs.no')
+  });
+}
+
+function renderCsAll() {
+  if (!state.project) return;
+  renderCsControls();
+  renderCsPreview();
+  renderCsBurn();
+  renderCsKaraoke(true);
+  renderCsStatus();
+}
+
+// ---------- wiring ----------
+function wireCaptionStyleCard() {
+  // the base-style options ride CAPTION_STYLES at runtime (the S26-B
+  // data-driven label pattern - dataLabel resolves the name at render time);
+  // the alignment grid rides the engine's SUBTITLE_ALIGNMENTS order with the
+  // literal cs.align.N keys.
+  const base = $('cs-base');
+  if (base) {
+    base.innerHTML = '';
+    for (const st of CAPTION_STYLES) {
+      const o = document.createElement('option');
+      o.value = st.id;
+      o.textContent = dataLabel('capstyle', st.id, null, st.label);
+      base.appendChild(o);
+    }
+  }
+  const grid = $('cs-align');
+  if (grid) {
+    grid.innerHTML = '';
+    for (const a of SUBTITLE_ALIGNMENTS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'cs-align-btn';
+      b.textContent = t(CS_ALIGN_KEYS[a.n]);
+      b.title = t(CS_ALIGN_KEYS[a.n]);
+      b.setAttribute('aria-label', t(CS_ALIGN_KEYS[a.n]));
+      b.dataset.an = String(a.n);
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', () => csWriteStyle({ alignment: a.n }));
+      grid.appendChild(b);
+    }
+  }
+  // every control rides ONE write path and 'change' (never 'input': one
+  // gesture = one undo entry - the S30-B sub-color precedent).
+  base.addEventListener('change', () => {
+    const st = captionStyle(base.value);
+    if (!st) return; // unknown id: no-op, no history step (the house write-API stance)
+    // the preset patch + id ride the SAME normalized path as every knob
+    csWriteStyle({ ...st.patch, style: st.id });
+  });
+  $('cs-font').addEventListener('change', (e) => csWriteStyle({ font: e.target.value }));
+  $('cs-family').addEventListener('change', (e) => csWriteStyle({ fontFamily: e.target.value }));
+  const numWrite = (id, key) => $(id).addEventListener('change', (e) => {
+    const n = parseInt(e.target.value, 10);
+    if (Number.isFinite(n)) csWriteStyle({ [key]: n });
+    else renderCsControls(); // empty/junk: re-sync, no write (the engine's default stays)
+  });
+  numWrite('cs-size', 'size');
+  numWrite('cs-bottom', 'bottom');
+  numWrite('cs-outlinewidth', 'outlineWidth'); // 0 = auto (labeled)
+  // margins: empty = auto (null - the engine's 6%-of-width rule); a junk
+  // non-empty value rides the engine's warning channel (it falls back to
+  // auto with a warning - never swallowed).
+  const marginWrite = (id, key) => $(id).addEventListener('change', (e) => {
+    const raw = String(e.target.value).trim();
+    if (raw === '') { csWriteStyle({ [key]: null }); return; }
+    const n = Number(raw);
+    csWriteStyle({ [key]: Number.isFinite(n) ? n : raw });
+  });
+  marginWrite('cs-mleft', 'marginLeft');
+  marginWrite('cs-mright', 'marginRight');
+  $('cs-color').addEventListener('change', (e) => csWriteStyle({ color: e.target.value }));
+  $('cs-hlcolor').addEventListener('change', (e) => csWriteStyle({ highlightColor: e.target.value }));
+  $('cs-outlinecolor').addEventListener('change', (e) => csWriteStyle({ outlineColor: e.target.value }));
+  $('cs-bgcolor').addEventListener('change', (e) => csWriteStyle({ bgColor: e.target.value }));
+  $('cs-bgopacity').addEventListener('change', (e) => csWriteStyle({ bgOpacity: Number(e.target.value) }));
+  $('cs-outline').addEventListener('change', (e) => csWriteStyle({ outline: e.target.checked }));
+  $('cs-bold').addEventListener('change', (e) => csWriteStyle({ bold: e.target.checked }));
+  $('cs-italic').addEventListener('change', (e) => csWriteStyle({ italic: e.target.checked }));
+  $('cs-upper').addEventListener('change', (e) => csWriteStyle({ uppercase: e.target.checked }));
+  $('cs-bg').addEventListener('change', (e) => csWriteStyle({ bg: e.target.checked }));
+  // the karaoke switch maps to the engine's 'auto'/'off' string
+  $('cs-karaoke').addEventListener('change', (e) => {
+    csKaraokeScrubTime = null;
+    csWriteStyle({ karaoke: e.target.checked ? 'auto' : 'off' });
+  });
+  $('cs-anim').addEventListener('change', (e) => csWriteStyle({ animation: e.target.value }));
+  // burn mode + format: the additive project.subtitleBurn key (ONE undo step
+  // each; the pickers re-sync through renderCsAll on 'change')
+  $('cs-mode').addEventListener('change', (e) => {
+    const f = $('cs-format');
+    csWriteBurn(e.target.value, f && BURN_FORMATS.includes(f.value) ? f.value : 'ass');
+  });
+  $('cs-format').addEventListener('change', (e) => {
+    const m = $('cs-mode');
+    csWriteBurn(m && BURN_MODE_IDS.includes(m.value) ? m.value : 'burn', e.target.value);
+  });
+  // the refusal fix: switch the soft-track format to SRT (mov_text into mp4)
+  $('cs-refuse-fix').addEventListener('click', () => {
+    const m = $('cs-mode');
+    if (csWriteBurn(m && BURN_MODE_IDS.includes(m.value) ? m.value : 'soft', 'srt')) {
+      toast(t('cs.burn.fix.done'));
+    }
+  });
+  // the karaoke scrub: a manual offset wins until the playhead re-enters the
+  // cue window (renderCsKaraoke re-syncs)
+  $('cs-karaoke-scrub').addEventListener('input', (e) => {
+    csKaraokeScrubTime = Number(e.target.value);
+    renderCsKaraoke(true);
+  });
+  // external writes (the chips above, the legacy controls, the macro
+  // 'subtitle-style' action, undo/redo) re-sync the card through 'change';
+  // the karaoke highlight follows the playhead (sentinel-guarded).
+  on('change', () => { if (subsTab === 'subs') renderCsAll(); });
+  on('playhead', () => renderCsKaraoke());
+  onLocaleChange(() => {
+    // re-translate the grid labels + base options + status (runtime-built text)
+    const b2 = $('cs-base');
+    if (b2) {
+      for (const o of b2.children) {
+        const rec = CAPTION_STYLES.find((s) => s.id === o.value);
+        if (rec) o.textContent = dataLabel('capstyle', rec.id, null, rec.label);
+      }
+    }
+    const g2 = $('cs-align');
+    if (g2) {
+      for (const b of g2.children) {
+        b.textContent = t(CS_ALIGN_KEYS[Number(b.dataset.an)]);
+        b.title = b.textContent;
+        b.setAttribute('aria-label', b.textContent);
+      }
+    }
+    renderCsAll();
+  });
+  renderCsAll();
+}
+
 // ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------
 // PLACEMENT: this section rides ABOVE the S69B section on purpose - the
 // S71-B apply pin counts the setClipProp call sites from its section marker
@@ -26074,6 +26703,7 @@ async function boot() {
   wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
   wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
   wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
+  wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -26156,6 +26786,7 @@ async function boot() {
   renderGgAll(); // Sprint 74B: the group-grading card's pickers + group info + preview + recipes + status
   renderKtAll(); // Sprint 77B: the text-animation card's options + target + status + preview loop
   renderTextTemplateBrowser(); // Sprint 78B: the text-templates card's list + library state text
+  renderCsAll(); // Sprint 79B: the caption style & burn-in card's controls + preview + burn verdict + status
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -26807,6 +27438,42 @@ async function boot() {
         return true;
       },
       ttApplyNow: () => ttApplyNow(),
+      // Sprint 79B (task-137): Subtitle Styling & Burn-in GUI - session
+      // inspection + the style/burn write entry points for automation parity
+      // (the S79-A engine stays a pure import; the card state is the GUI's).
+      // The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its
+      // pin stands); csWriteStyle/csWriteBurn are PROJECT-level writes (no
+      // setClipProp call sites anywhere in the S79B section).
+      getCaptionStyleSession: () => ({
+        style: { ...(state.project.subtitleStyle || {}) },
+        normalized: csCurrentStyle(),
+        burn: csBurnRaw(),
+        burnPersisted: !!(state.project.subtitleBurn && typeof state.project.subtitleBurn === 'object'),
+        engine: {
+          fonts: SUBTITLE_FONT_IDS.slice(),
+          anims: SUBTITLE_ANIM_IDS.slice(),
+          alignments: SUBTITLE_ALIGNMENT_IDS.slice(),
+          burnModes: BURN_MODE_IDS.slice(),
+          burnFormats: BURN_FORMATS.slice()
+        }
+      }),
+      csSetStyleNow: (patch) => {
+        const warnings = csWriteStyle(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
+        return { ok: true, warnings };
+      },
+      csSetBurnNow: (mode, format) => csWriteBurn(mode, format),
+      // the engine's own burn config (the full warning channel, verbatim -
+      // burn mode without a file honestly reports the missing-file warning;
+      // the export-wiring sprint supplies the file)
+      csBurnConfigNow: () => {
+        const warnings = [];
+        const b = csBurnRaw();
+        const cfg = buildBurnInConfig({
+          mode: b.mode, format: b.format, container: CS_EXPORT_CONTAINER,
+          style: csCurrentStyle(), warnings
+        });
+        return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
+      },
       ingestLoudnessMeasure
     };
   }

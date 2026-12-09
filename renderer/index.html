@@ -196,6 +196,124 @@
             </select>
           </label>
         </div>
+        <!-- Sprint 79B (task-137): Caption Styling & Burn-in GUI on top of the
+             S79-A engine (renderer/js/subtitlestyle.js - READ-ONLY:
+             SUBTITLE_STYLE_DEFAULTS / normalizeSubtitleStyle / the karaoke
+             model / softTrackArgs + buildBurnInConfig). PLACEMENT DECISION
+             (documented): rides the Captions tab as its own card directly
+             under the legacy caption controls - subtitle styling is a
+             PROJECT-level decision that belongs beside the S30-B profile
+             picker and the legacy CAPTION_STYLES chips (the Studio panel's
+             text cluster is clip-title territory). The legacy contract is
+             preserved: project.subtitleStyle.style stays a CAPTION_STYLES id
+             and the chips/controls above are untouched. The S79-A knobs
+             (font family, outline width/colour, side margins, alignment,
+             italic, karaoke) are ADDITIVE - the legacy exporter ignores them
+             (the documented seam for a later export-wiring sprint) and every
+             write rides normalizeSubtitleStyle. The burn-in choice persists
+             on the additive project.subtitleBurn = { mode, format } key; the
+             ass-into-mp4 soft-track refusal is surfaced below (never silent).
+             The alignment grid + the base-style options are runtime-built in
+             app.js (direct element refs, no dynamic ids); only the fixed
+             containers live here. The status + warn lines carry
+             aria-live="polite" (the S59-B/S67 announce contract). -->
+        <div class="card" id="cs-card">
+          <div class="card-head" data-i18n="cs.title">🎨 Caption style &amp; burn-in</div>
+          <div class="beats-info" data-i18n="cs.hint">Style every caption and choose how it reaches the screen: the base preset below stays the legacy CAPTION_STYLES contract, while the S79-A knobs (font family, outline width &amp; colour, side margins, position, italic, karaoke word-fill) ride the same additive style model the burn-in engine consumes. Burn-in paints the pixels into the video; a soft track muxes a separate, player-chosen subtitle stream - with the container rules surfaced honestly. The preview is UI-only (HTML), not the exporter's rendering.</div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="cs.base">Base style</span>
+              <select id="cs-base" data-i18n-aria="cs.base.aria" data-i18n-title="cs.base.title" aria-label="Base caption style preset" title="The legacy caption-style preset - picking one applies its patch (ONE undo step) and the chips above stay in sync"></select>
+            </label>
+            <label class="fld"><span data-i18n="cs.font">Font</span>
+              <select id="cs-font" data-i18n-aria="cs.font.aria" aria-label="Caption font family">
+                <option value="rounded" data-i18n="cs.font.rounded">Rounded</option>
+                <option value="ui" data-i18n="cs.font.ui">UI sans</option>
+              </select>
+            </label>
+          </div>
+          <label class="fld wide"><span data-i18n="cs.family">Font family name</span>
+            <input type="text" id="cs-family" maxlength="64" spellcheck="false" data-i18n-ph="cs.family.ph" data-i18n-title="cs.family.title" placeholder="Empty = engine default (Arial / CJK stack)" title="An explicit font name for the burned-in captions - empty lets the engine route Latin to Arial and CJK to the system CJK stack">
+          </label>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="cs.size">Size</span> <input type="number" id="cs-size" min="8" max="288" step="1"></label>
+            <label class="fld"><span data-i18n="cs.bottom">Bottom</span> <input type="number" id="cs-bottom" min="0" max="100000" step="1"></label>
+            <label class="fld"><span data-i18n="cs.outlinewidth">Outline width</span> <input type="number" id="cs-outlinewidth" min="0" max="100" step="1" data-i18n-title="cs.outlinewidth.title" title="0 = auto (the exporter's formula); 1-100 pins the border width"></label>
+          </div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="cs.mleft">Left margin</span> <input type="number" id="cs-mleft" min="0" step="1" data-i18n-ph="cs.margin.ph" data-i18n-title="cs.margin.title" placeholder="auto" title="Empty = auto (6% of the frame width, the exporter's margin rule)"></label>
+            <label class="fld"><span data-i18n="cs.mright">Right margin</span> <input type="number" id="cs-mright" min="0" step="1" data-i18n-ph="cs.margin.ph" placeholder="auto" title="Empty = auto (6% of the frame width, the exporter's margin rule)"></label>
+            <label class="fld"><span data-i18n="cs.bgcolor">Box colour</span> <input type="color" id="cs-bgcolor"></label>
+            <label class="fld"><span data-i18n="cs.bgopacity">Box opacity</span> <input type="range" id="cs-bgopacity" min="0" max="1" step="0.01"></label>
+          </div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="cs.color">Text</span> <input type="color" id="cs-color"></label>
+            <label class="fld"><span data-i18n="cs.hlcolor">Highlight</span> <input type="color" id="cs-hlcolor"></label>
+            <label class="fld"><span data-i18n="cs.outlinecolor">Outline colour</span> <input type="color" id="cs-outlinecolor"></label>
+          </div>
+
+          <div class="cs-toggles">
+            <label class="chk"><input type="checkbox" id="cs-outline"> <span data-i18n="cs.outline">Outline</span></label>
+            <label class="chk"><input type="checkbox" id="cs-bold"> <span data-i18n="cs.bold">Bold</span></label>
+            <label class="chk"><input type="checkbox" id="cs-italic"> <span data-i18n="cs.italic">Italic</span></label>
+            <label class="chk"><input type="checkbox" id="cs-upper"> <span data-i18n="cs.upper">Uppercase</span></label>
+            <label class="chk"><input type="checkbox" id="cs-bg"> <span data-i18n="cs.bg">Background box</span></label>
+            <label class="chk"><input type="checkbox" id="cs-karaoke" data-i18n-title="cs.karaoke.title" title="Word-timed cues burn as karaoke \kf fill; the preview scrubs the same timing model"> <span data-i18n="cs.karaoke">Karaoke word fill</span></label>
+          </div>
+
+          <div class="cs-align-block">
+            <span class="cs-align-label" data-i18n="cs.align">Position</span>
+            <div id="cs-align" class="cs-align" role="group" data-i18n-aria="cs.align.aria" aria-label="Caption position on the frame (3 by 3 grid)"></div>
+          </div>
+
+          <label class="fld"><span data-i18n="cs.anim">Animation</span>
+            <select id="cs-anim" data-i18n-aria="cs.anim.aria" aria-label="Caption animation">
+              <option value="none" data-i18n="subs.anim.none">None</option>
+              <option value="fade" data-i18n="subs.anim.fade">Fade</option>
+              <option value="pop" data-i18n="subs.anim.pop">Pop</option>
+              <option value="slideup" data-i18n="subs.anim.slideup">Slide up</option>
+            </select>
+          </label>
+
+          <div class="cs-block">
+            <div class="cs-block-head" data-i18n="cs.burn.head">Burn-in / soft track</div>
+            <div class="row-split">
+              <label class="fld"><span data-i18n="cs.burn.mode">Mode</span>
+                <select id="cs-mode" data-i18n-title="cs.burn.mode.title" title="Burn-in paints the caption pixels into the video; a soft track muxes a separate subtitle stream beside it (player-chosen, editable)">
+                  <option value="burn" data-i18n="cs.burn.mode.burn">Burn in</option>
+                  <option value="soft" data-i18n="cs.burn.mode.soft">Soft track</option>
+                </select>
+              </label>
+              <label class="fld"><span data-i18n="cs.burn.format">Format</span>
+                <select id="cs-format" data-i18n-title="cs.burn.format.title" title="ASS carries the full style model and karaoke; SRT is the plain-text universal format">
+                  <option value="ass" data-i18n="cs.burn.format.ass">ASS</option>
+                  <option value="srt" data-i18n="cs.burn.format.srt">SRT</option>
+                </select>
+              </label>
+            </div>
+            <div id="cs-burn-status" class="cs-burn-status" aria-live="polite"></div>
+            <div id="cs-refuse" class="cs-refuse hidden">
+              <div id="cs-refuse-text" class="cs-refuse-text"></div>
+              <div id="cs-refuse-detail" class="cs-refuse-detail"></div>
+              <button id="cs-refuse-fix" class="mini pill" data-i18n="cs.burn.fix" data-i18n-title="cs.burn.fix.title" title="Switch the soft-track format to SRT (SRT rides mov_text into mp4)">Use SRT instead</button>
+            </div>
+          </div>
+
+          <div class="cs-block">
+            <div class="cs-block-head" data-i18n="cs.preview.head">Live styled preview</div>
+            <div id="cs-preview" class="cs-preview"></div>
+            <div class="cs-note" data-i18n="cs.preview.note">Illustrative HTML preview of the normalized style - size, colour, outline, box, margins, position, italic and uppercase all apply; the exporter's own rendering is the authority at export time.</div>
+            <div id="cs-karaoke" class="cs-karaoke hidden">
+              <div id="cs-karaoke-line" class="cs-karaoke-line"></div>
+              <input type="range" id="cs-karaoke-scrub" min="0" max="100" step="0.01" value="0" data-i18n-aria="cs.karaoke.scrub.aria" aria-label="Scrub the karaoke preview time within the cue">
+              <div id="cs-karaoke-warn" class="cs-karaoke-warn hidden"></div>
+            </div>
+          </div>
+
+          <div id="cs-warn" class="cs-warn hidden" aria-live="polite"></div>
+          <div id="cs-status" class="cs-status" aria-live="polite"></div>
+        </div>
         <div id="subs-list"></div>
         <div class="panel-hint" id="subs-hint" data-i18n="subs.hint">Import an .srt / .vtt / .ass file, or add cues at the playhead.</div>
       </div>

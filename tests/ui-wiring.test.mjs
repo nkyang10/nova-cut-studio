@@ -8193,3 +8193,276 @@ test('S78-B: the text-templates CSS block is token-riding, motion-free and colli
   assert.ok(!/animation\s*:/.test(stripped), 'S78-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S78-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 79B (task-137) - Subtitle Styling & Burn-in GUI: the 🎨 Caption
+// style & burn-in card in the Captions tab (under the legacy caption
+// controls), the legacy CAPTION_STYLES base-presets contract preserved,
+// the S79-A knobs (font family, outline width/colour, side margins, the
+// 3x3 \an1..9 grid, italic, karaoke) writing through normalizeSubtitleStyle
+// as the SINGLE path in ONE undo step, the karaoke preview riding the
+// engine's word-timing model honestly, the additive project.subtitleBurn
+// key + the ass-into-mp4 soft-track refusal surfaced (never silent), the
+// UI-only styled preview and the ?dev=1 hooks, on the S79-A engine
+// (subtitlestyle.js - READ-ONLY). Same hermetic static-assert pattern as
+// the S69-B/S70-B/.../S77-B/S78-B blocks above.
+// =====================================================================
+
+test('S79-B: the caption style & burn-in card ships with the documented ids + boot wiring', () => {
+  // the card rides the Captions tab BETWEEN the S30-B profile block and the
+  // cue list (the documented placement: project-level caption styling lives
+  // beside the profile picker + the legacy chips, not in the Studio text
+  // cluster)
+  assert.match(html, /<div class="card" id="cs-card">/);
+  const profIdx = html.indexOf('id="sub-profile-row"');
+  const csIdx = html.indexOf('id="cs-card"');
+  const listIdx = html.indexOf('id="subs-list"');
+  assert.ok(profIdx > 0 && profIdx < csIdx && csIdx < listIdx,
+    'the 🎨 card must ride between the S30-B profile block and the cue list');
+  // the fixed containers live in the markup (the alignment grid + base-style
+  // options are runtime-built in app.js - direct element refs, no dynamic ids)
+  for (const id of ['cs-base', 'cs-font', 'cs-family', 'cs-size', 'cs-bottom', 'cs-outlinewidth',
+    'cs-mleft', 'cs-mright', 'cs-bgcolor', 'cs-bgopacity', 'cs-color', 'cs-hlcolor', 'cs-outlinecolor',
+    'cs-outline', 'cs-bold', 'cs-italic', 'cs-upper', 'cs-bg', 'cs-karaoke', 'cs-anim', 'cs-align',
+    'cs-mode', 'cs-format', 'cs-burn-status', 'cs-refuse', 'cs-refuse-text', 'cs-refuse-detail',
+    'cs-refuse-fix', 'cs-preview', 'cs-karaoke', 'cs-karaoke-line', 'cs-karaoke-scrub',
+    'cs-karaoke-warn', 'cs-warn', 'cs-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the warn + status lines carry aria-live="polite" (the S59-B/S67 announce
+  // contract); the styled preview deliberately carries NO aria-live
+  assert.match(html, /<div id="cs-warn" class="cs-warn hidden" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="cs-status" class="cs-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="cs-preview"[^>]*aria-live/.test(html), 'the styled preview repaints per style change - no aria-live');
+  // the alignment grid is a role="group" (the S58-B cb-steps precedent)
+  assert.match(html, /<div id="cs-align" class="cs-align" role="group"/);
+  // the S79-A engine is imported (named imports - the subtitlestyle.js surface)
+  assert.match(appJs, /import \{\s*\n\s*SUBTITLE_FONT_IDS, SUBTITLE_ANIM_IDS, SUBTITLE_ALIGNMENTS, SUBTITLE_ALIGNMENT_IDS,\s*\n\s*BURN_MODE_IDS, BURN_FORMATS,\s*\n\s*normalizeSubtitleStyle, assOutlineWidth,\s*\n\s*karaokeTiming, activeKaraokeWord,\s*\n\s*softTrackArgs, buildBurnInConfig\s*\n\} from '\.\/subtitlestyle\.js';/);
+  // boot wiring: wireCaptionStyleCard() rides AFTER wireTextTemplatesCard()
+  // (the card order follows) and the card paints at boot
+  assert.match(appJs, /function wireCaptionStyleCard\(\) \{/);
+  const ttWire = appJs.indexOf('wireTextTemplatesCard(); // Sprint 78B');
+  const csWire = appJs.indexOf('wireCaptionStyleCard(); // Sprint 79B');
+  assert.ok(ttWire > 0 && csWire > ttWire, 'boot wires wireCaptionStyleCard() after wireTextTemplatesCard()');
+  assert.match(appJs, /renderCsAll\(\); \/\/ Sprint 79B: the caption style & burn-in card's controls \+ preview \+ burn verdict \+ status/);
+});
+
+test('S79-B: the section rides above the S77B marker and carries ZERO setClipProp call sites', () => {
+  // the golden-pin constraint: the subtitle writes are PROJECT-level (no
+  // setClipProp), so the section may ride anywhere - it rides ABOVE the S77B
+  // marker (the S78-B adjacency precedent) and the S77-B "exactly two" pin
+  // (S77B -> S69B), the S71-B "exactly two" pin (marker -> EOF) AND the S78-B
+  // "exactly one" pin (S78B -> S77B, whose slice includes this section) all
+  // stand: this section's CODE lines carry zero setClipProp call sites.
+  const csStart = appJs.indexOf('// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------');
+  const csEnd = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------', csStart);
+  assert.ok(csStart > 0 && csEnd > csStart, 'the S79B section must exist and ride ABOVE the S77B section');
+  const sectionCode = appJs
+    .slice(csStart, csEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 0, 'the subtitle card writes are PROJECT-level - zero setClipProp call sites');
+  // the section header documents the placement stance (the S72-B/.../S78-B precedent)
+  assert.match(appJs.slice(csStart, csEnd), /PLACEMENT: this section rides ABOVE the S77B section on purpose/);
+  // ONE-history-step discipline: the section carries EXACTLY TWO pushHistory
+  // call sites (csWriteStyle + csWriteBurn - the two write paths; every
+  // control gesture rides one of them, never a second one)
+  const pushes = sectionCode.match(/pushHistory\(\)/g) || [];
+  assert.equal(pushes.length, 2, 'exactly two pushHistory call sites (the style write path + the burn write path)');
+  // the legacy store writer is NEVER used from this section (the chips/legacy
+  // controls above keep their own path; the card rides the normalized one)
+  const legacyWrites = sectionCode.match(/setSubtitleStyle\(/g) || [];
+  assert.equal(legacyWrites.length, 0, 'the card section must not ride the legacy setSubtitleStyle path');
+});
+
+test('S79-B: every style write rides normalizeSubtitleStyle in ONE undo step (the single write path)', () => {
+  // the merge shape: patch OVER the current project style -> the engine's
+  // normalizer (warnings channel surfaced, never swallowed)
+  assert.match(appJs, /const merged = \{ \.\.\.cur, \.\.\.patch \};/);
+  assert.match(appJs, /const next = normalizeSubtitleStyle\(merged, warnings\);/);
+  // the legacy contract: project.subtitleStyle.style stays a CAPTION_STYLES
+  // id (the validate.js 'custom' fallback gate) - the normalizer's canonical
+  // key set drops it, so the write path re-attaches it
+  assert.match(appJs, /next\.style = CAPTION_STYLE_IDS\.includes\(styleId\) \? styleId : 'custom';/);
+  // ONE undo step per action burst + the in-place commit (the object identity
+  // other readers hold stays valid) + the change emit
+  assert.match(appJs, /pushHistory\(\); \/\/ ONE undo step per action burst/);
+  assert.match(appJs, /Object\.assign\(state\.project\.subtitleStyle, next\); \/\/ in place/);
+  assert.match(appJs, /csSurfaceWarnings\(warnings\);/);
+  // the warnings channel: inline warn row + toast (never silent)
+  assert.match(appJs, /toast\(t\('cs\.repair\.warn', \{ message: warnings\[0\] \}\), 'warn', 6000\);/);
+  // the burn write path: unknown ids reject with NO history step (the
+  // setSubtitleProfile stance), an identical choice is a no-op, a real change
+  // is ONE undo step on the additive project.subtitleBurn key
+  assert.match(appJs, /const m = BURN_MODE_IDS\.includes\(mode\) \? mode : null;/);
+  assert.match(appJs, /if \(!m \|\| !f\) return false; \/\/ unknown id: reject, no history step/);
+  assert.match(appJs, /if \(cur\.mode === m && cur\.format === f\) return false; \/\/ same choice: no-op, no history step/);
+  assert.match(appJs, /state\.project\.subtitleBurn = \{ mode: m, format: f \};/);
+  // the base-style select rides the SAME normalized path (patch + legacy id
+  // in ONE csWriteStyle call - the chips above re-sync via 'change')
+  assert.match(appJs, /csWriteStyle\(\{ \.\.\.st\.patch, style: st\.id \}\);/);
+  // every knob control rides csWriteStyle through 'change' (never 'input':
+  // one gesture = one undo entry - the S30-B sub-color precedent)
+  assert.match(appJs, /\$\('cs-font'\)\.addEventListener\('change', \(e\) => csWriteStyle\(\{ font: e\.target\.value \}\)\);/);
+  assert.match(appJs, /\$\('cs-karaoke'\)\.addEventListener\('change', \(e\) => \{\s*\n\s*csKaraokeScrubTime = null;\s*\n\s*csWriteStyle\(\{ karaoke: e\.target\.checked \? 'auto' : 'off' \}\);/);
+  assert.match(appJs, /b\.addEventListener\('click', \(\) => csWriteStyle\(\{ alignment: a\.n \}\)\);/);
+  assert.match(appJs, /\$\('cs-mode'\)\.addEventListener\('change', \(e\) => \{/);
+  assert.match(appJs, /csWriteBurn\(e\.target\.value, f && BURN_FORMATS\.includes\(f\.value\) \? f\.value : 'ass'\);/);
+});
+
+test('S79-B: the burn refusal (ASS soft track into mp4) is surfaced, never silent', () => {
+  // the app's export paths ride .mp4 (exportDialog('shorts.mp4') / pack /
+  // batch) - the verdict runs the engine's OWN mux rule against it
+  assert.match(appJs, /const CS_EXPORT_CONTAINER = 'mp4';/);
+  assert.match(appJs, /if \(b\.mode === 'soft'\) soft = softTrackArgs\(b\.format, CS_EXPORT_CONTAINER, warnings\);/);
+  assert.match(appJs, /return \{ mode: b\.mode, format: b\.format, soft, refused: b\.mode === 'soft' && soft === null, warnings \};/);
+  // the refusal block: the engine's verbatim message + the one-click SRT fix
+  // (SRT rides mov_text into mp4); the fix rides ONLY an ass refusal
+  assert.match(appJs, /refuse\.classList\.remove\('hidden'\);/);
+  assert.match(appJs, /refuseDetail\.textContent = v\.warnings\.length \? t\('cs\.warnline', \{ message: v\.warnings\[0\] \}\) : '';/);
+  assert.match(appJs, /fix\.classList\.toggle\('hidden', v\.format !== 'ass'\);/);
+  assert.match(appJs, /if \(csWriteBurn\(m && BURN_MODE_IDS\.includes\(m\.value\) \? m\.value : 'soft', 'srt'\)\) \{\s*\n\s*toast\(t\('cs\.burn\.fix\.done'\)\);/);
+  // the honest read side: absent/junk project.subtitleBurn degrades to the
+  // engine's defaults SILENTLY (the UI offers verified ids only; the engine's
+  // verbatim junk warnings ride the csBurnConfigNow dev hook)
+  assert.match(appJs, /mode: has && BURN_MODE_IDS\.includes\(b\.mode\) \? b\.mode : 'burn',/);
+  assert.match(appJs, /format: has && BURN_FORMATS\.includes\(b\.format\) \? b\.format : 'ass'/);
+});
+
+test('S79-B: the karaoke preview rides the engine timing model honestly (null timing surfaces, never faked)', () => {
+  // the source is the S30-B shared cue source (the cue under the playhead,
+  // else the first cue) and the engine's OWN timing model
+  assert.match(appJs, /const cue = subPreviewSource\(\);/);
+  assert.match(appJs, /const timing = cue \? karaokeTiming\(cue\) : null;/);
+  // HONESTY: no word-timings -> the engine returns null and the preview says
+  // so (the localized warn row) instead of inventing words
+  assert.match(appJs, /warn\.textContent = cue \? t\('cs\.karaoke\.nowords'\) : t\('cs\.karaoke\.nocues'\);/);
+  // the fill word rides activeKaraokeWord at the scrubbable sample time (the
+  // playhead wins inside the cue window, else the manual scrub offset)
+  assert.match(appJs, /const idx = activeKaraokeWord\(timing, timing\.start \+ off\);/);
+  assert.match(appJs, /if \(state\.playhead >= timing\.start && state\.playhead <= timing\.end\) \{/);
+  // the inter-word gap mirrors the engine's CJK rule (a space is kept UNLESS
+  // both neighbours are CJK atoms - karaokeAssText parity)
+  assert.match(appJs, /const cjkPair = prevCh != null && nextCh != null && isCjkChar\(prevCh\) && isCjkChar\(nextCh\);/);
+  // the karaoke switch maps to the engine's 'auto'/'off' string
+  assert.match(appJs, /csWriteStyle\(\{ karaoke: e\.target\.checked \? 'auto' : 'off' \}\);/);
+});
+
+test('S79-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'cs.title', 'cs.hint', 'cs.base', 'cs.base.aria', 'cs.base.title',
+    'cs.font', 'cs.font.aria', 'cs.font.rounded', 'cs.font.ui',
+    'cs.family', 'cs.family.ph', 'cs.family.title',
+    'cs.size', 'cs.bottom', 'cs.outlinewidth', 'cs.outlinewidth.title',
+    'cs.mleft', 'cs.mright', 'cs.margin.ph', 'cs.margin.title',
+    'cs.bgcolor', 'cs.bgopacity', 'cs.color', 'cs.hlcolor', 'cs.outlinecolor',
+    'cs.outline', 'cs.bold', 'cs.italic', 'cs.upper', 'cs.bg',
+    'cs.karaoke', 'cs.karaoke.title', 'cs.karaoke.scrub.aria',
+    'cs.karaoke.nowords', 'cs.karaoke.nocues',
+    'cs.align', 'cs.align.aria',
+    'cs.align.1', 'cs.align.2', 'cs.align.3', 'cs.align.4', 'cs.align.5',
+    'cs.align.6', 'cs.align.7', 'cs.align.8', 'cs.align.9',
+    'cs.anim', 'cs.anim.aria',
+    'cs.burn.head', 'cs.burn.mode', 'cs.burn.mode.title',
+    'cs.burn.mode.burn', 'cs.burn.mode.soft',
+    'cs.burn.format', 'cs.burn.format.title', 'cs.burn.format.ass', 'cs.burn.format.srt',
+    'cs.burn.fix', 'cs.burn.fix.title', 'cs.burn.fix.done',
+    'cs.burn.refused', 'cs.burn.status.soft', 'cs.burn.status.burn', 'cs.burn.status.softblocked',
+    'cs.preview.head', 'cs.preview.note',
+    'cs.warnline', 'cs.repair.warn', 'cs.status', 'cs.yes', 'cs.no',
+    'help.row.captionstyle', 'help.row.captionstyle.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // every literal t('...') key inside the S79B section resolves in BOTH
+  // catalogs (the section-scoped extraction - the CS_ALIGN_KEYS map literals
+  // are covered by the key list above)
+  const csStart = appJs.indexOf('// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------');
+  const csEnd = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------', csStart);
+  const section = appJs.slice(csStart, csEnd);
+  const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
+  for (const k of sectionKeys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+  }
+  assert.ok(sectionKeys.size >= 10, `expected a substantial section key set, got ${sectionKeys.size}`);
+  // the interpolation params ride BOTH catalogs
+  const paramKeys = {
+    'cs.burn.status.soft': ['{format}', '{container}'],
+    'cs.status': ['{style}', '{mode}', '{karaoke}'],
+    'cs.warnline': ['{message}'],
+    'cs.repair.warn': ['{message}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  assert.equal(en['cs.title'], '🎨 Caption style & burn-in');
+  assert.equal(zh['cs.title'], '🎨 字幕样式与烧录');
+  assert.equal(zh['cs.karaoke'], '卡拉OK逐词填充');
+  assert.equal(zh['cs.burn.fix'], '改用 SRT');
+  assert.equal(zh['help.row.captionstyle.keys'], '字幕面板 → 🎨 字幕样式');
+  assert.notEqual(zh['cs.hint'], en['cs.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.captionstyle'].endsWith('.'), 'en.help.row.captionstyle must ride the house fragment style');
+  assert.ok(!zh['help.row.captionstyle'].endsWith('。'), 'zh.help.row.captionstyle must ride the house fragment style');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S79-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.captionstyle'\), t\('help\.row\.captionstyle\.keys'\)\],/);
+  // the dev hooks expose the session + the style/burn write entry points for
+  // automation parity (the S79-A engine stays a pure import; the card state
+  // is the GUI's)
+  assert.match(appJs, /getCaptionStyleSession: \(\) => \(\{/);
+  assert.match(appJs, /burn: csBurnRaw\(\),/);
+  assert.match(appJs, /burnPersisted: !!\(state\.project\.subtitleBurn && typeof state\.project\.subtitleBurn === 'object'\),/);
+  assert.match(appJs, /csSetStyleNow: \(patch\) => \{/);
+  assert.match(appJs, /csSetBurnNow: \(mode, format\) => csWriteBurn\(mode, format\),/);
+  assert.match(appJs, /csBurnConfigNow: \(\) => \{/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S79B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S79-B: the caption style CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 79B (task-137): Subtitle Styling & Burn-in GUI =====');
+  assert.ok(start > 0, 'the S79-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-* namespaces belong to
+  // the scene-cut rows + the earlier cards (the S47/S69-B/.../S78-B collision
+  // guards): the caption style card rides .cs-* only
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-']) {
+    assert.ok(!stripped.includes(ns), `the S79-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S79-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives in the karaoke scrub, never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S79-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S79-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S79-B CSS must not introduce keyframes');
+});

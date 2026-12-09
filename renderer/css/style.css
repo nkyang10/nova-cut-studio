@@ -3843,3 +3843,94 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ===== */
+/* Namespaced .cs-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B/S72-B/S73-B/S74-B/S77-B/S78-B collision-guard convention -
+   the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-* namespaces belong to
+   the scene-cut rows + the earlier cards). No transitions/animations/
+   keyframes (the S43/S67 motion stance - the card's motion lives in the
+   karaoke scrub + the ✨ card's canvas preview, never in CSS). The card
+   reuses the house blocks (.card / .card-head / .beats-info / .row-split /
+   .fld / .chk / .mini pill / .cs-block mirrors .tt-block); only the toggle
+   row, the alignment grid, the burn verdict + refusal block, the styled
+   preview stage, the karaoke line and the warn/status lines are new. Every
+   color rides the house tokens (no hardcoded hex, the S69-B token stance);
+   the ink tiers are the S46-audited --nc-text-soft labels / --nc-text-muted
+   notes; the warn row rides --nc-status-warn. */
+.cs-toggles {
+  display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px;
+}
+.cs-align-block {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px;
+}
+.cs-align-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.cs-align {
+  display: grid; grid-template-columns: repeat(3, 32px); gap: 3px;
+}
+.cs-align-btn {
+  width: 32px; height: 24px; padding: 0; font-size: 9.5px; font-weight: 700;
+  color: var(--nc-text-soft); background: var(--nc-surface);
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  cursor: pointer; line-height: 1;
+}
+/* S75 contrast audit: same selection step as the lut/looks/tt rows - the
+   state border rides --nc-accent-deep (the S67 precedent). */
+.cs-align-btn[aria-pressed="true"] {
+  border-color: var(--nc-accent-deep);
+  color: var(--nc-text);
+}
+.cs-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.cs-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.cs-burn-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 6px;
+}
+.cs-refuse {
+  margin-top: 6px; border: 1px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); padding: 6px 8px;
+}
+.cs-refuse-text {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+}
+.cs-refuse-detail {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 2px;
+}
+.cs-refuse .mini { margin-top: 6px; }
+.cs-preview {
+  min-height: 96px; margin-top: 4px; overflow: hidden;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface);
+}
+.cs-preview-ink {
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.25;
+}
+.cs-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.cs-karaoke { margin-top: 8px; }
+.cs-karaoke-line {
+  font-size: 15px; font-weight: 700; line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+/* the karaoke fill reads through the inline highlight colour; the weight
+   step marks the filled words for the reduced-palette case */
+.cs-kw-filled { font-weight: 800; }
+.cs-karaoke input[type="range"] { width: 100%; margin-top: 6px; }
+.cs-karaoke-warn {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.cs-warn {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 8px;
+}
+.cs-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
