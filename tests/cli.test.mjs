@@ -1668,13 +1668,20 @@ test('export --encoder rejects unknown ids with the standard exit-2 error shape'
   assert.equal(r.json.command, 'export');
   assert.ok(/unknown encoder "vp9"/.test(r.json.error), r.json.error);
   assert.ok(Array.isArray(r.json.warnings));
-  // real ffmpeg encoder but NOT in the encoders.js catalog -> own message
+  // Sprint 15D (task-38): libx265/svt-av1 are cataloged now - the S15-B
+  // "not in the encoder catalog yet" exit-2 path is gone. The default stub
+  // fixture does not list them, so both take the compiled-in fallback to
+  // libx264 with the standard warning (the full acceptance matrix lives in
+  // the S15-D tests at the end of this file).
   const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'libx265']);
-  assert.equal(r2.code, 2);
-  assert.ok(/not in the encoder catalog/.test(r2.json.error), r2.json.error);
+  assert.equal(r2.code, 0, `libx265 must be accepted now, got ${r2.code}: ${r2.stdout}`);
+  assert.ok(!r2.json.error, r2.json.error);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /libx265 is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
   const r3 = runStub(['export', '--project', p, '--out', out, '--encoder', 'svt-av1']);
-  assert.equal(r3.code, 2);
-  assert.ok(/not in the encoder catalog/.test(r3.json.error), r3.json.error);
+  assert.equal(r3.code, 0, r3.stdout);
+  assert.equal(r3.json.data.encoder, 'libx264', 'svt-av1 -> libsvtav1 -> not compiled in -> libx264');
   // bare flag without a value
   const r4 = runStub(['export', '--project', p, '--out', out, '--encoder']);
   assert.equal(r4.code, 2);
@@ -1983,4 +1990,176 @@ test('help lists feedback-import and documents its contract', () => {
   assert.ok(blob.includes('feedback-import --project'), 'help must carry an example');
   assert.ok(blob.includes('novacut-review'), 'help must document the review format');
   assert.ok(blob.includes('markersAdded'), 'help must document the data shape');
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 15D (task-38): HEVC/AV1 encoder catalog on the CLI surface.
+// Hermetic stub strategy + fixtures as the S15-B section above: the --require
+// spawn hook intercepts every ffmpeg invocation, so no real encode runs.
+// ---------------------------------------------------------------------------
+
+// `ffmpeg -encoders` fixture with the S15-D families compiled in. Machine
+// reality (bundled 6.1.1-essentials): libx265/hevc_nvenc/av1_nvenc/hevc_qsv/
+// av1_qsv are compiled in, libsvtav1 is NOT (no --enable-libsvtav1) - the
+// fixture adds libsvtav1 anyway to exercise the happy path; the not-compiled-
+// in path runs against the S15-B default fixture (which lacks all S15-D ids).
+const S15D_ENCODERS = [
+  'Encoders:',
+  '  ------',
+  '  V....D libx264              libx264 H.264 / AVC (codec h264)',
+  '  V....D libx265              libx265 H.265 / HEVC (codec hevc)',
+  '  V....D libsvtav1            SVT-AV1(Scalable Video Technology for AV1) encoder (codec av1)',
+  '  V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)',
+  '  V....D hevc_nvenc           NVIDIA NVENC hevc encoder (codec hevc)',
+  '  V....D av1_nvenc            NVIDIA NVENC av1 encoder (codec av1)',
+  '  V..... hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)',
+  '  V..... av1_qsv              AV1 (Intel Quick Sync Video acceleration) (codec av1)',
+  '  A..... aac                  AAC (Advanced Audio Coding)'
+].join('\n');
+
+test('S15-D: --encoder accepts the new catalog ids (alias resolution)', () => {
+  const p = s15Fixture('t-s15d-accept.ncproj');
+  const out = nodePath.join(TMP, 's15d-accept.mp4');
+  // [alias as typed, concrete encoders.js id it must resolve to]
+  const cases = [
+    ['libx265', 'libx265'], ['x265', 'libx265'], ['hevc', 'libx265'],
+    ['libsvtav1', 'libsvtav1'], ['svt-av1', 'libsvtav1'], ['svtav1', 'libsvtav1'], ['av1', 'libsvtav1'],
+    ['hevc_nvenc', 'hevc_nvenc'], ['hevc-nvenc', 'hevc_nvenc'],
+    ['av1_nvenc', 'av1_nvenc'], ['av1-nvenc', 'av1_nvenc'],
+    ['hevc_qsv', 'hevc_qsv'], ['hevc-qsv', 'hevc_qsv'],
+    ['av1_qsv', 'av1_qsv'], ['av1-qsv', 'av1_qsv']
+  ];
+  for (const [alias, want] of cases) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', alias],
+      { NC_TEST_ENCODERS: S15D_ENCODERS });
+    assert.equal(r.code, 0, `--encoder ${alias} must succeed, got ${r.code}: ${r.stdout} ${r.stderr}`);
+    assert.equal(r.json.ok, true, r.json.error);
+    assert.equal(r.json.data.encoder, want, `alias "${alias}" must resolve to ${want}`);
+    assert.ok(!r.json.data.warnings.some(w => /falling back|failed at runtime/.test(w)),
+      `alias ${alias} must not trigger a fallback on a complete fixture: ${JSON.stringify(r.json.data.warnings)}`);
+  }
+});
+
+test('S15-D: --encoder-preset ladders per new family', () => {
+  const p = s15Fixture('t-s15d-presets.ncproj');
+  const out = nodePath.join(TMP, 's15d-presets.mp4');
+  // valid ladder entries per family (exit 0, concrete id reported)
+  const valid = [
+    ['libx265', 'veryfast'], ['libx265', 'fast'], ['libx265', 'placebo'],
+    ['libsvtav1', '8'], ['libsvtav1', '0'], ['libsvtav1', '13'],
+    ['hevc_nvenc', 'p5'], ['av1_nvenc', 'p7'],
+    ['hevc_qsv', 'veryslow'], ['av1_qsv', 'medium']
+  ];
+  for (const [enc, preset] of valid) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', enc, '--encoder-preset', preset],
+      { NC_TEST_ENCODERS: S15D_ENCODERS });
+    assert.equal(r.code, 0, `--encoder ${enc} --encoder-preset ${preset}: ${r.stdout} ${r.stderr}`);
+    assert.equal(r.json.data.encoder, enc, 'the concrete encoder id must be reported');
+  }
+  // invalid entries per family (exit 2, standard shape)
+  const invalid = [
+    ['libx265', 'p5'],          // not an x265 preset
+    ['libx265', 'ultrafast'],   // outside the curated veryfast..placebo ladder
+    ['libsvtav1', 'p5'],        // svt presets are numeric 0..13
+    ['libsvtav1', '14'],        // beyond the ladder
+    ['libsvtav1', '-1'],        // SVT-AV1 debug preset is not user-facing here
+    ['hevc_nvenc', 'veryfast'], // NVENC families take p1..p7 only
+    ['av1_qsv', 'p7']
+  ];
+  for (const [enc, preset] of invalid) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', enc, '--encoder-preset', preset],
+      { NC_TEST_ENCODERS: S15D_ENCODERS });
+    assert.equal(r.code, 2, `--encoder ${enc} --encoder-preset ${preset} must exit 2, got ${r.code}: ${r.stdout}`);
+    assert.ok(r.json.ok === false && typeof r.json.error === 'string');
+    assert.ok(/invalid --encoder-preset/.test(r.json.error), r.json.error);
+  }
+});
+
+test('S15-D: software ids not compiled in fall back with the standard warning', () => {
+  // default stub fixture: no libx265/libsvtav1 (machine reality for the
+  // bundled essentials build) -> compiled-in check -> libx264 fallback.
+  const p = s15Fixture('t-s15d-sw-fallback.ncproj');
+  const out = nodePath.join(TMP, 's15d-sw-fallback.mp4');
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'libx265']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /libx265 is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  // av1 alias -> libsvtav1; a preset meant for the missing family drops with
+  // its own warning (shape unchanged from S15-B).
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'av1', '--encoder-preset', '8']);
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /libsvtav1 is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+  assert.ok(r2.json.data.warnings.some(w => /--encoder-preset "8" belongs to libsvtav1; dropped for the libx264 fallback run/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+});
+
+test('S15-D: runtime fallback + benchmark for the new HW families', () => {
+  const p = s15Fixture('t-s15d-runtime.ncproj');
+  const out = nodePath.join(TMP, 's15d-runtime.mp4');
+  // hevc_nvenc compiled in but failing at runtime -> libx264 retry, warning
+  // shape byte-identical to the S15-B hardware fallback message.
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'hevc_nvenc', '--benchmark'],
+    { NC_TEST_ENCODERS: S15D_ENCODERS, NC_TEST_HW_FAIL: '1' }, 10);
+  assert.equal(r.code, 0, `runtime fallback must keep the export alive, got ${r.code}: ${r.stdout} ${r.stderr}`);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /encoder hevc_nvenc failed at runtime \(exit 1\).*retried with libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  assert.equal(r.json.data.benchmark.encoder, 'libx264');
+  assert.equal(r.json.data.benchmark.speedupVsSoftware, 1);
+  // av1_qsv (device-less QSV on this machine class) falls back the same way
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'av1_qsv'],
+    { NC_TEST_ENCODERS: S15D_ENCODERS, NC_TEST_HW_FAIL: '1' });
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /encoder av1_qsv failed at runtime \(exit 1\).*retried with libx264/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+  // healthy run: the benchmark reports the concrete id; the S15-D families
+  // have no speedup estimate on file -> 1 (documented CLI contract).
+  const r3 = runStub(['export', '--project', p, '--out', out, '--encoder', 'hevc_nvenc', '--benchmark'],
+    { NC_TEST_ENCODERS: S15D_ENCODERS });
+  assert.equal(r3.code, 0, r3.stdout + r3.stderr);
+  assert.equal(r3.json.data.benchmark.encoder, 'hevc_nvenc');
+  assert.equal(r3.json.data.benchmark.speedupVsSoftware, 1);
+});
+
+test('S15-D: unknown ids still exit 2 with the standard shape', () => {
+  const p = s15Fixture('t-s15d-unknown.ncproj');
+  const out = nodePath.join(TMP, 's15d-unknown.mp4');
+  // 'libsvt-av1' took the S15-B "not catalogued" message before S15-D; it is
+  // not an alias now, so it lands on the generic unknown-encoder error.
+  // 'hevc_amf' is a real ffmpeg encoder the catalog deliberately does not
+  // carry (S15-D scope: the enumerated HEVC/AV1 families only) - same shape.
+  for (const id of ['libsvt-av1', 'hevc_amf', 'vp9', 'x265x']) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', id],
+      { NC_TEST_ENCODERS: S15D_ENCODERS });
+    assert.equal(r.code, 2, `${id} must exit 2, got ${r.code}: ${r.stdout}`);
+    assert.equal(r.json.ok, false);
+    assert.ok(/unknown encoder/.test(r.json.error), r.json.error);
+    assert.ok(/\|auto/.test(r.json.error), r.json.error);
+    assert.ok(!/not in the encoder catalog/.test(r.json.error), 'the S15-B message must be gone');
+  }
+});
+
+test('S15-D: new families are MP4/MOV-only like the H.264 ones', () => {
+  const p = s15Fixture('t-s15d-webm.ncproj');
+  const out = nodePath.join(TMP, 's15d-webm.webm');
+  const r = runStub(['export', '--project', p, '--out', out, '--format', 'webm', '--encoder', 'av1'],
+    { NC_TEST_ENCODERS: S15D_ENCODERS });
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.json.data.warnings.some(w => /apply to MP4\/MOV only - ignored for --format webm/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  assert.equal(r.json.data.encoder, 'libx264', 'no encoder selection rides in settings for webm');
+});
+
+test('S15-D: help documents the expanded catalog', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('Sprint 15D adds the HEVC/AV1 catalog'), 'help must document the S15-D families');
+  assert.ok(blob.includes('libsvtav1') && blob.includes('hevc_nvenc') && blob.includes('av1_qsv'),
+    'help must carry the new ids');
+  assert.ok(!blob.includes('not in the encoders.js catalog yet'), 'the S15-B exit-2 note must be gone');
 });

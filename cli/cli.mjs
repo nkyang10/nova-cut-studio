@@ -591,6 +591,7 @@ function cmdHelp() {
       'node cli/cli.mjs tts --text "Deep dive, please." --voice "Microsoft Zira Desktop" --rate 2 --pitch 5 --out intro.wav',
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"',
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --encoder nvenc --encoder-preset p5 --benchmark',
+      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --encoder hevc --encoder-preset fast',
       'node cli/cli.mjs recipe --list',
       'node cli/cli.mjs recipe --check my-pack.ncrecipe',
       'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run'
@@ -600,7 +601,7 @@ function cmdHelp() {
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
       'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
       'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
-      'export --encoder nvenc|qsv|h264_amf|h264_vaapi|h264_videotoolbox|libx264|auto picks the H.264 encoder (auto = best hardware available via encoders.js ranking, else x264). --encoder-preset validates per family (nvenc p1..p7, qsv veryfast..veryslow, amf speed|balanced|quality, libx264 ultrafast..placebo). An encoder that is not compiled in, or fails at runtime, falls back to libx264 with a warning - the export never fails because of encoder selection. --benchmark times the primary render and adds data.benchmark { encoder, elapsedMs, fps (encoded frames per wall-second), sizeBytes, speedupVsSoftware (ESTIMATED from ranking notes, not a second run) }. libx265/svt-av1 are not in the encoders.js catalog yet (exit 2).',
+      'export --encoder nvenc|qsv|h264_amf|h264_vaapi|h264_videotoolbox|libx264|auto picks the H.264 encoder (auto = best hardware available via encoders.js ranking, else x264). Sprint 15D adds the HEVC/AV1 catalog: x265|hevc|libx265 (HEVC software), svt-av1|av1|libsvtav1 (AV1 software - NOT compiled into the bundled essentials build, so it falls back to libx264 with a warning here), plus the hardware variants hevc_nvenc, av1_nvenc (needs an Ada+/Blackwell-class GPU), hevc_qsv, av1_qsv; hyphenated forms (hevc-nvenc, av1-qsv, ...) are accepted too. --encoder-preset validates per family (nvenc/hevc_nvenc/av1_nvenc p1..p7, qsv/hevc_qsv/av1_qsv veryfast..veryslow, amf speed|balanced|quality, libx264 ultrafast..placebo, libx265 veryfast..placebo, libsvtav1 0..13 fastest-first). An encoder that is not compiled in, or fails at runtime, falls back to libx264 with a warning - the export never fails because of encoder selection. --benchmark times the primary render and adds data.benchmark { encoder, elapsedMs, fps (encoded frames per wall-second), sizeBytes, speedupVsSoftware (ESTIMATED from ranking notes, not a second run; the S15-D families report 1 - no estimate on file yet) }.',
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
@@ -1149,14 +1150,15 @@ function withSuffix(p, suffix) {
   return dot > slash ? p.slice(0, dot) + suffix + p.slice(dot) : p + suffix;
 }
 
-// ---------- encoder selection (Sprint 15B, task-32) ----------
+// ---------- encoder selection (Sprint 15B, task-32; Sprint 15D, task-38) ----------
 // IDs accepted for --encoder. The short forms map to the encoders.js names.
-// libx265/svt-av1 are deliberately NOT accepted: they are not in the
-// encoders.js catalog (KNOWN_ENCODERS), so there is no validated argv shape
-// for them - passing one exits 2 with an explanatory message instead of
-// silently degrading to x264.
+// Sprint 15D: the S15-B "not in the encoder catalog yet" exit-2 path is gone -
+// libx265/svt-av1 and the hardware HEVC/AV1 variants are cataloged now and
+// resolve through the same compiled-in check + libx264 fallback as the H.264
+// families. Unknown ids still exit 2 with the standard shape.
 // kept in sync: renderer/js/encoders.js KNOWN_ENCODERS
 const ENCODER_ALIASES = new Map([
+  // H.264 (frozen S15-B set)
   ['nvenc', 'h264_nvenc'],
   ['h264_nvenc', 'h264_nvenc'],
   ['qsv', 'h264_qsv'],
@@ -1164,38 +1166,75 @@ const ENCODER_ALIASES = new Map([
   ['h264_amf', 'h264_amf'],
   ['libx264', 'libx264'],
   ['h264_vaapi', 'h264_vaapi'],
-  ['h264_videotoolbox', 'h264_videotoolbox']
+  ['h264_videotoolbox', 'h264_videotoolbox'],
+  // Sprint 15D: HEVC software. 'hevc' alone means the software family (the
+  // hardware variants stay vendor-suffixed).
+  ['libx265', 'libx265'],
+  ['x265', 'libx265'],
+  ['hevc', 'libx265'],
+  // Sprint 15D: AV1 software (SVT-AV1; the ffmpeg encoder id is libsvtav1).
+  ['libsvtav1', 'libsvtav1'],
+  ['svt-av1', 'libsvtav1'],
+  ['svtav1', 'libsvtav1'],
+  ['av1', 'libsvtav1'],
+  // Sprint 15D: hardware HEVC/AV1 variants (exact ffmpeg ids + hyphen forms).
+  ['hevc_nvenc', 'hevc_nvenc'],
+  ['hevc-nvenc', 'hevc_nvenc'],
+  ['av1_nvenc', 'av1_nvenc'],
+  ['av1-nvenc', 'av1_nvenc'],
+  ['hevc_qsv', 'hevc_qsv'],
+  ['hevc-qsv', 'hevc_qsv'],
+  ['av1_qsv', 'av1_qsv'],
+  ['av1-qsv', 'av1_qsv']
 ]);
 const ENCODER_ID_HINT = [...ENCODER_ALIASES.keys()].join('|');
-// Real ffmpeg encoders with no encoders.js catalog entry yet; they get their
-// own message so the exit-2 is self-explanatory.
-const ENCODER_NOT_CATALOGUED = new Set(['libx265', 'x265', 'svt-av1', 'libsvt-av1', 'av1']);
 // Preset ladders mirrored from renderer/js/encoders.js (NVENC_PRESETS,
-// QSV_PRESETS, AMF_QUALITIES) for --encoder-preset validation; exporter.js
-// applies the same tables as argv overrides and app.js offers them as select
-// options. libx264 exposes the standard x264 ladder (encoders.js pins
-// 'medium' and varies CRF only; the ladder is the explicit speed knob added
-// here). Families without a ladder (h264_vaapi, h264_videotoolbox) reject
-// presets - their encoderArgs shape has no speed token.
+// QSV_PRESETS, AMF_QUALITIES, SVT_PRESETS) for --encoder-preset validation;
+// exporter.js applies the same tables as argv overrides and app.js offers them
+// as select options. libx264 exposes the standard x264 ladder (encoders.js
+// pins 'medium' and varies CRF only; the ladder is the explicit speed knob
+// added here). Sprint 15D mirrors the new families the same way: libx265
+// veryfast..placebo (encoders.js pins 'medium' like libx264), libsvtav1
+// 0..13 written fastest-first ('13'..'0' - SVT-AV1 direction: higher preset =
+// faster), hevc/av1_nvenc reuse the NVENC p-ladder, hevc/av1_qsv reuse the
+// QSV ladder. Families without a ladder (h264_vaapi, h264_videotoolbox)
+// reject presets - their encoderArgs shape has no speed token.
 // >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
 const ENCODER_PRESETS = {
   h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
   h264_amf: ['speed', 'balanced', 'quality'],
-  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  libx265: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  libsvtav1: ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'],
+  hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
 };
 // <<< encoder preset ladders <<<
 // Estimated speedup vs the x264 'medium' reference for --benchmark. A real
 // second (software) run would double wall time, so the reference time is
 // ESTIMATED from the S15 ranking notes (NVENC ~2-4x faster than x264,
-// AMF/QSV ~2-3x, VAAPI/VideoToolbox ~2x) instead of measured.
-// kept in sync: the parity note in renderer/js/app.js (HW_SPEED_NOTE).
+// AMF/QSV ~2-3x, VAAPI/VideoToolbox ~2x) instead of measured. The S15-D
+// families have no estimate on file yet and report speedupVsSoftware 1 (the
+// || 1 default below); the software families are not faster than the
+// reference anyway. kept in sync: the parity note in renderer/js/app.js
+// (HW_SPEED_NOTE).
 const ENCODER_SPEEDUP_ESTIMATE = {
   h264_nvenc: 3, h264_amf: 2.5, h264_qsv: 2.5, h264_vaapi: 2, h264_videotoolbox: 2
 };
 
-const encoderIsHardware = (name) => !!(encodersLib && Array.isArray(encodersLib.HW_PREFERENCE)
-  && encodersLib.HW_PREFERENCE.includes(name));
+// Hardware membership covers the extended S15-D families too: encoders.js
+// HW_PREFERENCE_ALL = the frozen H.264 list + the HEVC/AV1 hardware variants
+// (kept out of HW_PREFERENCE itself so the frozen ranking contract and the
+// GUI dialog mirror stay untouched). An older install without the export
+// degrades to the H.264-only list.
+const HW_NAME_SET = new Set(
+  (encodersLib && (Array.isArray(encodersLib.HW_PREFERENCE_ALL)
+    ? encodersLib.HW_PREFERENCE_ALL : encodersLib.HW_PREFERENCE)) || []
+);
+const encoderIsHardware = (name) => HW_NAME_SET.has(name);
 
 // Resolve --encoder/--encoder-preset into a concrete selection for the export:
 // { requested, name, isHardware, preset, fellBack, warnings }. name null =
@@ -1219,22 +1258,22 @@ async function resolveEncoderSelection(args, format) {
   }
 
   if (raw && raw !== 'auto' && !ENCODER_ALIASES.has(raw)) {
-    if (ENCODER_NOT_CATALOGUED.has(raw)) {
-      throw new CliError(`encoder "${raw}" is not in the encoder catalog yet (encoders.js KNOWN_ENCODERS); supported: ${ENCODER_ID_HINT}|auto`);
-    }
     throw new CliError(`unknown encoder "${raw}" (expected ${ENCODER_ID_HINT}|auto)`);
   }
 
-  // MP4/MOV only: the H.264 encoder selection cannot apply to webm/mp3/wav.
+  // MP4/MOV only: the encoder selection cannot apply to webm/mp3/wav (webm
+  // owns VP9; the audio formats have no video encoder). S15-D: same rule for
+  // the HEVC/AV1 families.
   if ((raw || presetRaw) && format !== 'mp4' && format !== 'mov') {
     warnings.push(`--encoder/--encoder-preset apply to MP4/MOV only - ignored for --format ${format}`);
     return { requested: raw || 'auto', name: null, isHardware: false, preset: null, fellBack: false, warnings };
   }
 
-  // probe once: auto resolution needs the compiled-in list, and an explicit
-  // hardware pick uses it to detect "not compiled in" before burning an encode.
-  const needsProbe = raw === 'auto' || (!raw && presetRaw !== '')
-    || (raw !== '' && encoderIsHardware(ENCODER_ALIASES.get(raw)));
+  // probe once: auto resolution needs the compiled-in list, and any explicit
+  // pick uses it to detect "not compiled in" before burning an encode
+  // (S15-D: the compiled-in check is uniform across software and hardware
+  // ids now - e.g. libsvtav1 is absent from the bundled essentials build).
+  const needsProbe = raw !== '' || presetRaw !== '';
   let probedList = null;
   let probeError = null;
   if (needsProbe && encodersLib && typeof encodersLib.probeEncoders === 'function') {
@@ -1266,17 +1305,20 @@ async function resolveEncoderSelection(args, format) {
   } else if (raw !== '') {
     requestedName = name = ENCODER_ALIASES.get(raw);
     isHardware = encoderIsHardware(name);
-    if (isHardware && probedList && !probedList.some(e => e && e.name === name)) {
+    if (probedList && name !== 'libx264' && !probedList.some(e => e && e.name === name)) {
       // the compiled-in list says the encoder is NOT in this ffmpeg build:
-      // fall back before running instead of burning a failed encode.
+      // fall back before running instead of burning a failed encode. S15-D:
+      // uniform across software ids too (libsvtav1 is missing from the
+      // bundled essentials build). libx264 IS the fallback - it never
+      // "falls back" to itself.
       warnings.push(`encoder ${name} is not compiled into the bundled ffmpeg - falling back to libx264`);
       name = 'libx264';
       isHardware = false;
       fellBack = true;
     }
-    // An explicit hardware pick with a FAILED probe proceeds anyway: runtime
-    // availability is unknown, and the job loop's runtime fallback is the
-    // safety net.
+    // An explicit pick with a FAILED probe proceeds anyway: runtime
+    // availability is unknown, and the job loop's runtime fallback (hardware
+    // ids only) is the safety net.
   }
 
   // Preset validation against the family the user asked for (an auto-resolved

@@ -70,8 +70,80 @@
 //                      exporter keeps container-level flags (-pix_fmt, audio
 //                      codec, -movflags) - encoderArgs emits ENCODER-specific
 //                      fragments only.
+//
+// Sprint 15D (task-38) additions - HEVC/AV1 software + hardware variants:
+//   libx265           -preset medium + -crf 31/26/23. MIRRORS the libx264
+//                      shape: preset pinned to 'medium', CRF carries the
+//                      quality buckets (the veryfast..placebo ladder is the
+//                      explicit speed knob, mirrored in cli.mjs/exporter.js
+//                      for --encoder-preset). CRF anchors = the x264 anchors
+//                      offset by +5, keeping each bucket's distance-from-
+//                      default relationship (x264 default CRF 23, x265
+//                      default 28). Probe-verified on the bundled 6.1.1
+//                      build: veryfast/medium/placebo x crf 31/26/23 all
+//                      encode (exit 0, Avg QP tracks crf); a bogus preset
+//                      name is rejected by ffmpeg (nonzero exit).
+//   libsvtav1         -preset <0..13> + -crf. SVT-AV1 direction (official
+//                      docs, Docs/Parameters.md "EncoderMode"): HIGHER preset
+//                      = FASTER encode with a quality tradeoff; app default
+//                      preset 8, default CRF/QP 35. Buckets: preset
+//                      low '10' / medium '8' / high '5', crf 40/35/30 (the
+//                      family default +-5 - the same offset pattern as x265).
+//                      NOT compiled into the bundled gyan 6.1.1-essentials
+//                      build (configuration lacks --enable-libsvtav1; the
+//                      9.1-essentials build lacks it too) - options verified
+//                      against the FFmpeg n6.1.1 libsvtav1.c wrapper source
+//                      (-preset INT, -crf INT 0..63, default -2/0 = library
+//                      default) + SVT-AV1 docs instead; the CLI falls back to
+//                      libx264 with a warning when the id is not compiled in.
+//                      The 0..13 ladder matches SVT-AV1 v1.8-v2.x (the FFmpeg
+//                      6.1 era); re-verify on FFmpeg upgrades (SVT-AV1 v3.0.0
+//                      repositioned the VOD ladder to max M10).
+//   hevc_nvenc /      -preset p1/p5/p7 + -rc vbr -cq 28/23/18 + -b:v 0 - the
+//   av1_nvenc           h264_nvenc shape unchanged (same NVENC wrapper: -h on
+//                      6.1.1 verified the p1..p7 enum, -rc vbr and -cq 0..51
+//                      for BOTH codecs; -b:v is the generic CLI bit_rate
+//                      option). Probe encodes succeeded on the dev machine for
+//                      both (av1_nvenc needs an Ada+/Blackwell-class GPU at
+//                      runtime; this machine's passed). Calibration note: at
+//                      -cq 23 av1_nvenc reported q=33.0 where hevc_nvenc
+//                      reported q=23.0 - the AV1 cq->qindex mapping is
+//                      shifted; the anchors are curated on the documented
+//                      0..51 CLI scale, calibrate on real content.
+//   hevc_qsv /        -preset fast/medium/slow buckets over the
+//   av1_qsv             veryfast..veryslow ladder + -global_quality 32/26/21 -
+//                      the h264_qsv shape unchanged (-h on 6.1.1 verified the
+//                      same preset enum for both). -global_quality is the
+//                      generic CLI quality option (verified: a bogus option
+//                      fails with "Unrecognized option" at argument-split
+//                      time, while these parses reach MFX session init).
+//                      Device-less QSV fails with "Error creating a MFX
+//                      session: -9" exactly like the h264_qsv control - both
+//                      ARE compiled in (the CLI compiled-in check passes) and
+//                      the runtime libx264 fallback covers the device-less
+//                      failure.
+//
+// Ranking notes (S15-D): AV1 is the YouTube-preferred upload codec (smaller
+// files at parity quality) and HEVC wins quality-per-bit over H.264 - but the
+// DEFAULT ranking (bestEncoder / rankHardwareEncoders over HW_PREFERENCE)
+// stays H.264-only: it is a frozen contract (the GUI dialog mirrors it) and
+// auto-selection must not silently change codec families. The extended
+// families are opt-in: explicit --encoder ids, or rankHardwareEncoders(list,
+// HW_PREFERENCE_ALL / a custom prefs array). ENCODER_FALLBACK stays libx264
+// and no-flag exports stay byte-identical (the legacy default segment lives
+// in exporter.js, untouched by the catalog).
 
 export const HW_PREFERENCE = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox'];
+
+// Sprint 15D (task-38): extended hardware families. HW_PREFERENCE itself stays
+// frozen at the H.264 list (frozen contract; main.js's CJS dialog mirror and
+// app.js both key off it), so the HEVC/AV1 hardware variants get their own
+// preference lists plus a combined view for "is this name hardware?" checks
+// (cli.mjs encoderIsHardware, exporter.js runtime fallback). Order within
+// HW_PREFERENCE_ALL only matters for rankHardwareEncoders(list, prefs) callers.
+export const HW_HEVC_PREFERENCE = ['hevc_nvenc', 'hevc_qsv'];
+export const HW_AV1_PREFERENCE = ['av1_nvenc', 'av1_qsv'];
+export const HW_PREFERENCE_ALL = [...HW_PREFERENCE, ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE];
 
 export const ENCODER_FALLBACK = { name: 'libx264', label: 'x264 (CPU)', isHardware: false };
 
@@ -82,16 +154,43 @@ const HW_LABELS = {
   h264_qsv: 'Intel Quick Sync (GPU)',
   h264_amf: 'AMD AMF/VCE (GPU)',
   h264_vaapi: 'VAAPI (GPU)',
-  h264_videotoolbox: 'VideoToolbox (GPU)'
+  h264_videotoolbox: 'VideoToolbox (GPU)',
+  // Sprint 15D: extended families (bestEncoder only returns HW_PREFERENCE
+  // names, so these serve explicit selections / future GUI use).
+  hevc_nvenc: 'NVIDIA NVENC HEVC (GPU)',
+  hevc_qsv: 'Intel Quick Sync HEVC (GPU)',
+  av1_nvenc: 'NVIDIA NVENC AV1 (GPU)',
+  av1_qsv: 'Intel Quick Sync AV1 (GPU)'
 };
 
 // Names encoderArgs knows how to build argv for. A Set lookup (never property
 // access) keeps unknown/attacker-controlled names out of the builders.
-const KNOWN_ENCODERS = new Set(['libx264', ...HW_PREFERENCE]);
+// Sprint 15D: libx265 (HEVC software), libsvtav1 (SVT-AV1 software) and the
+// hardware HEVC/AV1 variants join the frozen H.264 set.
+const KNOWN_ENCODERS = new Set([
+  'libx264', ...HW_PREFERENCE,
+  'libx265', 'libsvtav1',
+  ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE
+]);
 
 // ---------- curated quality tables (validated enums/numbers only) ----------
 
 const X264_CRF = { low: 26, medium: 21, high: 18 };        // mirrors exporter.js crfMap
+// Sprint 15D: x265 CRF anchors = the x264 anchors +5 (each encoder's default
+// sits +5 above x264's: x264 23, x265 28), so the buckets keep their
+// distance-from-default relationship. Preset stays pinned to 'medium' exactly
+// like libx264 (the veryfast..placebo ladder is the explicit --encoder-preset
+// knob mirrored in cli.mjs/exporter.js, not part of the quality buckets).
+const X265_CRF = { low: 31, medium: 26, high: 23 };
+// Sprint 15D: SVT-AV1. Official docs (Docs/Parameters.md): higher preset =
+// faster with a quality tradeoff; app default preset 8, default CRF 35. The
+// ladder runs fast -> slow ('13' first) like every other preset ladder here;
+// the bucket mapping leans the other way on purpose: low quality = fast
+// preset, high quality = slow preset (matching NVENC p1->p7 / QSV fast->slow
+// / AMF speed->quality).
+const SVT_CRF = { low: 40, medium: 35, high: 30 };         // family default 35 +-5
+const SVT_PRESET = { low: '10', medium: '8', high: '5' };  // 8 = SVT-AV1 app default
+const SVT_PRESETS = ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'];
 const NVENC_CQ = { low: 28, medium: 23, high: 18 };
 const NVENC_PRESET = { low: 'p1', medium: 'p5', high: 'p7' };
 const NVENC_PRESETS = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'];
@@ -270,6 +369,43 @@ export function encoderArgs(encoderName, quality) {
     case 'h264_videotoolbox': {
       const qv = numeric ? quantize(q, 40, 80) : VT_QV[q];
       return ['-c:v', 'h264_videotoolbox', '-q:v', String(qv)];
+    }
+    // ---------- Sprint 15D (task-38): HEVC/AV1 families ----------
+    case 'libx265': {
+      // libx264 shape: preset pinned 'medium', CRF carries the buckets.
+      const crf = numeric ? quantize(q, 31, 23) : X265_CRF[q];
+      return ['-c:v', 'libx265', '-preset', 'medium', '-crf', String(crf)];
+    }
+    case 'libsvtav1': {
+      // preset + crf both move; preset ladder fast -> slow ('13'..'0').
+      const preset = numeric ? ladder(q, SVT_PRESETS) : SVT_PRESET[q];
+      const crf = numeric ? quantize(q, 40, 30) : SVT_CRF[q];
+      return ['-c:v', 'libsvtav1', '-preset', preset, '-crf', String(crf)];
+    }
+    case 'hevc_nvenc': {
+      // Identical shape to h264_nvenc (same NVENC wrapper options, -h verified).
+      const preset = numeric ? ladder(q, NVENC_PRESETS) : NVENC_PRESET[q];
+      const cq = numeric ? quantize(q, 28, 18) : NVENC_CQ[q];
+      return ['-c:v', 'hevc_nvenc', '-preset', preset, '-rc', 'vbr', '-cq', String(cq), '-b:v', '0'];
+    }
+    case 'av1_nvenc': {
+      // Identical shape to h264_nvenc; -cq shares the 0..51 CLI scale but the
+      // AV1 cq->qindex mapping is shifted (header calibration note).
+      const preset = numeric ? ladder(q, NVENC_PRESETS) : NVENC_PRESET[q];
+      const cq = numeric ? quantize(q, 28, 18) : NVENC_CQ[q];
+      return ['-c:v', 'av1_nvenc', '-preset', preset, '-rc', 'vbr', '-cq', String(cq), '-b:v', '0'];
+    }
+    case 'hevc_qsv': {
+      // Identical shape to h264_qsv (same preset enum, -h verified).
+      const preset = numeric ? ladder(q, QSV_PRESETS) : QSV_PRESET[q];
+      const gq = numeric ? quantize(q, 32, 21) : QSV_GQ[q];
+      return ['-c:v', 'hevc_qsv', '-preset', preset, '-global_quality', String(gq)];
+    }
+    case 'av1_qsv': {
+      // Identical shape to h264_qsv (same preset enum, -h verified).
+      const preset = numeric ? ladder(q, QSV_PRESETS) : QSV_PRESET[q];
+      const gq = numeric ? quantize(q, 32, 21) : QSV_GQ[q];
+      return ['-c:v', 'av1_qsv', '-preset', preset, '-global_quality', String(gq)];
     }
     default:
       // KNOWN_ENCODERS makes this unreachable; kept for exhaustiveness.

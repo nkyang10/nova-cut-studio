@@ -14,11 +14,14 @@ import { keyframeExpr } from './keyframes.js';
 import { buildColorFilters, lutById } from './color.js';
 // Sprint 15B (task-32): encoder argv shapes come from the shipped engine, not
 // from this module - encoderArgs() is the single source of truth for the
-// per-vendor fragments (its header documents the flag choices). HW_PREFERENCE
-// marks the runtime-fallback check in runJob. exporter.js is already an ESM
-// renderer module importing sibling engines, so the import is direct (no
-// mirror needed here; main.js's CJS probe mirror is separate).
-import { encoderArgs, HW_PREFERENCE } from './encoders.js';
+// per-vendor fragments (its header documents the flag choices). Sprint 15D
+// (task-38): the runtime-fallback check uses HW_PREFERENCE_ALL (the frozen
+// H.264 list + the HEVC/AV1 hardware variants) so a failed hevc_nvenc /
+// av1_nvenc / hevc_qsv / av1_qsv retries with libx264 exactly like the H.264
+// families. exporter.js is already an ESM renderer module importing sibling
+// engines, so the import is direct (no mirror needed here; main.js's CJS
+// probe mirror is separate).
+import { encoderArgs, HW_PREFERENCE_ALL } from './encoders.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -701,23 +704,34 @@ export const VOICE_PRESET_FILTERS = {
   asmr: 'lowpass=f=12000,acompressor=threshold=-24dB:ratio=2:attack=20:release=300:makeup=2'
 };
 
-// ---------- encoder selection (Sprint 15B, task-32) ----------
+// ---------- encoder selection (Sprint 15B, task-32; Sprint 15D, task-38) ----------
 // settings.encoder / settings.encoderPreset ride in the job settings (CLI
 // export flags and the GUI export dialog both populate them). The argv segment
 // itself is built by encoderArgs() from encoders.js; a validated per-family
 // preset then REPLACES the speed-knob token inside that segment. The ladders
 // below are mirrored from renderer/js/encoders.js (NVENC_PRESETS, QSV_PRESETS,
-// AMF_QUALITIES), which keeps the enum truth but does not export its tables;
-// the same tables are mirrored in cli/cli.mjs (validation) and app.js (select
-// options). The libx264 ladder is the standard x264 preset list - encoders.js
-// pins 'medium' and varies CRF only, the ladder is the explicit speed knob the
-// CLI/GUI add on top.
+// AMF_QUALITIES, SVT_PRESETS), which keeps the enum truth but does not export
+// its tables; the same tables are mirrored in cli/cli.mjs (validation) and
+// app.js (select options). The libx264/libx265 ladders are the standard x264
+// preset lists - encoders.js pins 'medium' and varies CRF only (x265 uses the
+// veryfast..placebo subset), the ladder is the explicit speed knob the
+// CLI/GUI add on top. Sprint 15D: libsvtav1's ladder is the SVT-AV1 numeric
+// presets written fastest-first ('13'..'0' - SVT-AV1 direction: higher
+// preset = faster); hevc/av1_nvenc reuse the NVENC p-ladder and hevc/av1_qsv
+// the QSV ladder (same enums, -h verified on 6.1.1).
 // >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
 const ENCODER_PRESET_LADDERS = {
   h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
   h264_amf: ['speed', 'balanced', 'quality'],
-  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  // Sprint 15D (task-38)
+  libx265: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  libsvtav1: ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'],
+  hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
 };
 // The argv flag each family's ladder rides on (AMF's quality knob is -quality,
 // not -preset). Families absent here (h264_vaapi, h264_videotoolbox) have no
@@ -725,7 +739,11 @@ const ENCODER_PRESET_LADDERS = {
 // warning. Injection safety: only literals from the ladders above ever replace
 // a token in the segment (encoderArgs output is literal-only, see its header).
 const ENCODER_PRESET_FLAG = {
-  h264_nvenc: '-preset', h264_qsv: '-preset', h264_amf: '-quality', libx264: '-preset'
+  h264_nvenc: '-preset', h264_qsv: '-preset', h264_amf: '-quality', libx264: '-preset',
+  // Sprint 15D (task-38): every new family's speed knob is -preset.
+  libx265: '-preset', libsvtav1: '-preset',
+  hevc_nvenc: '-preset', av1_nvenc: '-preset',
+  hevc_qsv: '-preset', av1_qsv: '-preset'
 };
 
 function applyEncoderPreset(seg, encName, preset, warnings) {
@@ -1547,9 +1565,11 @@ async function runJob(job) {
     // issues, absent GPU) must never break the export. Rebuild the graph once
     // with libx264 and retry; surface a warning so the user knows the render
     // landed on software. If the software retry also fails, that error is the
-    // real external failure and surfaces below.
+    // real external failure and surfaces below. Sprint 15D: the membership
+    // check uses HW_PREFERENCE_ALL so the HEVC/AV1 hardware variants
+    // (hevc_nvenc, av1_nvenc, hevc_qsv, av1_qsv) get the same retry.
     const encName = typeof job.settings.encoder === 'string' ? job.settings.encoder : '';
-    if (encName && HW_PREFERENCE.includes(encName)) {
+    if (encName && HW_PREFERENCE_ALL.includes(encName)) {
       const fbWarning = `encoder ${encName} failed at runtime (exit ${result.code}) - re-rendered with x264 (CPU)`;
       console.warn('[export]', fbWarning);
       if (job.cancelRequested) return { ok: false, canceled: true };

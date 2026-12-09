@@ -347,3 +347,244 @@ test('real probe: ffmpeg -encoders resolves; libx264 present; hardware may be em
   // ONE real probe per suite: detectHardwareEncoders is only existence-checked
   // (contract test above) - it is a one-line delegation to probeEncoders.
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 15D (task-38): HEVC/AV1 catalog expansion - libx265 (HEVC software),
+// libsvtav1 (SVT-AV1 software) + the hardware HEVC/AV1 variants. The frozen
+// S15-B contracts above (HW_PREFERENCE list, ENCODER_FALLBACK, bestEncoder
+// ranking, libx264 argv) are re-asserted below to prove the extension is
+// purely additive; the no-flag byte-identity is pinned against exporter.js.
+// ---------------------------------------------------------------------------
+
+const { HW_HEVC_PREFERENCE, HW_AV1_PREFERENCE, HW_PREFERENCE_ALL } = E;
+
+// The ids the S15-D catalog adds on top of the frozen S15-B set.
+const S15D_NEW_IDS = ['libx265', 'libsvtav1', ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE];
+
+test('S15-D: extended registry structures; frozen contracts unchanged', () => {
+  // HW_PREFERENCE stays frozen at the H.264 list (the GUI dialog + main.js
+  // mirror key off it); the extended families live beside it.
+  assert.deepEqual(HW_PREFERENCE, ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox']);
+  assert.deepEqual(HW_HEVC_PREFERENCE, ['hevc_nvenc', 'hevc_qsv']);
+  assert.deepEqual(HW_AV1_PREFERENCE, ['av1_nvenc', 'av1_qsv']);
+  assert.deepEqual(HW_PREFERENCE_ALL, [...HW_PREFERENCE, 'hevc_nvenc', 'hevc_qsv', 'av1_nvenc', 'av1_qsv']);
+  // ENCODER_FALLBACK is untouched by the expansion.
+  assert.deepEqual(ENCODER_FALLBACK, { name: 'libx264', label: 'x264 (CPU)', isHardware: false });
+  // every cataloged id builds argv (KNOWN_ENCODERS membership is observable
+  // through encoderArgs - unknown names throw).
+  for (const id of ['libx264', ...HW_PREFERENCE, ...S15D_NEW_IDS]) {
+    assert.doesNotThrow(() => encoderArgs(id, 'medium'), `${id} must be in the catalog`);
+  }
+});
+
+test('S15-D: parseEncoders handles the extended encoder names', () => {
+  const ext = [
+    'Encoders:',
+    '  ------',
+    '  V....D libx265              libx265 H.265 / HEVC (codec hevc)',
+    '  V....D libsvtav1            SVT-AV1(Scalable Video Technology for AV1) encoder (codec av1)',
+    '  V....D hevc_nvenc           NVIDIA NVENC hevc encoder (codec hevc)',
+    '  V....D av1_nvenc            NVIDIA NVENC av1 encoder (codec av1)',
+    '  V..... hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)',
+    '  V..... av1_qsv              AV1 (Intel Quick Sync Video acceleration) (codec av1)',
+    '  A..... aac                  AAC (Advanced Audio Coding)'
+  ].join('\n');
+  const out = parseEncoders(ext);
+  const names = out.map(e => e.name);
+  for (const n of ['libx265', 'libsvtav1', 'hevc_nvenc', 'av1_nvenc', 'hevc_qsv', 'av1_qsv']) {
+    assert.ok(names.includes(n), `${n} missing`);
+  }
+  assert.ok(!names.includes('aac'), 'audio encoder must stay filtered');
+  assert.equal(out.length, 6);
+  const x265 = out.find(e => e.name === 'libx265');
+  assert.equal(x265.description, 'libx265 H.265 / HEVC (codec hevc)');
+});
+
+test('S15-D: encoderArgs exact argv per new vendor (quality buckets)', () => {
+  // libx265 mirrors the libx264 shape: preset pinned 'medium', CRF carries
+  // the buckets (x264 anchors +5 - default-parity offset, see encoders.js).
+  assert.deepEqual(encoderArgs('libx265', 'low'), ['-c:v', 'libx265', '-preset', 'medium', '-crf', '31']);
+  assert.deepEqual(encoderArgs('libx265', 'medium'), ['-c:v', 'libx265', '-preset', 'medium', '-crf', '26']);
+  assert.deepEqual(encoderArgs('libx265', 'high'), ['-c:v', 'libx265', '-preset', 'medium', '-crf', '23']);
+  // libsvtav1: preset + crf both move. SVT-AV1 direction (official docs):
+  // higher preset = faster; 8 is the SVT-AV1 app default, crf default 35.
+  assert.deepEqual(encoderArgs('libsvtav1', 'low'), ['-c:v', 'libsvtav1', '-preset', '10', '-crf', '40']);
+  assert.deepEqual(encoderArgs('libsvtav1', 'medium'), ['-c:v', 'libsvtav1', '-preset', '8', '-crf', '35']);
+  assert.deepEqual(encoderArgs('libsvtav1', 'high'), ['-c:v', 'libsvtav1', '-preset', '5', '-crf', '30']);
+  // NVENC HEVC/AV1: identical shape to h264_nvenc (same wrapper options).
+  assert.deepEqual(encoderArgs('hevc_nvenc', 'low'), ['-c:v', 'hevc_nvenc', '-preset', 'p1', '-rc', 'vbr', '-cq', '28', '-b:v', '0']);
+  assert.deepEqual(encoderArgs('hevc_nvenc', 'medium'), ['-c:v', 'hevc_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '23', '-b:v', '0']);
+  assert.deepEqual(encoderArgs('hevc_nvenc', 'high'), ['-c:v', 'hevc_nvenc', '-preset', 'p7', '-rc', 'vbr', '-cq', '18', '-b:v', '0']);
+  assert.deepEqual(encoderArgs('av1_nvenc', 'low'), ['-c:v', 'av1_nvenc', '-preset', 'p1', '-rc', 'vbr', '-cq', '28', '-b:v', '0']);
+  assert.deepEqual(encoderArgs('av1_nvenc', 'medium'), ['-c:v', 'av1_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', '23', '-b:v', '0']);
+  assert.deepEqual(encoderArgs('av1_nvenc', 'high'), ['-c:v', 'av1_nvenc', '-preset', 'p7', '-rc', 'vbr', '-cq', '18', '-b:v', '0']);
+  // QSV HEVC/AV1: identical shape to h264_qsv (same preset enum + -global_quality).
+  assert.deepEqual(encoderArgs('hevc_qsv', 'low'), ['-c:v', 'hevc_qsv', '-preset', 'fast', '-global_quality', '32']);
+  assert.deepEqual(encoderArgs('hevc_qsv', 'medium'), ['-c:v', 'hevc_qsv', '-preset', 'medium', '-global_quality', '26']);
+  assert.deepEqual(encoderArgs('hevc_qsv', 'high'), ['-c:v', 'hevc_qsv', '-preset', 'slow', '-global_quality', '21']);
+  assert.deepEqual(encoderArgs('av1_qsv', 'low'), ['-c:v', 'av1_qsv', '-preset', 'fast', '-global_quality', '32']);
+  assert.deepEqual(encoderArgs('av1_qsv', 'medium'), ['-c:v', 'av1_qsv', '-preset', 'medium', '-global_quality', '26']);
+  assert.deepEqual(encoderArgs('av1_qsv', 'high'), ['-c:v', 'av1_qsv', '-preset', 'slow', '-global_quality', '21']);
+});
+
+test('S15-D: quality monotonicity for the new families', () => {
+  const num = (enc, q, flag) => Number(flagValue(encoderArgs(enc, q), flag));
+  // quantizer flags run "higher number = lower quality" like the H.264 set
+  for (const [enc, flag] of [
+    ['libx265', '-crf'], ['libsvtav1', '-crf'],
+    ['hevc_nvenc', '-cq'], ['av1_nvenc', '-cq'],
+    ['hevc_qsv', '-global_quality'], ['av1_qsv', '-global_quality']
+  ]) {
+    const l = num(enc, 'low', flag), m = num(enc, 'medium', flag), h = num(enc, 'high', flag);
+    assert.ok(l > m && m > h, `${enc} ${flag}: expected low > medium > high, got ${l}/${m}/${h}`);
+  }
+  // SVT-AV1 presets run the opposite way from NVENC/QSV numbers: higher
+  // preset = FASTER = the low-quality bucket (official docs direction).
+  const svtPreset = q => Number(flagValue(encoderArgs('libsvtav1', q), '-preset'));
+  assert.ok(svtPreset('low') > svtPreset('medium') && svtPreset('medium') > svtPreset('high'),
+    'svt preset: low > medium > high (higher = faster)');
+  // preset ladders move with quality on the NVENC/QSV families too
+  assert.deepEqual(['low', 'medium', 'high'].map(q => flagValue(encoderArgs('hevc_nvenc', q), '-preset')), ['p1', 'p5', 'p7']);
+  assert.deepEqual(['low', 'medium', 'high'].map(q => flagValue(encoderArgs('av1_qsv', q), '-preset')), ['fast', 'medium', 'slow']);
+  // libx265 keeps the preset pinned exactly like libx264
+  assert.deepEqual(['low', 'medium', 'high'].map(q => flagValue(encoderArgs('libx265', q), '-preset')), ['medium', 'medium', 'medium']);
+});
+
+test('S15-D: numeric quality mode interpolates for the new families', () => {
+  // libx265: crf anchors 31 (q=0) .. 23 (q=100), preset stays 'medium'
+  assert.equal(flagValue(encoderArgs('libx265', 0), '-crf'), '31');
+  assert.equal(flagValue(encoderArgs('libx265', 100), '-crf'), '23');
+  assert.equal(flagValue(encoderArgs('libx265', 150), '-crf'), '23'); // clamp
+  assert.equal(flagValue(encoderArgs('libx265', -20), '-crf'), '31');
+  // libsvtav1: preset ladder '13' (fastest, q=0) .. '0' (slowest, q=100),
+  // crf anchors 40 .. 30
+  assert.equal(flagValue(encoderArgs('libsvtav1', 0), '-preset'), '13');
+  assert.equal(flagValue(encoderArgs('libsvtav1', 100), '-preset'), '0');
+  assert.equal(flagValue(encoderArgs('libsvtav1', 0), '-crf'), '40');
+  assert.equal(flagValue(encoderArgs('libsvtav1', 100), '-crf'), '30');
+  assert.ok(Number(flagValue(encoderArgs('libsvtav1', 90), '-preset')) < Number(flagValue(encoderArgs('libsvtav1', 10), '-preset')),
+    'higher numeric quality -> slower (lower) svt preset');
+  // NVENC/QSV families share the H.264 ladders + anchors
+  assert.equal(flagValue(encoderArgs('hevc_nvenc', 0), '-preset'), 'p1');
+  assert.equal(flagValue(encoderArgs('av1_nvenc', 100), '-preset'), 'p7');
+  assert.equal(flagValue(encoderArgs('av1_nvenc', 100), '-cq'), '18');
+  assert.equal(flagValue(encoderArgs('hevc_qsv', 0), '-preset'), 'veryfast');
+  assert.equal(flagValue(encoderArgs('av1_qsv', 100), '-preset'), 'veryslow');
+  assert.equal(flagValue(encoderArgs('hevc_qsv', 100), '-global_quality'), '21');
+});
+
+test('S15-D: ranking with the new encoders present/absent', () => {
+  // extended view: H.264 block first (frozen order), then HEVC, then AV1
+  const list = entries('av1_qsv', 'hevc_nvenc', 'h264_nvenc', 'libx265', 'h264_qsv');
+  const ranked = rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  assert.deepEqual(ranked.map(e => e.name), ['h264_nvenc', 'h264_qsv', 'hevc_nvenc', 'av1_qsv']);
+  // libx265 is software: never ranked as hardware
+  assert.ok(!ranked.some(e => e.name === 'libx265'));
+  // custom prefs honoured for the extended families
+  const custom = rankHardwareEncoders(entries('av1_nvenc', 'hevc_nvenc'), ['av1_nvenc', 'hevc_nvenc']);
+  assert.deepEqual(custom.map(e => e.name), ['av1_nvenc', 'hevc_nvenc']);
+  // DEFAULT ranking ignores the extended families (frozen H.264-only contract)
+  assert.deepEqual(rankHardwareEncoders(entries('hevc_nvenc', 'av1_nvenc', 'h264_qsv')).map(e => e.name), ['h264_qsv']);
+  assert.deepEqual(rankHardwareEncoders(entries('libx265', 'libsvtav1')), []);
+  // bestEncoder still returns only frozen-contract names, even when the list
+  // carries extended hardware: auto-selection must not change codec families.
+  assert.deepEqual(bestEncoder(entries('libx264', 'hevc_nvenc')), ENCODER_FALLBACK);
+  assert.deepEqual(bestEncoder(entries('h264_nvenc', 'hevc_nvenc')), { name: 'h264_nvenc', label: 'NVIDIA NVENC (GPU)', isHardware: true });
+  assert.deepEqual(bestEncoder(entries('libx264', 'av1_qsv', 'libsvtav1')), ENCODER_FALLBACK);
+  // ranking never mutates its input (extended lists too)
+  const snap = JSON.stringify(list);
+  rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  assert.equal(JSON.stringify(list), snap);
+});
+
+test('S15-D: injection safety + strict ids for the new families', () => {
+  const safe = /^[\w.:+-]+$/;
+  for (const enc of ['libx265', 'libsvtav1', ...HW_HEVC_PREFERENCE, ...HW_AV1_PREFERENCE]) {
+    for (const q of ['low', 'medium', 'high', 0, 37, 100]) {
+      for (const frag of encoderArgs(enc, q)) {
+        assert.match(frag, safe, `${enc} @ ${JSON.stringify(q)}: unsafe fragment ${JSON.stringify(frag)}`);
+      }
+    }
+  }
+  // encoders.js takes EXACT catalog ids only - the CLI alias layer (x265,
+  // hevc, av1, svt-av1, ...) is not part of the argv engine.
+  for (const bad of ['x265', 'hevc', 'av1', 'svt-av1', 'hevc-nvenc', 'libx265 ', 'libx265; rm -rf /', 'h265_nvenc']) {
+    assert.throws(() => encoderArgs(bad, 'high'), /unsupported encoder/, `${JSON.stringify(bad)} must be rejected`);
+  }
+  // invalid quality values throw for the new families too (never interpolated)
+  for (const enc of ['libx265', 'libsvtav1', 'hevc_nvenc', 'av1_qsv']) {
+    assert.throws(() => encoderArgs(enc, 'banana'), /quality must be/);
+    assert.throws(() => encoderArgs(enc, NaN), /finite number/);
+  }
+});
+
+test('S15-D: no-flag exports stay byte-identical (legacy default segment)', {
+  skip: X ? false : 'exporter.js not importable headlessly'
+}, () => {
+  // The no-encoder path must produce the exact pre-S15 argv: the legacy
+  // default segment lives in exporter.js and the catalog never touches it.
+  const legacy = q => ['-c:v', 'libx264', '-preset', 'medium', '-crf', String({ high: 18, medium: 21, low: 26 }[q])];
+  for (const q of ['high', 'medium', 'low']) {
+    const p = project([track('vt', 'video', [clip('a', 'm1', 0, 5)])], [media('m1', 'c.mp4', 'video', 10)]);
+    const r = X.buildExportArgs(p, settings({ quality: q, format: 'mp4' }), 'out.mp4', { warnings: [] });
+    const i = r.args.indexOf('-c:v');
+    assert.deepEqual(r.args.slice(i, i + 6), legacy(q), `no-flag argv changed for ${q}`);
+    // 'auto' also means "no selection reached the exporter" -> same segment
+    const rAuto = X.buildExportArgs(p, settings({ quality: q, format: 'mp4', encoder: 'auto' }), 'out.mp4', { warnings: [] });
+    assert.deepEqual(rAuto.args.slice(rAuto.args.indexOf('-c:v'), rAuto.args.indexOf('-c:v') + 6), legacy(q), `auto argv changed for ${q}`);
+  }
+});
+
+test('S15-D: new ids flow through exporter.js argv + preset override', {
+  skip: X ? false : 'exporter.js not importable headlessly'
+}, () => {
+  const p = project([track('vt', 'video', [clip('a', 'm1', 0, 5)])], [media('m1', 'c.mp4', 'video', 10)]);
+  const segOf = (settingsExtra, q) => {
+    const r = X.buildExportArgs(p, settings({ quality: q, format: 'mp4', ...settingsExtra }), 'out.mp4', { warnings: [] });
+    // 10-token window: the longest new-family segment (NVENC shape) is 10
+    return r.args.slice(r.args.indexOf('-c:v'), r.args.indexOf('-c:v') + 10);
+  };
+  // medium-bucket segments match encoderArgs() exactly (container flags follow)
+  assert.deepEqual(segOf({ encoder: 'libx265' }, 'medium').slice(0, 6), encoderArgs('libx265', 'medium'));
+  assert.deepEqual(segOf({ encoder: 'libsvtav1' }, 'medium').slice(0, 6), encoderArgs('libsvtav1', 'medium'));
+  assert.deepEqual(segOf({ encoder: 'hevc_nvenc' }, 'medium').slice(0, 10), encoderArgs('hevc_nvenc', 'medium'));
+  // validated preset overrides replace the speed token (exporter ladder mirror)
+  assert.equal(flagValue(segOf({ encoder: 'libx265', encoderPreset: 'placebo' }, 'medium'), '-preset'), 'placebo');
+  assert.equal(flagValue(segOf({ encoder: 'libsvtav1', encoderPreset: '12' }, 'medium'), '-preset'), '12');
+  assert.equal(flagValue(segOf({ encoder: 'hevc_nvenc', encoderPreset: 'p6' }, 'medium'), '-preset'), 'p6');
+  assert.equal(flagValue(segOf({ encoder: 'av1_qsv', encoderPreset: 'slower' }, 'medium'), '-preset'), 'slower');
+  // a preset outside the family ladder warns and keeps the builder value
+  const warnings = [];
+  const r = X.buildExportArgs(p, settings({ quality: 'medium', format: 'mp4', encoder: 'libsvtav1', encoderPreset: 'p5' }), 'out.mp4', { warnings });
+  assert.ok(warnings.some(w => /not declared for libsvtav1/.test(w)), JSON.stringify(warnings));
+  assert.equal(flagValue(r.args.slice(r.args.indexOf('-c:v')), '-preset'), '8');
+  // an unknown encoder name still degrades to the legacy default with a warning
+  const warnings2 = [];
+  const r2 = X.buildExportArgs(p, settings({ quality: 'medium', format: 'mp4', encoder: 'libsvtav1x' }), 'out.mp4', { warnings: warnings2 });
+  assert.ok(warnings2.some(w => /using default x264/.test(w)), JSON.stringify(warnings2));
+  assert.deepEqual(r2.args.slice(r2.args.indexOf('-c:v'), r2.args.indexOf('-c:v') + 6), legacy264Medium());
+});
+
+function legacy264Medium() {
+  return ['-c:v', 'libx264', '-preset', 'medium', '-crf', '21'];
+}
+
+test('S15-D: real probe parses the extended ids gracefully (presence-dependent)', async () => {
+  const list = await probeEncoders({ ffmpegPath: FFMPEG });
+  const names = list.map(e => e.name);
+  const found = S15D_NEW_IDS.filter(n => names.includes(n));
+  console.log(`[encoders.test] S15-D extended ids compiled in: ${found.join(', ') || '(none)'}`);
+  // whatever the build has, the extended ranking stays consistent with
+  // HW_PREFERENCE_ALL order and only ever returns hardware names.
+  const ranked = rankHardwareEncoders(list, HW_PREFERENCE_ALL);
+  for (const e of ranked) {
+    assert.ok(HW_PREFERENCE_ALL.includes(e.name), `${e.name} ranked outside HW_PREFERENCE_ALL`);
+  }
+  for (let i = 1; i < ranked.length; i++) {
+    assert.ok(HW_PREFERENCE_ALL.indexOf(ranked[i - 1].name) < HW_PREFERENCE_ALL.indexOf(ranked[i].name),
+      'extended ranking must follow HW_PREFERENCE_ALL order');
+  }
+  // the frozen default ranking/bestEncoder contract holds on the real list too
+  const best = bestEncoder(list);
+  assert.ok(best.isHardware ? HW_PREFERENCE.includes(best.name) : best.name === 'libx264');
+});
