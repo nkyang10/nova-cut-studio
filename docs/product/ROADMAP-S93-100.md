@@ -55,7 +55,7 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 93 | MCP server deepening (+ control panel) | ⚪ planned (wave 1) |
+| 93 | MCP server deepening (+ control panel) | 🟡 engine ✅ (task-155: S93-A landed 0bfbb84 — metadata plane: title+annotations on all 20 catalog tools, two-plane error taxonomy, byte-stable catalogue pin, legacy contract untouched; five tool classes DEFERRED with CLI evidence — no CLI library/macro/queue commands exist) + **S93-C sequenced post-S97-A:** a CLI library surface (library list/apply commands riding the nine engines through the existing mutateProject discipline) + the MCP tools that ride it (preset apply, macro, queue/batch to the extent the CLI can honestly expose) — the deepening's action plane |
 | 95 | Local scripting / macro API (+ scripting surface) | ⚪ planned (wave 1) |
 | 97 | Preset import / export (+ import/export UI) | ⚪ planned (wave 1) |
 | 99 | Phase-12 polish + audit (round 9) | ⚪ planned |
