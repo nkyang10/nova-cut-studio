@@ -12,7 +12,11 @@ import {
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip
 } from './store.js';
-import { parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt } from './subtitles.js';
+import {
+  parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
+  attachWords, clearWords, hasWordTimings, sanitizeWordTimings
+} from './subtitles.js';
+import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } from './wordtiming.js';
 import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
@@ -369,6 +373,20 @@ function renderSubs() {
     arrow.textContent = '→'; arrow.style.color = 'var(--muted)';
     const ei = document.createElement('input');
     ei.type = 'number'; ei.step = '0.1'; ei.min = '0'; ei.value = Math.round(cue.end * 100) / 100; ei.title = 'End (seconds)';
+    // ⏱ auto-time this cue from the audio underneath it (Sprint 11B)
+    const auto = document.createElement('button');
+    auto.className = 'mini sub-auto'; auto.textContent = '⏱';
+    auto.title = 'Auto-time words from the audio under this cue';
+    auto.setAttribute('aria-label', 'Auto-time words for this cue');
+    auto.addEventListener('click', async () => {
+      auto.disabled = true;
+      try {
+        const ok = await timeCueFromAudio(cue);
+        if (ok) toast('Word timings attached', 'good', 2200);
+      } finally {
+        auto.disabled = false; // the list may have been rebuilt meanwhile; harmless either way
+      }
+    });
     const del = document.createElement('button');
     del.className = 'mini sub-del'; del.textContent = '✕'; del.title = 'Delete cue';
     si.addEventListener('change', () => {
@@ -388,11 +406,30 @@ function renderSubs() {
       ei.value = Math.round(e * 100) / 100;
     });
     del.addEventListener('click', () => { removeSubtitleCue(cue.id); renderSubs(); });
-    times.append(si, arrow, ei, del);
+    times.append(si, arrow, ei, auto, del);
     const ta = document.createElement('textarea');
     ta.rows = 2; ta.value = cue.text; ta.placeholder = 'Caption text…';
     ta.addEventListener('change', () => updateSubtitleCue(cue.id, { text: ta.value }));
     row.append(times, ta);
+    // timing chip: word count + spoken range, with a ✕ that clears the layer
+    if (hasWordTimings(cue)) {
+      const ws = sanitizeWordTimings(cue.words);
+      if (ws.length) {
+        const chip = document.createElement('div');
+        chip.className = 'sub-wordchip';
+        const label = document.createElement('span');
+        label.textContent = `⏱ ${ws.length} word${ws.length === 1 ? '' : 's'} · ${ws[0].start.toFixed(2)}–${ws[ws.length - 1].end.toFixed(2)}s`;
+        const clr = document.createElement('button');
+        clr.className = 'mini sub-wordclear'; clr.textContent = '✕';
+        clr.title = 'Remove word timings from this cue';
+        clr.setAttribute('aria-label', 'Remove word timings from this cue');
+        clr.addEventListener('click', () => {
+          updateSubtitleCue(cue.id, clearWords(cue)); // one history step; clearWords drops the words key
+        });
+        chip.append(label, clr);
+        row.insertBefore(chip, ta); // between the time inputs and the text box
+      }
+    }
     list.appendChild(row);
   }
   if (!cues.length) {
@@ -490,6 +527,250 @@ function splitCuesPunchy() {
   toast(`Punchy split: ${splitCount} cue${splitCount === 1 ? '' : 's'} → ${out.length} short phrases`, 'good');
 }
 
+// ---------- word-level timing (Sprint 11B: transcript-era captions) ----------
+// The wordtiming.js engine (Sprint 11A) owns the math - tokenizeCue,
+// estimateWordTimings, alignWordTimings, parseWordTimings - and subtitles.js
+// owns the cue shape (attachWords/clearWords/hasWordTimings). This section is
+// the wiring: where the PCM comes from, which clip feeds a cue window, and
+// how results land in the store.
+//
+// PCM source: the exact path analyseBeats uses for /__media/ URLs - fetch
+// (mediaUrl() carries the per-launch token) -> arrayBuffer -> WebAudio
+// decodeAudioData -> mono mixdown. Decoding is the expensive part, so every
+// source is decoded at most once per project (wordAudioCache below, cleared
+// on project change like the scene cache).
+//
+// History: a single-cue run goes through updateSubtitleCue (one step, the
+// cue-edit pattern). A bulk run pushes ONE history step and patches every cue
+// in one pass - splitLongCues/splitCuesPunchy's bulk pattern - because
+// replaceSubtitleCues only keeps id/start/end/text and would drop the words.
+
+// mediaId -> { samples: Float32Array (mono mixdown), sampleRate }. Session-
+// local; cleared on project change (media ids never cross projects anyway,
+// this is a memory guard: decoded buffers are large).
+const wordAudioCache = new Map();
+function clearWordAudioCache() { wordAudioCache.clear(); }
+
+// Fetch + decode one media file through analyseBeats' path. Always closes the
+// AudioContext (leaked contexts accumulate - see analyseBeats) and caches the
+// mono mixdown per mediaId.
+async function getWordAudio(media) {
+  if (!media) return null;
+  const hit = wordAudioCache.get(media.id);
+  if (hit) return hit;
+  await loadMediaToken(); // idempotent: boot already fetched it, cheap insurance
+  const res = await fetch(mediaUrl(media));
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const buf = await res.arrayBuffer();
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) throw new Error('AudioContext unavailable');
+  const ac = new AC();
+  try {
+    const audio = await ac.decodeAudioData(buf.slice(0));
+    const ch = Math.max(1, audio.numberOfChannels);
+    const mono = new Float32Array(audio.length);
+    for (let c = 0; c < ch; c++) {
+      const data = audio.getChannelData(c);
+      for (let i = 0; i < data.length; i++) mono[i] += data[i] / ch;
+    }
+    const rec = { samples: mono, sampleRate: audio.sampleRate };
+    wordAudioCache.set(media.id, rec);
+    return rec;
+  } finally {
+    try { await ac.close(); } catch (e) { /* already closed */ }
+  }
+}
+
+// Which clip carries the speech for a cue window? Voice-role tracks first
+// (that is where voiceover lives), then any other audio track, then video
+// clips whose media actually has an audio stream. Within a priority the best
+// cover wins: a clip containing the whole window beats a partial overlap.
+function findSpeechClip(cueStart, cueEnd) {
+  let best = null;
+  for (const track of state.project.tracks || []) {
+    for (const clip of track.clips || []) {
+      const media = getMedia(clip.mediaId);
+      if (!media || media.kind === 'image') continue;
+      if (media.kind !== 'audio' && !media.hasAudio) continue;
+      const cs = Number(clip.start);
+      const ce = cs + (Number(clip.duration) || 0);
+      if (!(Number.isFinite(cs) && Number.isFinite(ce)) || !(ce > cueStart && cs < cueEnd)) continue;
+      const priority = track.kind !== 'audio' ? 2 : (track.role === 'voice' ? 0 : 1);
+      const overlap = Math.min(ce, cueEnd) - Math.max(cs, cueStart);
+      const full = cs <= cueStart && ce >= cueEnd ? 1 : 0;
+      const score = full * 2 + overlap; // full cover outranks any overlap size
+      if (!best || priority < best.priority || (priority === best.priority && score > best.score)) {
+        best = { track, clip, media, priority, score };
+      }
+    }
+  }
+  return best;
+}
+
+// Slice [cueStart, cueEnd] out of the decoded source through the clip's
+// timeline->source mapping (source second = inPoint + (t - clipStart) * speed).
+// Parts of the window the clip does not cover stay zero, so estimateWordTimings
+// always receives a buffer covering exactly the cue window (its contract:
+// sample i maps to cueStart + i / sampleRate).
+function sliceCueWindow(audio, found, cueStart, cueEnd) {
+  const { clip } = found;
+  const sp = Number(clip.speed);
+  const speed = Number.isFinite(sp) && sp > 0 ? sp : 1;
+  const inPoint = Number.isFinite(Number(clip.inPoint)) ? Number(clip.inPoint) : 0;
+  const clipStart = Number.isFinite(Number(clip.start)) ? Number(clip.start) : 0;
+  const srcStart = inPoint + (cueStart - clipStart) * speed;
+  const sr = audio.sampleRate;
+  const winLen = Math.max(1, Math.round((cueEnd - cueStart) * sr));
+  const out = new Float32Array(winLen);
+  const from = Math.max(0, Math.floor(srcStart * sr));
+  const to = Math.min(audio.samples.length, Math.ceil((srcStart + (cueEnd - cueStart) * speed) * sr));
+  if (to > from) {
+    const dest = Math.max(0, from - Math.floor(srcStart * sr));
+    const copy = Math.min(winLen - dest, to - from);
+    if (copy > 0) out.set(audio.samples.subarray(from, from + copy), dest);
+  }
+  return out;
+}
+
+// Estimate + attach word timings for ONE cue (the per-row ⏱ button). Returns
+// true when the cue received timings. Never throws: empty text, missing audio
+// and decode failures surface as friendly toasts. updateSubtitleCue keeps the
+// cue-edit history pattern: one undo step per run.
+async function timeCueFromAudio(cue) {
+  const tokens = tokenizeCue(cue.text);
+  if (!tokens.length) { toast('That cue has no words to time', 'warn'); return false; }
+  const found = findSpeechClip(cue.start, cue.end);
+  if (!found) {
+    toast('No audio under this cue — place a voiceover or music clip across it first', 'warn', 4600);
+    return false;
+  }
+  let audio;
+  try {
+    audio = await getWordAudio(found.media);
+  } catch (e) {
+    toast(`Could not decode "${found.media.name}": ${e.message}`, 'bad', 4600);
+    return false;
+  }
+  const samples = sliceCueWindow(audio, found, cue.start, cue.end);
+  const timings = estimateWordTimings({
+    samples, sampleRate: audio.sampleRate, words: tokens, cueStart: cue.start, cueEnd: cue.end
+  });
+  const words = timings.length ? attachWords(cue, timings).words : null;
+  if (!words) { toast('Could not estimate timings for this cue', 'warn'); return false; }
+  updateSubtitleCue(cue.id, { words });
+  return true;
+}
+
+// ⏱ Time all cues (bulk): one decode per source (wordAudioCache), one history
+// step for the whole run. Cues that cannot be timed (empty text, no audio
+// underneath, undecodable media) are skipped and counted, never fatal.
+async function timeAllCues() {
+  const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
+  if (!cues.length) { toast('No captions to time yet', 'warn'); return; }
+  setStatus('Auto-timing words…');
+  const patches = []; // { cue, words } - applied in ONE history step below
+  let skipped = 0;
+  const failedMedia = new Set(); // a source that failed to decode once will not retry within this run
+  for (const cue of cues) {
+    const tokens = tokenizeCue(cue.text);
+    if (!tokens.length) { skipped++; continue; }
+    const found = findSpeechClip(cue.start, cue.end);
+    if (!found || failedMedia.has(found.media.id)) { skipped++; continue; }
+    try {
+      const audio = await getWordAudio(found.media);
+      const samples = sliceCueWindow(audio, found, cue.start, cue.end);
+      const timings = estimateWordTimings({
+        samples, sampleRate: audio.sampleRate, words: tokens, cueStart: cue.start, cueEnd: cue.end
+      });
+      const words = timings.length ? attachWords(cue, timings).words : null;
+      if (words) patches.push({ cue, words });
+      else skipped++;
+    } catch (e) {
+      failedMedia.add(found.media.id);
+      skipped++;
+    }
+  }
+  if (!patches.length) {
+    toast('No cues could be timed — check that audio covers the captions', 'warn', 4600);
+    setStatus('Auto-time: nothing to time');
+    return;
+  }
+  pushHistory(); // ONE undo step for the whole bulk run
+  for (const p of patches) p.cue.words = p.words;
+  emit('change');
+  renderSubs();
+  const timed = patches.length;
+  toast(`Timed words in ${timed} cue${timed === 1 ? '' : 's'}` + (skipped ? ` · ${skipped} skipped` : ''), 'good');
+  setStatus(`Auto-time: ${timed} cue${timed === 1 ? '' : 's'} timed`);
+}
+
+// ⬆ Import word timings: whisper-style JSON -> alignWordTimings against EVERY
+// cue concatenated in timeline order. GLOBAL alignment (one pass over the full
+// token list, cues slice their share back out) instead of per-cue sequential
+// passes: alignWordTimings is greedy-in-order and carries its cursor across
+// the whole list, which is exactly the "match the transcript to the cues in
+// order" contract. Imported times are treated as TIMELINE seconds as-is (the
+// engine's convention) - a file timed against a source that starts mid-
+// timeline must be re-based first. Cues whose words all went unmatched keep
+// whatever timings they had; unmatched words are reported, never fatal.
+async function importWordTimings() {
+  // The media dialog filters .json out (main.js MEDIA_EXTS), so the generic
+  // picker is the only exposed dialog that can return a word-timing file;
+  // readProject reads any text file and yields '' when the path is gone.
+  const p = await window.api.openProjectDialog();
+  if (!p) return;
+  let text;
+  try {
+    text = await window.api.readProject(p);
+  } catch (e) {
+    toast('Failed to read ' + p, 'bad');
+    return;
+  }
+  const parsed = parseWordTimings(text);
+  if (!parsed) {
+    toast('No usable word timings in that file — expected whisper-style JSON ([{word,start,end}], {words:[…]} or {alignment:{words:[…]}})', 'bad', 5600);
+    return;
+  }
+  const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
+  if (!cues.length) { toast('No captions to align — add or import cues first', 'warn'); return; }
+  // full token list across cues in timeline order -> one global alignment
+  const groups = [];
+  const allTokens = [];
+  for (const cue of cues) {
+    const toks = tokenizeCue(cue.text);
+    groups.push({ cue, count: toks.length });
+    allTokens.push(...toks);
+  }
+  const aligned = alignWordTimings(allTokens, parsed);
+  const patches = [];
+  let matched = 0;
+  let cursor = 0;
+  for (const g of groups) {
+    const slice = aligned.slice(cursor, cursor + g.count);
+    cursor += g.count;
+    const timed = slice.filter(w => w && Number.isFinite(w.start) && Number.isFinite(w.end) && w.end > w.start);
+    matched += timed.length;
+    if (!timed.length) continue; // the cue keeps any timings it already had
+    const words = attachWords(g.cue, timed).words;
+    if (words) patches.push({ cue: g.cue, words });
+  }
+  if (!patches.length) {
+    toast('None of the file\'s words matched the caption text', 'warn', 4600);
+    return;
+  }
+  pushHistory(); // ONE undo step for the whole import
+  for (const pt of patches) pt.cue.words = pt.words;
+  emit('change');
+  renderSubs();
+  const notes = [];
+  const unmatched = allTokens.length - matched;
+  if (unmatched > 0) notes.push(`${unmatched} caption word${unmatched === 1 ? '' : 's'} had no timing`);
+  const unused = parsed.length - matched;
+  if (unused > 0) notes.push(`${unused} file word${unused === 1 ? '' : 's'} matched no caption`);
+  toast(`Imported timings for ${patches.length} of ${cues.length} cues` + (notes.length ? ' · ' + notes.join(' · ') : ''), notes.length ? 'info' : 'good', 5200);
+  setStatus(`Word timings imported: ${patches.length} cue${patches.length === 1 ? '' : 's'}`);
+}
+
 // ⬇ Export: download the whole cue list as .srt or .vtt (format chosen by the
 // select beside the button). cuesToSrt/cuesToVtt sort by start, clamp times
 // and strip control chars; *emphasis* markup is preserved verbatim.
@@ -518,6 +799,8 @@ function wireSubsUI() {
   $('btn-subs-import').addEventListener('click', importSubtitles);
   $('btn-subs-split').addEventListener('click', splitLongCues);
   $('btn-subs-punchy').addEventListener('click', splitCuesPunchy);
+  $('btn-subs-autotime').addEventListener('click', () => { timeAllCues(); });
+  $('btn-subs-wordimport').addEventListener('click', () => { importWordTimings(); });
   $('btn-subs-export').addEventListener('click', exportCaptions);
   $('sub-on').addEventListener('change', e => setSubtitleStyle({ on: e.target.checked }));
   $('sub-bg').addEventListener('change', e => setSubtitleStyle({ bg: e.target.checked }));
@@ -990,6 +1273,7 @@ async function openProjectPath(p) {
     const json = await window.api.readProject(p);
     deserialize(json);
     clearSceneData(); // the scene cache is session-local to the old project's media
+    clearWordAudioCache(); // decoded audio for word timing is session-local too
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -1009,6 +1293,7 @@ function doNew(preset = null) {
   if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
   newProject(preset);
   clearSceneData(); // a new project has no analyzed media yet
+  clearWordAudioCache(); // a new project has no decoded audio yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -3340,6 +3625,7 @@ function openHelp() {
       ['Save frame / thumbnail', 'Ctrl + Shift + E'],
       ['Safe-zone guides', 'Ctrl + Shift + G'],
       ['Punchy caption split / .srt / .vtt export', 'Captions tab'],
+      ['Word-level caption timing — ⏱ auto-time from local audio, ⬆ import whisper-style .json, karaoke highlight', 'Captions tab'],
       ['SFX library — whoosh, pop, ding & co.', '🔊 SFX in the transport bar'],
       ['Noise removal + voice presets', 'Studio tab → 🎚 Sound'],
       ['Export', 'Ctrl + E'],

@@ -1230,3 +1230,159 @@ test('frame render with an active pack LUT succeeds (lut temp files keep .cube)'
   assert.equal(r.code, 0, `frame render with pack LUT failed: ${JSON.stringify(r.json)} ${(r.stderr || '').slice(-400)}`);
   assert.ok(fs.existsSync(out), 'frame PNG must exist');
 });
+
+// ---------------------------------------------------------------------------
+// transcript-import - Sprint 11B, task-27. Hermetic: a synthetic project
+// written directly (no ffprobe) + a whisper-style JSON temp file. The words
+// layer is asserted through the saved project JSON (subtitle-list does not
+// expose it) plus the documented data contract { imported, cues, warnings }.
+// ---------------------------------------------------------------------------
+
+const transcriptFixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 'transcript-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true, clips: [] },
+        { id: 'track_a1', kind: 'audio', name: 'Voice', role: 'voice', height: 48, muted: false, locked: false, visible: true, clips: [] }
+      ],
+      media: [],
+      subtitles: [
+        { id: 'cue_1', start: 0, end: 2, text: 'hello bright world' },
+        { id: 'cue_2', start: 2, end: 4.5, text: 'second cue here' },
+        { id: 'cue_3', start: 4.5, end: 7, text: '' }
+      ],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+const wordsJson = (name, words) => {
+  const p = nodePath.join(TMP, name);
+  fs.writeFileSync(p, JSON.stringify({ words }));
+  return p;
+};
+
+const transcriptWords = [
+  { word: 'hello', start: 0.0, end: 0.5 },
+  { word: 'bright', start: 0.6, end: 1.1 },
+  { word: 'world', start: 1.2, end: 1.9 },
+  { word: 'second', start: 2.1, end: 2.6 },
+  { word: 'cue', start: 2.7, end: 3.2 },
+  { word: 'here', start: 3.3, end: 4.4 }
+];
+
+test('transcript-import attaches word timings to cues in order', () => {
+  const p = transcriptFixture('t-transcript-main.ncproj');
+  const f = wordsJson('t-transcript-main.json', transcriptWords);
+  const r = run(['transcript-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.deepEqual(r.json.data.warnings, []);
+  assert.equal(r.json.data.imported, 2); // cue_3 is empty: no tokens to match
+  assert.equal(r.json.data.cues, 3);
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const byId = Object.fromEntries(saved.project.subtitles.map(c => [c.id, c]));
+  assert.deepEqual(byId.cue_1.words, [
+    { word: 'hello', start: 0, end: 0.5 },
+    { word: 'bright', start: 0.6, end: 1.1 },
+    { word: 'world', start: 1.2, end: 1.9 }
+  ]);
+  assert.deepEqual(byId.cue_2.words, [
+    { word: 'second', start: 2.1, end: 2.6 },
+    { word: 'cue', start: 2.7, end: 3.2 },
+    { word: 'here', start: 3.3, end: 4.4 }
+  ]);
+  assert.ok(!('words' in byId.cue_3), 'the empty cue must stay wordless');
+});
+
+test('transcript-import --no-save leaves the project byte-identical', () => {
+  const p = transcriptFixture('t-transcript-nosave.ncproj');
+  const f = wordsJson('t-transcript-nosave.json', transcriptWords);
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['transcript-import', '--project', p, '--file', f, '--no-save']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.imported, 2);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write');
+});
+
+test('transcript-import rejects junk word-timing files (exit 2)', () => {
+  const p = transcriptFixture('t-transcript-junk.ncproj');
+  const cases = [
+    ['t-transcript-junk1.json', 'this is not json'],
+    ['t-transcript-junk2.json', '{"words": []}'],
+    ['t-transcript-junk3.json', '{"nope": true}']
+  ];
+  for (const [name, content] of cases) {
+    const f = nodePath.join(TMP, name);
+    fs.writeFileSync(f, content);
+    const r = run(['transcript-import', '--project', p, '--file', f]);
+    assert.equal(r.code, 2, `${name} must exit 2, got ${r.code}`);
+    assert.equal(r.json.ok, false);
+    assert.ok(/word timings/i.test(r.json.error || ''), `error must explain the shape: ${r.json && r.json.error}`);
+  }
+  // and the project was never touched
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.ok(saved.project.subtitles.every(c => !('words' in c)));
+});
+
+test('transcript-import usage errors are exit 2', () => {
+  const p = transcriptFixture('t-transcript-usage.ncproj');
+  const f = wordsJson('t-transcript-usage.json', transcriptWords);
+  const missingFile = run(['transcript-import', '--project', p, '--file', nodePath.join(TMP, 'does-not-exist.json')]);
+  assert.equal(missingFile.code, 2);
+  const missingProject = run(['transcript-import', '--file', f]);
+  assert.equal(missingProject.code, 2);
+  const missingFileArg = run(['transcript-import', '--project', p]);
+  assert.equal(missingFileArg.code, 2);
+  const badMatch = run(['transcript-import', '--project', p, '--file', f, '--match', 'fuzzy']);
+  assert.equal(badMatch.code, 2);
+});
+
+test('transcript-import reports unmatched words as warnings', () => {
+  const p = transcriptFixture('t-transcript-partial.ncproj');
+  // only cue_1's words are in the file; 'extra' matches no caption text
+  const f = wordsJson('t-transcript-partial.json', [
+    { word: 'hello', start: 0, end: 0.5 },
+    { word: 'bright', start: 0.6, end: 1.1 },
+    { word: 'world', start: 1.2, end: 1.9 },
+    { word: 'extra', start: 5, end: 5.5 }
+  ]);
+  const r = run(['transcript-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.imported, 1);
+  assert.equal(r.json.data.cues, 3);
+  assert.ok(r.json.data.warnings.some(w => /3 caption words/i.test(w)), JSON.stringify(r.json.data.warnings));
+  assert.ok(r.json.data.warnings.some(w => /1 file word/i.test(w)), JSON.stringify(r.json.data.warnings));
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const byId = Object.fromEntries(saved.project.subtitles.map(c => [c.id, c]));
+  assert.ok(Array.isArray(byId.cue_1.words) && byId.cue_1.words.length === 3);
+  assert.ok(!('words' in byId.cue_2), 'a cue with no match keeps no timings');
+});
+
+test('transcript-import on a cue-less project reports zero with a warning', () => {
+  const p = fresh('t-transcript-empty.ncproj'); // brand-new project: zero cues
+  const f = wordsJson('t-transcript-empty.json', transcriptWords);
+  const r = run(['transcript-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.imported, 0);
+  assert.equal(r.json.data.cues, 0);
+  assert.ok(r.json.data.warnings.length > 0);
+});
+
+test('help lists transcript-import and documents its contract', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('transcript-import'), 'help must list transcript-import');
+  const blob = JSON.stringify(r.json.data);
+  assert.ok(blob.includes('transcript-import --project'), 'help must carry an example');
+  assert.ok(blob.includes('--match'), 'help must document --match');
+});

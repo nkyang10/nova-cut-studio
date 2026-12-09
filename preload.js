@@ -57,6 +57,9 @@ contextBridge.exposeInMainWorld('api', {
   // Sprint 10B (Color Studio): one signalstats frame sample for ✨ Auto color
   colorStats: (src, time) => ipcRenderer.invoke('media:colorstats', { src, time }),
   sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
+  // Sprint 12A (Voice Kit): offline Windows SAPI voiceover (engine half)
+  ttsVoices: () => ipcRenderer.invoke('tts:voices'),
+  ttsSpeak: (payload) => ipcRenderer.invoke('tts:speak', payload),
   sessionGet: () => ipcRenderer.invoke('session:get'),
   sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),
   reveal: (p) => ipcRenderer.invoke('app:reveal', p),

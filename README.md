@@ -30,7 +30,7 @@ It also ships a **headless automation CLI** that drives the exact same project a
 - **⚡ Shorts Factory** (`Ctrl+Shift+H`) — one long project → a week of Shorts: NovaCut scores your timeline for postable highlight moments (marker labels, scene-change clusters, beat alignment, dead-air penalties), proposes the best non-overlapping shorts with titles and scores, and **materialises each one as its own video track** in a single undo step — speed, volume, fit and transform carried over from your original edit. Scene-cut and Auto-Cut data sharpen the scores when available; headless twins live in the CLI (`shorts`).
 - **Title card generator** — pastel gradient cards with confetti, stickers and your own text; saved as a PNG and dropped on the timeline at the playhead (`Ctrl+T`).
 - **Templates & brand kit** (`Ctrl+Shift+B`) — one-click creator templates in six brand palettes: **branded intro**, **outro/subscribe card** with an @handle chip, **hook card** and a **styled lower third** that splits your footage and animates name + role over it. Live preview before you insert, and card templates drop at the playhead (or at the end, for outros).
-- **Styled captions** — seven one-click styles (classic, bubble, bold, punchy, highlight, candy, clean), pop/fade/slide-in animation, sticker background, uppercase, size and position; **✂ Split** chops long cues into chunks, **✂ Punchy** re-times them into short ≤5-word phrases and **⬇ Export** downloads the cue list as **.srt** or **.vtt** with `*keyword emphasis*` intact.
+- **Styled captions** — seven one-click styles (classic, bubble, bold, punchy, highlight, candy, clean), pop/fade/slide-in animation, sticker background, uppercase, size and position; **✂ Split** chops long cues into chunks, **✂ Punchy** re-times them into short ≤5-word phrases, **⏱ word-level timing** auto-estimates per-word timings from local audio (or imports whisper-style JSON) for karaoke-style highlighting, and **⬇ Export** downloads the cue list as **.srt** or **.vtt** with `*keyword emphasis*` intact.
 - **Brand watermark** — pin a logo to any corner with size, margin and opacity, burned into the export.
 - **Safe-zone guides** (`Ctrl+Shift+G`) for platform UI overlays, drawn in the preview and never exported.
 - **Auto-ducking** (music dips under your voiceover via a sidechain compressor) and optional **loudness normalisation to −14 LUFS** for social platforms.
@@ -106,6 +106,8 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - Editable **cue list** with per-cue start/end times and text
 - **"+ Cue"** adds a cue at the playhead, **⬆ Import** loads a subtitle file, **✂ Split** chops long cues into chunks
 - **✂ Punchy** breaks cues into short, punchy phrases (≤5 words, punctuation- and conjunction-aware, never splitting `*emphasis*` pairs) and re-times them across the original cue window
+- **⏱ Word-level timing** — **Time all cues** (or the ⏱ button on a single cue) estimates per-word timings from the audio underneath the captions (voiceover track first) using local signal analysis — no cloud ASR, nothing leaves your machine; **⬆ Word timings** imports a whisper-style `.json` file and snaps its words onto the cues in order
+- Word-timed cues render **karaoke**: words highlight in sync with speech in the preview and burn in as ASS `\kf` karaoke on export; each timed cue shows a ⏱ chip (word count + spoken range) with a ✕ to clear the layer
 - Type `*keyword*` inside a cue for **emphasis** — highlighted words in the preview and burned into the export
 - **⬇ Export** downloads the whole cue list as **.srt** or **.vtt** (format select beside the button) — cues are sorted by start time, times are clamped to valid ranges and `*emphasis*` markup is preserved
 - **One-click styles** (classic, bubble, bold, punchy, highlight, candy, clean) plus **pop / fade / slide-in animation**, sticker background colour and opacity, uppercase, outline, size and bottom margin
@@ -332,6 +334,7 @@ Most useful commands:
 - `brand --project P --media logo.png --corner br --scale 0.14` — pin a watermark logo
 - `mix --project P --ducking true --loudnorm true --music 0.4` — finishing audio settings (also `--noise-remove true|false`, `--voice-preset podcast|punchy|asmr|none`)
 - `sfx --list` / `sfx --generate --id whoosh --out whoosh.wav` — browse or render the built-in sound effects headlessly (no project needed)
+- `transcript-import --project P --file words.json` — snap caption words onto a whisper-style word-timing file (greedy in-order match, times are timeline seconds; data `{imported, cues, warnings}`)
 - `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"]` — render the final video (one file per target)
 - `frame --project P --at <sec> --out PNG` — render one preview frame headlessly for visual inspection
 

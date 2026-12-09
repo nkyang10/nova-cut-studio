@@ -1132,6 +1132,392 @@ handle('sfx:generate', async (_e, payload) => {
   return { outPath: outResolved, seconds: spec.duration };
 });
 
+// ---------- Voice Kit TTS (Sprint 12A): offline Windows SAPI voiceover ----------
+// Two IPC channels back the voiceover feature; both shell out to Windows
+// PowerShell (System.Speech is a Windows-only .NET Framework assembly; there
+// is no bundled binary and no network). Machine-verified on Windows 11 24H2
+// (build 26100, .NET Framework System.Speech 4.8, GAC):
+//   - SpeechSynthesizer has NO GetVoices() (that is the newer .NET Core API)
+//     and NO Pitch property (members are Rate/State/Voice/Volume only). Its
+//     framework enumeration GetInstalledVoices() returns entries with EMPTY
+//     VoiceInfo metadata on this build, while the registry tokens under
+//     HKLM:\SOFTWARE\Microsoft\Speech\Voices\Tokens carry the full Attributes
+//     (Name/Gender/Age/Language) that SelectVoice matches against. Voice
+//     enumeration therefore reads the registry directly.
+//   - SelectVoice(name) is case-sensitive and throws on unknown/disabled
+//     names: the speak script catches that and falls back to the default
+//     voice, reported through the NOVACUT_TTS marker line.
+//   - SpeakSsml is unusable as a pitch route: its <speak lang=...> validation
+//     rejects every culture on a TTS-only stack (verified: en-US, 409, zh-TW,
+//     zh, en all rejected), so pitch rides an FFmpeg post-pass instead
+//     (applyTtsPitchShift below; skipped entirely at pitch 0).
+// Single-speaker caveat: SAPI speaks one voice at a time - fine for voiceover.
+
+const TTS_VOICES_TIMEOUT_MS = 15000;
+
+// >>> Voice Kit text sanitize/normalize mirror (renderer/js/tts.js) >>>
+// main.js is CommonJS and never loads renderer modules (packaged builds keep
+// renderer/js inside app.asar, where ESM dynamic import is unreliable), so the
+// minimal TTS text rules are duplicated here. Keep the regexes, bounds and
+// warning wording in sync with renderer/js/tts.js - tests/tts.test.mjs pins
+// the module side; this block is the engine side.
+const TTS_DEFAULTS = { rate: 0, pitch: 0 };
+const TTS_MAX_CHARS = 5000;
+const TTS_EMPHASIS_SPAN_RE = /(?<![\p{L}\p{N}])\*(?!\s)((?:[^\s*]|[^*\n]*[^\s*]))\*(?![\p{L}\p{N}])/gu;
+
+function sanitizeTtsText(text) {
+  const warnings = [];
+  let s;
+  try {
+    s = String(text == null ? '' : text);
+  } catch (e) {
+    return { text: '', warnings: ['unusable text input'] };
+  }
+  const hadInput = s.length > 0;
+  s = s.replace(/[\u0000-\u001F\u007F]/g, ' ');
+  s = s.replace(TTS_EMPHASIS_SPAN_RE, '$1');
+  s = s.replace(/\*/g, '');
+  s = s.replace(/\s+/g, ' ').trim();
+  const cps = [...s];
+  if (cps.length > TTS_MAX_CHARS) {
+    s = cps.slice(0, TTS_MAX_CHARS).join('');
+    warnings.push(`text truncated to ${TTS_MAX_CHARS} characters`);
+  }
+  if (!s && hadInput) warnings.push('no speakable text left after sanitization');
+  return { text: s, warnings };
+}
+
+function normalizeTtsOpts(opts) {
+  const o = (opts && typeof opts === 'object' && !Array.isArray(opts)) ? opts : {};
+  const warnings = [];
+  const pickInt = (raw, fallback, name) => {
+    if (raw === undefined || raw === null) return fallback;
+    const n = Math.round(Number(raw));
+    if (!Number.isFinite(n)) {
+      warnings.push(`invalid ${name} - using ${fallback}`);
+      return fallback;
+    }
+    return Math.min(10, Math.max(-10, n));
+  };
+  const rate = pickInt(o.rate, TTS_DEFAULTS.rate, 'rate');
+  const pitch = pickInt(o.pitch, TTS_DEFAULTS.pitch, 'pitch');
+  let voice = null;
+  if (typeof o.voice === 'string') {
+    const v = o.voice.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, 120);
+    if (v) voice = v;
+  } else if (o.voice !== undefined && o.voice !== null) {
+    warnings.push('invalid voice - using the default voice');
+  }
+  return { rate, pitch, voice, warnings };
+}
+// <<< Voice Kit text sanitize/normalize mirror <<<
+
+// >>> PowerShell TTS scripts (kept in sync: tests/tts.test.mjs runs minimal
+// variants of both; the quoting rule for embedded values is psQuote below) >>>
+function psQuote(v) {
+  // PowerShell single-quoted literal: the only escape is a doubled quote.
+  return "'" + String(v == null ? '' : v).replace(/'/g, "''") + "'";
+}
+
+// Enumerate installed voices from the SAPI registry tokens (see the section
+// header for why GetInstalledVoices() is not used). Each token key carries an
+// Attributes subkey: Name/Gender/Age/Language/Vendor/Version. Roots are
+// scanned 64-bit first, then the 32-bit hive, then per-user; token key names
+// dedupe across roots. Language is an LCID in one of two formats: decimal
+// (legacy SAPI tokens, e.g. 1033) or the hex LCID digits read as a plain
+// number (Windows 11 voices store 0x404/0x409 as "404"/"409" - verified on
+// build 26100, where GetCultureInfo(404) is invalid but 1033 resolves). Both
+// readings are tried as candidates; the culture name comes from .NET
+// CultureInfo, falling back to the raw attribute value.
+function buildTtsVoicesScript() {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}",
+    "$roots = @(",
+    "  'HKLM:\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens',",
+    "  'HKLM:\\SOFTWARE\\Wow6432Node\\Microsoft\\Speech\\Voices\\Tokens',",
+    "  'HKCU:\\SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens'",
+    ")",
+    "$seen = @{}",
+    "$voices = @()",
+    "foreach ($root in $roots) {",
+    "  if (-not (Test-Path $root)) { continue }",
+    "  foreach ($tok in @(Get-ChildItem $root -ErrorAction SilentlyContinue)) {",
+    "    $tokName = [string]$tok.PSChildName",
+    "    if (-not $tokName -or $seen.ContainsKey($tokName)) { continue }",
+    "    $seen[$tokName] = $true",
+    "    $attr = $null",
+    "    try { $attr = Get-ItemProperty (Join-Path $tok.PSPath 'Attributes') -ErrorAction Stop } catch { $attr = $null }",
+    "    $name = ''; $gender = ''; $age = ''; $culture = $null",
+    "    if ($attr) {",
+    "      $name = [string]$attr.Name",
+    "      $gender = [string]$attr.Gender",
+    "      $age = [string]$attr.Age",
+    "      $lraw = [string]$attr.Language",
+    "      if ($lraw) {",
+    "        $cands = @()",
+    "        $d = 0",
+    "        if ([int]::TryParse($lraw, [ref]$d)) { $cands += $d }",
+    "        $h = 0",
+    "        if ([int]::TryParse($lraw, [System.Globalization.NumberStyles]::HexNumber, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$h)) { $cands += $h }",
+    "        foreach ($cand in $cands) {",
+    "          if ($cand -le 0) { continue }",
+    "          try { $culture = [System.Globalization.CultureInfo]::GetCultureInfo($cand).Name; break } catch { }",
+    "        }",
+    "        if (-not $culture) { $culture = $lraw }",
+    "      }",
+    "    }",
+    "    if (-not $name) { $name = $tokName }",
+    "    $voices += [PSCustomObject]@{ name = $name; gender = $gender; age = $age; culture = $culture }",
+    "  }",
+    "}",
+    "$sorted = @($voices | Sort-Object -Property name)",
+    "Write-Output (ConvertTo-Json -InputObject $sorted -Compress)"
+  ].join('\n');
+}
+
+// Synthesize text to a WAV with System.Speech. The voice name (when given) is
+// selected via SelectVoice - exact match against the registry Names above; a
+// missing/invalid name falls back to the default voice and is reported in the
+// NOVACUT_TTS marker line. try/finally guarantees Dispose even when Speak
+// throws, so a failed run does not leave the WAV file locked.
+function buildTtsSpeakScript({ text, voice, rate, outPath }) {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}",
+    "Add-Type -AssemblyName System.Speech",
+    "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer",
+    "$fellBack = $false",
+    "try {",
+    `  $voiceName = ${psQuote(voice)}`,
+    "  if ($voiceName) {",
+    "    try { $synth.SelectVoice($voiceName) } catch { $fellBack = $true }",
+    "  }",
+    `  $synth.Rate = ${rate}`,
+    `  $synth.SetOutputToWaveFile(${psQuote(outPath)})`,
+    `  $synth.Speak(${psQuote(text)})`,
+    "} finally {",
+    "  $used = ''",
+    "  try { $used = [string]$synth.Voice.Name } catch { $used = '' }",
+    "  $synth.Dispose()",
+    "  $info = [PSCustomObject]@{ usedVoice = $used; fellBack = $fellBack }",
+    "  Write-Output ('NOVACUT_TTS ' + (ConvertTo-Json -InputObject $info -Compress))",
+    "}"
+  ].join('\n');
+}
+
+// Parse the NOVACUT_TTS marker line out of the speak script's stdout.
+function parseTtsSpeakMarker(stdout) {
+  const text = String(stdout || '').replace(/^\uFEFF/, '');
+  for (const line of text.split(/\r?\n/)) {
+    if (!line.startsWith('NOVACUT_TTS ')) continue;
+    try {
+      const info = JSON.parse(line.slice('NOVACUT_TTS '.length).trim());
+      if (info && typeof info === 'object') {
+        const used = typeof info.usedVoice === 'string' && info.usedVoice.trim() ? info.usedVoice.trim() : null;
+        return { usedVoice: used, fellBack: info.fellBack === true };
+      }
+    } catch (e) { /* fall through: no usable marker */ }
+    break;
+  }
+  return { usedVoice: null, fellBack: false };
+}
+
+// Parse the ConvertTo-Json voice array (a bare object for a single voice is
+// tolerated; empty output means no voices installed). Names are trimmed,
+// capped and de-duplicated; empty metadata fields become null.
+function parseTtsVoices(stdout) {
+  const text = String(stdout || '').replace(/^\uFEFF/, '').trim();
+  if (!text) return [];
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    throw new Error('tts:voices could not parse the voice list: ' + String((e && e.message) || e).slice(0, 120));
+  }
+  const list = Array.isArray(data) ? data : [data];
+  const out = [];
+  const seen = new Set();
+  for (const v of list) {
+    if (!v || typeof v !== 'object') continue;
+    const name = typeof v.name === 'string' ? v.name.trim().slice(0, 120) : '';
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push({
+      name,
+      gender: typeof v.gender === 'string' && v.gender ? v.gender : null,
+      age: typeof v.age === 'string' && v.age ? v.age : null,
+      culture: typeof v.culture === 'string' && v.culture ? v.culture : null
+    });
+  }
+  return out;
+}
+// <<< PowerShell TTS scripts <<<
+
+// runProcess variant with a hard timeout + kill: a wedged SAPI/PowerShell (or
+// FFmpeg) child must not hang the IPC forever. Mirrors runProcess' resolve
+// shape and adds `timedOut` so callers can tell a kill from a real failure.
+function runProcessTimeout(bin, args, timeoutMs) {
+  return new Promise((resolve) => {
+    let p;
+    try {
+      p = spawn(bin, args, { windowsHide: true });
+    } catch (err) {
+      resolve({ code: -1, stdout: '', stderr: String(err), timedOut: false });
+      return;
+    }
+    let stdout = '', stderr = '';
+    let settled = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { p.kill(); } catch (e) { /* already exited */ }
+    }, timeoutMs);
+    p.stdout.on('data', (d) => { stdout += d; });
+    p.stderr.on('data', (d) => { stderr += d; });
+    p.on('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: normalizeExitCode(code), stdout, stderr, timedOut });
+    });
+    p.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code: -1, stdout, stderr: String(err), timedOut });
+    });
+  });
+}
+
+// Read the sample rate from a PCM WAV header. SAPI writes 22050 Hz/16-bit/
+// mono by default, but the pitch pass must never assume: chunks are scanned
+// for 'fmt ' (word-aligned) and the rate read from the first 256 bytes.
+function wavSampleRate(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') return null;
+  let off = 12;
+  while (off + 8 <= buf.length) {
+    const id = buf.toString('ascii', off, off + 4);
+    const size = buf.readUInt32LE(off + 4);
+    if (id === 'fmt ') {
+      if (size < 16 || off + 8 + size > buf.length) return null;
+      return buf.readUInt32LE(off + 8 + 4); // audioFormat(2) + channels(2), then sampleRate
+    }
+    off += 8 + size + (size % 2);
+  }
+  return null;
+}
+
+// Apply the pitch shift with the bundled FFmpeg (see the section header for
+// why this is not a SpeechSynthesizer property). k = 2^(pitch/20): +10 is
+// ~+6 semitones, -10 is ~-6 semitones. The chain asetrate(sr*k) ->
+// aresample(sr) -> atempo(1/k) keeps the original duration while shifting
+// pitch by k. Returns { applied, reason }; throws when FFmpeg itself fails -
+// a requested pitch must never silently vanish.
+async function applyTtsPitchShift(wavPath, pitch) {
+  const k = Math.pow(2, pitch / 20);
+  let head = null;
+  try {
+    const fd = fs.openSync(wavPath, 'r');
+    try {
+      head = Buffer.alloc(256);
+      const bytes = fs.readSync(fd, head, 0, 256, 0);
+      if (bytes < head.length) head = head.slice(0, bytes);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (e) {
+    head = null;
+  }
+  const sr = wavSampleRate(head);
+  if (!sr || !Number.isFinite(sr) || sr <= 0) {
+    return { applied: false, reason: 'pitch not applied: could not read the WAV sample rate' };
+  }
+  const tmp = wavPath + '.part'; // house .part convention (gitignored)
+  const args = ['-hide_banner', '-y', '-i', wavPath,
+    '-af', `asetrate=${Math.round(sr * k)},aresample=${sr},atempo=${(1 / k).toFixed(6)}`,
+    '-c:a', 'pcm_s16le', '-f', 'wav', tmp];
+  const { code, stderr } = await runProcessTimeout(ffmpegPath, args, 300000);
+  if (code !== 0) {
+    try { fs.unlinkSync(tmp); } catch (e) { /* nothing to clean */ }
+    throw new Error('tts pitch shift failed: ' + String(stderr).slice(-400));
+  }
+  fs.renameSync(tmp, wavPath);
+  return { applied: true };
+}
+
+handle('tts:voices', async () => {
+  if (process.platform !== 'win32') {
+    throw new Error('tts:voices requires Windows (System.Speech)');
+  }
+  const { code, stdout, stderr, timedOut } = await runProcessTimeout(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', buildTtsVoicesScript()],
+    TTS_VOICES_TIMEOUT_MS
+  );
+  if (timedOut) throw new Error('tts:voices timed out (killed)');
+  if (code !== 0) throw new Error('tts:voices failed: ' + String(stderr).slice(-400));
+  return { voices: parseTtsVoices(stdout) };
+});
+
+handle('tts:speak', async (_e, payload) => {
+  if (process.platform !== 'win32') {
+    throw new Error('tts:speak requires Windows (System.Speech)');
+  }
+  const p = payload && typeof payload === 'object' ? payload : {};
+  // sanitize + normalize with the mirrored tts.js rules (kept-in-sync block)
+  const clean = sanitizeTtsText(p.text);
+  if (!clean.text) throw new Error('tts:speak received no speakable text');
+  const opts = normalizeTtsOpts(p);
+  const warnings = clean.warnings.concat(opts.warnings);
+  const outPath = typeof p.outPath === 'string' ? p.outPath.trim() : '';
+  if (!outPath) throw new Error('tts:speak requires an output path');
+  // confinement like sfx:generate: generated media may only land inside the
+  // app's userData tree - voiceovers specifically live in <userData>/tts.
+  const ttsRoot = path.join(path.resolve(app.getPath('userData')), 'tts');
+  const outResolved = path.resolve(outPath);
+  if (!isInsideDir(ttsRoot, outResolved)) {
+    throw new Error('tts output must live inside the app userData/tts directory');
+  }
+  if (path.extname(outResolved).toLowerCase() !== '.wav') {
+    throw new Error('tts output must be a .wav file');
+  }
+  fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+  // Timeout policy: ~1.2 s per character (SAPI is far faster than that at
+  // rate 0, but slow rates + PowerShell startup eat the margin), 15 s floor,
+  // 5 min hard cap. Known limit: a 5000-char script at a very slow rate can
+  // brush the cap and get killed.
+  const timeoutMs = Math.min(300000, Math.max(15000, Math.round(clean.text.length * 1200)));
+  const script = buildTtsSpeakScript({
+    text: clean.text, voice: opts.voice, rate: opts.rate, outPath: outResolved
+  });
+  const { code, stdout, stderr, timedOut } = await runProcessTimeout(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    timeoutMs
+  );
+  if (timedOut) {
+    try { fs.unlinkSync(outResolved); } catch (e) { /* nothing to clean */ }
+    throw new Error(`tts synthesis timed out after ${Math.round(timeoutMs / 1000)}s (killed)`);
+  }
+  if (code !== 0) {
+    // a failed synthesis can leave an empty/partial WAV behind: remove it so
+    // the UI never sees a phantom voiceover file.
+    try { fs.unlinkSync(outResolved); } catch (e) { /* nothing to clean */ }
+    throw new Error('tts synthesis failed: ' + String(stderr).slice(-400));
+  }
+  const marker = parseTtsSpeakMarker(stdout);
+  if (marker.fellBack && opts.voice) {
+    warnings.push(`voice "${opts.voice}" was not available - spoke with the default voice`);
+  }
+  if (opts.pitch !== 0) {
+    const shift = await applyTtsPitchShift(outResolved, opts.pitch);
+    if (!shift.applied && shift.reason) warnings.push(shift.reason);
+  }
+  return { outPath: outResolved, voice: marker.usedVoice, rate: opts.rate, pitch: opts.pitch, warnings };
+});
+
 // ---------- session: recent projects + crash recovery pointer ----------
 function sessionPath() { return path.join(app.getPath('userData'), 'session.json'); }
 

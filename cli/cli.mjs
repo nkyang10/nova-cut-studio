@@ -87,6 +87,15 @@ try {
   highlightsLib = await import(pathToFileURL(CORE + 'highlights.js').href);
 } catch { /* optional module */ }
 
+// Word-timing engine (renderer/js/wordtiming.js, Sprint 11A). Loaded
+// optionally like the engines above: an older install may not ship it, and
+// `transcript-import` then reports "wordtiming module unavailable" (exit 2)
+// instead of taking down every other command at startup.
+let wordtimingLib = null;
+try {
+  wordtimingLib = await import(pathToFileURL(CORE + 'wordtiming.js').href);
+} catch { /* optional module */ }
+
 // Recipe engine (renderer/js/recipes.js, Sprint 16). Loaded optionally like
 // autocut/scenes/sfx: an older install may not ship it, and `recipe` then
 // reports "recipe module unavailable" (exit 2) instead of taking down every
@@ -124,7 +133,7 @@ const FFPROBE = process.env.NOVACUT_FFPROBE || req('ffprobe-static').path;
 const COMMANDS = [
   'help', 'new', 'status', 'validate', 'import', 'add', 'split', 'trim', 'move',
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
-  'subtitle-list', 'export', 'frame',
+  'subtitle-list', 'transcript-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
   'sfx', 'shorts', 'recipe'
 ];
@@ -540,6 +549,7 @@ function cmdHelp() {
       'node cli/cli.mjs autocut --project project.ncproj --dry-run',
       'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
+      'node cli/cli.mjs transcript-import --project project.ncproj --file words.json',
       'node cli/cli.mjs brand --project project.ncproj --media logo.png --corner br',
       'node cli/cli.mjs props --project project.ncproj --clip c1 --chroma-on true --chroma-color 00ff00 --chroma-bg-color 0000ff',
       'node cli/cli.mjs mix --project project.ncproj --noise-remove true --voice-preset podcast',
@@ -556,6 +566,7 @@ function cmdHelp() {
       'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
+      'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
       'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
@@ -963,6 +974,71 @@ function cmdSubtitleList(args, command) {
   loadProject(args, command);
   const cues = (store.state.project.subtitles || []).map(c => ({ id: c.id, start: c.start, end: c.end, text: c.text }));
   return { cues, count: cues.length };
+}
+
+// transcript-import (Sprint 11B, task-27): snap caption words onto an
+// external whisper-style word-timing file (the GUI's ⬆ Word timings, headless).
+// Alignment is the engine's greedy IN-ORDER match (--match order is the only
+// mode): every cue's tokenizeCue atoms are concatenated in timeline order,
+// matched once against the whole file, then sliced back per cue. Imported
+// times are timeline seconds as-is. data: { imported, cues, warnings } -
+// imported counts the cues that received at least one word timing; unmatched
+// caption words and unused file words become warnings.
+async function cmdTranscriptImport(args, command) {
+  if (!wordtimingLib) throw new CliError('wordtiming module unavailable');
+  const file = need(args, 'file', command);
+  if (!fs.existsSync(file)) throw new CliError(`word-timing file not found: ${file}`);
+  const matchRaw = args.match;
+  const match = matchRaw === undefined || matchRaw === true ? 'order' : String(matchRaw).trim().toLowerCase();
+  if (match !== 'order') {
+    throw new CliError(`unsupported --match "${matchRaw === true ? '' : matchRaw}" (only "order" is supported)`);
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read word-timing file ${file}: ${e.message}`);
+  }
+  const parsed = wordtimingLib.parseWordTimings(raw);
+  if (!parsed) {
+    throw new CliError(`no usable word timings in ${file} (expected whisper-style JSON: [{word,start,end}], {words:[...]} or {alignment:{words:[...]}})`);
+  }
+  return mutateProject(args, command, () => {
+    const cues = [...(store.state.project.subtitles || [])].sort((a, b) => a.start - b.start);
+    const warnings = [];
+    if (!cues.length) {
+      warnings.push('the project has no subtitle cues - nothing to time');
+      return { imported: 0, cues: 0, warnings };
+    }
+    // full token list across cues in timeline order -> one global alignment
+    const groups = [];
+    const allTokens = [];
+    for (const cue of cues) {
+      const toks = wordtimingLib.tokenizeCue(cue.text);
+      groups.push({ cue, count: toks.length });
+      allTokens.push(...toks);
+    }
+    const aligned = wordtimingLib.alignWordTimings(allTokens, parsed);
+    let cursor = 0;
+    let imported = 0;
+    let matched = 0;
+    for (const g of groups) {
+      const slice = aligned.slice(cursor, cursor + g.count);
+      cursor += g.count;
+      const timed = slice.filter(w => w && Number.isFinite(w.start) && Number.isFinite(w.end) && w.end > w.start);
+      matched += timed.length;
+      if (!timed.length) continue; // the cue keeps any timings it already had
+      const words = subtitles.attachWords(g.cue, timed).words;
+      if (!words) continue;
+      store.updateSubtitleCue(g.cue.id, { words }); // the cue-update path cmdSubtitleAdd uses
+      imported++;
+    }
+    const unmatched = allTokens.length - matched;
+    if (unmatched > 0) warnings.push(`${unmatched} caption word${unmatched === 1 ? '' : 's'} found no timing in the file`);
+    const unused = parsed.length - matched;
+    if (unused > 0) warnings.push(`${unused} file word${unused === 1 ? '' : 's'} matched no caption text`);
+    return { imported, cues: cues.length, warnings };
+  });
 }
 
 // "out.mp4" + ".shorts" -> "out.shorts.mp4"
@@ -2289,6 +2365,7 @@ async function run(command, args) {
     case 'subtitle-import': return cmdSubtitleImport(args, command);
     case 'subtitle-add': return cmdSubtitleAdd(args, command);
     case 'subtitle-list': return cmdSubtitleList(args, command);
+    case 'transcript-import': return cmdTranscriptImport(args, command);
     case 'export': return cmdExport(args, command);
     case 'frame': return cmdFrame(args, command);
     case 'preset': return cmdPreset(args, command);
