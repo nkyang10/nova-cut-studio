@@ -4282,3 +4282,57 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-variant-numeric: tabular-nums; color: var(--nc-text); font-weight: 700;
 }
 .stu-td-defer { color: var(--nc-text-muted); font-weight: 700; }
+
+/* ---------- Sprint 89B (task-152): proxy policy card ----------
+   Namespace: the .ppx-* family. Collision census first (the S47+
+   convention): .ppx-* is zero across this file and the whole renderer;
+   the .sc-, .csc-, .lut-, .cm-, .ag-, .lk-, .gg-, .kt-, .tt-, .cs-,
+   .tl-, .tly-, .tp-, .dks-, .dk-, .pvc-, .mem-, .mh- and .stu-*
+   namespaces stay with their owners. No transitions, no animations, no
+   keyframes (the S43/S67 motion stance - the plan rows repaint on
+   recompute, never in CSS). Every color rides the house tokens (no
+   hardcoded hex, the S69-B token stance); the estimate numerals ride
+   the tabular-nums readout precedent. */
+.ppx-thresholds {
+  margin: 6px 0 2px; padding: 6px 8px;
+  border: 1px dashed var(--nc-border); border-radius: 8px;
+}
+.ppx-th-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-text-muted);
+  text-transform: uppercase; margin-bottom: 3px;
+}
+.ppx-th-row { font-size: 11px; color: var(--nc-text-soft); line-height: 1.5; }
+.ppx-plan { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
+.ppx-head {
+  font-size: 11px; font-weight: 800; color: var(--nc-text);
+  margin-bottom: 2px;
+}
+.ppx-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px;
+  font-size: 11px; align-items: baseline; padding: 2px 0;
+}
+.ppx-name {
+  color: var(--nc-text-soft); min-width: 0; overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap;
+}
+.ppx-verdict { font-weight: 700; white-space: nowrap; }
+.ppx-rec { color: var(--nc-status-ok); }
+.ppx-skip { color: var(--nc-text-muted); font-weight: 600; }
+.ppx-sub {
+  grid-column: 1 / -1; font-size: 10px; color: var(--nc-text-muted);
+  font-variant-numeric: tabular-nums; padding-left: 2px;
+}
+.ppx-empty { font-size: 11px; color: var(--nc-text-muted); }
+.ppx-warnings {
+  margin-top: 6px; padding: 6px 8px;
+  border: 1px solid var(--nc-border); border-radius: 8px;
+}
+.ppx-warn-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-status-warn);
+  text-transform: uppercase; margin-bottom: 3px;
+}
+.ppx-warn-row { font-size: 10px; color: var(--nc-text-soft); line-height: 1.5; }
+.ppx-status {
+  margin-top: 6px; font-size: 11px; color: var(--nc-text-soft);
+  font-variant-numeric: tabular-nums; min-height: 14px;
+}

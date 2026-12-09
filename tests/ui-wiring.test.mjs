@@ -10850,3 +10850,277 @@ test('S88-B: the README feature stack leads with the startup-report bullet', () 
   const memIdx = readme.indexOf('- **🧠 Memory hygiene (S87-B)**');
   assert.ok(memIdx > 0 && idx < memIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 89B (task-152) - Proxy Policy GUI: the FIFTH GUI of phase 11
+// (Performance & Scale) on the S89-A proxy-policy engine (renderer/js/
+// proxypolicy.js, commit 59dc264, READ-ONLY - the GUI COMPOSES
+// planProxyBatch / recommendProxy / estimateProxy + the threshold/ladder
+// constants as DATA, it never re-implements the policy; the engine NEVER
+// executes - the plan rides the existing queue). Same hermetic static-
+// assert pattern as the blocks above; every test is two-arg (the four-arg
+// VACUOUS trap).
+// =====================================================================
+
+const s89Marker = '// ---------- Sprint 89B (task-152): Proxy Policy GUI (Studio card) + the queue proxy routing ----------';
+const s88Marker89 = '// ---------- Sprint 88B (task-151): Startup Deferrals + Startup Report (Project-health dialog section) ----------';
+
+test('S89-B: the section marker exists once, rides above the S88B marker + every census marker, and carries ZERO setClipProp / pushHistory call sites', () => {
+  assert.equal(appJs.split(s89Marker).length - 1, 1, 'the S89B marker must occur exactly once');
+  const s89Start = appJs.indexOf(s89Marker);
+  assert.ok(s89Start > 0, 'the S89B section must exist');
+  // the section writes NO clips and NO history: zero setClipProp AND zero
+  // pushHistory call sites in its code (the card re-renders + the queue
+  // enqueues - it edits nothing)
+  const s89End = appJs.indexOf(s88Marker89, s89Start);
+  assert.ok(s89End > s89Start, 'the section must close before the S88B marker');
+  const sectionCode = appJs
+    .slice(s89Start, s89End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 0, 'the proxy-policy section carries ZERO setClipProp call sites (it writes no clips - the census bands do not move)');
+  assert.equal((sectionCode.match(/pushHistory\(/g) || []).length, 0, 'the proxy-policy section carries ZERO pushHistory call sites (it writes no history)');
+  // the census bands stand: the section rides ABOVE the S88B marker and
+  // therefore above every census marker (all census markers sit below it)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s89Start < appJs.indexOf(s88Marker89) && appJs.indexOf(s88Marker89) < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S89B section rides above the S88B/S82B/S71B markers (newest on top)');
+  // the phase-11 above-census pins stand untouched
+  const s86Start = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------');
+  assert.ok(s86Start > 0 && s86Start < appJs.indexOf(M82), 'the S86B above-census pin stands');
+});
+
+test('S89-B: the proxypolicy engine is COMPOSED (import + plan-shape pins), not re-implemented', () => {
+  // the engine rides a separate named import (the S85-A/S86-A/S87-A/S88-A precedent)
+  assert.match(appJs, /import \{\r?\n\s*planProxyBatch, recommendProxy, estimateProxy,\r?\n\s*PROXY_LADDER, PROXY_DEFAULT_TARGET_HEIGHT,\r?\n\s*PROXY_AUTO_4K_MIN_DIM, PROXY_AUTO_MIN_FILESIZE_BYTES,\r?\n\s*PROXY_AUTO_MIN_PIXEL_SECONDS, PROXY_AUTO_MIN_DURATION_SECONDS\r?\n\} from '\.\/proxypolicy\.js';/);
+  // the section calls the engine's own APIs (the plan is THE engine's, the
+  // rows are the engine's per-source recommendations, the estimates the
+  // engine's labeled ones)
+  const s89End = appJs.indexOf(s88Marker89, appJs.indexOf(s89Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s89Marker), s89End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.match(sectionCode, /const plan = planProxyBatch\(sources, opts\);/);
+  assert.match(sectionCode, /const rec = recommendProxy\(src, opts\);/);
+  assert.match(sectionCode, /const est = estimateProxy\(src, \{ height: rec\.proxy\.height, encoder: rec\.proxy\.encoder \}\);/);
+  // no re-implementation: the engine's internal decision functions are never
+  // re-declared in the section, and no threshold literal appears (the
+  // constants ride the engine's exports; the /1e6//1e5//60 divisors are
+  // unit RENDERING of engine data, never policy)
+  assert.ok(!/function (classify|autoProxyQualifies|tierOf|snapDownHeight|factsOf|maxDimOf)\(/.test(sectionCode),
+    'the section must not re-implement the engine decision functions');
+  assert.ok(!/300e6|300000000|500 \* 1000 \* 1000|2160\b/.test(sectionCode),
+    'the section must not hardcode a threshold literal (the engine owns them)');
+  // the fired/skip/quality vocabularies are 1:1 maps over the engine's
+  // CLOSED vocabularies (never re-derived)
+  assert.match(sectionCode, /const PPX_FIRED_KEYS = Object\.freeze\(\{\r?\n\s*'4K\+ source': 'ppx\.fired\.dim',/);
+  assert.match(sectionCode, /const PPX_SKIP_KEYS = Object\.freeze\(\{/);
+  assert.match(sectionCode, /PPX_SKIP_KEYS\[rec\.skipReason\]/);
+  assert.match(sectionCode, /PPX_FIRED_KEYS\[r\] \? t\(PPX_FIRED_KEYS\[r\]\) : r/);
+});
+
+test('S89-B: the card surface + boot wiring + the import hook ride the house slots', () => {
+  // the surface ids exist in index.html (the global id census covers them;
+  // the card rides directly under the S8A ⚡ Playback proxies card and above
+  // the S86B pvc-card comment - the proxy family stays adjacent)
+  for (const id of ['ppx-card', 'ppx-auto', 'ppx-target', 'ppx-generate', 'ppx-thresholds', 'ppx-plan', 'ppx-warnings', 'ppx-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  assert.match(html, /data-i18n="proxy\.auto\.hint"[\s\S]{0,2200}?id="ppx-card"[\s\S]{0,7000}?id="pvc-card"/,
+    'the 💧 card rides between ⚡ Playback proxies and the ⚡ Preview cache card');
+  // static markup carries the data-i18n contract (the house walker)
+  assert.match(html, /data-i18n="ppx\.title"/);
+  assert.match(html, /data-i18n="ppx\.generate"/);
+  assert.match(html, /data-i18n="ppx\.hint"/);
+  // boot wiring: the card rides between wireProxyPrefs and wirePreviewCache
+  // (the S86B slot precedent) inside the deferred card-wiring batch
+  assert.match(appJs, /wireProxyPrefs\(\);[\s\S]{0,400}?wireProxyPolicy\(\); \/\/ Sprint 89B \(task-152\)[\s\S]{0,900}?wirePreviewCache\(\); \/\/ Sprint 86B/);
+  assert.match(appJs, /function wireProxyPolicy\(\) \{/);
+  // the import hook (the house HAS one - the maybeAutoProxy('import')
+  // precedent): the opt-in pass rides the import tail
+  assert.match(appJs, /void maybeAutoProxy\('import'\);[\s\S]{0,700}?ppxAutoImportPass\(added\);/);
+  // the S8A card + its eager pass stay byte-intact (the compatibility decision)
+  assert.match(appJs, /async function maybeAutoProxy\(reason\) \{/);
+  assert.match(appJs, /await ensureProxy\(m\); \/\/ null on failure: preview keeps the original \(no toast by design\)/);
+});
+
+test('S89-B: the enqueue rides the EXISTING queue wiring (the funnel call + the pump routing, not the queue internals)', () => {
+  // THE wiring call: both enqueue sites ride the S53-B funnel (the house
+  // rule - EVERY app-side enqueue rides it), mapping the engine's
+  // queue-compatible descriptors (label/path/settings + the v2 meta) onto
+  // the funnel's spec shape
+  assert.match(appJs, /const added = enqueueQueueJobs\(specs\); \/\/ the S53-B funnel: the house rule/, '💧 generate rides the funnel');
+  assert.match(appJs, /const n = enqueueQueueJobs\(specs\); \/\/ the S53-B funnel: the house rule/, 'the auto-import pass rides the funnel');
+  assert.match(appJs, /label: j\.label, path: j\.path, settings: j\.settings,\r?\n\s*priority: j\.priority, dependsOn: j\.dependsOn\.slice\(\)/);
+  // the pump routes a settings.proxy head to the app-side executor instead
+  // of the exporter (the exporter's render path is timeline-export-only);
+  // the busy-gate keeps the remaining heads pooled (dock rows visible +
+  // ✕-cancellable) while the chain runs
+  assert.match(appJs, /if \(head\.settings && typeof head\.settings === 'object' && head\.settings\.proxy && typeof head\.settings\.proxy === 'object'\) \{\r?\n\s*if \(ppxChainJobs > 0\) return;[^\n]*\r?\n\s*schedPending\.splice\(schedPending\.indexOf\(head\), 1\);\r?\n\s*ppxRunProxyHead\(head\);\r?\n\s*return;\r?\n\s*\}/,
+    'the pump routes proxy heads away from the exporter (busy-gate keeps them pooled)');
+  // the routing branch sits INSIDE schedPump after the cycle gate (the S53-B pins stand)
+  const pumpStart = appJs.indexOf('function schedPump() {');
+  const pumpSlice = appJs.slice(pumpStart, pumpStart + 2600);
+  assert.match(pumpSlice, /if \(head\.settings && typeof head\.settings === 'object' && head\.settings\.proxy/);
+  assert.match(pumpSlice, /if \(queueCycle\) return;/);
+  // the executor rides the S8A primitive (ensureProxy = registry + dedupe +
+  // window.api.proxy), never a second render path
+  assert.match(appJs, /outPath = await ensureProxy\(media\); \/\/ the S8A path: registry \+ dedupe \+ media:proxy/);
+  assert.match(appJs, /const res = await window\.api\.proxy\(head\.path, mediaId\);/);
+  // the serial executor chain + the batch sizing read the pool (the queue
+  // internals stay untouched - the funnel's own functions are unmodified);
+  // the chain settle re-pumps the scheduler (pooled proxy heads hand off)
+  assert.match(appJs, /ppxChain = ppxChain\.then\(async \(\) => \{/);
+  assert.match(appJs, /const ppxPooledProxyCount = \(\) => schedPending\.filter\(\(p\) =>/);
+  assert.match(appJs, /ppxBatchTotal = ppxPooledProxyCount\(\) \+ 1; \/\/ \+1 = the in-hand head/);
+  assert.match(appJs, /schedPump\(\); \/\/ a pooled proxy head may now be handable/);
+  assert.match(appJs, /function enqueueQueueJobs\(specs\) \{/);
+});
+
+test('S89-B: skip reasons + fired predicates render through the 1:1 engine vocabularies (never silent)', () => {
+  // the plan's rows carry EVERY source (recommendation OR skip reason)
+  const s89End = appJs.indexOf(s88Marker89, appJs.indexOf(s89Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s89Marker), s89End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  // the engine's 8 skip codes all map (the plan + recommendProxy vocabulary)
+  for (const code of ['already-proxied', 'not-video', 'tiny-source', 'unknown-dimensions', 'below-thresholds', 'invalid-source', 'duplicate-id', 'target-at-or-above-source']) {
+    assert.ok(sectionCode.includes(`'${code}': 'ppx.skip.${code}'`), `the skip map must carry ${code}`);
+  }
+  // an unmapped reason degrades to the engine's own token (never dropped)
+  assert.match(sectionCode, /verdict\.textContent = PPX_SKIP_KEYS\[rec\.skipReason\] \? t\(PPX_SKIP_KEYS\[rec\.skipReason\]\) : String\(rec\.skipReason\);/);
+  // the engine's warnings channel surfaces verbatim (the card area carries
+  // them all; the toasts are capped, the S55-B precedent)
+  assert.match(sectionCode, /wr\.textContent = String\(w\);/);
+  assert.match(sectionCode, /for \(const w of plan\.warnings\.slice\(0, 3\)\) toast\(t\('ppx\.warnline', \{ w: String\(w\) \}\), 'warn', 5200\);/);
+  // the empty plan is announced (never a silent no-op)
+  assert.match(sectionCode, /ppxStatus\(t\('ppx\.generate\.none'\)\);/);
+});
+
+test('S89-B: the prefs ride ui-prefs - absent stays absent, the auto toggle is a strict opt-in', () => {
+  // the wire reads the house prefs file; absent/junk stays OFF for the
+  // strict opt-in (only an explicit true enables import-time enqueueing)
+  assert.match(appJs, /ppxAutoPref = prefs\.proxyPolicyAuto === true;/);
+  assert.match(appJs, /auto\.checked = ppxAutoPref;/);
+  // the auto pass re-reads the prefs (the import path never trusts the cache)
+  assert.match(appJs, /if \(prefs\.proxyPolicyAuto !== true\) return; \/\/ absent\/junk stays OFF \(the strict opt-in stance\)/);
+  // writes happen ONLY on a real user change (absent stays absent until then)
+  assert.match(appJs, /void writeUiPrefs\(\{ proxyPolicyAuto: ppxAutoPref \}\); \/\/ the first real write seeds the key/);
+  assert.match(appJs, /void writeUiPrefs\(\{ proxyPolicyTargetHeight: v \}\);/);
+  // the target control re-seeds from the snapped project resolution only
+  // while the pref is absent (a stored rung wins)
+  assert.match(appJs, /target\.value = String\(PROXY_LADDER\.includes\(stored\) \? stored : ppxSuggestTarget\(\)\);/);
+  // the suggestion mirrors the engine's ladder data (no fabricated rung)
+  assert.match(appJs, /for \(const rung of PROXY_LADDER\) if \(rung <= target\) return rung;/);
+  assert.match(appJs, /return PROXY_LADDER\[PROXY_LADDER\.length - 1\];/);
+});
+
+test('S89-B: the proxy-policy i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every ppx.* / help.row.proxy-policy* literal in app.js (the t() call
+  // literals AND the 1:1 vocabulary maps' values) + every data-i18n ppx.*
+  // key in index.html exists in BOTH catalogs
+  const keys = new Set([...appJs.matchAll(/'(ppx\.[^']+|help\.row\.proxy-policy(?:\.keys)?)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title)?="(ppx\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 40, `expected the proxy-policy family across app.js + index.html, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'proxy-policy keys missing from the catalogs');
+  // the help row pair (the house pattern: the Studio cards carry help rows)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.proxy-policy', 'help.row.proxy-policy.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the cache row (the S86B precedent)
+  assert.match(appJs, /\[t\('help\.row\.cache'\), t\('help\.row\.cache\.keys'\)\],\r?\n\s*\/\/ Sprint 89B \(task-152\)[\s\S]{0,220}?\[t\('help\.row\.proxy-policy'\), t\('help\.row\.proxy-policy\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens
+  // (BOTH catalogs - the S87-B/S88-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S89-B zh/en strings must carry no straight quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S89-B: the dev hooks exist and ride above ingestLoudnessMeasure (the adjacencies stand)', () => {
+  assert.match(appJs, /getProxyPolicySession: \(\) => ppxSessionData\(\),/);
+  assert.match(appJs, /proxyPlanNow: \(\) => ppxPlanNow\(\),/);
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),/);
+  // my hook block rides between tlySetLayoutNow and getStartupLedger (the
+  // newest section on top) and the S88B/S87B/S86B adjacencies stand
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getProxyPolicySession/);
+  assert.match(appJs, /getProxyPolicySession[\s\S]{0,2000}?getStartupLedger/);
+  assert.match(appJs, /getStartupLedger[\s\S]{0,1000}?getMemorySession/);
+  // the last-key pin + the S82B/S81B adjacencies stand (the span from my
+  // hook block to the last key crosses the S88B/S87B/S86B/S85B/S82B/S81B
+  // blocks - the 9000 budget still pins the order: my hooks ride ABOVE
+  // every older block, and the last key stays last)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  // the hook lines carry no setClipProp (comments stripped - the census
+  // discipline)
+  const hookStart = appJs.indexOf('getProxyPolicySession: () => ppxSessionData(),');
+  const hookEnd = appJs.indexOf('getStartupLedger: () => stSessionData(),');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the proxy-policy hooks carry no setClipProp');
+  // the session data + the recompute seam compose the section's functions
+  assert.match(appJs, /function ppxSessionData\(\) \{/);
+  assert.match(appJs, /function ppxPlanNow\(\) \{/);
+  assert.match(appJs, /function ppxGenerateNow\(\) \{/);
+  assert.match(appJs, /engine: \{\r?\n\s*ladder: PROXY_LADDER\.slice\(\),/);
+});
+
+test('S89-B: the .ppx-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 89B');
+  assert.ok(start > 0, 'the S89B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.ppx-thresholds \{/);
+  assert.match(stripped, /\.ppx-plan \{/);
+  assert.match(stripped, /\.ppx-row \{/);
+  assert.match(stripped, /\.ppx-rec \{/);
+  assert.match(stripped, /\.ppx-skip \{/);
+  assert.match(stripped, /\.ppx-status \{/);
+  // the collision census (the S47+ convention): the block rides .ppx-* only
+  // (.ppx-* censused ZERO across the renderer before this block; the
+  // .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-/.tly-/.tp-/.dks-/
+  // .dk-/.pvc-/.mem-/.mh-/.stu-* namespaces stay with their owners)
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-']) {
+    assert.ok(!stripped.includes(ns), `the S89-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S89-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S89-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S89-B CSS must not introduce keyframes');
+});
+
+test('S89-B: the README feature stack leads with the proxy-policy bullet', () => {
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **💧 Proxy policy (S89-B)**');
+  assert.ok(idx > 0, 'the README must carry the S89-B feature bullet');
+  const startupIdx = readme.indexOf('- **🚀 Startup report (S88-B)**');
+  assert.ok(startupIdx > 0 && idx < startupIdx, 'the newest bullet rides on top of the feature stack');
+});

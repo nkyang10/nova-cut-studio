@@ -629,6 +629,23 @@ import {
   createLedger, startupVerdict, deferralPlan, regressionCheck,
   serializeBaseline, parseBaseline, BOOT_PHASES
 } from './startuptrace.js';
+// Sprint 89B (task-152): the S89-A proxy-policy engine (renderer/js/
+// proxypolicy.js, commit 59dc264, READ-ONLY - pure ESM; its only imports are
+// encoders.js + queueModel.js, both already imported below - no cycle). The
+// 💧 Proxy policy card COMPOSES the engine: planProxyBatch is THE queue plan
+// (its job descriptors deep-pin the S8-exporter ∪ queueModel-v2 union),
+// recommendProxy is the per-source recommendation (fired predicates ride its
+// reason), estimateProxy the labeled per-source estimate, and the threshold
+// constants + PROXY_LADDER are the engine's DATA (the card never re-declares
+// a policy literal - the S85-A/S86-A/S87-A/S88-A engine-import precedent).
+// The engine NEVER executes: this sprint feeds its plan to the existing
+// queue (the S53-B funnel + the pump's proxy routing below).
+import {
+  planProxyBatch, recommendProxy, estimateProxy,
+  PROXY_LADDER, PROXY_DEFAULT_TARGET_HEIGHT,
+  PROXY_AUTO_4K_MIN_DIM, PROXY_AUTO_MIN_FILESIZE_BYTES,
+  PROXY_AUTO_MIN_PIXEL_SECONDS, PROXY_AUTO_MIN_DURATION_SECONDS
+} from './proxypolicy.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -747,6 +764,14 @@ async function importMedia(paths) {
     renderBrandPicker();
     // S35 (task-71 item 7): a big import may cross the auto-proxy threshold.
     void maybeAutoProxy('import');
+    // Sprint 89B (task-152): the policy surface's import hook (the house
+    // HAS one - this is the maybeAutoProxy('import') precedent): the opt-in
+    // proxyPolicyAuto preference plans the ADDED sources and queues them
+    // through the S53-B funnel (the dock rows + the toast are the visible
+    // affordance - never silent). The preference defaults OFF and only an
+    // explicit true enables it (documented judgment in the S89B section
+    // header: the S35 eager pass stays the automatic path).
+    ppxAutoImportPass(added);
   }
   return added;
 }
@@ -5163,6 +5188,24 @@ function schedPump() {
   if (!res.ok) { setQueueCycleError(res); return; }
   const head = res.order[0];
   if (!head) return;
+  // Sprint 89B (task-152): a PROXY head (settings.proxy - the S89-A
+  // planProxyBatch descriptor, the engine's deep-pinned job shape) routes to
+  // the app-side proxy executor (ppxRunProxyHead - the S8A execution path),
+  // NOT to the exporter: the exporter's render path is timeline-export-only
+  // (its job.path is the OUTPUT path; a proxy job's path is the SOURCE media
+  // path, and main.js media:proxy is the only proxy primitive - handing a
+  // proxy head to the exporter would render the timeline over the source).
+  // The serial gate above sees the exporter queue only, so proxy heads run
+  // serially behind the executor chain instead: while the chain is busy the
+  // head STAYS pooled (its dock row stays visible + ✕-cancellable - the
+  // S53-B pool semantics) and the chain settle re-pumps. (The documented
+  // contention + the honesty boundary live in the S89B section header.)
+  if (head.settings && typeof head.settings === 'object' && head.settings.proxy && typeof head.settings.proxy === 'object') {
+    if (ppxChainJobs > 0) return; // chain busy: the head waits pooled (row visible)
+    schedPending.splice(schedPending.indexOf(head), 1);
+    ppxRunProxyHead(head);
+    return;
+  }
   schedPending.splice(schedPending.indexOf(head), 1);
   const spec = { label: head.label, path: head.path, settings: head.settings };
   if (head.project) spec.project = head.project;
@@ -17340,6 +17383,8 @@ function openHelp() {
       [t('help.row.textpresets'), t('help.row.textpresets.keys')],
       // Sprint 86B (task-149): Preview cache GUI (the phase-11 frame-cache card: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed)
       [t('help.row.cache'), t('help.row.cache.keys')],
+      // Sprint 89B (task-152): Proxy policy GUI (per-source proxy recommendations + the auto-proxy thresholds as data + one-click proxy generation into the queue dock)
+      [t('help.row.proxy-policy'), t('help.row.proxy-policy.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22658,6 +22703,543 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 89B (task-152): Proxy Policy GUI (Studio card) + the queue proxy routing ----------
+// The FIFTH GUI of phase 11 (Performance & Scale): the Studio panel grows a
+// 💧 PROXY POLICY card on the S89-A proxy-policy engine (renderer/js/
+// proxypolicy.js, commit 59dc264, READ-ONLY - this section COMPOSES the
+// engine's planProxyBatch / recommendProxy / estimateProxy outputs, it never
+// re-implements the policy; every threshold + ladder literal stays in the
+// engine and rides as DATA):
+//
+//   * THE PLAN SURFACE (deliverable 1): every media-library source is a row -
+//     the engine's recommendation (proxy shape + the fired auto-proxy
+//     predicates, mapped 1:1 through the engine's CLOSED fired-vocabulary)
+//     or its skip reason (the engine's 8 reason codes, mapped 1:1 - never
+//     silent), plus the target-resolution control. The target defaults to
+//     the project's OWN edit resolution snapped onto the engine's
+//     PROXY_LADDER (the honest default - proxies match the offline edit
+//     resolution, N51); the 3-line GUI suggestion mirrors the engine's
+//     snapDownHeight over the SAME exported ladder data, and the engine
+//     snaps again internally, so the two can never diverge into different
+//     plans. The auto-proxy thresholds render as data (the engine's four
+//     constants, ANY-firing) - the predicates themselves are the engine's.
+//   * SURFACE DECISION (documented): a SIBLING card directly under ⚡
+//     Playback proxies, NOT an extension of it - the S8A card is a two-line
+//     toggle + hint and its autoProxies eager pass (maybeAutoProxy /
+//     ensureProxy) stays byte-intact; the policy surface is a planning
+//     surface (rows + thresholds + generate) that would drown the toggle.
+//     The proxy family stays adjacent (this card rides under ⚡ Playback
+//     proxies, above the S86B ⚡ Preview cache card).
+//   * AUTO-PROXY TOGGLE (deliverable 2 - documented judgment): the house
+//     HAS an import hook (importMedia's post-import pass - the
+//     maybeAutoProxy('import') precedent) and the toggle hangs on it, but
+//     the preference ('proxyPolicyAuto') DEFAULTS OFF and only an explicit
+//     true enables import-time enqueueing: the S35 eager path (autoProxies,
+//     default ON) already generates proxies on import through the SAME
+//     window.api.proxy primitive (ensureProxy dedupes in-flight per media +
+//     the main.js proxyRenders map dedupes per cache file), so default-on
+//     would double dock rows on every qualifying import. When ON, the
+//     import pass plans the ADDED sources and queues the plan's jobs
+//     through the funnel - the dock rows + the toast are the visible
+//     affordance (NEVER silent); when OFF nothing happens on import and the
+//     surface applies on demand via 💧.
+//   * 💧 GENERATE PROXIES (deliverable 3): planProxyBatch(sources, opts) is
+//     plan-only (the engine NEVER executes); the button maps the plan's
+//     jobs onto the S53-B funnel enqueueQueueJobs() (the house rule: EVERY
+//     app-side enqueue rides the funnel - priority + dependsOn meta, the
+//     serial gate, the cycle contract; the dock renders the jobs and the
+//     ui-prefs queue snapshot comes free) and the queue executes. Skipped
+//     sources stay listed with their reasons, the engine's warnings channel
+//     surfaces verbatim (toast-capped, the S55-B precedent), and the
+//     estimates ride job.settings.estimate labeled isEstimated.
+//   * THE EXECUTION ROUTING (deliverable 3 - documented judgment call):
+//     the funnel's pump normally hands the head to the exporter - but the
+//     exporter's render path is TIMELINE-EXPORT-only (its job.path is the
+//     OUTPUT path; a proxy job's path is the SOURCE media path, and main.js
+//     media:proxy is the only proxy primitive), so schedPump routes a head
+//     whose settings carry the S89B proxy descriptor (settings.proxy - the
+//     engine's deep-pinned job shape) to ppxRunProxyHead instead: the S8A
+//     execution path (ensureProxy - session registry + in-flight dedupe +
+//     window.api.proxy -> media:proxy, the .part+rename cache). HONESTY
+//     BOUNDARY (documented): the live handler renders the S8A
+//     480p/veryfast/crf28 shape - main.js is out of this sprint's write
+//     scope - so the recommended shape (settings.proxy) rides each job as
+//     the per-job CONTRACT a future handler upgrade reads; the card hint
+//     says so. Proxy heads run one at a time behind the executor chain
+//     (serial stance; the S35 concurrency-2 belongs to the eager pass):
+//     while the chain is busy the pump's busy-gate keeps the remaining
+//     proxy heads POOLED - their dock rows stay visible + ✕-cancellable
+//     (the S53-B pool semantics) - and the chain settle re-pumps. The
+//     funnel's serial gate does NOT see the chain (documented contention:
+//     an export may run alongside one proxy render - both are short
+//     transcodes; the S35 pass already ran 2 proxies concurrent with
+//     editing), and an IN-FLIGHT proxy head has no cancel (media:proxy
+//     carries no cancel IPC - the S8A stance; renders are short).
+//   * the executor rides ensureProxy for every job whose settings.mediaId
+//     resolves to a live media item (the registry is the preview's feed); a
+//     job without a usable mediaId executes through window.api.proxy
+//     directly (the cache file still lands; the session registry cannot key
+//     it - the status line says so, never silent). Failures are DATA: the
+//     original stays the preview fallback (the S8A stance) + the queue
+//     surface announces them (toast + status line).
+//   * persistence: the auto-proxy preference ('proxyPolicyAuto') + the
+//     target resolution ('proxyPolicyTargetHeight') ride the house ui-prefs
+//     file - ABSENT STAYS ABSENT until the first real write (the house
+//     stance); the target control re-seeds from the snapped project
+//     resolution only while the pref is absent (a stored rung wins).
+//   * the S8A compatibility decision stands: the live 480p shape remains
+//     the fallback the GUI keeps when no policy is applied - this section
+//     touches NOTHING in the proxy execution path except the pump's routing
+//     branch (a settings.proxy head never reaches the exporter, so no
+//     existing shape changes for any existing job).
+//
+// The section carries ZERO setClipProp / pushHistory call sites (it writes
+// NO clips and NO history - the census bands do not move; it rides ABOVE
+// the S88B marker like the phase-11 sections above it, newest on top). The
+// ?dev=1 hooks getProxyPolicySession / proxyPlanNow / proxyGenerateNow
+// (riding ABOVE ingestLoudnessMeasure - the S62-B/S71-B way - and ABOVE the
+// S88B hook block) expose the session for automation parity.
+const PPX_QUALITY_KEYS = Object.freeze({ low: 'ppx.quality.low' });
+// The engine's fired-predicate vocabulary (CLOSED, frozen contract) mapped
+// 1:1 onto catalog keys - the surface never re-derives a predicate.
+const PPX_FIRED_KEYS = Object.freeze({
+  '4K+ source': 'ppx.fired.dim',
+  'large file': 'ppx.fired.size',
+  'pixel-seconds workload': 'ppx.fired.pixels',
+  'long duration': 'ppx.fired.duration'
+});
+// The engine's 8 skip reasons mapped 1:1 onto catalog keys (the plan's +
+// recommendProxy's shared vocabulary - the surface never invents one).
+const PPX_SKIP_KEYS = Object.freeze({
+  'already-proxied': 'ppx.skip.already-proxied',
+  'not-video': 'ppx.skip.not-video',
+  'tiny-source': 'ppx.skip.tiny-source',
+  'unknown-dimensions': 'ppx.skip.unknown-dimensions',
+  'below-thresholds': 'ppx.skip.below-thresholds',
+  'invalid-source': 'ppx.skip.invalid-source',
+  'duplicate-id': 'ppx.skip.duplicate-id',
+  'target-at-or-above-source': 'ppx.skip.target-at-or-above-source'
+});
+let ppxLastPlan = null;        // the last planProxyBatch result (session + dev hook)
+let ppxAutoPref = false;       // the session cache of 'proxyPolicyAuto' (wire + change update it)
+let ppxChain = Promise.resolve(); // the serial executor chain (documented stance)
+let ppxChainJobs = 0;          // jobs queued/running in the chain
+let ppxBatchDone = 0;          // the running batch's settled count
+let ppxBatchTotal = 0;         // the running batch's sized total
+let ppxBatchFailed = 0;        // the running batch's failure count
+
+// One media-library entry -> the engine's fact bundle. filesize/codec are
+// NOT media keys (the media shape carries neither - the engine reads them as
+// null honestly); proxyPath rides the SESSION registry so the
+// 'already-proxied' skip is live. Junk-tolerant by the engine's contract.
+function ppxSourceOf(m) {
+  return {
+    id: m && typeof m.id === 'string' && m.id.trim() ? m.id.trim() : null,
+    path: m && typeof m.path === 'string' ? m.path : '',
+    name: m && typeof m.name === 'string' ? m.name : null,
+    width: m ? m.width : null,
+    height: m ? m.height : null,
+    duration: m ? m.duration : null,
+    fps: m ? m.fps : null,
+    kind: m && typeof m.kind === 'string' ? m.kind : null,
+    hasVideo: m ? m.hasVideo : undefined,
+    proxyPath: getProxyPath(m && m.id) || null
+  };
+}
+
+function ppxSources() {
+  const media = Array.isArray(state.project.media) ? state.project.media : [];
+  return media.map((m) => ppxSourceOf(m));
+}
+
+// The target the plan runs with: the control's rung when present, else the
+// snapped suggestion (never a fabricated literal - PROXY_LADDER is the
+// engine's data).
+function ppxTargetHeight() {
+  const sel = $('ppx-target');
+  const v = sel ? Number(sel.value) : NaN;
+  if (Number.isFinite(v) && PROXY_LADDER.includes(v)) return v;
+  return ppxSuggestTarget();
+}
+
+// The GUI's suggestion over the ENGINE's exported ladder (mirrors the
+// engine's snapDownHeight over the same data - the engine snaps again
+// internally, so this can never diverge into a different plan): the largest
+// rung at or below the project's edit resolution height, else the ladder
+// floor. No usable project height -> the engine's default target.
+function ppxSuggestTarget() {
+  const h = Number(state.project && state.project.height);
+  const target = Number.isFinite(h) && h > 0 ? h : PROXY_DEFAULT_TARGET_HEIGHT;
+  for (const rung of PROXY_LADDER) if (rung <= target) return rung;
+  return PROXY_LADDER[PROXY_LADDER.length - 1];
+}
+
+function ppxPlanOpts() {
+  return {
+    availableEncoders: Array.isArray(encoderList) ? encoderList : [],
+    targetHeight: ppxTargetHeight(),
+    smallProxyAllowed: false // the N51 default: fhd sources need a fired predicate
+  };
+}
+
+function ppxStatus(text) {
+  const el = $('ppx-status');
+  if (el) el.textContent = text;
+}
+
+function ppxQualityText(q) {
+  return PPX_QUALITY_KEYS[q] ? t(PPX_QUALITY_KEYS[q]) : String(q);
+}
+
+// The thresholds-as-data rows: the engine's FOUR constants (ANY-firing),
+// formatted by the GUI (the conversions are unit rendering, never policy).
+function ppxRenderThresholds() {
+  const host = $('ppx-thresholds');
+  if (!host) return;
+  host.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'ppx-th-head';
+  head.textContent = t('ppx.thresholds.head');
+  host.appendChild(head);
+  const rows = [
+    t('ppx.threshold.dim', { n: PROXY_AUTO_4K_MIN_DIM }),
+    t('ppx.threshold.size', { n: Math.round(PROXY_AUTO_MIN_FILESIZE_BYTES / 1e6) }),
+    t('ppx.threshold.pixels', { n: Math.round(PROXY_AUTO_MIN_PIXEL_SECONDS / 1e6) }),
+    t('ppx.threshold.duration', { n: Math.round(PROXY_AUTO_MIN_DURATION_SECONDS / 60) })
+  ];
+  for (const r of rows) {
+    const d = document.createElement('div');
+    d.className = 'ppx-th-row';
+    d.textContent = r;
+    host.appendChild(d);
+  }
+}
+
+// THE plan render: the engine's batch plan (authoritative for the queue) +
+// the engine's per-source recommendation for the rows (same opts, both
+// deterministic - the plan and the rows can never disagree). Recomputes on
+// every call (the engine is pure; the media library + the control are the
+// inputs). Returns the plan (the dev hooks read it). announce=true writes
+// the plan status line - ONLY explicit actions announce (the wire init, the
+// target change, the locale switch); the passive 'media'/'change'
+// re-renders stay silent so the aria-live status line is never spammed by
+// unrelated edits (the csc/tp status-line stance).
+function renderProxyPolicyPlan(announce) {
+  const host = $('ppx-plan');
+  const warnHost = $('ppx-warnings');
+  ppxRenderThresholds();
+  if (!host) return null;
+  const sources = ppxSources();
+  const opts = ppxPlanOpts();
+  const plan = planProxyBatch(sources, opts); // plan-only: the engine never executes
+  ppxLastPlan = plan;
+  host.textContent = '';
+  if (!sources.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ppx-empty';
+    empty.textContent = t('ppx.plan.empty');
+    host.appendChild(empty);
+  } else {
+    const head = document.createElement('div');
+    head.className = 'ppx-head';
+    head.textContent = t('ppx.plan.head', { rec: plan.jobs.length, total: sources.length });
+    host.appendChild(head);
+    for (const src of sources) {
+      const rec = recommendProxy(src, opts); // the engine's per-source API
+      const row = document.createElement('div');
+      row.className = 'ppx-row';
+      const name = document.createElement('span');
+      name.className = 'ppx-name';
+      name.textContent = src.name || src.path || '?';
+      if (src.path) name.title = src.path;
+      row.appendChild(name);
+      const verdict = document.createElement('span');
+      if (rec.recommended && rec.proxy) {
+        verdict.className = 'ppx-verdict ppx-rec';
+        verdict.textContent = t('ppx.shape', {
+          w: rec.proxy.width, h: rec.proxy.height,
+          kbps: rec.proxy.bitrateKbps,
+          encoder: encoderDisplayName(rec.proxy.encoder),
+          quality: ppxQualityText(rec.proxy.quality)
+        });
+        row.appendChild(verdict);
+        const subs = [];
+        if (rec.reason) {
+          // the fired predicates: the engine's closed vocabulary, mapped 1:1
+          const fired = String(rec.reason).split(', ')
+            .map((r) => (PPX_FIRED_KEYS[r] ? t(PPX_FIRED_KEYS[r]) : r)).join(' · ');
+          if (fired) subs.push(t('ppx.fired', { reasons: fired }));
+        }
+        const est = estimateProxy(src, { height: rec.proxy.height, encoder: rec.proxy.encoder });
+        if (est) {
+          // labeled, never a promise: the engine's isEstimated rides it
+          subs.push(t('ppx.estimate', { sec: est.encodeSeconds, mb: Math.round(est.diskBytes / 1e5) / 10 }));
+        }
+        if (subs.length) {
+          const sub = document.createElement('div');
+          sub.className = 'ppx-sub';
+          sub.textContent = subs.join(' — ');
+          row.appendChild(sub);
+        }
+      } else {
+        verdict.className = 'ppx-verdict ppx-skip';
+        verdict.textContent = PPX_SKIP_KEYS[rec.skipReason] ? t(PPX_SKIP_KEYS[rec.skipReason]) : String(rec.skipReason);
+        row.appendChild(verdict);
+      }
+      host.appendChild(row);
+    }
+  }
+  // the engine's warnings channel: verbatim (the engine's own text is data,
+  // never re-worded), under a localized head; hidden when empty.
+  if (warnHost) {
+    warnHost.textContent = '';
+    if (plan.warnings.length) {
+      warnHost.classList.remove('hidden');
+      const wh = document.createElement('div');
+      wh.className = 'ppx-warn-head';
+      wh.textContent = t('ppx.warnings.head');
+      warnHost.appendChild(wh);
+      for (const w of plan.warnings) {
+        const wr = document.createElement('div');
+        wr.className = 'ppx-warn-row';
+        wr.textContent = String(w);
+        warnHost.appendChild(wr);
+      }
+    } else {
+      warnHost.classList.add('hidden');
+    }
+  }
+  if (announce) ppxStatus(t('ppx.status.plan', { rec: plan.jobs.length, skip: plan.skipped.length }));
+  return plan;
+}
+
+// 💧 GENERATE (deliverable 3): plan -> the S53-B funnel. The plan's
+// descriptors deep-pin the funnel's spec shape (label/path/settings + the
+// v2 priority/dependsOn meta); the pump routes them by their settings.proxy
+// descriptor (see the section header). Skipped sources stay listed with
+// their reasons (the plan re-render carries them); warnings ride verbatim.
+function ppxGenerateNow() {
+  const sources = ppxSources();
+  const plan = planProxyBatch(sources, ppxPlanOpts()); // plan-only
+  ppxLastPlan = plan;
+  renderProxyPolicyPlan(false); // the rows refresh; the queued status below wins
+  if (!plan.jobs.length) {
+    ppxStatus(t('ppx.generate.none'));
+    return { queued: 0, skipped: plan.skipped.length, warnings: plan.warnings.slice() };
+  }
+  const specs = plan.jobs.map((j) => ({
+    label: j.label, path: j.path, settings: j.settings,
+    priority: j.priority, dependsOn: j.dependsOn.slice()
+  }));
+  const added = enqueueQueueJobs(specs); // the S53-B funnel: the house rule
+  // the engine's warnings channel: toast-capped (the S55-B precedent - a
+  // huge library must not spam), the card's warnings area carries them all.
+  for (const w of plan.warnings.slice(0, 3)) toast(t('ppx.warnline', { w: String(w) }), 'warn', 5200);
+  if (plan.warnings.length > 3) toast(t('ppx.warnmore', { n: plan.warnings.length - 3 }), 'warn', 5200);
+  toast(added === 1 ? t('ppx.queued.one') : t('ppx.queued', { n: added }), 'info', 5200);
+  ppxStatus(added === 1 ? t('ppx.queued.one') : t('ppx.queued', { n: added }));
+  return { queued: added, skipped: plan.skipped.length, warnings: plan.warnings.slice() };
+}
+
+// The AUTO-IMPORT pass (deliverable 2 - the import hook): the opt-in
+// preference plans the ADDED sources and queues them through the funnel
+// (the dock rows + the toast are the visible affordance - never silent).
+// Off (the default) or nothing qualifying: silent is fine (no action
+// happened). The pass must never break the import.
+function ppxAutoImportPass(added) {
+  if (!Array.isArray(added) || !added.length) return;
+  readUiPrefs().then((prefs) => {
+    if (prefs.proxyPolicyAuto !== true) return; // absent/junk stays OFF (the strict opt-in stance)
+    const sources = added.map((m) => ppxSourceOf(m));
+    const plan = planProxyBatch(sources, ppxPlanOpts());
+    if (!plan.jobs.length) return; // nothing qualifies: no action, nothing to announce
+    const specs = plan.jobs.map((j) => ({
+      label: j.label, path: j.path, settings: j.settings,
+      priority: j.priority, dependsOn: j.dependsOn.slice()
+    }));
+    const n = enqueueQueueJobs(specs); // the S53-B funnel: the house rule
+    toast(n === 1 ? t('ppx.queued.one') : t('ppx.queued', { n }), 'info', 5200);
+  }).catch(() => { /* the auto pass must never break the import */ });
+}
+
+// THE EXECUTOR (the pump's routing target): one proxy head at a time behind
+// a promise chain (the documented serial stance - the pump's busy-gate keeps
+// the remaining heads pooled + dock-visible while the chain runs). The batch
+// sizes itself from the pool on a fresh hand-off (the head is spliced out
+// before the hand-off - +1 for the in-hand job); a re-pumped head mid-drain
+// keeps the running batch's counters (the status line never resets), and a
+// fresh enqueue joining a running batch grows the total. The status line
+// carries the progress + the final render count; every settle re-renders the
+// plan (the registry may now mark sources already-proxied) and re-pumps the
+// scheduler (a pooled proxy head becomes handable; exports resume too).
+let ppxBatchActive = false;
+const ppxPooledProxyCount = () => schedPending.filter((p) =>
+  p && p.settings && typeof p.settings === 'object' && p.settings.proxy && typeof p.settings.proxy === 'object').length;
+function ppxRunProxyHead(head) {
+  if (!ppxBatchActive) {
+    ppxBatchActive = true;
+    ppxBatchDone = 0;
+    ppxBatchFailed = 0;
+    ppxBatchTotal = ppxPooledProxyCount() + 1; // +1 = the in-hand head
+  } else {
+    // a fresh enqueue joined a running batch: grow the total to cover it
+    ppxBatchTotal = Math.max(ppxBatchTotal, ppxPooledProxyCount() + ppxChainJobs + 1);
+  }
+  ppxChainJobs += 1;
+  ppxChain = ppxChain.then(async () => {
+    let ok = false;
+    try { ok = await ppxExecuteProxyJob(head); } catch (e) { ok = false; }
+    ppxBatchDone += 1;
+    if (!ok) ppxBatchFailed += 1;
+    ppxChainJobs -= 1;
+    // re-render FIRST (the registry may now mark sources already-proxied),
+    // then the batch status line wins (it is the explicit action feedback).
+    renderProxyPolicyPlan(false);
+    if (ppxChainJobs === 0) {
+      const moreProxies = ppxPooledProxyCount() > 0;
+      ppxStatus(moreProxies
+        ? t('ppx.running', { done: ppxBatchDone, total: ppxBatchTotal })
+        : t('ppx.done', { done: ppxBatchDone - ppxBatchFailed, total: ppxBatchTotal }));
+      if (!moreProxies) ppxBatchActive = false; // the batch closed: the next hand-off sizes fresh
+      schedPump(); // a pooled proxy head may now be handable (or exports resume)
+    } else {
+      ppxStatus(t('ppx.running', { done: ppxBatchDone, total: ppxBatchTotal }));
+    }
+  });
+}
+
+// One proxy job through THE S8A execution path: ensureProxy for every job
+// whose settings.mediaId resolves to a live media item (the registry is the
+// preview's feed + the in-flight dedupe), window.api.proxy directly for the
+// rest (the cache file still lands; the session registry cannot key it -
+// the status line says so, never silent). Failures are DATA: the original
+// stays the preview fallback (the S8A stance) + the surface announces them.
+async function ppxExecuteProxyJob(head) {
+  const mediaId = typeof head.settings.mediaId === 'string' && head.settings.mediaId ? head.settings.mediaId : null;
+  const media = mediaId ? getMedia(mediaId) : null;
+  let outPath = null;
+  if (media) {
+    outPath = await ensureProxy(media); // the S8A path: registry + dedupe + media:proxy
+  } else if (typeof window !== 'undefined' && window.api && typeof window.api.proxy === 'function') {
+    try {
+      const res = await window.api.proxy(head.path, mediaId);
+      outPath = res && typeof res.outPath === 'string' && res.outPath ? res.outPath : null;
+    } catch (e) { outPath = null; }
+  }
+  if (!outPath) {
+    toast(t('ppx.fail', { label: head.label }), 'bad', 6000);
+    ppxStatus(t('ppx.fail', { label: head.label }));
+    return false;
+  }
+  if (!media) ppxStatus(t('ppx.noregistry', { label: head.label }));
+  return true;
+}
+
+function wireProxyPolicy() {
+  const auto = $('ppx-auto');
+  const target = $('ppx-target');
+  const gen = $('ppx-generate');
+  if (!auto || !target || !gen) return;
+  // the target select: the engine's ladder rungs (locale-neutral dimension
+  // tokens - the house keeps dimensions raw, the dataLabel decision).
+  target.textContent = '';
+  for (const rung of PROXY_LADDER) {
+    const o = document.createElement('option');
+    o.value = String(rung);
+    o.textContent = rung + 'p';
+    target.appendChild(o);
+  }
+  // the house prefs stance: absent stays absent until the first real write.
+  // The auto preference is a STRICT opt-in (only an explicit true enables
+  // import-time enqueueing - the documented judgment in the section header);
+  // the target re-seeds from the snapped project resolution only while the
+  // pref is absent (a stored rung wins).
+  readUiPrefs().then((prefs) => {
+    ppxAutoPref = prefs.proxyPolicyAuto === true;
+    auto.checked = ppxAutoPref;
+    const stored = Number(prefs.proxyPolicyTargetHeight);
+    target.value = String(PROXY_LADDER.includes(stored) ? stored : ppxSuggestTarget());
+    renderProxyPolicyPlan(true); // the wire init announces the plan status
+  }).catch(() => {
+    target.value = String(ppxSuggestTarget());
+    renderProxyPolicyPlan(true);
+  });
+  auto.addEventListener('change', () => {
+    ppxAutoPref = auto.checked === true;
+    void writeUiPrefs({ proxyPolicyAuto: ppxAutoPref }); // the first real write seeds the key
+  });
+  target.addEventListener('change', () => {
+    const v = Number(target.value);
+    if (!PROXY_LADDER.includes(v)) {
+      target.value = String(ppxSuggestTarget()); // snap back (no junk write)
+      return;
+    }
+    void writeUiPrefs({ proxyPolicyTargetHeight: v });
+    renderProxyPolicyPlan(true); // the plan recomputes live (the engine is pure)
+  });
+  gen.addEventListener('click', () => { ppxGenerateNow(); });
+  // the plan re-renders on library traffic (the bin's 'media' emit + the
+  // 'change' path - relink/setMediaPath ride 'change') - PASSIVELY (no
+  // status write: the aria-live line is for explicit actions only) + the
+  // locale switch (which re-announces in the new language); a throwing
+  // render must never skip the other subscribers (the S86B feed stance).
+  // The executor re-renders itself on every settle.
+  on('media', () => { try { renderProxyPolicyPlan(false); } catch (e) { /* never break the emit chain */ } });
+  on('change', () => { try { renderProxyPolicyPlan(false); } catch (e) { /* never break the emit chain */ } });
+  onLocaleChange(() => renderProxyPolicyPlan(true));
+}
+
+// The ?dev=1 session payload (JSON-serializable for automation): the last
+// plan (jobs + skipped + warnings), the target control state, the executor
+// counters and the engine's DATA (ladder + threshold constants).
+function ppxSessionData() {
+  const plan = ppxLastPlan;
+  return {
+    targetHeight: ppxTargetHeight(),
+    suggestTarget: ppxSuggestTarget(),
+    autoPreference: ppxAutoPref, // the session cache (wire + change update it)
+    sources: ppxSources().length,
+    executor: { chainJobs: ppxChainJobs, done: ppxBatchDone, total: ppxBatchTotal, failed: ppxBatchFailed },
+    plan: plan ? {
+      jobs: plan.jobs.map((j) => ({
+        id: j.id, label: j.label, path: j.path,
+        proxy: j.settings.proxy ? {
+          height: j.settings.proxy.height, width: j.settings.proxy.width,
+          bitrateKbps: j.settings.proxy.bitrateKbps, container: j.settings.proxy.container,
+          encoder: j.settings.proxy.encoder, quality: j.settings.proxy.quality
+        } : null,
+        mediaId: j.settings.mediaId || null,
+        estimate: j.settings.estimate ? {
+          encodeSeconds: j.settings.estimate.encodeSeconds,
+          diskBytes: j.settings.estimate.diskBytes,
+          isEstimated: j.settings.estimate.isEstimated
+        } : null,
+        priority: j.priority, dependsOn: j.dependsOn.slice()
+      })),
+      skipped: plan.skipped.map((s) => ({ id: s.id, label: s.label, reason: s.reason })),
+      warnings: plan.warnings.slice()
+    } : null,
+    engine: {
+      ladder: PROXY_LADDER.slice(),
+      defaultTarget: PROXY_DEFAULT_TARGET_HEIGHT,
+      autoThresholds: {
+        minDim: PROXY_AUTO_4K_MIN_DIM,
+        minFilesizeBytes: PROXY_AUTO_MIN_FILESIZE_BYTES,
+        minPixelSeconds: PROXY_AUTO_MIN_PIXEL_SECONDS,
+        minDurationSeconds: PROXY_AUTO_MIN_DURATION_SECONDS
+      }
+    }
+  };
+}
+
+// The ?dev=1 recompute hook: the plan over the CURRENT library (the engine
+// is pure - recompute never diverges; the surface re-renders with it,
+// passively - automation never writes the card's status line).
+function ppxPlanNow() {
+  const plan = renderProxyPolicyPlan(false);
+  return plan ? { jobs: plan.jobs.length, skipped: plan.skipped.length, warnings: plan.warnings.slice() } : null;
+}
+
 // ---------- Sprint 88B (task-151): Startup Deferrals + Startup Report (Project-health dialog section) ----------
 // The FOURTH GUI of phase 11 (Performance & Scale): boot() itself grows the
 // S88-A startup-phase ledger's consumer side (renderer/js/startuptrace.js,
@@ -22928,6 +23510,7 @@ async function stDeferredBoot() {
   wireTranscript(); // Sprint 22: transcript editor (word chips, fillers)
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
+  wireProxyPolicy(); // Sprint 89B (task-152): Proxy policy card (Studio panel - the S89-A proxy-policy planning surface: per-source plan rows + target control + thresholds-as-data + opt-in auto-proxy-on-import + 💧 generate into the S53-B funnel; the pump routes proxy heads to the S8A executor)
   wirePreviewCache(); // Sprint 86B (task-149): Preview cache card (Studio panel - the S86-A frame-cache executor surface: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed + the 1s stats tick)
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
@@ -31120,6 +31703,15 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 89B (task-152): Proxy Policy GUI - session inspection + the
+      // plan/generate entry points for automation parity (the S89-A engine
+      // stays a pure import; the card + the executor routing are the GUI's).
+      // The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way -
+      // its pin stands) and ABOVE the S88B hook block (the newest section
+      // rides on top); the hook lines carry no setClipProp.
+      getProxyPolicySession: () => ppxSessionData(),
+      proxyPlanNow: () => ppxPlanNow(),
+      proxyGenerateNow: () => ppxGenerateNow(),
       // Sprint 88B (task-151): Startup Ledger GUI - the health-dialog 🚀
       // section's composed data + the baseline re-record for automation parity
       // (the S88-A engine stays a pure import; the feed + section are the
