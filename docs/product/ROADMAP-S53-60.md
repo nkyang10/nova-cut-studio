@@ -56,7 +56,7 @@
 | Sprint | Theme | Status |
 |---|---|---|
 | 53 | Render queue v2 (priorities + dependencies) | ✅ done — engine ✅ (task-90: 6392a22, 37 tests) + GUI ✅ (task-96: app-side scheduler — priority selects + dependency chips + blockedBy waiting hints, resolveDependencies feeds the serial gate so execution order == resolver order, cycle-error banner runs NOTHING, persistence migration with defaults; 22 i18n keys; 175/175; commit eb6016e) |
-| 54 | Macro recorder (deterministic record + replay) | 🟡 engine ✅ (task-91: macro.js NEW — wrapper/proxy over store mutators (ZERO store.js change), literal+batch replay w/ bind-table id model, two-tier never-half-apply (pre-pass refusal + mid-replay rollback w/ history unwind), semantic-risky ops DEFERRED + documented; 21 tests; commit 6affedf); GUI queued (S54-B) |
+| 54 | Macro recorder (deterministic record + replay) | ✅ done — engine ✅ (task-91: 6affedf, wrapper-based zero-store-change, 21 tests) + GUI ✅ (task-97: Studio-panel record/stop/play, ui-prefs macro library (cap 64), 10 wrapper-routed edit call sites, literal+batch replay w/ refusal toasts, golden-pin collisions resolved w/o editing existing tests, capture boundaries documented; 48 i18n keys; 1538/1538; commit ba3f753) |
 | 55 | Batch from data (template + CSV) | 🟡 engine ✅ (task-92: batch.js NEW — quote-aware CSV parser + column mapping (missing-column = REFUSAL) + variation generation composing with template/recipe appliers + variationQueueSpec; 37 tests; commit f251f16); GUI queued (S55-B) |
 | 56 | Project template library | ⚪ planned |
 | 57 | Unattended batch render | ⚪ planned (after S53) |
