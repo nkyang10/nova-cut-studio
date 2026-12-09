@@ -404,10 +404,21 @@ function drawClip(clip, track, ty, sl) {
     wash.addColorStop(1, 'rgba(255,255,255,.06)');
     ctx.fillStyle = wash;
     ctx.fillRect(startAt, y, w, h);
-  } else if (wave && wave.complete) {
+  } else if (wave && wave.complete && media.kind !== 'image') {
     ctx.globalAlpha = 0.75;
     const wh = h - 8;
-    ctx.drawImage(wave, x, y + 4, Math.max(4, w), wh);
+    const dw = Math.max(4, w);
+    // The waveform picture spans the whole file, but the clip only shows its
+    // source window [inPoint, inPoint + duration*speed]: crop that slice of
+    // the image instead of squeezing the full envelope into the clip's width.
+    const srcDur = media.duration || 0;
+    if (srcDur > 0) {
+      const sx = clamp(((clip.inPoint || 0) / srcDur) * wave.width, 0, wave.width);
+      const sw = Math.min(((clip.duration * (clip.speed || 1)) / srcDur) * wave.width, wave.width - sx);
+      if (sw > 0) ctx.drawImage(wave, sx, 0, sw, wave.height, x, y + 4, dw, wh);
+    } else {
+      ctx.drawImage(wave, x, y + 4, dw, wh); // no usable duration: whole picture
+    }
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -1132,17 +1143,23 @@ canvas.addEventListener('dragover', (e) => {
     draw();
   }
 });
-canvas.addEventListener('dragleave', () => { dropHint = null; draw(); });
+// Snap guides must not outlive the drag that produced them: dragleave (drag no
+// longer over the canvas) and drop (drag ended) both clear them.
+canvas.addEventListener('dragleave', () => { dropHint = null; snapGuides = []; draw(); });
 canvas.addEventListener('drop', (e) => {
   e.preventDefault();
   const mediaId = e.dataTransfer.getData('text/novacut-media');
   dropHint = null;
+  snapGuides = [];
   if (!mediaId) return;
   const rect = canvas.getBoundingClientRect();
   const my = e.clientY - rect.top;
   const track = trackAtY(my);
   if (!track) return;
   const t = Math.max(0, applySnap(xToTime(e.clientX - rect.left), null));
+  // applySnap above may have pushed one last guide; importDrop repaints
+  // synchronously, so clear before it paints rather than after
+  snapGuides = [];
   importDrop(track, mediaId, t);
 });
 

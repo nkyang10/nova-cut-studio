@@ -56,8 +56,17 @@ function atempoChain(speed) {
 }
 
 // ---------- text preparation (shared by collectTexts and the graph) ----------
-function captionFontFamily(style) {
-  return style && style.font === 'rounded' ? 'rounded' : 'ui';
+// Font-family resolution shared with the preview (WYSIWYG): both sides merge
+// these defaults and compare the same way, so a style/title without an
+// explicit `font` lands on the same face in preview and export.
+export function captionFontFamily(style) {
+  const st = Object.assign({}, DEFAULT_CAPTION, style || {});
+  return st.font === 'rounded' ? 'rounded' : 'ui';
+}
+
+export function titleFontFamily(title) {
+  const t = Object.assign({}, DEFAULT_TITLE, title || {});
+  return t.font === 'rounded' ? 'rounded' : 'ui';
 }
 
 function charsPerLine(width, size) {
@@ -119,6 +128,43 @@ function textOption(id, text, textFiles, warnings) {
 }
 
 // ---------- geometry: how a clip is placed inside the project frame ----------
+// Pure destination-rect math shared by fitGeometry (ffmpeg filters) and the
+// canvas preview (paintClip): where a mw×mh source lands inside the W×H
+// frame, with the exporter's clamping rules - cover never shrinks below the
+// frame and pan offsets are clamped into the visible overflow, so a pan the
+// export discards cannot move the preview.
+export function fitRect(opts = {}) {
+  const W = Math.max(2, Math.round(num(opts.W, 1920)));
+  const H = Math.max(2, Math.round(num(opts.H, 1080)));
+  const mw = num(opts.mw, 0), mh = num(opts.mh, 0);
+  const fit = FIT_IDS.includes(opts.fit) ? opts.fit : 'contain';
+  const scale = Math.max(0.01, num(opts.scale, 1));
+  const tx = Math.round(num(opts.tx, 0));
+  const ty = Math.round(num(opts.ty, 0));
+  if (!(mw > 0 && mh > 0)) {
+    // unknown source size: the exporter letterboxes the frame; ignore offsets
+    return { dw: W, dh: H, x: 0, y: 0 };
+  }
+  if (fit === 'stretch') return { dw: W, dh: H, x: tx, y: ty };
+  if (fit === 'cover') {
+    const fill = Math.max(W / mw, H / mh) * scale;
+    const dw = Math.max(W, Math.round(mw * fill));
+    const dh = Math.max(H, Math.round(mh * fill));
+    const cx = clamp(Math.round((dw - W) / 2 + tx), 0, Math.max(0, dw - W));
+    const cy = clamp(Math.round((dh - H) / 2 + ty), 0, Math.max(0, dh - H));
+    // x/y are the media's top-left inside the frame (the crop window origin)
+    return { dw, dh, x: -cx, y: -cy };
+  }
+  // contain (default, also the blur-fill foreground): fit inside, offsets via pad
+  const fitScale = Math.min(W / mw, H / mh) * scale;
+  const dw = Math.max(2, Math.round(mw * fitScale));
+  const dh = Math.max(2, Math.round(mh * fitScale));
+  const pw = Math.max(W, dw), ph = Math.max(H, dh);
+  const px = clamp(Math.round((pw - dw) / 2 + tx), 0, pw - dw);
+  const py = clamp(Math.round((ph - dh) / 2 + ty), 0, ph - dh);
+  return { dw, dh, x: px - Math.round((pw - W) / 2), y: py - Math.round((ph - H) / 2) };
+}
+
 export function fitGeometry(opts = {}) {
   const W = Math.max(2, Math.round(num(opts.W, 1920)));
   const H = Math.max(2, Math.round(num(opts.H, 1080)));
@@ -148,24 +194,20 @@ export function fitGeometry(opts = {}) {
     return parts;
   }
   if (fit === 'cover') {
-    const fill = Math.max(W / mw, H / mh) * scale;
-    const dw = Math.max(W, Math.round(mw * fill));
-    const dh = Math.max(H, Math.round(mh * fill));
-    const cx = clamp(Math.round((dw - W) / 2 + tx), 0, Math.max(0, dw - W));
-    const cy = clamp(Math.round((dh - H) / 2 + ty), 0, Math.max(0, dh - H));
-    parts.push(`scale=${dw}:${dh}`);
+    // crop window = fitRect's media top-left negated; keep both in sync
+    const r = fitRect(opts);
+    parts.push(`scale=${r.dw}:${r.dh}`);
     parts.push('setsar=1');
-    parts.push(`crop=${W}:${H}:${cx}:${cy}`);
+    parts.push(`crop=${W}:${H}:${-r.x}:${-r.y}`);
     return parts;
   }
   // contain (default): whole frame visible, transparent bars, offsets via pad
-  const fitScale = Math.min(W / mw, H / mh) * scale;
-  const dw = Math.max(2, Math.round(mw * fitScale));
-  const dh = Math.max(2, Math.round(mh * fitScale));
-  const pw = Math.max(W, dw), ph = Math.max(H, dh);
-  const px = clamp(Math.round((pw - dw) / 2 + tx), 0, pw - dw);
-  const py = clamp(Math.round((ph - dh) / 2 + ty), 0, ph - dh);
-  parts.push(`scale=${dw}:${dh}`);
+  const r = fitRect(opts);
+  const pw = Math.max(W, r.dw), ph = Math.max(H, r.dh);
+  // pad offset = media top-left plus the crop window's origin inside the pad
+  const px = r.x + Math.round((pw - W) / 2);
+  const py = r.y + Math.round((ph - H) / 2);
+  parts.push(`scale=${r.dw}:${r.dh}`);
   parts.push('setsar=1');
   parts.push(`pad=${pw}:${ph}:${px}:${py}:color=0x00000000`);
   parts.push(`crop=${W}:${H}:${Math.round((pw - W) / 2)}:${Math.round((ph - H) / 2)}`);
@@ -184,8 +226,11 @@ export function blurBackgroundFilters(W, H) {
 }
 
 // ---------- title overlays (animated, boxed, mirrored by the preview) ----------
-function animationExprs(anim, entrance, dur, centerX, centerY) {
-  // returns { alpha, y } expression strings (or null)
+function animationExprs(anim, entrance, dur) {
+  // returns { alpha, y } expression strings (or null). The y strings carry a
+  // CENTER_Y placeholder that titleFilter replaces with the text's vertical
+  // anchor (y - text_h/2), so animated titles share the fade titles' anchor
+  // instead of sitting text_h/2 lower.
   // NOTE: ffmpeg's expression evaluator only takes 2-argument min()/max() and
   // has no Math.* helpers - keep these expressions plain.
   const e = Math.max(0.16, Math.min(1.2, Number(entrance) || 0.4));
@@ -197,13 +242,13 @@ function animationExprs(anim, entrance, dur, centerX, centerY) {
   if (anim === 'pop') {
     return {
       alpha: alphaAll,
-      y: `${centerY}+46*pow(max(0,1-min(1,t/${round3(e)})),2)`
+      y: `CENTER_Y+46*pow(max(0,1-min(1,t/${round3(e)})),2)`
     };
   }
   if (anim === 'slideup') {
     return {
       alpha: alphaAll,
-      y: `${centerY}+70*max(0,1-min(1,t/${round3(e)}))`
+      y: `CENTER_Y+70*max(0,1-min(1,t/${round3(e)}))`
     };
   }
   if (anim === 'none') return { alpha: null, y: null };
@@ -216,7 +261,7 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   const text = titleText(clip, W);
   if (!text) return null;
   const fontDir = opts.fontDir || '';
-  const font = fontFor(text, { fontDir, family: title.font === 'rounded' ? 'rounded' : 'ui' });
+  const font = fontFor(text, { fontDir, family: titleFontFamily(clip.title) });
   const tOpt = textOption('t:' + clip.id, text, textFiles, warnings);
   const size = Math.max(1, Math.round(num(title.size, DEFAULT_TITLE.size)));
   const color = colorOf(title.color, DEFAULT_TITLE.color, warnings, `Title ${clip.id}`);
@@ -225,7 +270,7 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   const dur = Math.max(0.2, num(clip.duration, 1));
   const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
   const entrance = Math.min(0.8, Math.max(0.22, dur * 0.28));
-  const exprs = animationExprs(anim, entrance, dur, x, y);
+  const exprs = animationExprs(anim, entrance, dur);
   const parts = [
     `drawtext=fontfile='${font}'`,
     tOpt,
@@ -410,14 +455,17 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
           chains.push(`[${idx}:v]${pre.join(',')},${geo.join(',')}[${geoLabel}]`);
         }
 
-        // post: rotation, opacity, fades, title, alpha + timebase normalisation
+        // post: rotation, title, opacity, fades, alpha + timebase normalisation.
+        // The title is burned in BEFORE the opacity/fade filters so it fades with
+        // the clip exactly like the canvas preview does (WYSIWYG); it is still
+        // drawn after rotate, so it never rotates with the footage.
         const post = ['format=yuva444p'];
         if (rot) post.push(`rotate=${(rot * Math.PI / 180).toFixed(4)}:c=black@0`);
+        const tFilter = titleFilter(clip, W, H, textFiles, warnings, { fontDir });
+        if (tFilter) post.push(tFilter);
         if (opacity < 1) post.push(`colorchannelmixer=aa=${opacity}`);
         if (fadeIn > 0) post.push(`fade=t=in:st=0:d=${fadeIn}:alpha=1`);
         if (fadeOut > 0) post.push(`fade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(3)}:d=${fadeOut}:alpha=1`);
-        const tFilter = titleFilter(clip, W, H, textFiles, warnings, { fontDir });
-        if (tFilter) post.push(tFilter);
         post.push('format=yuva420p');
         post.push('settb=AVTB');
         chains.push(`[${geoLabel}]${post.join(',')}[vc${idx}]`);

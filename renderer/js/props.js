@@ -67,7 +67,11 @@ function bindNumber(id, setter) {
   if (!el) return;
   el.addEventListener('change', () => {
     if (suppress) return;
-    setter(parseFloat(el.value));
+    const v = parseFloat(el.value);
+    // cleared/invalid fields parse to NaN; never hand non-finite values to setters
+    // (defence in depth - the store validates too)
+    if (!Number.isFinite(v)) return;
+    setter(v);
   });
 }
 // Range sliders: push ONE history entry at the start of a gesture, before the
@@ -128,7 +132,8 @@ function ensureMultiPanel() {
     b.addEventListener('click', () => {
       const ids = [...state.selection];
       if (!ids.length) return;
-      pushHistory();
+      // setClipFit() pushes its own history entry per clip; an outer pushHistory
+      // here would make the first undo a no-op
       for (const id of ids) setClipFit(id, f.id);
     });
     fitWrap.appendChild(b);

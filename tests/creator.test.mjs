@@ -158,7 +158,8 @@ test('newProject honours a preset and seeds creator settings', () => {
   assert.deepEqual(p.markers, []);
   assert.equal(typeof p.brand, 'object');
   assert.equal(typeof p.mix, 'object');
-  assert.ok(Array.isArray(p.subtitleStyle && p.subtitleStyle.style === undefined ? [] : []));
+  assert.ok(Array.isArray(p.subtitles) && p.subtitles.length === 0, 'subtitle cues seeded empty');
+  assert.equal(p.subtitleStyle.style, 'classic');
   store.newProject();
 });
 

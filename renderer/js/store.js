@@ -362,6 +362,25 @@ export function setClipProp(clipId, key, value, commit = true) {
     const v = Number(value);
     if (!Number.isFinite(v)) return false;
     value = v;
+  } else if (key === 'title') {
+    // cleared inspector fields parse to NaN; sanitise the patch so non-finite
+    // numbers never reach the model (preview draws nothing at NaN coords while
+    // the export silently falls back). Non-finite x/y are ignored, size clamped.
+    if (value && typeof value === 'object') {
+      const clean = {};
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'size') {
+          const n = Number(v);
+          if (Number.isFinite(n)) clean.size = clamp(n, 1, 1000);
+        } else if (k === 'x' || k === 'y') {
+          const n = Number(v);
+          if (Number.isFinite(n)) clean[k] = n;
+        } else {
+          clean[k] = v;
+        }
+      }
+      value = clean;
+    }
   }
 
   if (key === 'duration') return setClipDuration(clipId, value);
@@ -667,7 +686,9 @@ export function setPlayhead(t, emitEvent = true) {
 
 // ---------- serialize ----------
 export function serialize() {
-  return JSON.stringify({ format: 'novacut-project', version: 1, project: state.project }, null, 2);
+  // version 2 matches timeline.js serializeProject(): both serializers must
+  // stamp the same project format version
+  return JSON.stringify({ format: 'novacut-project', version: 2, project: state.project }, null, 2);
 }
 
 export function deserialize(json) {
@@ -949,7 +970,8 @@ export function applyMontage(trackId, plan, opts = {}) {
   if (!track || track.locked || !plan || !Array.isArray(plan.clips) || !plan.clips.length) return null;
   pushHistory();
   const created = [];
-  for (const item of plan.clips) {
+  const createdFrom = []; // { clip, planIndex } pairs: skipped items shift indices
+  for (const [planIndex, item] of plan.clips.entries()) {
     const media = getMedia(item.mediaId);
     if (!media || !compatible(track, media)) continue;
     const clip = makeClip(media, Math.max(0, Number(item.start) || 0), Math.max(0, Number(item.inPoint) || 0));
@@ -960,14 +982,19 @@ export function applyMontage(trackId, plan, opts = {}) {
     clip.transition = null;
     track.clips.push(clip);
     created.push(clip);
+    createdFrom.push({ clip, planIndex });
   }
   if (!created.length) return null;
-  // apply outgoing transitions after every clip exists
-  plan.clips.forEach((item, i) => {
-    const clip = created[i];
-    if (!clip) return;
-    if (item.transition && i < created.length - 1) clip.transition = { ...item.transition };
-  });
+  // apply outgoing transitions after every clip exists. Pair each transition with
+  // the clip actually created from its plan item: indexing created[] by plan
+  // position lands transitions on the wrong clips once any item is skipped.
+  // The last CREATED clip still carries no outgoing transition.
+  for (let k = 0; k < createdFrom.length; k++) {
+    if (k === createdFrom.length - 1) continue; // last created clip: no transition
+    const { clip, planIndex } = createdFrom[k];
+    const item = plan.clips[planIndex];
+    if (item.transition) clip.transition = { ...item.transition };
+  }
   reconcileTrack(track);
   state.selection.clear();
   for (const c of created) state.selection.add(c.id);

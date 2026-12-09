@@ -842,8 +842,9 @@ async function cmdExport(args, command) {
     ducking: args.ducking !== undefined ? parseBool(args.ducking, '--ducking') : undefined,
     fitOverride: args.fit && args.fit !== true ? String(args.fit) : null
   };
-  if (base.fitOverride && presets && Array.isArray(presets.FIT_IDS) && !presets.FIT_IDS.includes(base.fitOverride)) {
-    throw new CliError(`invalid --fit "${base.fitOverride}" (expected ${presets.FIT_IDS.join('|')})`);
+  // FIT_IDS lives in util.js (presets.js does not export it), so validate against util.
+  if (base.fitOverride && util && Array.isArray(util.FIT_IDS) && !util.FIT_IDS.includes(base.fitOverride)) {
+    throw new CliError(`invalid --fit "${base.fitOverride}" (expected ${util.FIT_IDS.join('|')})`);
   }
   const warnings = [...(store.state.lastWarnings || [])];
 
@@ -1090,7 +1091,9 @@ async function cmdBrand(args, command) {
     }
     if (args.corner !== undefined && args.corner !== true) {
       const corner = String(args.corner);
-      const corners = presets && Array.isArray(presets.BRAND_CORNERS) ? presets.BRAND_CORNERS : ['br', 'bl', 'tr', 'tl'];
+      // All eight brand-watermark positions the model/exporter support. (The
+      // canonical list is validate.js BRAND_CORNERS; presets.js has no such export.)
+      const corners = ['tl', 'tc', 'tr', 'ml', 'mr', 'bl', 'bc', 'br'];
       const ids = corners.map(c => (typeof c === 'string' ? c : c.id));
       if (!ids.includes(corner)) throw new CliError(`invalid --corner "${corner}" (expected ${ids.join('|')})`);
       patch.corner = corner;
@@ -1116,8 +1119,10 @@ async function cmdMix(args, command) {
     const patch = {};
     if (args.ducking !== undefined) patch.ducking = parseBool(args.ducking, '--ducking');
     if (args.loudnorm !== undefined) patch.loudnorm = parseBool(args.loudnorm, '--loudnorm');
-    if (args.music !== undefined && args.music !== true) patch.musicVolume = clamp01(num(args.music, '--music'), 0, 1);
-    if (args.voice !== undefined && args.voice !== true) patch.voiceVolume = clamp01(num(args.voice, '--voice'), 0, 1);
+    // music/voice gain may reach 2 to match the model (validate.js clamps
+    // musicVolume/voiceVolume to 0..2), not just 0..1.
+    if (args.music !== undefined && args.music !== true) patch.musicVolume = clamp01(num(args.music, '--music'), 0, 2);
+    if (args.voice !== undefined && args.voice !== true) patch.voiceVolume = clamp01(num(args.voice, '--voice'), 0, 2);
     if (!Object.keys(patch).length) throw new CliError('mix needs at least one of --ducking/--loudnorm/--music/--voice');
     store.setMix(patch);
     return { ...(store.state.project.mix || {}) };

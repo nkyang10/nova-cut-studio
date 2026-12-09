@@ -1,6 +1,9 @@
 // preview.js - canvas playback compositor (WYSIWYG with the exporter)
-import { state, on, getMedia, clipEnd, timelineDuration, setPlayhead } from './store.js';
-import { clamp, easeOutCubic, rgba, FIT_IDS } from './util.js';
+import { state, on, emit, getMedia, clipEnd, timelineDuration, setPlayhead } from './store.js';
+import { clamp, rgba, FIT_IDS, TITLE_ANIM_IDS, fontFor } from './util.js';
+// The exporter owns the geometry/font decisions; the preview must resolve
+// through the same helpers or WYSIWYG drifts (fitRect = clamped placement).
+import { fitRect, captionFontFamily, titleFontFamily } from './exporter.js';
 import { safeZonesFor } from './presets.js';
 import { wrapSubText } from './subtitles.js';
 
@@ -103,6 +106,16 @@ export function releaseMedia(mediaId) {
   if (!el) return;
   if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') { try { el.pause(); } catch (e) {} }
   els.delete(mediaId);
+  // Detach from #media-pool and release the decoded buffer: an element left
+  // in the DOM keeps its src (and memory) pinned even after the map entry is
+  // gone. removeAttribute+load drops the source and frees the decoder.
+  try {
+    if (el.parentNode) el.parentNode.removeChild(el);
+    if (el.tagName === 'VIDEO' || el.tagName === 'AUDIO') {
+      el.removeAttribute('src');
+      el.load();
+    }
+  } catch (e) {}
 }
 
 export function resizeCanvas() {
@@ -265,10 +278,13 @@ function render(t) {
       if (clip.fadeOut > 0) alpha *= clamp((clipEnd(clip) - t) / clip.fadeOut, 0, 1);
       if (alpha <= 0.003) continue;
       paintClip(clip, media, t, alpha, wipe);
+      // The export burns drawtext into the clip's own chain before the
+      // track-level xfade, so a title belongs to its clip: it composites
+      // bottom-track-first, wiped and faded together with the clip.
+      drawClipTitle(clip, t, alpha, wipe);
     }
   }
   syncAudio(t);
-  drawTitles(t);
   drawSubtitles(t);
   drawBrand(t);
   if (state.safeZones) drawSafeZones();
@@ -293,6 +309,28 @@ function wipeRect(type, p, W, H) {
   else if (type === 'slideleft') ctx.rect((1 - p) * W, 0, W, H);
   else if (type === 'slideright') ctx.rect(0, 0, W, H);
   else ctx.rect(0, 0, W, H);
+}
+
+// Wipe/slide clip region for one clip. Shared by paintClip and the clip's
+// title so the title wipes with its clip, exactly like the export (the title
+// is part of the clip stream before the track-level xfade runs).
+function applyWipeClip(wipe, W, H) {
+  if (wipe.invert) {
+    // outgoing clip keeps the complement of the incoming wipe region
+    ctx.beginPath();
+    ctx.rect(0, 0, W, H);
+    wipeRect(wipe.type, wipe.p, W, H);
+    ctx.clip('evenodd');
+  } else if (wipe.slideOut) {
+    const dx = -wipe.p * W * (wipe.type === 'slideright' ? -1 : 1);
+    ctx.beginPath();
+    ctx.rect(dx, 0, W, H);
+    ctx.clip();
+  } else {
+    ctx.beginPath();
+    wipeRect(wipe.type, wipe.p, W, H);
+    ctx.clip();
+  }
 }
 
 // Draw one clip with the same fit rules the exporter uses.
@@ -330,65 +368,58 @@ function paintClip(clip, media, t, alpha, wipe) {
   const vh = el.videoHeight || media.height || 9;
   const fit = FIT_IDS.includes(clip.fit) ? clip.fit : 'contain';
   const tf = clip.transform || { x: 0, y: 0, scale: 1, rotation: 0 };
-  const scale = clamp(Number(tf.scale) || 1, 0.01, 20);
 
   ctx.save();
-  if (wipe) {
-    if (wipe.invert) {
-      // outgoing clip keeps the complement of the incoming wipe region
-      ctx.beginPath();
-      ctx.rect(0, 0, W, H);
-      wipeRect(wipe.type, wipe.p, W, H);
-      ctx.clip('evenodd');
-    } else if (wipe.slideOut) {
-      const dx = -wipe.p * W * (wipe.type === 'slideright' ? -1 : 1);
-      ctx.beginPath();
-      ctx.rect(dx, 0, W, H);
-      ctx.clip();
-    } else {
-      ctx.beginPath();
-      wipeRect(wipe.type, wipe.p, W, H);
-      ctx.clip();
-    }
-  }
+  if (wipe) applyWipeClip(wipe, W, H);
   ctx.globalAlpha = clamp(alpha * clip.opacity, 0, 1);
 
-  // blurred background fill (vertical crops of landscape footage)
+  // blurred background fill (vertical crops of landscape footage). The
+  // exporter's blur background is a plain centred cover crop with no
+  // transform, so mirror that exactly (no pan offset here).
   if (fit === 'blur') {
     const fill = Math.max(W / vw, H / vh);
     const bw = vw * fill, bh = vh * fill;
     ctx.save();
     ctx.filter = 'blur(26px) brightness(.9) saturate(.9)';
-    ctx.drawImage(el, (W - bw) / 2 + tf.x * 0.5, (H - bh) / 2 + tf.y * 0.5, bw, bh);
+    ctx.drawImage(el, (W - bw) / 2, (H - bh) / 2, bw, bh);
     ctx.restore();
     ctx.filter = 'none';
   }
 
-  let dw, dh;
-  if (fit === 'cover') {
-    const fill = Math.max(W / vw, H / vh) * scale;
-    dw = vw * fill; dh = vh * fill;
-  } else if (fit === 'stretch') {
-    dw = W; dh = H;
-  } else {
-    const s = Math.min(W / vw, H / vh) * scale;
-    dw = vw * s; dh = vh * s;
-  }
+  // Same clamped placement the exporter's fitGeometry produces (shared
+  // fitRect): cover never letterboxes below the frame and pan offsets are
+  // clamped into the visible overflow, so preview cannot drift from export.
+  const g = fitRect({ W, H, mw: vw, mh: vh, fit, scale: tf.scale, tx: tf.x, ty: tf.y });
 
-  ctx.translate(W / 2 + tf.x, H / 2 + tf.y);
+  const px = W / 2 + tf.x, py = H / 2 + tf.y; // rotation pivot (unchanged)
+  ctx.translate(px, py);
   if (tf.rotation) ctx.rotate((tf.rotation * Math.PI) / 180);
   if (wipe && !wipe.slideOut && (wipe.type === 'slideleft' || wipe.type === 'slideright')) {
     ctx.translate((wipe.type === 'slideleft' ? (1 - wipe.p) : -(1 - wipe.p)) * W * 0.5, 0);
   }
   try {
-    ctx.drawImage(el, -dw / 2, -dh / 2, dw, dh);
+    ctx.drawImage(el, g.x - px, g.y - py, g.dw, g.dh);
   } catch (e) { /* not drawable yet */ }
   ctx.restore();
 }
 
 // ---------- text helpers (mirror exporter wrap + styling) ----------
+// Canvas counterparts of util.js fontFor()'s picks (msyh.ttc / seguiemj.ttf):
+// CJK and emoji text must draw with the same faces in preview and export.
+const FONT_CJK_FACE = 'Microsoft YaHei';
+const FONT_EMOJI_FACE = 'Segoe UI Emoji';
+function textFace(text, family) {
+  const picked = fontFor(text, { family });
+  if (picked.indexOf('msyh') !== -1) return FONT_CJK_FACE;
+  if (picked.indexOf('seguiemj') !== -1) return FONT_EMOJI_FACE;
+  return family; // 'rounded' | 'ui' - fontString knows the stacks
+}
+
 function fontString(size, family, weight = 700) {
-  const face = family === 'rounded' ? `${FONT_TITLE}, ${FONT_UI}, 'Segoe UI', sans-serif` : `${FONT_UI}, 'Segoe UI', sans-serif`;
+  // family is 'rounded'/'ui' or a resolved CJK/emoji face from textFace()
+  const face = family === 'rounded' ? `${FONT_TITLE}, ${FONT_UI}, 'Segoe UI', sans-serif`
+    : family === 'ui' ? `${FONT_UI}, 'Segoe UI', sans-serif`
+    : `${family}, 'Segoe UI', sans-serif`;
   return `${weight} ${Math.max(1, Math.round(size))}px ${face}`;
 }
 
@@ -397,20 +428,24 @@ function charsPerLine(W, size) {
 }
 
 function entranceProgress(anim, t, start, duration) {
+  // Mirrors the exporter's animationExprs(): linear ramps (46/70px offsets),
+  // plain alpha min(t/e, (d-t)/fadeOut) and no pop alpha boost, so title
+  // motion matches the burned-in drawtext expressions exactly.
   const entrance = Math.min(0.8, Math.max(0.22, duration * 0.28));
   const p = clamp((t - start) / entrance, 0, 1);
   const out = clamp((start + duration - t) / Math.min(entrance, duration / 2), 0, 1);
-  let alpha = Math.min(1, Math.min(p * (anim === 'pop' ? 1.6 : 1), out));
+  const alpha = anim === 'none' ? 1 : Math.min(1, Math.min(p, out));
   let dy = 0;
-  if (anim === 'pop') dy = 46 * Math.pow(1 - easeOutCubic(p), 2);
-  else if (anim === 'slideup') dy = 70 * (1 - easeOutCubic(p));
-  return { alpha: anim === 'none' ? 1 : alpha, dy };
+  if (anim === 'pop') dy = 46 * Math.pow(Math.max(0, 1 - p), 2);
+  else if (anim === 'slideup') dy = 70 * Math.max(0, 1 - p);
+  return { alpha, dy };
 }
 
 function drawTextBlock(opts) {
-  const { text, x, y, size, color, family, weight, uppercase, align } = opts;
+  const { text, x, y, size, color, family, weight, uppercase, align, lines: pre } = opts;
   const raw = uppercase ? String(text).toUpperCase() : String(text);
-  const lines = wrapSubText(raw, charsPerLine(canvas.width, size)).split('\n');
+  // Callers that need the block's metrics (caption bottom anchor) pass lines.
+  const lines = Array.isArray(pre) ? pre : wrapSubText(raw, charsPerLine(canvas.width, size)).split('\n');
   const lh = size * 1.22;
   ctx.save();
   ctx.font = fontString(size, family, weight);
@@ -442,36 +477,44 @@ function drawTextBlock(opts) {
   ctx.restore();
 }
 
-function drawTitles(t) {
-  const p = state.project;
-  for (const track of p.tracks) {
-    if (track.kind !== 'video' || !track.visible) continue;
-    for (const clip of track.clips) {
-      const title = clip.title;
-      if (!title || !title.on || !title.text) continue;
-      if (t < clip.start || t >= clipEnd(clip)) continue;
-      const anim = title.animation || 'fade';
-      const dur = clipEnd(clip) - clip.start;
-      const { alpha, dy } = entranceProgress(anim, t, clip.start, dur);
-      if (alpha <= 0.004) continue;
-      ctx.globalAlpha = clamp(alpha, 0, 1);
-      drawTextBlock({
-        text: title.text,
-        x: title.x,
-        y: title.y + dy,
-        size: title.size,
-        color: title.color,
-        family: title.font === 'ui' ? 'ui' : 'rounded',
-        weight: 700,
-        uppercase: !!title.uppercase,
-        bg: !!title.bg,
-        bgColor: title.bgColor,
-        bgOpacity: title.bgOpacity,
-        outline: true
-      });
-      ctx.globalAlpha = 1;
+// Draws one clip's title as part of that clip (called from the bottom-first
+// track loop): the export burns drawtext into the clip chain, so the title
+// sits above its own clip, below upper tracks, and fades with the clip's
+// opacity/transitions.
+function drawClipTitle(clip, t, alpha, wipe) {
+  const title = clip.title;
+  if (!title || !title.on || !title.text) return;
+  const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
+  const dur = clipEnd(clip) - clip.start;
+  const { alpha: enter, dy } = entranceProgress(anim, t, clip.start, dur);
+  const op = Number.isFinite(Number(clip.opacity)) ? clamp(Number(clip.opacity), 0, 1) : 1;
+  const total = clamp(enter * alpha * op, 0, 1);
+  if (total <= 0.004) return;
+  const W = canvas.width;
+  ctx.save();
+  if (wipe) {
+    applyWipeClip(wipe, W, canvas.height);
+    if (!wipe.slideOut && (wipe.type === 'slideleft' || wipe.type === 'slideright')) {
+      // same slide offset paintClip applies, so the title rides with the clip
+      ctx.translate((wipe.type === 'slideleft' ? (1 - wipe.p) : -(1 - wipe.p)) * W * 0.5, 0);
     }
   }
+  ctx.globalAlpha = total;
+  drawTextBlock({
+    text: title.text,
+    x: title.x,
+    y: title.y + dy,
+    size: title.size,
+    color: title.color,
+    family: textFace(title.text, titleFontFamily(title)),
+    weight: 700,
+    uppercase: !!title.uppercase,
+    bg: !!title.bg,
+    bgColor: title.bgColor,
+    bgOpacity: title.bgOpacity,
+    outline: true
+  });
+  ctx.restore();
 }
 
 function drawSubtitles(t) {
@@ -479,26 +522,39 @@ function drawSubtitles(t) {
   const st = p.subtitleStyle;
   if (!st || !st.on || !p.subtitles || !p.subtitles.length) return;
   const size = Math.max(8, Math.round(st.size || 48));
+  // Exporter: Math.max(0, Math.round(num(st.bottom, 60))) - bottom=0 is valid.
+  const bn = Number(st.bottom);
+  const bottom = Math.max(0, Math.round(Number.isFinite(bn) ? bn : 60));
+  const family = captionFontFamily(st);
+  const anim = TITLE_ANIM_IDS.includes(st.animation) ? st.animation : 'fade';
   for (const cue of p.subtitles) {
     if (t < cue.start || t >= cue.end) continue;
     const dur = Math.max(0.05, cue.end - cue.start);
     const entrance = Math.min(0.5, Math.max(0.12, dur * 0.25));
-    const anim = st.animation || 'fade';
+    // Linear ramps mirroring the exporter's drawtext alpha/y expressions
+    // (48px slideup / 26px pop, no easing, no pop alpha boost).
     const prog = clamp((t - cue.start) / entrance, 0, 1);
     const out = clamp((cue.end - t) / Math.min(entrance, dur / 2), 0, 1);
-    let alpha = anim === 'none' ? 1 : Math.min(1, Math.min(prog * (anim === 'pop' ? 1.6 : 1), out));
+    const alpha = anim === 'none' ? 1 : Math.min(1, Math.min(prog, out));
     if (alpha <= 0.004) continue;
     let dy = 0;
-    if (anim === 'slideup') dy = 48 * (1 - easeOutCubic(prog));
-    else if (anim === 'pop') dy = 26 * Math.pow(1 - easeOutCubic(prog), 2);
+    if (anim === 'slideup') dy = 48 * Math.max(0, 1 - prog);
+    else if (anim === 'pop') dy = 26 * Math.pow(Math.max(0, 1 - prog), 2);
+    // Anchor the block's BOTTOM at H - bottom like the exporter's
+    // baseY = h-bottom-text_h, so 2-3 line captions sit where the export
+    // puts them (the old middle anchor floated multi-line text upward).
+    const raw = st.uppercase ? String(cue.text).toUpperCase() : String(cue.text);
+    const lines = wrapSubText(raw, charsPerLine(canvas.width, size)).split('\n');
+    const y = canvas.height - bottom - (lines.length * size * 1.22) / 2 + dy;
     ctx.globalAlpha = clamp(alpha, 0, 1);
     drawTextBlock({
       text: cue.text,
+      lines,
       x: canvas.width / 2,
-      y: canvas.height - (st.bottom || 60) - size * 0.62 + dy,
+      y,
       size,
       color: st.color || '#ffffff',
-      family: st.font === 'ui' ? 'ui' : 'rounded',
+      family: textFace(raw, family),
       weight: 700,
       uppercase: !!st.uppercase,
       bg: !!st.bg,

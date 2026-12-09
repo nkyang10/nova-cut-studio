@@ -338,6 +338,10 @@ function renderSubs() {
   for (const cue of cues) {
     const row = document.createElement('div');
     row.className = 'sub-cue';
+    // remember the cue times so the playhead can move the "active" highlight
+    // without rebuilding the list (which would destroy focused textareas)
+    row.dataset.start = cue.start;
+    row.dataset.end = cue.end;
     if (state.playhead >= cue.start && state.playhead < cue.end) row.classList.add('active');
     const times = document.createElement('div');
     times.className = 'sub-times';
@@ -383,6 +387,21 @@ function renderSubs() {
   if (hintEl) hintEl.textContent = `${cues.length} cue${cues.length === 1 ? '' : 's'} · styles apply to every caption`;
   renderCaptionStyles();
   syncCaptionControls();
+}
+
+// Playback fires 'playhead' ~60x/s. Rebuilding the caption list each tick
+// would destroy a focused textarea and lose typed characters, so only move
+// the "active" highlight between rows; real cue/style changes rebuild via
+// the existing 'change' handler.
+function updateActiveCueHighlight() {
+  const list = $('subs-list');
+  if (!list || subsTab !== 'subs') return;
+  for (const row of list.children) {
+    const start = parseFloat(row.dataset.start);
+    const end = parseFloat(row.dataset.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    row.classList.toggle('active', state.playhead >= start && state.playhead < end);
+  }
 }
 
 function splitLongCues() {
@@ -435,8 +454,10 @@ function wireSubsUI() {
   $('sub-upper').addEventListener('change', e => setSubtitleStyle({ uppercase: e.target.checked }));
   $('sub-size').addEventListener('change', e => setSubtitleStyle({ size: clamp(parseInt(e.target.value) || 48, 8, 400) }));
   $('sub-bottom').addEventListener('change', e => setSubtitleStyle({ bottom: clamp(parseInt(e.target.value) || 60, 0, 4000) }));
-  $('sub-color').addEventListener('input', e => setSubtitleStyle({ color: e.target.value }));
-  $('sub-bgcolor').addEventListener('input', e => setSubtitleStyle({ bgColor: e.target.value }));
+  // 'change' (not 'input'): the picker fires 'input' on every drag step and
+  // setSubtitleStyle() pushes history each time — one undo entry per gesture.
+  $('sub-color').addEventListener('change', e => setSubtitleStyle({ color: e.target.value }));
+  $('sub-bgcolor').addEventListener('change', e => setSubtitleStyle({ bgColor: e.target.value }));
   $('sub-anim').addEventListener('change', e => setSubtitleStyle({ animation: e.target.value }));
 }
 
@@ -562,20 +583,25 @@ async function analyseBeats() {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) throw new Error('AudioContext unavailable');
     const ac = new AC();
-    const audio = await ac.decodeAudioData(buf.slice(0));
-    const ch = Math.max(1, audio.numberOfChannels);
-    const mono = new Float32Array(audio.length);
-    for (let c = 0; c < ch; c++) {
-      const data = audio.getChannelData(c);
-      for (let i = 0; i < data.length; i++) mono[i] += data[i] / ch;
+    try {
+      const audio = await ac.decodeAudioData(buf.slice(0));
+      const ch = Math.max(1, audio.numberOfChannels);
+      const mono = new Float32Array(audio.length);
+      for (let c = 0; c < ch; c++) {
+        const data = audio.getChannelData(c);
+        for (let i = 0; i < data.length; i++) mono[i] += data[i] / ch;
+      }
+      const analysis = detectBeats(mono, audio.sampleRate);
+      setBeats(analysis, music.id);
+      toggleBeatGrid(true);
+      renderBeatsInfo();
+      toast(analysis.bpm ? `Found ${analysis.bpm} BPM — beat grid on` : 'Beat analysis finished', 'good');
+      setStatus(`Beat analysis: ${analysis.bpm || '?'} BPM, ${(analysis.beats || []).length} beats`);
+    } finally {
+      // always release the context: leaked contexts accumulate and Chromium
+      // eventually refuses to create new ones after repeated failures
+      try { await ac.close(); } catch (e) { /* already closed */ }
     }
-    const analysis = detectBeats(mono, audio.sampleRate);
-    ac.close();
-    setBeats(analysis, music.id);
-    toggleBeatGrid(true);
-    renderBeatsInfo();
-    toast(analysis.bpm ? `Found ${analysis.bpm} BPM — beat grid on` : 'Beat analysis finished', 'good');
-    setStatus(`Beat analysis: ${analysis.bpm || '?'} BPM, ${(analysis.beats || []).length} beats`);
   } catch (e) {
     toast('Beat analysis failed: ' + e.message, 'bad', 5000);
     setStatus('Beat analysis failed');
@@ -754,6 +780,7 @@ async function doSave() {
   state.dirty = false;
   updateTitle();
   await rememberProject();
+  await clearAutosavePointer();
   setStatus(`Project saved: ${p}`);
   return true;
 }
@@ -798,6 +825,7 @@ async function openProjectPath(p) {
 function doNew(preset = null) {
   if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
   newProject(preset);
+  clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
   renderStudio();
@@ -819,6 +847,13 @@ function updateTitle() {
 // ---------- autosave + recovery ----------
 const AUTOSAVE_MS = 20000;
 let autosaveTimer = null;
+
+// Once the project is saved (or reset), the autosave snapshot is stale: clear
+// the pointer so offerRecovery() can never offer it on a later launch and
+// overwrite the newer file with an old one.
+async function clearAutosavePointer() {
+  try { await window.api.sessionSet({ autosave: null }); } catch (e) { /* best effort */ }
+}
 
 async function autosaveTick() {
   if (!state.dirty) return;
@@ -1394,7 +1429,16 @@ async function saveFrame() {
   const p = await window.api.saveFrameDialog(name);
   if (!p) return;
   const type = /\.jpe?g$/i.test(p) ? 'image/jpeg' : 'image/png';
-  const data = preview.frameDataUrl(type, 0.92);
+  // frameDataUrl renders the live canvas, so guides would be baked into the
+  // saved file — hide them for the synchronous render, then restore.
+  const prevSafe = state.safeZones;
+  let data;
+  try {
+    state.safeZones = false;
+    data = preview.frameDataUrl(type, 0.92);
+  } finally {
+    state.safeZones = prevSafe;
+  }
   if (!data) { toast('Could not render the frame', 'bad'); return; }
   try {
     await window.api.writeFrame(p, data);
@@ -1501,11 +1545,25 @@ function updateMontageSummary() {
   });
   const summary = $('mg-summary');
   if (!summary) return;
-  const bits = [`<b>${plan.shots}</b> shot${plan.shots === 1 ? '' : 's'}`, `<b>${fmtDur(plan.total)}</b> long`];
-  if (useBeats) bits.push('beat-synced');
-  if (music) bits.push(`music: ${music.name}`);
-  summary.innerHTML = bits.join(' · ');
-  if (!items.length) summary.innerHTML = 'Pick at least one clip to build a montage.';
+  // build with DOM nodes: music.name is file content, never markup
+  summary.textContent = '';
+  if (!items.length) {
+    summary.textContent = 'Pick at least one clip to build a montage.';
+    return;
+  }
+  const appendBit = (node) => {
+    if (summary.childNodes.length) summary.appendChild(document.createTextNode(' · '));
+    summary.appendChild(node);
+  };
+  const boldBit = (text) => {
+    const b = document.createElement('b');
+    b.textContent = text;
+    return b;
+  };
+  appendBit(boldBit(`${plan.shots} shot${plan.shots === 1 ? '' : 's'}`));
+  appendBit(boldBit(`${fmtDur(plan.total)} long`));
+  if (useBeats) appendBit(document.createTextNode('beat-synced'));
+  if (music) appendBit(document.createTextNode(`music: ${music.name}`));
 }
 
 function wireMontage() {
@@ -1907,7 +1965,8 @@ function cycleFit() {
   const clips = state.selection.size ? [...state.selection].map(getClip).filter(Boolean) : [];
   if (!clips.length) { toast('Select a clip to change its fit mode', 'warn', 2000); return; }
   const order = FIT_MODES.map(f => f.id);
-  pushHistory();
+  // setClipFit() pushes history itself — no outer pushHistory, or the first
+  // Ctrl+Z would undo an identical snapshot (a no-op step).
   for (const c of clips) {
     const idx = order.indexOf(c.fit || 'contain');
     const next = order[(idx + 1) % order.length];
@@ -2004,7 +2063,7 @@ async function boot() {
   on('selection', () => refreshPreviewEmpty());
   on('preset', () => { updateFormatChip(); renderStudio(); });
   on('beats', () => { renderBeatsInfo(); renderStudio(); });
-  on('playhead', () => { if (subsTab === 'subs') renderSubs(); });
+  on('playhead', updateActiveCueHighlight);
 
   try {
     const v = await window.api.version();
