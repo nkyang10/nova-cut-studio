@@ -102,6 +102,7 @@ const COLORS = {
   selBorder: '#FF3D7F',
   playhead: '#FF5C93',
   sceneTick: 'rgba(142,102,214,.6)',
+  protectedZone: 'rgba(38,166,154,.55)', // S29B: protected-pause stripes (teal - distinct from the dark silence stripes)
   transition: '#FFC94D',
   transitionStroke: '#E0A63A',
   gridLine: '#FFE9F2',
@@ -730,6 +731,32 @@ function drawClip(clip, track, ty, sl) {
     for (const s of acSilences) {
       const t0 = clip.start + (s.start - inPoint) / speed;
       const t1 = clip.start + (s.end - inPoint) / speed;
+      const x0 = timeToX(Math.max(t0, clip.start));
+      const x1 = timeToX(Math.min(t1, clip.start + clip.duration));
+      if (x1 - x0 > 0.5) ctx.fillRect(x0, y, x1 - x0, h);
+    }
+    ctx.restore();
+  }
+
+  // Protected pauses (Sprint 29B, task-64): stripe the regions of this clip's
+  // media that Auto Cut must never cut through (media.protectedPauses -
+  // SOURCE seconds, the store's per-media shape). Same source->timeline
+  // conversion as the silence stripes above, in a distinct teal so a protected
+  // pause reads as "keep this" against the dark "would be removed" stripes.
+  // (LOD: rides the stripes gate - tier 2 drops it together with the silence
+  // stripes; protection is an Auto Cut decoration, not clip chrome.)
+  const acProtected = detail.stripes && media && Array.isArray(media.protectedPauses)
+    ? media.protectedPauses : null;
+  if (acProtected && acProtected.length && media.kind !== 'image') {
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    ctx.fillStyle = COLORS.protectedZone;
+    const speed = clip.speed || 1;
+    const inPoint = clip.inPoint || 0;
+    for (const p of acProtected) {
+      const t0 = clip.start + (p.start - inPoint) / speed;
+      const t1 = clip.start + (p.end - inPoint) / speed;
       const x0 = timeToX(Math.max(t0, clip.start));
       const x1 = timeToX(Math.min(t1, clip.start + clip.duration));
       if (x1 - x0 > 0.5) ctx.fillRect(x0, y, x1 - x0, h);

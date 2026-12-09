@@ -1997,3 +1997,101 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .tr-chip.orphan { opacity: 0.55; border-style: dashed; }
 .tr-selinfo { font-size: 12px; color: var(--nc-text-muted); min-height: 16px; }
 .tr-flow .empty-state { position: absolute; inset: 0; }
+
+/* =====================================================================
+   Sprint 29B (task-64) - Auto Cut Review Flow GUI: two-pane dialog
+   (detection controls + sensitivity presets + protect-this-pause on the
+   left, the cut review list on the right), per-cut keep/skip rows and the
+   protected-pause list. The review summary is a polite live region; the
+   generic :focus-visible ring covers every control here (they are all
+   real buttons/inputs).
+   ===================================================================== */
+.ac-two-pane {
+  display: grid; grid-template-columns: minmax(230px, 5fr) minmax(300px, 7fr);
+  gap: 16px; align-items: start; margin-top: 4px;
+}
+@media (max-width: 760px) { .ac-two-pane { grid-template-columns: 1fr; } }
+.ac-pane { display: flex; flex-direction: column; gap: 9px; min-width: 0; }
+.ac-pane-controls .prop-row { margin: 0; }
+
+/* ---- sensitivity preset chips ---- */
+.ac-presets { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ac-presets-label {
+  font-size: 11px; font-weight: 800; color: var(--nc-text-muted);
+  text-transform: uppercase; letter-spacing: .04em; white-space: nowrap;
+}
+.ac-preset-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.ac-preset-chip {
+  border: 1.5px solid var(--nc-border); background: var(--nc-surface); color: var(--nc-text);
+  border-radius: var(--r-pill); padding: 4px 12px; font-size: 11.5px; font-weight: 800;
+  cursor: pointer; transition: transform .12s var(--ease), border-color .12s, background .12s;
+}
+.ac-preset-chip:hover { border-color: var(--blush-300); background: var(--blush-50); transform: translateY(-1px); }
+.ac-preset-chip.active { border-color: var(--nc-accent); background: var(--blush-50); color: var(--nc-accent-deep); }
+
+/* ---- protect-this-pause ---- */
+.ac-protect-sec {
+  display: flex; flex-direction: column; gap: 7px;
+  background: var(--blush-50); border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 10px 11px;
+}
+.ac-protect-hint { margin: 0; font-size: 11px; }
+.ac-protected-head:empty { display: none; }
+.ac-protected-media {
+  font-size: 11px; font-weight: 800; color: #1F7A6E;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block;
+}
+.ac-protected-list { display: flex; flex-direction: column; gap: 6px; max-height: 150px; overflow-y: auto; padding-right: 3px; }
+.ac-prot-row {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-left: 4px solid #26A69A; border-radius: var(--r-sm); padding: 5px 9px;
+}
+.ac-prot-icon { font-size: 12px; line-height: 1; flex-shrink: 0; }
+.ac-prot-range {
+  flex: 1; min-width: 0; font-size: 11.5px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ac-protected-empty { font-size: 11px; color: var(--nc-text-muted); }
+
+/* ---- cut review list ---- */
+.ac-review-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ac-review-title {
+  font-size: 11px; font-weight: 800; color: var(--nc-text-muted);
+  text-transform: uppercase; letter-spacing: .04em;
+}
+.ac-review-tools { display: flex; gap: 6px; margin-left: auto; }
+.ac-review-hint { margin: 0; font-size: 11px; }
+.ac-review-list {
+  display: flex; flex-direction: column; gap: 7px;
+  max-height: 300px; overflow-y: auto; padding-right: 4px;
+}
+.ac-review-empty { font-size: 11.5px; color: var(--nc-text-muted); }
+.ac-cut-row {
+  display: flex; align-items: center; gap: 8px;
+  background: var(--blush-50); border: 1.5px solid var(--nc-border);
+  border-left: 4px solid var(--nc-accent); border-radius: var(--r-sm); padding: 6px 10px;
+}
+.ac-cut-row.rejected { opacity: .55; border-left-color: var(--nc-text-muted); }
+.ac-cut-row.rejected .ac-cut-pos { text-decoration: line-through; }
+.ac-cut-pos {
+  border: none; cursor: pointer; flex-shrink: 0;
+  font-size: 11px; font-weight: 800; color: var(--nc-accent-deep);
+  background: rgba(255, 61, 127, .12); border-radius: var(--r-pill); padding: 3px 9px;
+  font-variant-numeric: tabular-nums;
+}
+.ac-cut-pos:hover { background: rgba(255, 61, 127, .22); }
+.ac-cut-media {
+  flex: 1; min-width: 0; font-size: 11.5px; font-weight: 700; color: var(--nc-text-soft);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ac-cut-dur {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-muted);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.ac-cut-tail {
+  font-size: 10px; font-weight: 800; color: #7C3FB8; flex-shrink: 0;
+  background: rgba(176, 111, 224, .14); border-radius: var(--r-pill); padding: 2px 7px;
+}
+.ac-cut-toggle { flex-shrink: 0; }
+.ac-review-summary { font-size: 12px; font-weight: 800; color: var(--nc-text-soft); min-height: 16px; }

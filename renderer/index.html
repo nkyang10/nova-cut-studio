@@ -621,19 +621,56 @@
   </div>
 </div>
 
-<!-- auto cut: silence / dead-air removal -->
+<!-- auto cut: silence / dead-air removal. Sprint 29B (task-64): two-pane
+     review flow - detection controls + sensitivity presets + protect-this-pause
+     on the left, the cut review list (per-cut keep/skip, jump-to-cut, summary)
+     on the right. The applied plan re-derives from the kept cuts. -->
 <div id="autocut-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="autocut.aria" aria-label="Auto Cut">
   <div class="modal-box wide">
     <div class="modal-title"><span data-i18n="autocut.title">Auto Cut ✂</span> <button id="ac-close" class="mini close" data-i18n-aria="autocut.close.aria" data-i18n-title="autocut.close.title" aria-label="Close Auto Cut dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
       <p class="mg-hint" data-i18n="autocut.hint">Detects silences and dead air in your video clips and trims them out with a ripple — the talking-head time-saver. Everything runs locally on your machine.</p>
-      <div class="prop-row"><label id="lbl-ac-threshold" for="ac-threshold" data-i18n="autocut.threshold"> Silence threshold</label>
-        <input type="range" id="ac-threshold" min="-60" max="-20" step="1" value="-35">
-        <span id="ac-threshold-val" class="unit wide">-35 dB</span>
-      </div>
-      <div class="prop-row"><label id="lbl-ac-min" for="ac-min" data-i18n="autocut.minlen"> Min silence length</label>
-        <input type="range" id="ac-min" min="0.2" max="3" step="0.1" value="0.6">
-        <span id="ac-min-val" class="unit wide">0.6s</span>
+      <div class="ac-two-pane">
+        <div class="ac-pane ac-pane-controls">
+          <div class="ac-presets">
+            <span class="ac-presets-label" data-i18n="autocut.presets.label">Sensitivity</span>
+            <div id="ac-presets" class="ac-preset-chips" role="group" data-i18n-aria="autocut.presets.aria" aria-label="Sensitivity presets">
+              <button type="button" id="ac-preset-talkinghead" class="ac-preset-chip" aria-pressed="false" data-i18n="autocut.preset.talkinghead">Talking head</button>
+              <button type="button" id="ac-preset-vlog" class="ac-preset-chip" aria-pressed="false" data-i18n="autocut.preset.vlog">Vlog</button>
+              <button type="button" id="ac-preset-podcast" class="ac-preset-chip" aria-pressed="false" data-i18n="autocut.preset.podcast">Podcast</button>
+            </div>
+          </div>
+          <div class="prop-row"><label id="lbl-ac-threshold" for="ac-threshold" data-i18n="autocut.threshold"> Silence threshold</label>
+            <input type="range" id="ac-threshold" min="-60" max="-20" step="1" value="-35">
+            <span id="ac-threshold-val" class="unit wide">-35 dB</span>
+          </div>
+          <div class="prop-row"><label id="lbl-ac-min" for="ac-min" data-i18n="autocut.minlen"> Min silence length</label>
+            <input type="range" id="ac-min" min="0.2" max="3" step="0.05" value="0.6">
+            <span id="ac-min-val" class="unit wide">0.6s</span>
+          </div>
+          <div class="ac-protect-sec">
+            <button type="button" id="ac-protect" class="tbtn" data-i18n="autocut.protect.button">🛡 Protect this pause</button>
+            <p class="mg-hint ac-protect-hint" data-i18n="autocut.protect.hint">Adds a ±0.5s protected pause around the playhead for the clip's media — Auto Cut will never cut through it.</p>
+            <div class="ac-protected-head"><span id="ac-protected-media" class="ac-protected-media"></span></div>
+            <div id="ac-protected-list" class="ac-protected-list" role="list"></div>
+            <!-- runtime-managed text (noclip vs empty messages via t()) - no
+                 data-i18n: the locale walker would fight the swap -->
+            <div id="ac-protected-empty" class="ac-protected-empty">No protected pauses for this clip's media yet.</div>
+          </div>
+        </div>
+        <div class="ac-pane ac-pane-review">
+          <div class="ac-review-head">
+            <span class="ac-review-title" data-i18n="autocut.review.title">Cut review</span>
+            <span class="ac-review-tools">
+              <button type="button" id="ac-select-all" class="mini pill" data-i18n="autocut.review.selectall">Select all</button>
+              <button type="button" id="ac-select-none" class="mini pill" data-i18n="autocut.review.selectnone">Select none</button>
+            </span>
+          </div>
+          <p class="mg-hint ac-review-hint" data-i18n="autocut.review.hint">Every planned cut is listed below. Skip the ones you want to keep — the applied plan re-derives instantly from what you keep.</p>
+          <div id="ac-review-list" class="ac-review-list" role="list"></div>
+          <div id="ac-review-empty" class="ac-review-empty hidden" data-i18n="autocut.review.empty">Nothing to review yet.</div>
+          <div id="ac-review-summary" class="ac-review-summary" aria-live="polite"></div>
+        </div>
       </div>
       <div id="ac-status" class="export-summary" aria-live="polite" data-i18n="autocut.status">Analyzing media…</div>
       <div id="ac-summary" class="export-summary"></div>

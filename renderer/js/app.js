@@ -15,7 +15,8 @@ import {
   addComment, removeComment, getCommentsAt, importReviewComments,
   setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword,
   relinkMediaBatch, MEDIA_KIND_EXTS, // Sprint 26C (task-58): batch relink wizard
-  getProxyPath // Sprint 27 (task-59): session proxy registry read for the health scan
+  getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
+  addProtectedPause, removeProtectedPause, protectedPausesFor // Sprint 29B (task-64): Auto Cut Review Flow
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -41,7 +42,12 @@ import {
 } from './presets.js';
 import { detectBeats } from './beat.js';
 import { planMontage, shotLengthForBpm } from './montage.js';
-import { planAutoCut, AUTO_CUT_DEFAULTS } from './autocut.js';
+// Sprint 29B (task-64): the S29-A review engine (reviewAutoCutPlan + the pure
+// acceptAll/rejectAll/toggleItem verdict helpers) + the sensitivity presets.
+import {
+  planAutoCut, AUTO_CUT_DEFAULTS, reviewAutoCutPlan, acceptAll, rejectAll, toggleItem,
+  AUTOCUT_PRESETS, presetById
+} from './autocut.js';
 import {
   SCENE_DEFAULTS, planSceneMarkers, sceneCandidates, mapSourceRange,
   setSceneData, getSceneData, clearSceneData, allSceneData
@@ -3567,9 +3573,43 @@ function buildMontage() {
   setStatus(t('montage.status'));
 }
 
-// ---------- auto cut (silence / dead-air removal) ----------
+// ---------- auto cut (silence / dead air removal) ----------
+// Sprint 29B (task-64): Auto Cut Review Flow. The dialog is a two-pane review
+// surface on top of the S29-A engine:
+//   - the review list renders reviewAutoCutPlan(acFullPlan).items - the
+//     engine's review model is display + selection - one row per planned cut
+//     (position mm:ss click-to-jump, duration, removedSec, keep/skip toggle);
+//   - REJECT FLOW: skipping a cut removes the detected silence(s) intersecting
+//     its SOURCE region from the dialog's WORKING silencesByMedia map and
+//     re-runs planAutoCut - the APPLIED plan (acAppliedPlan) is re-derived
+//     from the ACCEPTED silences, so ops/shifts/removedSec recompute on every
+//     re-plan. The base detections (acBaseSilences) stay intact: re-accepting
+//     a cut restores its silence and the re-plan is fully reversible.
+//   - 🛡 protect-this-pause writes a per-media protected pause (store API, one
+//     history step) for the media under the playhead; the engine never cuts
+//     through it (planAutoCut expands each region by padSec and skips
+//     overlapping silences), so both plans are re-derived on protect/remove.
+//   - sensitivity preset chips seed the two slider controls - an explicit
+//     slider edit always wins (the CLI's flag > preset > default precedence).
 let acRunId = 0;
 let acDebounce = null;
+// Fixed ±0.5s protect window around the playhead (documented; not adjustable
+// this sprint - the engine already expands the stored region by padSec on both
+// sides, so the protected area is wider than the marked pause).
+const AC_PROTECT_WINDOW_SEC = 0.5;
+// Review-session state (dialog-visit scope; rebuilt per analysis run).
+let acReview = null;        // reviewAutoCutPlan state for acFullPlan {items, summary}
+let acFullPlan = null;      // planAutoCut over ALL base detections (review-list source)
+let acAppliedPlan = null;   // plan re-derived from the ACCEPTED silences (apply source)
+let acSkipped = new Map();  // "clipId@inPoint" -> { mediaId, start, end } source region
+let acBaseSilences = null;  // per-media copy of the detections at analysis time
+let acLastProtectMediaId;   // sentinel: the media the protect list last rendered for
+// Sensitivity preset chips (AUTOCUT_PRESETS ids -> dialog chip element ids).
+const AC_PRESET_CHIP_IDS = {
+  talkinghead: 'ac-preset-talkinghead',
+  vlog: 'ac-preset-vlog',
+  podcast: 'ac-preset-podcast'
+};
 
 function autoCutTargets() {
   const out = [];
@@ -3593,12 +3633,28 @@ function autoCutOpts() {
   };
 }
 
-function currentAutoCutPlan() {
+// "0.5s" / "0.35s": the min-silence slider steps 0.05 (S29B) so the talkinghead
+// preset's 0.35 is representable; one decimal unless a second is needed
+// (epsilon-guarded: 2.9 * 10 is 28.999... in IEEE754).
+const acFmtMin = (v) => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '0.0';
+  return Math.abs(n * 10 - Math.round(n * 10)) < 1e-9 ? n.toFixed(1) : n.toFixed(2);
+};
+
+// Review-item verdict key: (clipId, inPoint) survives a protection-driven
+// re-plan, where the positional cut ids (cut-<clipId>-<n>) can shift index.
+const acKeyOf = (it) => `${it.clipId}@${it.inPoint}`;
+
+function currentAutoCutPlan(silencesByMedia) {
   const targets = autoCutTargets();
   if (!targets.length) return null;
+  // S29B: the default source is the full detection cache; the reject flow
+  // passes the WORKING map (base detections minus skipped cuts' silences).
+  const src = silencesByMedia || state.autoCut.byMedia;
   const byMedia = {};
   for (const { media } of targets) {
-    const sil = state.autoCut.byMedia[media.id];
+    const sil = src[media.id];
     if (sil && sil.length) byMedia[media.id] = sil;
   }
   if (!Object.keys(byMedia).length) return null;
@@ -3611,7 +3667,84 @@ function currentAutoCutPlan() {
     speed: clip.speed || 1,
     inPoint: clip.inPoint || 0
   }));
-  return planAutoCut({ clips, silencesByMedia: byMedia }, autoCutOpts());
+  // S29B: protected pauses are a MEDIA property - both the full plan and the
+  // accepted-silences plan run with them (the engine skips silences that
+  // overlap an expanded region, with a warning).
+  const protectedPauses = {};
+  for (const { media } of targets) {
+    const pauses = protectedPausesFor(media.id);
+    if (pauses.length) protectedPauses[media.id] = pauses;
+  }
+  return planAutoCut({ clips, silencesByMedia: byMedia }, { ...autoCutOpts(), protectedPauses });
+}
+
+// Rebuild the skipped-cut registry from the review state: key -> the cut's
+// SOURCE region in its media. The region is the cut's padded source span
+// [inPoint, inPoint + duration*speed); acWorkingSilences drops every base
+// detection intersecting it.
+function acSyncSkipped() {
+  acSkipped = new Map();
+  if (!acReview) return;
+  for (const it of acReview.items) {
+    if (it.accepted) continue;
+    const clip = getClip(it.clipId);
+    if (!clip) continue;
+    const speed = clip.speed || 1;
+    acSkipped.set(acKeyOf(it), {
+      mediaId: clip.mediaId,
+      start: it.inPoint,
+      end: it.inPoint + it.duration * speed
+    });
+  }
+}
+
+// The dialog's WORKING silencesByMedia map: the intact base detections minus
+// every detection intersecting a skipped cut's source region. REJECT FLOW
+// (documented): the engine review model is display + selection; the APPLIED
+// plan is re-derived from the ACCEPTED silences by running planAutoCut on this
+// map - deterministically, so ops/shifts/removedSec recompute per re-plan.
+// A cut is padded inward from its (possibly merged) silence, so more than one
+// detection can intersect a cut region; all of them drop together. The base
+// list is never mutated - re-accepting restores everything.
+function acWorkingSilences(targets) {
+  const out = {};
+  for (const { media } of targets) {
+    out[media.id] = (acBaseSilences && acBaseSilences[media.id]) || [];
+  }
+  for (const reg of acSkipped.values()) {
+    const list = out[reg.mediaId];
+    if (!list || !list.length) continue;
+    out[reg.mediaId] = list.filter(s => !(s.end > reg.start && s.start < reg.end));
+  }
+  return out;
+}
+
+// Re-derive the applied plan from the accepted silences (see acWorkingSilences).
+function acReplanFromAccepted() {
+  const targets = autoCutTargets();
+  if (!targets.length || !acBaseSilences) { acAppliedPlan = null; return; }
+  acAppliedPlan = currentAutoCutPlan(acWorkingSilences(targets));
+}
+
+// (Re)build the review session from the base detections. preserveVerdicts is
+// for protection changes: cut ids are positional (cut-<clipId>-<n>) and the
+// protected set can shift them, so previously skipped cuts are re-marked by
+// their (clipId, inPoint) key instead. A fresh analysis always resets.
+function acRebuildReview(preserveVerdicts) {
+  const prevSkipped = preserveVerdicts && acReview
+    ? new Set(acReview.items.filter(it => !it.accepted).map(acKeyOf))
+    : new Set();
+  acFullPlan = currentAutoCutPlan();
+  acReview = reviewAutoCutPlan(acFullPlan);
+  if (prevSkipped.size) {
+    for (const it of acReview.items) {
+      if (prevSkipped.has(acKeyOf(it))) acReview = toggleItem(acReview, it.id);
+    }
+  }
+  acSyncSkipped();
+  acReplanFromAccepted();
+  renderAcReviewList();
+  updateAutoCutSummary();
 }
 
 async function runAutoCutAnalysis() {
@@ -3654,7 +3787,16 @@ async function runAutoCutAnalysis() {
     if (runId === acRunId) statusEl.textContent = t('autocut.progress', { done, total: uniq.length });
   }
   if (runId !== acRunId) return;
-  updateAutoCutSummary();
+  // S29B: snapshot the detections into the review session - the base list is
+  // kept INTACT for the whole dialog visit (skips filter a working copy, so
+  // re-accepting is reversible) - and build the review list. A re-analysis
+  // (slider/preset change) resets the verdicts: the detection set changed.
+  acBaseSilences = {};
+  for (const m of uniq) {
+    const sil = state.autoCut.byMedia[m.id];
+    acBaseSilences[m.id] = Array.isArray(sil) ? sil.map(s => ({ ...s })) : [];
+  }
+  acRebuildReview(false);
 }
 
 function updateAutoCutSummary() {
@@ -3663,27 +3805,251 @@ function updateAutoCutSummary() {
   const goBtn = $('ac-go');
   if (!summary) return;
   summary.textContent = '';
-  const plan = currentAutoCutPlan();
-  if (!plan || !plan.cutCount) {
+  // S29B: the status line reports the DETECTION count (acFullPlan); the
+  // summary + Apply button reflect the APPLIED plan - the plan re-derived
+  // from the accepted silences (skipped cuts are out of it).
+  const detected = acFullPlan ? acFullPlan.cutCount : 0;
+  if (!detected) {
     statusEl.textContent = t('autocut.nocuts');
     goBtn.disabled = true;
     return;
   }
+  statusEl.textContent = detected === 1 ? t('autocut.found.one', { n: detected }) : t('autocut.found.many', { n: detected });
+  const plan = acAppliedPlan;
+  const kept = plan ? plan.cutCount : 0;
+  goBtn.disabled = !kept;
   const before = timelineDuration();
-  const after = Math.max(0, before - plan.removedSec);
-  statusEl.textContent = plan.cutCount === 1 ? t('autocut.found.one', { n: plan.cutCount }) : t('autocut.found.many', { n: plan.cutCount });
-  goBtn.disabled = false;
+  const after = Math.max(0, before - (plan ? plan.removedSec : 0));
   const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
   summary.append(
-    bold(plan.cutCount === 1 ? t('autocut.summary.cuts.one', { n: plan.cutCount }) : t('autocut.summary.cuts.many', { n: plan.cutCount })),
-    document.createTextNode(t('autocut.summary.removes', { dur: fmtDur(plan.removedSec) })),
+    bold(kept === 1 ? t('autocut.summary.cuts.one', { n: kept }) : t('autocut.summary.cuts.many', { n: kept })),
+    document.createTextNode(t('autocut.summary.removes', { dur: fmtDur(plan ? plan.removedSec : 0) })),
     bold(fmtDur(before)), document.createTextNode(' → '), bold(fmtDur(after))
   );
-  for (const w of plan.warnings || []) {
+  for (const w of (acFullPlan && acFullPlan.warnings) || []) {
     const line = document.createElement('div');
     line.textContent = '⚠ ' + w;
     summary.appendChild(line);
   }
+}
+
+// ---------- cut review list (Sprint 29B) ----------
+
+function renderAcReviewList() {
+  const host = $('ac-review-list');
+  const empty = $('ac-review-empty');
+  const summary = $('ac-review-summary');
+  if (!host) return;
+  host.textContent = '';
+  const items = acReview ? acReview.items : [];
+  if (!items.length) {
+    if (empty) empty.classList.remove('hidden');
+    if (summary) summary.textContent = '';
+    return;
+  }
+  if (empty) empty.classList.add('hidden');
+  for (const it of items) {
+    const clip = getClip(it.clipId);
+    const media = clip ? getMedia(clip.mediaId) : null;
+    const pos = fmtDur(it.start); // mm:ss on the CURRENT (pre-ripple) timeline
+    const dur = `${it.duration.toFixed(1)}s`;
+    const rem = `${it.removedSec.toFixed(1)}s`;
+    const row = document.createElement('div');
+    row.className = 'ac-cut-row' + (it.accepted ? '' : ' rejected');
+    row.setAttribute('role', 'listitem'); // S19-B: #ac-review-list is role="list"
+    row.setAttribute('aria-label', t('autocut.review.row.aria', { pos, dur, rem }));
+    // position chip - click jumps the playhead to where the cut sits today
+    const posBtn = document.createElement('button');
+    posBtn.type = 'button';
+    posBtn.className = 'ac-cut-pos';
+    posBtn.textContent = pos;
+    posBtn.title = t('autocut.review.jump.title');
+    posBtn.addEventListener('click', () => setPlayhead(it.start));
+    const who = document.createElement('span');
+    who.className = 'ac-cut-media';
+    who.textContent = (media && media.name) || String(it.clipId);
+    const nums = document.createElement('span');
+    nums.className = 'ac-cut-dur';
+    nums.textContent = t('autocut.review.rowinfo', { dur, rem });
+    row.append(posBtn, who, nums);
+    if (it.trailing) {
+      const tail = document.createElement('span');
+      tail.className = 'ac-cut-tail';
+      tail.textContent = t('autocut.review.trailing');
+      row.appendChild(tail);
+    }
+    // per-cut verdict toggle: the button offers the OPPOSITE action (the row
+    // styling carries the current verdict)
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'mini pill ac-cut-toggle';
+    toggle.textContent = it.accepted ? t('autocut.review.skip') : t('autocut.review.keep');
+    toggle.setAttribute('aria-pressed', String(it.accepted));
+    toggle.addEventListener('click', () => acToggleCut(it.id));
+    row.appendChild(toggle);
+    host.appendChild(row);
+  }
+  const s = acReview.summary;
+  if (summary) {
+    summary.textContent = t('autocut.review.summary', {
+      accepted: s.accepted, rejected: s.rejected, dur: fmtDur(s.removedSecAccepted)
+    });
+  }
+}
+
+function acToggleCut(id) {
+  if (!acReview) return;
+  acReview = toggleItem(acReview, id); // engine: pure new-state verdict flip
+  acSyncSkipped();
+  acReplanFromAccepted();
+  renderAcReviewList();
+  updateAutoCutSummary();
+}
+
+function acSelectAllCuts() {
+  if (!acReview || !acReview.items.length) return;
+  acReview = acceptAll(acReview);
+  acSyncSkipped();
+  acReplanFromAccepted();
+  renderAcReviewList();
+  updateAutoCutSummary();
+}
+
+function acSelectNoneCuts() {
+  if (!acReview || !acReview.items.length) return;
+  acReview = rejectAll(acReview);
+  acSyncSkipped();
+  acReplanFromAccepted();
+  renderAcReviewList();
+  updateAutoCutSummary();
+}
+
+// ---------- protect this pause (Sprint 29B) ----------
+
+// The video clip (and its media) under the playhead - the protect target.
+// clipAtPlayhead() prefers unlocked video tracks (the main-footage/B-roll
+// convention); image media never carries protected pauses (Auto Cut skips
+// them, so protecting one would be a no-op promise).
+function acProtectTarget() {
+  const clip = clipAtPlayhead();
+  if (!clip) return null;
+  const media = getMedia(clip.mediaId);
+  if (!media || media.kind === 'image') return null;
+  return { clip, media };
+}
+
+// 🛡 PROTECT THIS PAUSE: mark the fixed ±AC_PROTECT_WINDOW_SEC window around
+// the playhead as a protected pause of the clip's media. The playhead is a
+// TIMELINE position; the window is converted to the media's SOURCE seconds via
+// the clip's inPoint/speed (the silencesByMedia contract). Store API: one
+// history step; an exact duplicate / out-of-range / cap-reached no-op returns
+// false. The engine then never cuts through the region, so the review +
+// applied plans are re-derived (verdicts preserved by (clipId, inPoint) key).
+function protectPauseAtPlayhead() {
+  const found = acProtectTarget();
+  if (!found) { toast(t('autocut.protect.noclip'), 'warn'); return false; }
+  const { clip, media } = found;
+  const speed = clip.speed || 1;
+  const src = (clip.inPoint || 0) + (state.playhead - clip.start) * speed;
+  const ok = addProtectedPause(media.id, {
+    start: src - AC_PROTECT_WINDOW_SEC,
+    end: src + AC_PROTECT_WINDOW_SEC
+  });
+  if (!ok) { toast(t('autocut.protect.dup'), 'warn'); return false; }
+  toast(t('autocut.protect.done'), 'good');
+  renderAcProtected();
+  acRebuildReview(true);
+  return true;
+}
+
+// The protected-pause list for the media under the playhead: source-second
+// ranges + remove buttons. Re-rendered on open, on protect/remove, on store
+// changes (undo/redo of a protection) and on playhead moves ACROSS media.
+function renderAcProtected() {
+  const host = $('ac-protected-list');
+  const empty = $('ac-protected-empty');
+  const label = $('ac-protected-media');
+  if (!host) return;
+  host.textContent = '';
+  const found = acProtectTarget();
+  const mediaId = found ? found.media.id : null;
+  acLastProtectMediaId = mediaId;
+  if (!found) {
+    if (label) label.textContent = '';
+    if (empty) { empty.textContent = t('autocut.protect.noclip'); empty.classList.remove('hidden'); }
+    return;
+  }
+  const { media } = found;
+  if (label) label.textContent = t('autocut.protect.media', { name: media.name || media.id });
+  const pauses = protectedPausesFor(media.id);
+  if (!pauses.length) {
+    if (empty) { empty.textContent = t('autocut.protect.empty'); empty.classList.remove('hidden'); }
+    return;
+  }
+  if (empty) empty.classList.add('hidden');
+  for (const p of pauses) {
+    const range = `${p.start.toFixed(1)}s – ${p.end.toFixed(1)}s`;
+    const row = document.createElement('div');
+    row.className = 'ac-prot-row';
+    row.setAttribute('role', 'listitem'); // S19-B: #ac-protected-list is role="list"
+    const icon = document.createElement('span');
+    icon.className = 'ac-prot-icon';
+    icon.textContent = '🛡';
+    icon.setAttribute('aria-hidden', 'true');
+    const txt = document.createElement('span');
+    txt.className = 'ac-prot-range';
+    txt.textContent = range;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'mini close';
+    del.textContent = '✕';
+    del.title = t('autocut.protect.remove.title');
+    del.setAttribute('aria-label', t('autocut.protect.remove.aria', { range }));
+    del.addEventListener('click', () => {
+      if (removeProtectedPause(media.id, p.id)) {
+        toast(t('autocut.protect.removed'), 'info', 1800);
+        renderAcProtected();
+        acRebuildReview(true);
+      }
+    });
+    row.append(icon, txt, del);
+    host.appendChild(row);
+  }
+}
+
+// ---------- sensitivity presets (Sprint 29B) ----------
+
+// PRECEDENCE (documented, matching the CLI's flag > preset > default): an
+// explicit slider edit always wins - the chips only seed the sliders and ride
+// the same debounced re-analysis path a slider move uses. A chip lights up
+// while the sliders sit exactly on its values.
+function acApplyPreset(id) {
+  const p = presetById(id);
+  if (!p) return;
+  $('ac-threshold').value = String(p.thresholdDb);
+  $('ac-min').value = String(p.minSilenceSec);
+  acRerunDebounced();
+}
+
+function acUpdatePresetChips() {
+  const th = parseFloat($('ac-threshold').value);
+  const mn = parseFloat($('ac-min').value);
+  for (const [id, elId] of Object.entries(AC_PRESET_CHIP_IDS)) {
+    const p = presetById(id);
+    const chip = $(elId);
+    if (!chip || !p) continue;
+    const active = p.thresholdDb === th && Math.abs(p.minSilenceSec - mn) < 1e-6;
+    chip.classList.toggle('active', active);
+    chip.setAttribute('aria-pressed', String(active));
+  }
+}
+
+function acRerunDebounced() {
+  $('ac-threshold-val').textContent = `${$('ac-threshold').value} dB`;
+  $('ac-min-val').textContent = `${acFmtMin(parseFloat($('ac-min').value))}s`;
+  acUpdatePresetChips();
+  clearTimeout(acDebounce);
+  acDebounce = setTimeout(runAutoCutAnalysis, 450);
 }
 
 function openAutoCut() {
@@ -3691,14 +4057,26 @@ function openAutoCut() {
   $('ac-threshold').value = String(state.autoCut.thresholdDb);
   $('ac-min').value = String(state.autoCut.minSilenceSec);
   $('ac-threshold-val').textContent = `${state.autoCut.thresholdDb} dB`;
-  $('ac-min-val').textContent = `${Number(state.autoCut.minSilenceSec).toFixed(1)}s`;
+  $('ac-min-val').textContent = `${acFmtMin(Number(state.autoCut.minSilenceSec))}s`;
   $('ac-summary').textContent = '';
+  // S29B: a fresh review session per open - the analysis run repopulates it.
+  acReview = null;
+  acFullPlan = null;
+  acAppliedPlan = null;
+  acSkipped = new Map();
+  acBaseSilences = null;
+  renderAcReviewList();
+  renderAcProtected();
+  acUpdatePresetChips();
   $('autocut-modal').classList.remove('hidden');
   runAutoCutAnalysis();
 }
 
 function applyAutoCut() {
-  const plan = currentAutoCutPlan();
+  // S29B: apply the APPLIED plan - the plan re-derived from the accepted
+  // silences (skipped cuts are out). One history step: store.applyAutoCutPlan
+  // pushes a single undo entry for the whole fragment rebuild.
+  const plan = acAppliedPlan;
   if (!plan || !plan.cutCount) { toast(t('autocut.nothingtocut'), 'warn'); return; }
   const applied = applyAutoCutPlan(plan);
   $('autocut-modal').classList.add('hidden');
@@ -3713,14 +4091,27 @@ function wireAutoCut() {
   $('ac-close').addEventListener('click', () => $('autocut-modal').classList.add('hidden'));
   $('ac-cancel').addEventListener('click', () => $('autocut-modal').classList.add('hidden'));
   $('ac-go').addEventListener('click', applyAutoCut);
-  const rerun = () => {
-    $('ac-threshold-val').textContent = `${$('ac-threshold').value} dB`;
-    $('ac-min-val').textContent = `${parseFloat($('ac-min').value).toFixed(1)}s`;
-    clearTimeout(acDebounce);
-    acDebounce = setTimeout(runAutoCutAnalysis, 450);
-  };
-  $('ac-threshold').addEventListener('input', rerun);
-  $('ac-min').addEventListener('input', rerun);
+  // S29B: sensitivity preset chips (explicit slider edits still win)
+  for (const [id, elId] of Object.entries(AC_PRESET_CHIP_IDS)) {
+    $(elId).addEventListener('click', () => acApplyPreset(id));
+  }
+  // S29B: review-list batch verdicts + protect-this-pause
+  $('ac-select-all').addEventListener('click', acSelectAllCuts);
+  $('ac-select-none').addEventListener('click', acSelectNoneCuts);
+  $('ac-protect').addEventListener('click', protectPauseAtPlayhead);
+  $('ac-threshold').addEventListener('input', acRerunDebounced);
+  $('ac-min').addEventListener('input', acRerunDebounced);
+  // S29B: the protect section follows the playhead (across media only - the
+  // list content is per-media) and undo/redo of a protection while open.
+  const acOpen = () => !$('autocut-modal').classList.contains('hidden');
+  on('playhead', () => {
+    if (!acOpen()) return;
+    const found = acProtectTarget();
+    const id = found ? found.media.id : null;
+    if (id === acLastProtectMediaId) return;
+    renderAcProtected();
+  });
+  on('change', () => { if (acOpen()) renderAcProtected(); });
   // timeline.js context menu opens the dialog through the store event bus
   on('autocut-open', openAutoCut);
 }
@@ -8527,6 +8918,8 @@ function openHelp() {
       [t('help.row.templates'), 'Ctrl + Shift + B'],
       [t('help.row.montage'), 'Ctrl + M'],
       [t('help.row.autocut'), 'Ctrl + Shift + X'],
+      // Sprint 29B: the Auto Cut review flow (keep/skip cuts, protect pauses)
+      [t('help.row.autocutreview'), t('help.row.autocutreview.keys')],
       [t('help.row.scenecuts'), 'Ctrl + Shift + D'],
       [t('help.row.multicam'), t('help.row.multicam.keys')],
       [t('help.row.covers'), t('help.row.covers.keys')],
@@ -9449,6 +9842,10 @@ async function boot() {
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
       closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
+      // Sprint 29B (task-64): Auto Cut review flow - review state, applied
+      // (accepted-silences) plan + the protect-this-pause action
+      getAutoCutReview: () => acReview, getAutoCutAppliedPlan: () => acAppliedPlan,
+      protectPauseAtPlayhead,
       // Sprint 22 (transcript editor): open/close + session inspection
       openTranscript, closeTranscript, getTranscriptSession: () => trSession,
       // Sprint 23B (context previews): read/set the selected mockup context

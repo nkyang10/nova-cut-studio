@@ -494,9 +494,16 @@ test('S20-A: the auto-update scaffold is config-gated, dependency-optional and d
   assert.ok(!pkg.devDependencies || !pkg.devDependencies['electron-updater'], 'electron-updater must not be a devDependency yet');
 });
 
-test('S20-A: package.json is bumped to 2.0.0 with the polished NSIS installer config', () => {
+test('S20-A: package.json carries a released version with the polished NSIS installer config', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.version, '2.0.0');
+  // Version-robust pin (strict equality broke on every release bump — v2.1.0 lesson):
+  // assert a valid semver at or above the phase-2 launch floor.
+  const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version || '');
+  assert.ok(m, `package.json version must be valid semver, got ${pkg.version}`);
+  const floor = [2, 1, 0];
+  const cur = [Number(m[1]), Number(m[2]), Number(m[3])];
+  assert.ok(cur[0] > floor[0] || (cur[0] === floor[0] && (cur[1] > floor[1] || (cur[1] === floor[1] && cur[2] >= floor[2]))),
+    `package.json version ${pkg.version} must be >= 2.1.0 (release floor)`);
   const nsis = pkg.build && pkg.build.nsis;
   assert.ok(nsis, 'nsis config missing');
   assert.equal(nsis.perMachine, false, 'per-user install stance');
@@ -579,4 +586,155 @@ test('task-57: the encoder label keys resolve in both catalogs', () => {
   // natural zh-CN punctuation, not transliteration
   assert.equal(I18N.CATALOGS.en['export.encoder.sw.libaom'], 'AV1 (libaom) - CPU');
   assert.equal(I18N.CATALOGS['zh-CN']['export.encoder.sw.libaom'], 'AV1（libaom）- CPU');
+});
+
+// =====================================================================
+// Sprint 29B (task-64) - Auto Cut Review Flow GUI: the cut review list,
+// the reject -> re-plan-from-accepted-silences flow, protect-this-pause,
+// sensitivity preset chips, the timeline protected-zone paint and the
+// ?dev=1 hooks. Same hermetic static-assert pattern as the blocks above;
+// nothing here launches Electron.
+// =====================================================================
+
+// Every S29-B catalog key the surface may show: markup data-i18n keys +
+// the runtime t() families (review rows, protect toasts/aria, presets).
+const S29B_KEYS = [
+  // markup (index.html data-i18n)
+  'autocut.presets.label', 'autocut.presets.aria',
+  'autocut.preset.talkinghead', 'autocut.preset.vlog', 'autocut.preset.podcast',
+  'autocut.protect.button', 'autocut.protect.hint', 'autocut.protect.empty',
+  'autocut.review.title', 'autocut.review.hint', 'autocut.review.empty',
+  'autocut.review.selectall', 'autocut.review.selectnone',
+  // runtime (app.js t())
+  'autocut.review.jump.title', 'autocut.review.row.aria', 'autocut.review.rowinfo',
+  'autocut.review.trailing', 'autocut.review.skip', 'autocut.review.keep',
+  'autocut.review.summary',
+  'autocut.protect.noclip', 'autocut.protect.done', 'autocut.protect.dup',
+  'autocut.protect.media', 'autocut.protect.remove.title',
+  'autocut.protect.remove.aria', 'autocut.protect.removed',
+  // help row
+  'help.row.autocutreview', 'help.row.autocutreview.keys'
+];
+
+test('S29-B: the Auto Cut dialog carries the review-list + protect + preset surfaces', () => {
+  for (const id of [
+    'ac-review-list', 'ac-review-summary', 'ac-review-empty',
+    'ac-select-all', 'ac-select-none', 'ac-protect',
+    'ac-protected-list', 'ac-protected-empty', 'ac-protected-media',
+    'ac-presets', 'ac-preset-talkinghead', 'ac-preset-vlog', 'ac-preset-podcast'
+  ]) {
+    assert.ok(htmlIds.has(id), '#' + id + ' missing from index.html');
+  }
+  // list semantics (S19-B contract) on both runtime-filled lists
+  assert.match(html, /<div id="ac-review-list"[^>]*role="list"/, '#ac-review-list needs role="list"');
+  assert.match(html, /<div id="ac-protected-list"[^>]*role="list"/, '#ac-protected-list needs role="list"');
+  // the preset chip group is a labelled group; verdict changes announce politely
+  assert.match(html, /<div id="ac-presets"[^>]*role="group"/, '#ac-presets needs role="group"');
+  assert.match(html, /id="ac-review-summary"[^>]*aria-live="polite"/, 'the review summary must be a polite live region');
+  // the min-silence slider steps 0.05 so the talkinghead preset's 0.35s is
+  // representable (a 0.1 grid cannot hold it)
+  assert.match(html, /id="ac-min"[^>]*step="0\.05"/, 'ac-min must step 0.05 for the preset values');
+});
+
+test('S29-B: the review flow is wired (engine review model + re-plan from accepted silences)', () => {
+  // the S29-A engine review helpers + presets ride the app.js imports
+  assert.match(appJs, /import \{[\s\S]*?reviewAutoCutPlan, acceptAll, rejectAll, toggleItem,[\s\S]*?\} from '\.\/autocut\.js'/,
+    'the review-state helpers must be imported from autocut.js');
+  assert.match(appJs, /AUTOCUT_PRESETS, presetById/, 'the preset registry + lookup must be imported');
+  // the store protected-pause APIs (one history step each)
+  assert.match(appJs, /addProtectedPause, removeProtectedPause, protectedPausesFor/, 'the protected-pause store APIs must be imported');
+  // the fixed protect window is a documented constant
+  assert.match(appJs, /const AC_PROTECT_WINDOW_SEC = 0\.5;/, 'the ±0.5s protect window must be a named constant');
+  // the review session rides the engine: reviewAutoCutPlan builds the state,
+  // toggleItem/acceptAll/rejectAll are the pure verdict operations
+  assert.match(appJs, /acReview = reviewAutoCutPlan\(acFullPlan\);/, 'the review state must come from reviewAutoCutPlan');
+  assert.match(appJs, /acReview = toggleItem\(acReview, id\);/, 'per-cut verdicts must ride toggleItem');
+  assert.match(appJs, /acReview = acceptAll\(acReview\);/, 'select-all must ride acceptAll');
+  assert.match(appJs, /acReview = rejectAll\(acReview\);/, 'select-none must ride rejectAll');
+  // REJECT FLOW (documented in the section header): skipping a cut drops its
+  // silence(s) from the WORKING map and re-derives the applied plan -
+  // ops/shifts/removedSec recompute per re-plan, base detections stay intact.
+  assert.match(appJs, /REJECT FLOW/, 'the reject-flow contract must be documented in code');
+  assert.match(appJs, /function acWorkingSilences\(targets\) \{/, 'the working-silences derivation must exist');
+  assert.match(appJs, /list\.filter\(s => !\(s\.end > reg\.start && s\.start < reg\.end\)\)/,
+    'skipped cuts must drop every detection intersecting their source region');
+  assert.match(appJs, /function acReplanFromAccepted\(\) \{/, 'the re-plan entry point must exist');
+  assert.match(appJs, /acAppliedPlan = currentAutoCutPlan\(acWorkingSilences\(targets\)\);/,
+    'the applied plan must be re-derived from the accepted silences');
+  // both plans run with the per-media protected-pause map (engine contract)
+  assert.match(appJs, /planAutoCut\(\{ clips, silencesByMedia: byMedia \}, \{ \.\.\.autoCutOpts\(\), protectedPauses \}\)/,
+    'planAutoCut must receive the protectedPauses by-media map');
+  // APPLY rides the existing applier with the accepted-silences plan (one
+  // history step - store.applyAutoCutPlan pushes the single undo entry)
+  assert.match(appJs, /function applyAutoCut\(\) \{[\s\S]{0,400}const plan = acAppliedPlan;/,
+    'applyAutoCut must apply acAppliedPlan (the accepted-silences plan)');
+  assert.match(appJs, /const applied = applyAutoCutPlan\(plan\);/, 'apply must ride store.applyAutoCutPlan');
+  // protect button: playhead -> source-seconds window -> store API
+  assert.match(appJs, /function protectPauseAtPlayhead\(\) \{/, 'the protect action must exist');
+  assert.match(appJs, /const src = \(clip\.inPoint \|\| 0\) \+ \(state\.playhead - clip\.start\) \* speed;/,
+    'the protect window must convert the playhead to source seconds via inPoint/speed');
+  assert.match(appJs, /addProtectedPause\(media\.id, \{/, 'protect must ride store.addProtectedPause');
+  assert.match(appJs, /removeProtectedPause\(media\.id, p\.id\)/, 'the list remove button must ride removeProtectedPause (stable id form)');
+  assert.match(appJs, /protectedPausesFor\(media\.id\)/, 'the protect list must read through protectedPausesFor');
+  // preset chips seed the sliders; explicit slider edits still win
+  assert.match(appJs, /const AC_PRESET_CHIP_IDS = \{/, 'the preset chip id map must exist');
+  assert.match(appJs, /\$\('ac-threshold'\)\.value = String\(p\.thresholdDb\);/, 'a preset click must seed the threshold slider');
+  assert.match(appJs, /\$\('ac-min'\)\.value = String\(p\.minSilenceSec\);/, 'a preset click must seed the min-silence slider');
+  assert.match(appJs, /function acUpdatePresetChips\(\) \{/, 'chip active-state sync must exist');
+  // ?dev=1 hooks: review state + applied plan + the protect action
+  assert.match(appJs, /getAutoCutReview: \(\) => acReview/, 'the dev hook must expose the review state');
+  assert.match(appJs, /getAutoCutAppliedPlan: \(\) => acAppliedPlan/, 'the dev hook must expose the applied plan');
+  assert.match(appJs, /protectPauseAtPlayhead,/, 'the dev hook must expose the protect action');
+});
+
+test('S29-B: protected zones paint on the timeline (LOD-gated, distinct color)', () => {
+  // a distinct teal token, separate from the dark silence stripes
+  assert.match(timelineJs, /protectedZone: 'rgba\(38,166,154/, 'COLORS.protectedZone must be defined');
+  assert.match(timelineJs, /ctx\.fillStyle = COLORS\.protectedZone/, 'the paint must use the protected-zone color');
+  // reads media.protectedPauses (the store's per-media source-second shape)
+  assert.match(timelineJs, /Array\.isArray\(media\.protectedPauses\)/, 'the paint must read media.protectedPauses');
+  // LOD: rides the Auto Cut stripes gate (tier 2 drops it with the stripes)
+  assert.match(timelineJs, /detail\.stripes && media && Array\.isArray\(media\.protectedPauses\)/,
+    'the protected-zone paint must respect the LOD stripes gate');
+  // same source->timeline conversion as the silence stripes (inPoint/speed)
+  assert.match(timelineJs, /clip\.start \+ \(p\.start - inPoint\) \/ speed/, 'protected zones must convert source seconds like the stripes');
+  // image media never carries the stripes (Auto Cut skips images)
+  assert.match(timelineJs, /acProtected && acProtected\.length && media\.kind !== 'image'/);
+});
+
+test('S29-B: the S29-B keys resolve in both catalogs and the help row is wired', () => {
+  const missing = [];
+  for (const k of S29B_KEYS) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S29-B keys missing from the catalogs');
+  // no drift: every quoted autocut.review/protect/preset(s) literal in
+  // app.js + index.html and the help-row key are the documented set
+  const used = new Set();
+  const keyRe = /['"]((?:autocut\.(?:review|protect|presets?)\.[\w.]+)|help\.row\.autocutreview(?:\.keys)?)['"]/g;
+  for (const src of [appJs, html]) {
+    for (const m of src.matchAll(keyRe)) used.add(m[1]);
+  }
+  assert.deepEqual([...used].sort(), [...S29B_KEYS].sort(),
+    'S29-B key usage drifted from the documented task-64 key set');
+  // the help modal carries the review-flow row (label + keys column)
+  assert.match(appJs, /\[t\('help\.row\.autocutreview'\), t\('help\.row\.autocutreview\.keys'\)\]/,
+    'openHelp must carry the S29-B review row');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['autocut.protect.button'], '🛡 保护此停顿');
+  assert.equal(I18N.CATALOGS['zh-CN']['autocut.review.summary'], '保留 {accepted} 处 · 跳过 {rejected} 处 · 移除 {dur}');
+  assert.equal(I18N.CATALOGS.en['autocut.review.skip'], 'Skip');
+});
+
+test('S29-B: the two-pane review styles exist (rows, chips, protected list)', () => {
+  assert.match(css, /\.ac-two-pane \{/, 'the two-pane grid must exist');
+  assert.match(css, /\.ac-cut-row \{/, 'cut review rows must be styled');
+  assert.match(css, /\.ac-cut-row\.rejected \{/, 'skipped cuts must read as skipped');
+  assert.match(css, /\.ac-preset-chip \{/, 'preset chips must be styled');
+  assert.match(css, /\.ac-preset-chip\.active \{/, 'the active preset chip must be styled');
+  assert.match(css, /\.ac-prot-row \{/, 'protected-pause rows must be styled');
+  assert.match(css, /\.ac-review-summary \{/, 'the review summary line must be styled');
 });
