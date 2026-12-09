@@ -6047,3 +6047,305 @@ test('S70-B: the LUT CSS block is token-riding, motion-free and collision-free',
   assert.ok(!/animation\s*:/.test(stripped), 'S70-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S70-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 71B (task-124) - Shot/Color Matching GUI: the 🎯 Studio card, the
+// MATCH-TO-REFERENCE flow over the S71-A engine (colormatch.js - READ-ONLY:
+// frameStats / matchCorrection / matchClipColor) with the S69-B bounded
+// canvas-preview sampling feed (the clip guard + the bounded settle wait),
+// the correction preview (editable knobs + before/after readout), the
+// apply-one-undo-step seam (matchClipColor -> clip.color, LUT kept, on forced
+// true), the B-Roll match (per-clip compose, the whole pass ONE undo step),
+// i18n (BOTH catalogs, natural zh-CN) + the ?dev=1 hooks. Same hermetic
+// static-assert pattern as the S69-B/S70-B blocks above.
+// =====================================================================
+
+test('S71-B: the shot match card ships as a Studio card with the documented ids + boot wiring', () => {
+  // SURFACE DECISION pin: a plain Studio card (the phase-8 + S69-B/S70-B
+  // convention), NOT a modal/overlay root
+  assert.match(html, /class="card" id="cm-card"/);
+  // the card sits directly under the 🎨 LUT browser card (the house placement:
+  // the scopes -> LUT -> match color cluster)
+  const csc = html.indexOf('id="csc-card"');
+  const lut = html.indexOf('id="lut-card"');
+  const cm = html.indexOf('id="cm-card"');
+  const dk = html.indexOf('id="dk-card"');
+  assert.ok(csc > 0 && lut > csc && cm > lut && dk > cm,
+    'the match card rides between the LUT + ducking cards');
+  // the reference/target pickers + the go/sample buttons + the readouts +
+  // the status line + the preview block + the knob controls + the apply +
+  // the B-roll row exist
+  for (const id of [
+    'cm-ref-clip', 'cm-tgt-clip', 'cm-ref-go', 'cm-tgt-go',
+    'cm-ref-sample', 'cm-tgt-sample', 'cm-ref-readout', 'cm-tgt-readout',
+    'cm-status', 'cm-preview', 'cm-kn-exposure', 'cm-kn-exposure-val',
+    'cm-kn-contrast', 'cm-kn-contrast-val', 'cm-kn-saturation', 'cm-kn-saturation-val',
+    'cm-kn-temperature', 'cm-kn-temperature-val', 'cm-readout-before',
+    'cm-readout-after', 'cm-readout-correction', 'cm-reset-knobs',
+    'cm-apply', 'cm-broll-apply'
+  ]) {
+    assert.ok(htmlIds.has(id), `index.html must carry #${id}`);
+  }
+  // boot wires the card
+  assert.match(appJs, /wireMatchCard\(\);\s*\/\/ Sprint 71B/);
+  // the pickers re-derive on clip edits + media changes, and re-translate on
+  // the locale switch (the renderLutBrowser / renderDuckSourceOptions precedent)
+  assert.match(appJs, /on\('change', \(\) => renderMatchPickers\(\)\);/);
+  assert.match(appJs, /on\('media', \(\) => renderMatchPickers\(\)\);/);
+  assert.match(appJs, /onLocaleChange\(\(\) => \{\s*\n\s*renderMatchPickers\(\);/);
+  // the picker options are runtime-built (placeholder + one per choice, the
+  // previous pick kept while the clip exists)
+  assert.match(appJs, /none\.textContent = t\('cm\.pick\.none'\);/);
+  assert.match(appJs, /sel\.value = choices\.some\(\(c\) => c\.clip\.id === prev\) \? prev : '';/);
+  // a11y (the S59-B/S67 contract): the selects carry the accessible name,
+  // the knob rows ride <label for=...>, the status line announces (it
+  // repaints on explicit actions only); the knob value spans repaint per drag
+  // tick and deliberately carry NO aria-live (the range controls announce
+  // their own values natively)
+  assert.match(html, /id="cm-ref-clip"[^>]*data-i18n-aria="cm\.ref\.clip\.aria"/);
+  assert.match(html, /id="cm-tgt-clip"[^>]*data-i18n-aria="cm\.tgt\.clip\.aria"/);
+  assert.match(html, /<label for="cm-kn-exposure"/);
+  assert.match(html, /id="cm-status" class="cm-status" aria-live="polite"/);
+  assert.ok(!/id="cm-kn-exposure-val"[^>]*aria-live/.test(html));
+  // the card head + hint + the side labels ride the catalog keys
+  for (const k of ['cm.title', 'cm.hint', 'cm.ref.label', 'cm.tgt.label',
+                   'cm.preview.head', 'cm.broll.head']) {
+    assert.match(html, new RegExp(`data-i18n="${k.replace(/\./g, '\\.')}"`));
+  }
+});
+
+test('S71-B: the match flow rides the S69-B bounded sampling feed (clip guard + settle wait)', () => {
+  // the GUI imports the PURE engine (the engine never reads video - the GUI
+  // owns the sampling feed, the S69-B FRAME-SAMPLING stance)
+  assert.match(appJs, /import \{\s*\n\s*frameStats, matchCorrection, matchClipColor\s*\n\} from '\.\/colormatch\.js';/);
+  // the cost bounds are frozen constants (pass cap + the settle budgets)
+  assert.match(appJs, /const CM_BROLL_MAX = 24;/);
+  assert.match(appJs, /const CM_BROLL_SETTLE_MS = 1400;/);
+  assert.match(appJs, /const CM_SAMPLE_SETTLE_MS = 900;/);
+  assert.match(appJs, /const CM_SETTLE_MIN_MS = 200;/);
+  assert.match(appJs, /const CM_SETTLE_POLL_MS = 100;/);
+  // the grab RIDES the S69-B bounded canvas grab (the cost bound lives in ONE
+  // place - the documented reuse, not a second downscale implementation)
+  assert.match(appJs, /RIDES the S69-B grab/);
+  assert.match(appJs, /const f = scopesGrabFrame\(\);/);
+  // the CLIP GUARD: the sample measures the clip under the playhead (the
+  // visibility-aware scopes rule); a mismatch toasts the fix instead of
+  // measuring the wrong frame
+  assert.match(appJs, /const onStage = scopesClipOnStage\(\);\s*\n\s*if \(!onStage \|\| onStage\.id !== clip\.id\) \{/);
+  assert.match(appJs, /toast\(t\('cm\.sample\.wrongclip', \{ name: cmClipName\(clip\) \}\), 'warn', 6000\);/);
+  // the ⏎ Go jump lands the playhead on the clip's middle (the user SEES the
+  // frame before measuring it - the WYSIWYG contract)
+  assert.match(appJs, /setPlayhead\(clip\.start \+ clip\.duration \/ 2\);/);
+  // the bounded SETTLE wait: minimum wait + poll until two consecutive grabs
+  // are identical (settled) or the budget expires (best effort)
+  assert.match(appJs, /async function cmSettleGrab\(budgetMs\) \{/);
+  assert.match(appJs, /await cmSleep\(CM_SETTLE_MIN_MS\);/);
+  assert.match(appJs, /if \(last && cmSameFrame\(f, last\)\) return f; \/\/ settled: two identical grabs/);
+  assert.match(appJs, /await cmSleep\(CM_SETTLE_POLL_MS\);/);
+  // the frames go to the PURE engine (whole {width,height,data} frames - the
+  // engine's contract); the engine's warnings ride the toast surface
+  assert.match(appJs, /const stats = frameStats\(frame, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /toast\(t\('cm\.sample\.warn', \{ message: warns\[0\] \}\), 'warn', 6000\);/);
+  // the correction computes when BOTH sides land, with the engine's argument
+  // order: the TARGET is the source being corrected, the REFERENCE the
+  // alignment target
+  assert.match(appJs, /cmCorrection = \(cmRef && cmTgt\)\s*\n\s*\? matchCorrection\(cmTgt\.stats, cmRef\.stats\)\s*\n\s*: null;/);
+});
+
+test('S71-B: the correction preview shows the editable knobs + the before/after readout', () => {
+  // the knob controls bind the live-edit gesture (the Color Studio slider
+  // precedent: preview-only - NO store write until Apply)
+  assert.match(appJs, /\$\('cm-kn-' \+ key\)\.addEventListener\('input', \(\) => cmKnobInput\(key\)\);/);
+  assert.match(appJs, /function cmKnobInput\(key\) \{/);
+  assert.match(appJs, /cmKnobs\[key\] = Number\.isFinite\(n\) \? clamp\(n, -1, 1\) : 0;/);
+  // the knob seed clamps through the color.js range like every other consumer
+  assert.match(appJs, /function cmSeedKnobs\(\) \{/);
+  // ↺ Reset re-seeds the knobs from the computed correction
+  assert.match(appJs, /\$\('cm-reset-knobs'\)\.addEventListener\('click', \(\) => \{ cmSeedKnobs\(\); renderMatchPreview\(\); \}\);/);
+  // the preview block is hidden until a correction exists (no empty knobs)
+  assert.match(appJs, /block\.classList\.toggle\('hidden', !cmCorrection\);/);
+  // the before/after readout is the MEASURED pair: the target frame's stats
+  // (before) vs the reference frame's (the alignment target) - no
+  // predicted-stats fabrication; the correction line rides the LIVE knobs
+  assert.match(appJs, /before\.textContent = t\('cm\.readout\.before', \{/);
+  assert.match(appJs, /after\.textContent = t\('cm\.readout\.after', \{/);
+  assert.match(appJs, /corr\.textContent = t\('cm\.readout\.correction', \{/);
+  assert.match(appJs, /e: cmSigned\(cmKnobs\.exposure\), c: cmSigned\(cmKnobs\.contrast\),/);
+  // the per-side readout lines show the sampled clip + dims + stats
+  assert.match(appJs, /refEl\.textContent = cmRef \? cmSideReadout\(cmRef\) : t\('cm\.side\.none'\);/);
+  assert.match(appJs, /tgtEl\.textContent = cmTgt \? cmSideReadout\(cmTgt\) : t\('cm\.side\.none'\);/);
+  // the workflow status line: waiting -> ready (aria-live polite, explicit
+  // actions only - never per drag tick)
+  assert.match(appJs, /el\.textContent = cmCorrection \? t\('cm\.status\.ready'\) : t\('cm\.status\.waiting'\);/);
+});
+
+test('S71-B: apply rides clip.color via matchClipColor in ONE undo step (LUT kept, on forced)', () => {
+  // the guards: a sampled target, the clip still there, a correction computed
+  assert.match(appJs, /if \(!cmTgt\) \{ toast\(t\('cm\.apply\.nosample'\), 'warn'\); return; \}/);
+  assert.match(appJs, /toast\(t\('cm\.apply\.gone'\), 'warn'\);\s*\n\s*renderMatchPickers\(\);/);
+  assert.match(appJs, /if \(!cmCorrection\) \{ toast\(t\('cm\.apply\.nocorrection'\), 'warn'\); return; \}/);
+  // the compose: matchClipColor(currentColor, knobs) - the engine overlays
+  // the (live-edited) knobs on normalizeClipColor, forces on:true and KEEPS
+  // the existing lut (the S71-A compose contract; color.js stays the model)
+  assert.match(appJs, /const next = matchClipColor\(clip\.color, cmKnobs\);/);
+  // ONE undo step: the composed object commits through setClipProp('color')
+  // (the S70-B apply precedent - the store deep-merges + re-clamps, the
+  // export rides buildColorFilters(clip.color) unchanged)
+  assert.match(appJs, /setClipProp\(clip\.id, 'color', next\);/);
+  // the apply is the ONLY setClipProp('color') call in the match section's
+  // CODE (the knob drags never write - preview-only until Apply; the section
+  // header's prose mentions the API, so the count strips comment lines)
+  const sectionCode = appJs
+    .slice(appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------'))
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const colorWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(colorWrites.length, 2, 'the match section carries exactly two setClipProp call sites (apply + the B-roll pass)');
+  assert.match(sectionCode, /const next = matchClipColor\(clip\.color, cmKnobs\);\s*\n\s*setClipProp\(clip\.id, 'color', next\);/);
+});
+
+test('S71-B: the B-roll match composes per clip and applies the whole pass as ONE undo step', () => {
+  // the re-entry guard (a double-click never double-runs the pass)
+  assert.match(appJs, /if \(cmBrollBusy\) return; \/\/ the re-entry guard/);
+  // the guards: a sampled reference, a non-empty selection, matchable targets
+  assert.match(appJs, /if \(!cmRef\) \{ toast\(t\('cm\.broll\.noref'\), 'warn'\); return; \}/);
+  assert.match(appJs, /if \(!state\.selection \|\| state\.selection\.size === 0\) \{/);
+  assert.match(appJs, /if \(!targets\.length\) \{ toast\(t\('cm\.broll\.none'\), 'warn'\); return; \}/);
+  // the targets = the timeline selection, preview-paintable clips only, the
+  // reference clip excluded, deterministic track/start order
+  assert.match(appJs, /for \(const \{ clip \} of cmClipChoices\(\)\) \{/);
+  assert.match(appJs, /if \(!state\.selection\.has\(clip\.id\)\) continue;/);
+  assert.match(appJs, /if \(cmRef && clip\.id === cmRef\.clipId\) continue; \/\/ the reference is never a bridge/);
+  // the cap refusal explains itself (the LUT-library cap stance)
+  assert.match(appJs, /if \(targets\.length > CM_BROLL_MAX\) \{\s*\n\s*toast\(t\('cm\.broll\.cap', \{ n: CM_BROLL_MAX \}\), 'warn', 6000\);/);
+  // the busy state: the button disables + the status line announces
+  assert.match(appJs, /if \(btn\) btn\.disabled = true;/);
+  assert.match(appJs, /cmRenderStatus\(\);\s*\n\s*const updates = \[\];/);
+  // per clip: jump to the clip's middle + the bounded settle sample + the
+  // engine's correction + the per-clip compose (the documented autoMatchBRoll
+  // fallback - S74-B is queued behind this sprint, so the compose rides
+  // colormatch.matchClipColor directly)
+  assert.match(appJs, /const frame = await cmSettleGrab\(CM_BROLL_SETTLE_MS\);/);
+  assert.match(appJs, /const stats = frame \? frameStats\(frame\) : null;/);
+  assert.match(appJs, /const correction = matchCorrection\(stats, cmRef\.stats\);/);
+  assert.match(appJs, /const color = matchClipColor\(clip\.color, correction\);/);
+  // ONE undo step for the whole pass (the house bulk pattern - the
+  // applySnapPreview / relinkMediaBatch precedent): pushHistory() ONCE +
+  // setClipProp(..., false) per clip + ONE emit('change')
+  assert.match(appJs, /pushHistory\(\);\s*\n\s*for \(const u of updates\) setClipProp\(u\.clipId, 'color', u\.color, false\);\s*\n\s*emit\('change'\);/);
+  // the user never loses their place: the playhead restores in the finally
+  assert.match(appJs, /if \(cmLastPlayhead !== null\) setPlayhead\(cmLastPlayhead\);/);
+  assert.match(appJs, /cmLastPlayhead = state\.playhead;/);
+  // the pass never half-applies: a fully-skipped pass writes NOTHING
+  assert.match(appJs, /if \(!updates\.length\) \{\s*\n\s*toast\(t\('cm\.broll\.allskipped'/);
+});
+
+test('S71-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'cm.title', 'cm.hint', 'cm.pick.none', 'cm.ref.label', 'cm.tgt.label',
+    'cm.ref.clip.aria', 'cm.tgt.clip.aria', 'cm.go', 'cm.go.title', 'cm.go.status',
+    'cm.sample', 'cm.sample.title', 'cm.sample.noref', 'cm.sample.notgt',
+    'cm.sample.wrongclip', 'cm.sample.noframe', 'cm.sample.nostats', 'cm.sample.warn',
+    'cm.side.none', 'cm.side.sampled', 'cm.clip.gone', 'cm.status.waiting',
+    'cm.status.ready', 'cm.preview.head', 'cm.knob.exposure', 'cm.knob.contrast',
+    'cm.knob.saturation', 'cm.knob.temperature', 'cm.readout.before',
+    'cm.readout.after', 'cm.readout.correction', 'cm.reset.knobs',
+    'cm.reset.knobs.title', 'cm.apply', 'cm.apply.title', 'cm.apply.nosample',
+    'cm.apply.gone', 'cm.apply.nocorrection', 'cm.apply.done', 'cm.broll.head',
+    'cm.broll.hint', 'cm.broll.apply', 'cm.broll.apply.title', 'cm.broll.noref',
+    'cm.broll.noselection', 'cm.broll.none', 'cm.broll.cap', 'cm.broll.busy.status',
+    'cm.broll.done', 'cm.broll.skipped', 'cm.broll.allskipped',
+    'help.row.match', 'help.row.match.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {name}/{message}/{y}/{c}/
+  // {w}/{h}/{e}/{s}/{t}/{n}/{m}/{names} contract)
+  const paramKeys = {
+    'cm.go.status': ['{name}'],
+    'cm.sample.wrongclip': ['{name}'],
+    'cm.sample.warn': ['{message}'],
+    'cm.side.sampled': ['{name}', '{w}', '{h}', '{y}', '{c}'],
+    'cm.readout.before': ['{y}', '{c}', '{w}', '{h}'],
+    'cm.readout.after': ['{y}', '{c}', '{w}', '{h}'],
+    'cm.readout.correction': ['{e}', '{c}', '{s}', '{t}'],
+    'cm.apply.done': ['{name}'],
+    'cm.broll.cap': ['{n}'],
+    'cm.broll.done': ['{n}'],
+    'cm.broll.skipped': ['{m}'],
+    'cm.broll.allskipped': ['{names}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 镜头匹配 family (never a transliteration); the
+  // B-roll term stays 产品中文 B-roll (the house keeps the industry term)
+  assert.equal(zh['cm.title'], '🎯 镜头匹配');
+  assert.equal(zh['cm.knob.exposure'], '曝光');
+  assert.equal(zh['cm.knob.temperature'], '色温');
+  assert.equal(zh['cm.apply'], '💧 应用到目标');
+  assert.equal(zh['cm.broll.apply'], '🎞 匹配所选 B-roll');
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.match.keys'], '工作室面板 → 🎯 镜头匹配');
+  // the coverage bar stands (53 keys added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S71-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.match'\), t\('help\.row\.match\.keys'\)\],/);
+  // the dev hooks expose the session + the sample/compute/reset/apply/B-roll
+  // entry points for automation parity
+  assert.match(appJs, /getMatchSession: \(\) => \(\{/);
+  assert.match(appJs, /cmSampleSideNow: \(side\) => cmSampleSide\(side\),/);
+  assert.match(appJs, /cmComputeMatchNow: \(\) => \{/);
+  assert.match(appJs, /cmResetKnobsNow: \(\) => \{/);
+  assert.match(appJs, /cmApplyMatchNow: \(\) => cmApplyNow\(\),/);
+  assert.match(appJs, /cmMatchBRollNow: \(\) => cmMatchBRollNow\(\),/);
+  // the session snapshot carries both samples + the correction + the knobs +
+  // the B-roll corrections mirror + the sampling bound (the cost contract)
+  assert.match(appJs, /brollCorrections: cmLastCorrections\.map\(\(c\) => \(\{ clipId: c\.clipId, correction: c\.correction \}\)\),/);
+  assert.match(appJs, /sampleMaxW: SCOPES_SAMPLE_MAX_W/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S71B hooks ride ABOVE it, the S62-B/S69-B/S70-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S71-B: the match CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 71B (task-124): Shot/Color Matching GUI =====');
+  assert.ok(start > 0, 'the S71-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-* namespaces belong to the scene-cut rows + the
+  // scopes card + the LUT browser (the S47/S69-B/S70-B collision guards):
+  // the match card rides .cm-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S71-B block must not use the .sc-* namespace');
+  assert.ok(!/\.csc-/.test(stripped), 'the S71-B block must not use the .csc-* namespace');
+  assert.ok(!/\.lut-/.test(stripped), 'the S71-B block must not use the .lut-* namespace');
+  // token guard (the phase-8 stance extends to EOF): no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S71-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S71-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S71-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S71-B CSS must not introduce keyframes');
+});

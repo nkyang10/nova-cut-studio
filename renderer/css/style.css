@@ -3480,3 +3480,65 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-variant-numeric: tabular-nums; flex: none;
   min-width: 38px; text-align: right;
 }
+
+/* ===== Sprint 71B (task-124): Shot/Color Matching GUI ===== */
+/* Namespaced .cm-* and appended at the END of this file (the S47/S69-B/
+   S70-B collision-guard convention - the .sc-/.csc-/.lut-* namespaces belong
+   to the scene-cut rows + the scopes card + the LUT browser). No
+   transitions/animations/keyframes (the S43/S67 motion stance - the card
+   repaints discretely per sample/compute/apply). The card reuses the house
+   blocks (.card / .card-head / .beats-info / .mini pill(.accent) /
+   .acb-actions / .tb-spacer); only the side rows, the pick rows, the knob
+   rows, the readout lines and the B-roll note are new. Every color rides the
+   house tokens (no hardcoded hex, the S69-B/S70-B token stance); the ink
+   tiers are the S46-audited --nc-text-soft labels / --nc-text-muted notes. */
+.cm-side { margin-top: 10px; }
+.cm-side-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.cm-pick-row { display: flex; align-items: center; gap: 6px; }
+.cm-pick-row select {
+  flex: 1; min-width: 0; background: var(--nc-surface); color: var(--nc-text);
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  font-size: 11px; padding: 4px 6px;
+}
+.cm-pick-row select:focus { outline: none; border-color: var(--nc-accent); }
+.cm-side-readout {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-preview {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.cm-broll {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.cm-preview-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 6px;
+}
+.cm-knob-row {
+  display: flex; align-items: center; gap: 8px; margin-top: 4px;
+}
+.cm-knob-row label {
+  flex: none; width: 74px; font-size: 11px; color: var(--nc-text);
+}
+.cm-knob-row input[type=range] { flex: 1; accent-color: var(--nc-accent); }
+.cm-knob-val {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; flex: none;
+  min-width: 38px; text-align: right;
+}
+.cm-readout { margin-top: 8px; }
+.cm-readout-line {
+  font-size: 10.5px; color: var(--nc-text-soft); margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
+.cm-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}

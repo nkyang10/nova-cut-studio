@@ -363,6 +363,21 @@ import {
 import {
   histogramFromFrame, waveformFromFrames, vectorscopeFromFrame
 } from './scopes.js';
+// Sprint 71B (task-124): the S71-A shot/color matching engine
+// (renderer/js/colormatch.js - READ-ONLY this sprint; commit 722a672, the only
+// import is color.js's stable EQ_BRIGHTNESS_GAIN + normalizeClipColor). Pure
+// ESM: frameStats(pixels, warn) measures a {width,height,data} RGB frame into
+// channel/luma/chroma stats; matchCorrection(sourceStats, refStats) derives
+// the clamped -1..1 knob correction (exposure/contrast/saturation/temperature,
+// the MATCH formula constants documented in the engine); matchClipColor
+// (currentColor, correction) composes the FULL clip.color state (color.js
+// normalizeClipColor repair + the knobs overlaid + on FORCED true + the
+// existing lut kept). The engine never touches the DOM or the video - the GUI
+// owns the sampling feed (the S69-B canvas-preview precedent, bounded like
+// S41) and the ONE-undo-step apply.
+import {
+  frameStats, matchCorrection, matchClipColor
+} from './colormatch.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -16858,6 +16873,8 @@ function openHelp() {
       [t('help.row.scopes'), t('help.row.scopes.keys')],
       // Sprint 70B (task-123): LUT Management GUI (browser + intensity blend + library + validation)
       [t('help.row.lut'), t('help.row.lut.keys')],
+      // Sprint 71B (task-124): Shot/Color Matching GUI (reference/target match + B-roll alignment)
+      [t('help.row.match'), t('help.row.match.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22957,6 +22974,459 @@ function wireLutBrowser() {
   renderLutBrowser();
 }
 
+// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------
+// The GUI half of renderer/js/colormatch.js (the S71-A engine, READ-ONLY,
+// commit 722a672): a 🎯 Shot match card in the Studio panel, directly under
+// the 🎨 LUT browser (the phase-8 dk/arp/mst/met/cln + S69-B/S70-B card
+// precedent). Research N43: shot/color matching is a WORKFLOW - the engine
+// shapes the DATA (frameStats -> matchCorrection -> matchClipColor) and this
+// card owns the workflow: pick a REFERENCE clip/frame + a TARGET clip, sample
+// both frames, preview the correction (the knobs + a before/after readout),
+// and APPLY it to the target clip as ONE undo step. The inspector's 🎨 Color
+// section (props.js) stays the per-clip KNOB panel - the card never edits a
+// knob one drag at a time; it derives the whole correction from two measured
+// frames.
+//
+// SAMPLING (the S69-B scopesGrabFrame precedent, cost bounded like S41):
+//   the grab downscales #preview-canvas to <= SCOPES_SAMPLE_MAX_W px wide and
+//   hands whole {width,height,data} RGB frames to the pure engine - the match
+//   flow RIDES the S69-B grab (scopesGrabFrame()) so the cost bound lives in
+//   ONE place. The sample is WYSIWYG: it measures the COMPOSITED preview
+//   frame (the clip grading via ctx.filter + overlays included - grading is
+//   exactly what a match aligns), the same contract the scopes feed documents.
+//   - CLIP GUARD (deterministic): a side samples only while the clip under
+//     the playhead (scopesClipOnStage()'s visibility-aware rule - the preview
+//     paints visible tracks only, so a hidden clip reads as "no frame") IS
+//     the picked clip; a mismatch toasts the fix ("scrub onto it, or press
+//     ⏎ Go") instead of measuring the wrong frame. The ⏎ Go button jumps the
+//     playhead to the clip's middle so the user SEES the frame first.
+//   - SETTLE WAIT (bounded): a paused seek decodes asynchronously (the
+//     preview's 'seeked' -> repaintSoon path), so a grab taken the instant
+//     after a jump could still measure the pre-jump canvas. cmSettleGrab()
+//     waits out CM_SETTLE_MIN_MS, then polls every CM_SETTLE_POLL_MS until
+//     TWO consecutive grabs are identical (the frame has settled) or the
+//     budget expires (best effort - the last grab is returned). Canvas
+//     repaints are ATOMIC (render() clears + redraws in one pass), so a grab
+//     is always a complete frame - never a torn one. The single-flow budget
+//     is CM_SAMPLE_SETTLE_MS; the B-roll pass uses CM_BROLL_SETTLE_MS per
+//     clip. A clip whose decode never lands inside the budget is sampled
+//     best-effort (the WYSIWYG contract: the canvas shows what it shows) and
+//     reported in the pass summary - the pass never hangs and never blocks.
+//
+// FLOWS
+//   - MATCH-TO-REFERENCE: pick reference + target clips, sample both sides;
+//     when both land, matchCorrection(targetStats, referenceStats) derives
+//     the correction (the TARGET is the source being corrected, the
+//     REFERENCE is the alignment target - the engine's argument order). The
+//     preview block shows the four knobs (LIVE-EDITABLE, the Color Studio
+//     slider precedent: -1..1 step 0.05, one undo step per APPLY not per
+//     nudge - the edits are preview-only until Apply) + the before/after
+//     readout (the target frame's measured luma/chroma vs the reference's -
+//     the measured pair that DRIVES the correction; no predicted-stats
+//     fabrication). ↺ Reset re-seeds the knobs from the computed correction.
+//   - APPLY: matchClipColor(target.color, knobs) composes the FULL clip.color
+//     state (color.js normalizeClipColor repair + the knobs overlaid + on
+//     FORCED true + the existing lut kept) and setClipProp(clipId, 'color',
+//     next) commits it as ONE undo step (the S70-B apply precedent - the
+//     store deep-merges + re-clamps the patch, so the export path rides
+//     buildColorFilters(clip.color) byte-identically).
+//   - B-ROLL MATCHING: 🎞 Match B-roll selection aligns EVERY selected
+//     timeline clip (the reference clip excluded) to the sampled reference:
+//     per clip it jumps the playhead to the clip's middle, settle-samples its
+//     frame, computes matchCorrection(srcStats, refStats) and composes
+//     matchClipColor(clip.color, correction) PER CLIP. The whole pass applies
+//     as ONE undo step (the house bulk pattern, the applySnapPreview /
+//     relinkMediaBatch precedent: pushHistory() ONCE + setClipProp(..., false)
+//     per clip + ONE emit('change')), the user's playhead is restored after
+//     the pass (the S47 "the user never loses their place" precedent), and
+//     the pass is capped at CM_BROLL_MAX clips (a cap refusal explains
+//     itself - the LUT-library cap stance). The S74-A colorworkflow
+//     autoMatchBRoll is NOT wired in the app yet (S74-B is queued behind this
+//     sprint), so the compose rides colormatch.matchClipColor directly - the
+//     documented fallback; the per-clip corrections[] mirror the pass keeps
+//     for the dev hook is the same shape the engine's autoMatchBRoll returns,
+//     so S74-B can adopt the engine without re-shaping the GUI state.
+
+const CM_BROLL_MAX = 24;           // B-roll pass cap: clips per pass (cap refusal)
+const CM_BROLL_SETTLE_MS = 1400;   // per-clip settle budget under the B-roll pass
+const CM_SAMPLE_SETTLE_MS = 900;   // settle budget for a manual side sample
+const CM_SETTLE_MIN_MS = 200;      // minimum wait before the first stability poll
+const CM_SETTLE_POLL_MS = 100;     // settle polling interval
+const CM_KNOB_KEYS = ['exposure', 'contrast', 'saturation', 'temperature'];
+
+let cmRef = null;        // { clipId, stats, width, height } sampled reference side
+let cmTgt = null;        // { clipId, stats, width, height } sampled target side
+let cmCorrection = null; // last matchCorrection result (null until both sides land)
+let cmKnobs = { exposure: 0, contrast: 0, saturation: 0, temperature: 0 }; // live-edited
+let cmBrollBusy = false; // re-entry guard for the B-roll pass
+let cmLastPlayhead = null; // the user's playhead before the B-roll pass (restore)
+let cmLastCorrections = []; // the B-roll pass's corrections mirror (dev hook)
+
+// The clip's display name (the media name; a removed media degrades to the
+// clip id - never the key string, never a throw).
+function cmClipName(clip) {
+  const media = clip ? getMedia(clip.mediaId) : null;
+  if (media && media.name) return media.name;
+  return clip && clip.id != null ? String(clip.id) : '?';
+}
+
+// The picker choices: the clips the PREVIEW can paint (preview.js's own
+// paintClip rule - a media that exists, is not audio, and carries video;
+// stills included), on visible-video tracks, ordered by track then start
+// time (clipsSorted's deterministic tie-break). The option label is pure
+// data (timecode · media name · track name - no i18n interpolation).
+function cmClipChoices() {
+  const out = [];
+  if (!state.project) return out;
+  for (const track of state.project.tracks) {
+    if (track.kind !== 'video') continue; // the preview paints video tracks
+    for (const clip of clipsSorted(track)) {
+      const media = getMedia(clip.mediaId);
+      if (!media || media.kind === 'audio' || !media.hasVideo) continue;
+      out.push({ clip, track, media });
+    }
+  }
+  return out;
+}
+
+// Runtime-built picker options (the renderLutBrowser / renderDuckSourceOptions
+// precedent): the placeholder option + one option per choice; the previous
+// pick is kept when the clip still exists (a removed clip falls back to the
+// placeholder - the sample guards handle the rest).
+function renderMatchPickers() {
+  const choices = cmClipChoices();
+  const fill = (selId) => {
+    const sel = $(selId);
+    if (!sel) return;
+    const prev = sel.value;
+    sel.innerHTML = '';
+    const none = document.createElement('option');
+    none.value = '';
+    none.textContent = t('cm.pick.none');
+    sel.appendChild(none);
+    for (const { clip, track, media } of choices) {
+      const o = document.createElement('option');
+      o.value = clip.id;
+      o.textContent = `${fmtTC(clip.start)} · ${media.name} · ${track.name}`;
+      sel.appendChild(o);
+    }
+    sel.value = choices.some((c) => c.clip.id === prev) ? prev : '';
+  };
+  fill('cm-ref-clip');
+  fill('cm-tgt-clip');
+}
+
+function cmPickedClip(selId) {
+  const sel = $(selId);
+  const id = sel ? sel.value : '';
+  return id ? getClip(id) : null;
+}
+
+// ⏎ Go: jump the playhead to the clip's middle - the user SEES the frame
+// before measuring it (the WYSIWYG sampling contract). The store seek emits
+// 'playhead'; the preview repaints on the same event (initPreview).
+function cmGoToClip(clip) {
+  setPlayhead(clip.start + clip.duration / 2);
+}
+
+function cmGoSide(side) {
+  const clip = cmPickedClip(side === 'ref' ? 'cm-ref-clip' : 'cm-tgt-clip');
+  if (!clip) {
+    toast(side === 'ref' ? t('cm.sample.noref') : t('cm.sample.notgt'), 'warn');
+    return;
+  }
+  cmGoToClip(clip);
+  setStatus(t('cm.go.status', { name: cmClipName(clip) }));
+}
+
+const cmSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Two grabs are "the same frame" when they share dimensions and every
+// channel byte matches (a ~20.7k-px grab is ~62k bytes - a full compare is
+// trivial against the settle budget; a stride-sample compare would trade
+// correctness for nothing here).
+function cmSameFrame(a, b) {
+  if (!a || !b) return false;
+  if (a.width !== b.width || a.height !== b.height) return false;
+  if (a.data.length !== b.data.length) return false;
+  for (let i = 0; i < a.data.length; i++) if (a.data[i] !== b.data[i]) return false;
+  return true;
+}
+
+// The bounded settle wait (documented above): wait out CM_SETTLE_MIN_MS,
+// then poll until two consecutive grabs are identical (settled) or the
+// budget expires (best effort). Never throws; null when the canvas stays
+// unreadable the whole way (a tainted/zero-sized stage - the caller degrades
+// with a toast, the house never-crash stance).
+async function cmSettleGrab(budgetMs) {
+  await cmSleep(CM_SETTLE_MIN_MS);
+  let last = null;
+  const t0 = Date.now();
+  while (Date.now() - t0 < budgetMs) {
+    const f = scopesGrabFrame();
+    if (f) {
+      if (last && cmSameFrame(f, last)) return f; // settled: two identical grabs
+      last = f;
+    }
+    await cmSleep(CM_SETTLE_POLL_MS);
+  }
+  return last; // budget edge: best effort (the WYSIWYG contract)
+}
+
+// 📷 Sample one side: the clip guard (deterministic) + the bounded settle
+// grab + frameStats. A side's sample REPLACES the previous one; the
+// correction recomputes when both sides land (cmComputeMatch).
+async function cmSampleSide(side) {
+  if (side !== 'ref' && side !== 'tgt') return;
+  const clip = cmPickedClip(side === 'ref' ? 'cm-ref-clip' : 'cm-tgt-clip');
+  if (!clip) {
+    toast(side === 'ref' ? t('cm.sample.noref') : t('cm.sample.notgt'), 'warn');
+    return;
+  }
+  // the CLIP GUARD: the sample measures the clip under the playhead (the
+  // visibility-aware scopes rule) - a mismatch toasts the fix instead of
+  // measuring the wrong frame.
+  const onStage = scopesClipOnStage();
+  if (!onStage || onStage.id !== clip.id) {
+    toast(t('cm.sample.wrongclip', { name: cmClipName(clip) }), 'warn', 6000);
+    return;
+  }
+  const frame = await cmSettleGrab(CM_SAMPLE_SETTLE_MS);
+  if (!frame) {
+    toast(t('cm.sample.noframe'), 'warn');
+    return;
+  }
+  const warns = [];
+  const stats = frameStats(frame, (m) => warns.push(m));
+  if (!stats) {
+    toast(t('cm.sample.nostats'), 'warn');
+    return;
+  }
+  const sample = { clipId: clip.id, stats, width: frame.width, height: frame.height };
+  if (side === 'ref') cmRef = sample;
+  else cmTgt = sample;
+  renderMatchReadouts();
+  cmComputeMatch();
+  if (warns.length) toast(t('cm.sample.warn', { message: warns[0] }), 'warn', 6000);
+}
+
+// Both sides sampled -> the engine derives the correction (the TARGET is the
+// source being corrected, the REFERENCE the alignment target). Re-runs on
+// every sample (the freshest pair wins); a side re-sample clears the stale
+// correction first, so the knobs never preview a stale pair.
+function cmComputeMatch() {
+  cmCorrection = (cmRef && cmTgt)
+    ? matchCorrection(cmTgt.stats, cmRef.stats)
+    : null;
+  cmSeedKnobs();
+  renderMatchPreview();
+  cmRenderStatus();
+}
+
+const cmSigned = (v) => (v >= 0 ? '+' : '') + v.toFixed(2);
+
+// Seed (or re-seed via ↺ Reset) the knob controls from the computed
+// correction; junk clamps to the color.js range like every other consumer.
+function cmSeedKnobs() {
+  const c = cmCorrection || { exposure: 0, contrast: 0, saturation: 0, temperature: 0 };
+  for (const key of CM_KNOB_KEYS) {
+    const n = Number(c[key]);
+    cmKnobs[key] = Number.isFinite(n) ? clamp(n, -1, 1) : 0;
+    const el = $('cm-kn-' + key);
+    if (el) el.value = String(cmKnobs[key]);
+    const val = $('cm-kn-' + key + '-val');
+    if (val) val.textContent = cmKnobs[key].toFixed(2);
+  }
+}
+
+// A knob drag: preview-only state (NO store write - the Color Studio gesture
+// precedent; the commit happens once, at Apply, as ONE undo step).
+function cmKnobInput(key) {
+  const el = $('cm-kn-' + key);
+  const n = el ? Number(el.value) : 0;
+  cmKnobs[key] = Number.isFinite(n) ? clamp(n, -1, 1) : 0;
+  const val = $('cm-kn-' + key + '-val');
+  if (val) val.textContent = cmKnobs[key].toFixed(2);
+  renderMatchPreview();
+}
+
+// The per-side readout line (the sampled clip + dims + the measured stats).
+function cmSideReadout(sample) {
+  const clip = getClip(sample.clipId);
+  const name = clip ? cmClipName(clip) : t('cm.clip.gone');
+  const s = sample.stats;
+  return t('cm.side.sampled', {
+    name, y: s.yMean.toFixed(1), c: s.chromaSpread.toFixed(1),
+    w: sample.width, h: sample.height
+  });
+}
+
+function renderMatchReadouts() {
+  const refEl = $('cm-ref-readout');
+  const tgtEl = $('cm-tgt-readout');
+  if (refEl) refEl.textContent = cmRef ? cmSideReadout(cmRef) : t('cm.side.none');
+  if (tgtEl) tgtEl.textContent = cmTgt ? cmSideReadout(cmTgt) : t('cm.side.none');
+}
+
+// The preview block: hidden until a correction exists; the before/after
+// readout is the MEASURED pair (the target frame's stats = before, the
+// reference frame's stats = the alignment target = after) + the live
+// correction knobs - no predicted-stats fabrication (the engine's knobs ARE
+// the correction; the readout shows what they align).
+function renderMatchPreview() {
+  const block = $('cm-preview');
+  if (!block) return;
+  block.classList.toggle('hidden', !cmCorrection);
+  if (!cmCorrection) return;
+  const before = $('cm-readout-before');
+  const after = $('cm-readout-after');
+  if (before && cmTgt) {
+    before.textContent = t('cm.readout.before', {
+      y: cmTgt.stats.yMean.toFixed(1), c: cmTgt.stats.chromaSpread.toFixed(1),
+      w: cmTgt.width, h: cmTgt.height
+    });
+  }
+  if (after && cmRef) {
+    after.textContent = t('cm.readout.after', {
+      y: cmRef.stats.yMean.toFixed(1), c: cmRef.stats.chromaSpread.toFixed(1),
+      w: cmRef.width, h: cmRef.height
+    });
+  }
+  const corr = $('cm-readout-correction');
+  if (corr) corr.textContent = t('cm.readout.correction', {
+    e: cmSigned(cmKnobs.exposure), c: cmSigned(cmKnobs.contrast),
+    s: cmSigned(cmKnobs.saturation), t: cmSigned(cmKnobs.temperature)
+  });
+}
+
+// The card's workflow status line (aria-live polite - it repaints on explicit
+// actions only, never per drag tick / per sample).
+function cmRenderStatus() {
+  const el = $('cm-status');
+  if (!el) return;
+  if (cmBrollBusy) { el.textContent = t('cm.broll.busy.status'); return; }
+  el.textContent = cmCorrection ? t('cm.status.ready') : t('cm.status.waiting');
+}
+
+// 💧 Apply to target: matchClipColor composes the FULL clip.color state (the
+// engine: normalizeClipColor repair + the LIVE-EDITED knobs overlaid + on
+// FORCED true + the existing lut kept) and setClipProp('color', ...) commits
+// it as ONE undo step (the S70-B apply precedent; the store deep-merges +
+// re-clamps, so the export rides buildColorFilters(clip.color) unchanged).
+function cmApplyNow() {
+  if (!cmTgt) { toast(t('cm.apply.nosample'), 'warn'); return; }
+  const clip = getClip(cmTgt.clipId);
+  if (!clip) {
+    toast(t('cm.apply.gone'), 'warn');
+    renderMatchPickers();
+    return;
+  }
+  if (!cmCorrection) { toast(t('cm.apply.nocorrection'), 'warn'); return; }
+  const next = matchClipColor(clip.color, cmKnobs);
+  setClipProp(clip.id, 'color', next);
+  const name = cmClipName(clip);
+  toast(t('cm.apply.done', { name }));
+  setStatus(t('cm.apply.done', { name }));
+}
+
+// 🎞 Match B-roll selection: the per-clip compose + the ONE-undo-step pass
+// (documented above). Targets = the timeline selection (the house
+// multi-select surface), preview-paintable clips only, the reference clip
+// excluded, deterministic track/start order. Every sampled clip gets its own
+// matchCorrection + matchClipColor; the whole pass applies as ONE undo step.
+async function cmMatchBRollNow() {
+  if (cmBrollBusy) return; // the re-entry guard (a double-click never double-runs)
+  if (!cmRef) { toast(t('cm.broll.noref'), 'warn'); return; }
+  if (!state.selection || state.selection.size === 0) {
+    toast(t('cm.broll.noselection'), 'warn');
+    return;
+  }
+  const targets = [];
+  for (const { clip } of cmClipChoices()) {
+    if (!state.selection.has(clip.id)) continue;
+    if (cmRef && clip.id === cmRef.clipId) continue; // the reference is never a bridge
+    targets.push(clip);
+  }
+  if (!targets.length) { toast(t('cm.broll.none'), 'warn'); return; }
+  if (targets.length > CM_BROLL_MAX) {
+    toast(t('cm.broll.cap', { n: CM_BROLL_MAX }), 'warn', 6000);
+    return;
+  }
+  cmBrollBusy = true;
+  cmLastPlayhead = state.playhead; // restored below - the user never loses their place
+  const btn = $('cm-broll-apply');
+  if (btn) btn.disabled = true;
+  cmRenderStatus();
+  const updates = [];      // { clipId, color } - the ONE-undo-step payload
+  const corrections = [];  // { clipId, correction } - the explain mirror (dev hook)
+  const skipped = [];
+  try {
+    for (const clip of targets) {
+      // jump to the clip's middle + the bounded settle sample (the pass is
+      // designed for a paused edit; the playhead restore below puts the user
+      // back where they were).
+      setPlayhead(clip.start + clip.duration / 2);
+      const frame = await cmSettleGrab(CM_BROLL_SETTLE_MS);
+      const stats = frame ? frameStats(frame) : null;
+      if (!stats) { skipped.push(cmClipName(clip)); continue; }
+      const correction = matchCorrection(stats, cmRef.stats);
+      const color = matchClipColor(clip.color, correction);
+      updates.push({ clipId: clip.id, color });
+      corrections.push({ clipId: clip.id, correction });
+    }
+  } finally {
+    if (cmLastPlayhead !== null) setPlayhead(cmLastPlayhead);
+    cmLastPlayhead = null;
+    cmBrollBusy = false;
+    if (btn) btn.disabled = false;
+    cmRenderStatus();
+  }
+  cmLastCorrections = corrections; // the dev-hook mirror (session-only)
+  if (!updates.length) {
+    toast(t('cm.broll.allskipped', { names: skipped.slice(0, 3).join(', ') }), 'warn', 8000);
+    setStatus(t('cm.broll.allskipped', { names: skipped.slice(0, 3).join(', ') }));
+    return;
+  }
+  // ONE undo step for the whole pass (the house bulk pattern - the
+  // applySnapPreview / relinkMediaBatch precedent): pushHistory() ONCE (the
+  // pre-pass snapshot), every clip's composed color commits with commit=false
+  // (the store still validates + clamps per clip), ONE emit('change') repaints.
+  pushHistory();
+  for (const u of updates) setClipProp(u.clipId, 'color', u.color, false);
+  emit('change');
+  const msg = t('cm.broll.done', { n: updates.length })
+    + (skipped.length ? t('cm.broll.skipped', { m: skipped.length }) : '');
+  toast(msg, 'good', 6000);
+  setStatus(msg);
+}
+
+function wireMatchCard() {
+  $('cm-ref-go').addEventListener('click', () => cmGoSide('ref'));
+  $('cm-tgt-go').addEventListener('click', () => cmGoSide('tgt'));
+  $('cm-ref-sample').addEventListener('click', () => { void cmSampleSide('ref'); });
+  $('cm-tgt-sample').addEventListener('click', () => { void cmSampleSide('tgt'); });
+  for (const key of CM_KNOB_KEYS) {
+    $('cm-kn-' + key).addEventListener('input', () => cmKnobInput(key));
+  }
+  $('cm-reset-knobs').addEventListener('click', () => { cmSeedKnobs(); renderMatchPreview(); });
+  $('cm-apply').addEventListener('click', () => cmApplyNow());
+  $('cm-broll-apply').addEventListener('click', () => { void cmMatchBRollNow(); });
+  // the pickers re-derive on clip add/move/trim/undo + media changes (the
+  // renderMatchPickers keeps the previous pick while the clip exists)
+  on('change', () => renderMatchPickers());
+  on('media', () => renderMatchPickers());
+  onLocaleChange(() => {
+    renderMatchPickers();
+    renderMatchReadouts();
+    renderMatchPreview();
+    cmRenderStatus();
+  });
+  renderMatchPickers();
+  renderMatchReadouts();
+  renderMatchPreview();
+  cmRenderStatus();
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -23020,6 +23490,7 @@ async function boot() {
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
+  wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -23517,6 +23988,33 @@ async function boot() {
         }
         return { ok: true, size: res.size, warnings: res.warnings.slice() };
       },
+      // Sprint 71B (task-124): Shot/Color Matching GUI - session inspection +
+      // the sample/compute/reset/apply/B-roll entry points for automation
+      // parity (the S71-A engine stays a pure import; the sampling feed is
+      // the GUI's - the S69-B scopesGrabFrame precedent). The hooks ride
+      // ABOVE ingestLoudnessMeasure (the S62-B/S63-B/S64-B/S65-B/S66-B/S69-B/
+      // S70-B way - its pin stands).
+      getMatchSession: () => ({
+        ref: cmRef ? { clipId: cmRef.clipId, stats: cmRef.stats, width: cmRef.width, height: cmRef.height } : null,
+        tgt: cmTgt ? { clipId: cmTgt.clipId, stats: cmTgt.stats, width: cmTgt.width, height: cmTgt.height } : null,
+        correction: cmCorrection,
+        knobs: { ...cmKnobs },
+        brollBusy: cmBrollBusy,
+        brollCorrections: cmLastCorrections.map((c) => ({ clipId: c.clipId, correction: c.correction })),
+        sampleMaxW: SCOPES_SAMPLE_MAX_W
+      }),
+      cmSampleSideNow: (side) => cmSampleSide(side),
+      cmComputeMatchNow: () => {
+        cmComputeMatch();
+        return { correction: cmCorrection, knobs: { ...cmKnobs } };
+      },
+      cmResetKnobsNow: () => {
+        cmSeedKnobs();
+        renderMatchPreview();
+        return { knobs: { ...cmKnobs } };
+      },
+      cmApplyMatchNow: () => cmApplyNow(),
+      cmMatchBRollNow: () => cmMatchBRollNow(),
       ingestLoudnessMeasure
     };
   }

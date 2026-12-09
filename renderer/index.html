@@ -368,6 +368,95 @@
           </div>
         </div>
 
+        <!-- Sprint 71B (task-124): Shot/Color Matching GUI on top of the
+             S71-A engine (renderer/js/colormatch.js - READ-ONLY: frameStats /
+             matchCorrection / matchClipColor / correctionToColorPatch).
+             SURFACE DECISION (documented): rides the Studio panel as its own
+             🎯 card directly under the 🎨 LUT browser (the phase-8
+             dk/arp/mst/met/cln + S69-B/S70-B card precedent) - shot/color
+             matching is a WORKFLOW (research N43), and the Studio panel is
+             where every grading surface already lives; the inspector's 🎨
+             Color section (props.js) stays the per-clip KNOB panel. The
+             reference/target pickers + the sample/go buttons + the knob
+             preview + the B-roll row are static markup; the picker options
+             are runtime-built in app.js (renderMatchPickers - the
+             renderLutBrowser / renderDuckSourceOptions precedent). Sampling
+             rides the S69-B bounded canvas-preview grab (scopesGrabFrame -
+             the cost bound lives in ONE place); the status line carries
+             aria-live="polite" (it repaints on explicit user actions only -
+             the S59-B/S67 announce contract; the knob value spans repaint
+             per drag tick and deliberately carry NO aria-live - the range
+             controls announce their own values natively). -->
+        <div class="card" id="cm-card">
+          <div class="card-head" data-i18n="cm.title">🎯 Shot match</div>
+          <div class="beats-info" data-i18n="cm.hint">Shot/color matching is a workflow (research N43): pick a reference clip and a target clip, sample both frames, preview the derived correction, apply it in ONE undo step. Sampling rides the bounded preview-canvas grab of the 📊 Color scopes card — WYSIWYG: what you see on the preview is what gets measured.</div>
+
+          <div class="cm-side">
+            <div class="cm-side-label" data-i18n="cm.ref.label">Reference clip</div>
+            <div class="cm-pick-row">
+              <select id="cm-ref-clip" data-i18n-aria="cm.ref.clip.aria" aria-label="The reference clip the target shot matches to"></select>
+              <button id="cm-ref-go" class="mini" data-i18n="cm.go" data-i18n-title="cm.go.title" title="Jump the playhead to the picked clip so you can see its frame before sampling">⏎ Go</button>
+              <button id="cm-ref-sample" class="mini pill" data-i18n="cm.sample" data-i18n-title="cm.sample.title" title="Grab the preview frame under the playhead and measure it (bounded downscale)">📷 Sample</button>
+            </div>
+            <div id="cm-ref-readout" class="cm-side-readout"></div>
+          </div>
+
+          <div class="cm-side">
+            <div class="cm-side-label" data-i18n="cm.tgt.label">Target clip</div>
+            <div class="cm-pick-row">
+              <select id="cm-tgt-clip" data-i18n-aria="cm.tgt.clip.aria" aria-label="The target clip that receives the matched color"></select>
+              <button id="cm-tgt-go" class="mini" data-i18n="cm.go" data-i18n-title="cm.go.title" title="Jump the playhead to the picked clip so you can see its frame before sampling">⏎ Go</button>
+              <button id="cm-tgt-sample" class="mini pill" data-i18n="cm.sample" data-i18n-title="cm.sample.title" title="Grab the preview frame under the playhead and measure it (bounded downscale)">📷 Sample</button>
+            </div>
+            <div id="cm-tgt-readout" class="cm-side-readout"></div>
+          </div>
+
+          <div id="cm-status" class="cm-status" aria-live="polite"></div>
+
+          <div id="cm-preview" class="cm-preview hidden">
+            <div class="cm-preview-head" data-i18n="cm.preview.head">Correction preview</div>
+            <div class="cm-knob-row">
+              <label for="cm-kn-exposure" data-i18n="cm.knob.exposure">Exposure</label>
+              <input type="range" id="cm-kn-exposure" min="-1" max="1" step="0.05" value="0">
+              <span id="cm-kn-exposure-val" class="cm-knob-val">0.00</span>
+            </div>
+            <div class="cm-knob-row">
+              <label for="cm-kn-contrast" data-i18n="cm.knob.contrast">Contrast</label>
+              <input type="range" id="cm-kn-contrast" min="-1" max="1" step="0.05" value="0">
+              <span id="cm-kn-contrast-val" class="cm-knob-val">0.00</span>
+            </div>
+            <div class="cm-knob-row">
+              <label for="cm-kn-saturation" data-i18n="cm.knob.saturation">Saturation</label>
+              <input type="range" id="cm-kn-saturation" min="-1" max="1" step="0.05" value="0">
+              <span id="cm-kn-saturation-val" class="cm-knob-val">0.00</span>
+            </div>
+            <div class="cm-knob-row">
+              <label for="cm-kn-temperature" data-i18n="cm.knob.temperature">Temperature</label>
+              <input type="range" id="cm-kn-temperature" min="-1" max="1" step="0.05" value="0">
+              <span id="cm-kn-temperature-val" class="cm-knob-val">0.00</span>
+            </div>
+            <div class="cm-readout">
+              <div id="cm-readout-before" class="cm-readout-line"></div>
+              <div id="cm-readout-after" class="cm-readout-line"></div>
+              <div id="cm-readout-correction" class="cm-readout-line"></div>
+            </div>
+            <div class="acb-actions">
+              <button id="cm-reset-knobs" class="mini pill" data-i18n="cm.reset.knobs" data-i18n-title="cm.reset.knobs.title" title="Re-seed the knobs from the computed correction">↺ Reset knobs</button>
+              <span class="tb-spacer"></span>
+              <button id="cm-apply" class="mini pill accent" data-i18n="cm.apply" data-i18n-title="cm.apply.title" title="Apply the matched color to the target clip (ONE undo step; the clip keeps its LUT)">💧 Apply to target</button>
+            </div>
+          </div>
+
+          <div class="cm-broll">
+            <div class="cm-preview-head" data-i18n="cm.broll.head">B-roll matching</div>
+            <div class="cm-note" data-i18n="cm.broll.hint">Align every selected B-roll clip to the sampled reference frame — each clip gets its own correction (its LUT kept, grading forced on), composed per clip and applied as ONE undo step for the whole pass. The pass jumps the playhead clip by clip (bounded settle) and puts it back where you left it.</div>
+            <div class="acb-actions">
+              <span class="tb-spacer"></span>
+              <button id="cm-broll-apply" class="mini pill accent" data-i18n="cm.broll.apply" data-i18n-title="cm.broll.apply.title" title="Match every selected clip to the sampled reference frame (ONE undo step for the whole pass)">🎞 Match B-roll selection</button>
+            </div>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,
