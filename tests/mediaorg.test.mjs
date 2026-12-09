@@ -10,7 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import nodePath from 'node:path';
-import { ROOT, core } from './helpers.mjs';
+import { ROOT, CORE, core } from './helpers.mjs';
 
 const MO = await core('mediaorg');
 
@@ -342,4 +342,206 @@ test('preload.js exposes the Sprint 18A bridge methods', () => {
   assert.ok(preload.includes("snapshots: (projectPath) => ipcRenderer.invoke('project:snapshots'"), 'preload snapshots()');
   assert.ok(preload.includes("snapshot: (projectPath) => ipcRenderer.invoke('project:snapshot'"), 'preload snapshot()');
   assert.ok(preload.includes("restoreSnapshot: (projectPath, snapshotName) => ipcRenderer.invoke('project:restoreSnapshot'"), 'preload restoreSnapshot()');
+});
+
+// ============================================================================
+// Sprint 18B (task-42) GUI helpers - the pure block appended to mediaorg.js
+// ============================================================================
+
+// ---------- formatBytes ----------
+
+test('formatBytes renders human byte strings and degrades junk to —', () => {
+  assert.equal(MO.formatBytes(0), '0 B');
+  assert.equal(MO.formatBytes(512), '512 B');
+  assert.equal(MO.formatBytes(1023), '1023 B');
+  assert.equal(MO.formatBytes(1024), '1 KB');       // trailing .0 trimmed
+  assert.equal(MO.formatBytes(1536), '1.5 KB');
+  assert.equal(MO.formatBytes(10 * 1024 * 1024), '10 MB');
+  assert.equal(MO.formatBytes(1536 * 1024 * 1024), '1.5 GB'); // trailing zeros trimmed
+  assert.equal(MO.formatBytes(5 * 1024 ** 4), '5 TB'); // clamps at TB
+  // numeric strings coerce (the IPC hands raw numbers, but be tolerant)
+  assert.equal(MO.formatBytes('2048'), '2 KB');
+  for (const junk of [null, undefined, 'big', -1, NaN, Infinity, {}, []]) {
+    assert.equal(MO.formatBytes(junk), '—', `expected — for ${String(junk)}`);
+  }
+  assert.equal(MO.formatBytes(-0), '0 B'); // -0 is finite and >= 0
+});
+
+// ---------- diskSizesFromFiles ----------
+
+test('diskSizesFromFiles maps media:diskusage files to the sizesByName shape', () => {
+  const files = [
+    { name: 'a.mp4', path: 'C:/m/a.mp4', sizeBytes: 100 },
+    { name: 'b.mp4', path: 'C:/m/b.mp4', sizeBytes: null },  // missing marker
+    { name: 'c.mp4', path: 'C:/m/c.mp4', sizeBytes: 300 },
+  ];
+  const sizes = MO.diskSizesFromFiles(files);
+  assert.deepEqual(sizes, { 'a.mp4': 100, 'b.mp4': null, 'c.mp4': 300 });
+  // the null marker feeds diskReportRows' missing count exactly like absence
+  const r = MO.diskReportRows(
+    [med('a', 'a.mp4'), med('b', 'b.mp4'), med('c', 'c.mp4')],
+    sizes, []
+  );
+  assert.equal(r.missingBytes, 1);
+  assert.equal(r.rows[1].sizeBytes, null);
+});
+
+test('diskSizesFromFiles: first finite size wins, junk is skipped, missing upgrades', () => {
+  // two entries sharing a name (main.js dedupes by PATH): first finite wins
+  const sizes = MO.diskSizesFromFiles([
+    { name: 'dup.mp4', sizeBytes: 10 },
+    { name: 'dup.mp4', sizeBytes: 99 },
+  ]);
+  assert.deepEqual(sizes, { 'dup.mp4': 10 });
+  // a finite size found later upgrades an earlier missing marker
+  const sizes2 = MO.diskSizesFromFiles([
+    { name: 'x.mp4', sizeBytes: null },
+    { name: 'x.mp4', sizeBytes: 55 },
+  ]);
+  assert.deepEqual(sizes2, { 'x.mp4': 55 });
+  // junk entries, empty names, junk sizes
+  const sizes3 = MO.diskSizesFromFiles([
+    null, 42, 'name', { name: '', sizeBytes: 5 }, { name: 'ok.mp4', sizeBytes: 'big' },
+    { name: 'neg.mp4', sizeBytes: -3 },
+  ]);
+  assert.deepEqual(sizes3, { 'ok.mp4': null, 'neg.mp4': null });
+  // junk input -> {}
+  assert.deepEqual(MO.diskSizesFromFiles('nope'), {});
+  assert.deepEqual(MO.diskSizesFromFiles(undefined), {});
+});
+
+// ---------- parseSnapshotStamp ----------
+
+test('parseSnapshotStamp decodes the embedded stamp back to a local Date', () => {
+  const d = MO.parseSnapshotStamp('myshow.ncproj.bak-20261209-134425');
+  assert.ok(d instanceof Date);
+  assert.equal(d.getFullYear(), 2026);
+  assert.equal(d.getMonth(), 11); // 0-based: December
+  assert.equal(d.getDate(), 9);
+  assert.equal(d.getHours(), 13);
+  assert.equal(d.getMinutes(), 44);
+  assert.equal(d.getSeconds(), 25);
+  // the literal project base name works too, and round-trips with snapshotName
+  const lit = MO.parseSnapshotStamp(MO.snapshotName(new Date(2026, 11, 9, 13, 44, 25)));
+  assert.equal(lit.getTime(), new Date(2026, 11, 9, 13, 44, 25).getTime());
+  // same-second collision suffixes are accepted (the stamp core still parses)
+  const suffix = MO.parseSnapshotStamp('p.ncproj.bak-20260101-010101-2');
+  assert.ok(suffix instanceof Date);
+  assert.equal(suffix.getHours(), 1);
+  // midnight boundary
+  const mid = MO.parseSnapshotStamp('p.ncproj.bak-20260101-000000');
+  assert.equal(mid.getHours(), 0);
+});
+
+test('parseSnapshotStamp returns null for junk instead of throwing', () => {
+  for (const junk of [
+    null, undefined, 42, {}, 'plain.ncproj', 'p.bak-', 'p.bak-2026-01-01',
+    'p.ncproj.bak-20261301-010101',   // month 13 would roll over
+    'p.ncproj.bak-20260230-010101',   // Feb 30 rolls over
+    'p.ncproj.bak-20260101-250101',   // hour 25 rolls over
+    'prefix.p.ncproj.bak-20260101-010101.txt', // stamp not anchored at the end
+  ]) {
+    assert.equal(MO.parseSnapshotStamp(junk), null, `expected null for ${String(junk)}`);
+  }
+  // read-side helper: never throws even on exotic input
+  assert.doesNotThrow(() => MO.parseSnapshotStamp(Object.create(null)));
+});
+
+// ---------- suggestBroll ----------
+
+const brollList = () => [
+  med('v1', 'best.mp4', { rating: 5, tags: ['drone'] }),
+  med('v2', 'ok.mp4', { rating: 3 }),
+  med('v3', 'weak.mp4', { rating: 2 }),            // below the default floor
+  med('v4', 'unrated.mp4'),                         // unrated: never matches
+  med('img1', 'photo.png', { kind: 'image', rating: 4 }),
+  med('a1', 'music.mp3', { kind: 'audio', rating: 5 }), // audio: not B-roll
+];
+
+test('suggestBroll defaults: video+image, rating >= 3, smartAlbumQuery order, cap 5', () => {
+  const picks = MO.suggestBroll(brollList());
+  assert.deepEqual(picks.map(m => m.id), ['v1', 'img1', 'v2']); // rating desc: 5,4,3
+  // limit caps the list
+  assert.deepEqual(MO.suggestBroll(brollList(), { limit: 2 }).map(m => m.id), ['v1', 'img1']);
+  // junk limit falls back to 5
+  assert.equal(MO.suggestBroll(brollList(), { limit: -3 }).length, 3);
+});
+
+test('suggestBroll excludes the gap media and honours ratingMin/kinds overrides', () => {
+  // excluding the top pick shifts the list
+  const picks = MO.suggestBroll(brollList(), { excludeMediaIds: ['v1', 'v2'] });
+  assert.deepEqual(picks.map(m => m.id), ['img1']);
+  // junk ids are ignored
+  assert.equal(MO.suggestBroll(brollList(), { excludeMediaIds: [null, 42, ''] }).length, 3);
+  // ratingMin 0 means "any RATED media" - unrated still never matches,
+  // audio still never matches (default kinds), v3 (2 stars) now qualifies
+  const anyRated = MO.suggestBroll(brollList(), { ratingMin: 0 });
+  assert.deepEqual(anyRated.map(m => m.id), ['v1', 'img1', 'v2', 'v3']);
+  // kinds override: video only drops the photo
+  assert.deepEqual(MO.suggestBroll(brollList(), { kinds: ['video'] }).map(m => m.id), ['v1', 'v2']);
+  // an explicit junk ratingMin falls back to the default 3
+  assert.deepEqual(MO.suggestBroll(brollList(), { ratingMin: 'abc' }).map(m => m.id), ['v1', 'img1', 'v2']);
+});
+
+test('suggestBroll is junk-tolerant and never mutates its inputs', () => {
+  const list = brollList();
+  const frozen = list.map(m => m.id);
+  assert.deepEqual(MO.suggestBroll('nope'), []);
+  assert.deepEqual(MO.suggestBroll(list, 'nope').map(m => m.id), ['v1', 'img1', 'v2']);
+  assert.deepEqual(MO.suggestBroll([null, 42, med('v9', 'z.mp4', { rating: 4 })]).map(m => m.id), ['v9']);
+  assert.deepEqual(list.map(m => m.id), frozen, 'input order preserved');
+});
+
+// ---------- shortShotIntervals ----------
+
+test('shortShotIntervals keeps shots <= maxSec (sceneCandidates complement)', async () => {
+  // a 30s media with scene changes at 10, 12, 25 -> shots [0,10) 10s,
+  // [10,12) 2s, [12,25) 13s, [25,30) 5s; with maxSec 4 only [10,12) is short
+  const scenes = [{ time: 10 }, { time: 12 }, { time: 25 }];
+  const shorts = MO.shortShotIntervals(scenes, { mediaDuration: 30, maxSec: 4 });
+  assert.deepEqual(shorts, [{ from: 10, to: 12, duration: 2 }]);
+  // the default maxSec is 4
+  assert.deepEqual(
+    MO.shortShotIntervals(scenes, { mediaDuration: 30 }).length,
+    MO.shortShotIntervals(scenes, { mediaDuration: 30, maxSec: 4 }).length
+  );
+  // inclusive boundary: a shot exactly maxSec long counts as short
+  // (scenes at 0.5/4.5 -> shots [0,0.5)=0.5s, [0.5,4.5)=4s, [4.5,10)=5.5s)
+  const exact = MO.shortShotIntervals([{ time: 0.5 }, { time: 4.5 }], { mediaDuration: 10, maxSec: 4 });
+  assert.deepEqual(exact, [
+    { from: 0, to: 0.5, duration: 0.5 },
+    { from: 0.5, to: 4.5, duration: 4 },
+  ]);
+  // complements sceneCandidates: long + short together cover every shot
+  const { sceneCandidates } = await import(CORE + 'scenes.js');
+  const longs = sceneCandidates(scenes, { minGapSec: 4, mediaDuration: 30 });
+  const all = [...shorts, ...longs].sort((a, b) => a.from - b.from);
+  assert.deepEqual(all.map(s => s.duration), [10, 2, 13, 5]);
+});
+
+test('shortShotIntervals: no scenes, unknown end, junk entries', () => {
+  // no scenes + known short mediaDuration -> the whole file is one short shot
+  assert.deepEqual(
+    MO.shortShotIntervals([], { mediaDuration: 3, maxSec: 4 }),
+    [{ from: 0, to: 3, duration: 3 }]
+  );
+  // no scenes + long mediaDuration -> nothing
+  assert.deepEqual(MO.shortShotIntervals([], { mediaDuration: 30, maxSec: 4 }), []);
+  // no scenes + NO mediaDuration -> nothing (the range cannot be sized)
+  assert.deepEqual(MO.shortShotIntervals([], { maxSec: 4 }), []);
+  // junk scenes dropped, negatives dropped, times sorted:
+  // valid times [2, 20] -> shots [0,2)=2s short, [2,20)=18s long, [20,22)=2s short
+  const r = MO.shortShotIntervals(
+    [{ time: 'junk' }, null, { time: -5 }, { time: 20 }, { time: 2 }],
+    { mediaDuration: 22, maxSec: 3 }
+  );
+  assert.deepEqual(r, [
+    { from: 0, to: 2, duration: 2 },
+    { from: 20, to: 22, duration: 2 },
+  ]);
+  // junk input shapes
+  assert.deepEqual(MO.shortShotIntervals('nope', { maxSec: 4 }), []);
+  // junk opts: maxSec falls back to 4; the end stays unknown, so the
+  // post-last range is skipped but the pre-first shot [0,1) still sizes
+  assert.deepEqual(MO.shortShotIntervals([{ time: 1 }], 'nope'), [{ from: 0, to: 1, duration: 1 }]);
 });

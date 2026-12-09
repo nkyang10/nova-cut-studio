@@ -78,6 +78,25 @@
           <button id="btn-import2" class="mini pill" title="Import media / subtitles">＋ Add</button>
           <button id="btn-card2" class="mini pill" title="Generate a title card">✨ Card</button>
           <button id="btn-montage2" class="mini pill" title="Auto montage">🎬 Montage</button>
+          <button id="btn-albums" class="mini pill" title="Smart albums — saved tag / rating / name filters over your library">🗂 Albums</button>
+          <button id="btn-disk" class="mini pill" title="Disk report — what your media costs, orphans &amp; missing files">📦 Disk</button>
+          <button id="btn-versions" class="mini pill" title="Project versions — timestamped snapshots of the project file">🕘 Versions</button>
+        </div>
+        <!-- Sprint 18B: bulk bar appears while media are selected (Ctrl+click) -->
+        <div id="media-bulk-bar" class="media-bulk-bar hidden" role="region" aria-label="Bulk media actions">
+          <span id="media-sel-count" class="media-sel-count">0 selected</span>
+          <button id="btn-bulk-tag" class="mini pill" title="Add a tag to every selected media (case-insensitive)">🏷 Tag…</button>
+          <button id="btn-bulk-rate" class="mini pill" title="Rate every selected media 0–5 stars (empty clears)">★ Rate…</button>
+          <button id="btn-bulk-kw" class="mini pill" title="Add a keyword token to every selected media">🔑 Keyword…</button>
+          <button id="btn-bulk-all" class="mini pill" title="Select every media shown in the list">All</button>
+          <button id="btn-bulk-clear" class="mini pill" title="Clear the media selection">Clear</button>
+        </div>
+        <!-- Sprint 18B: shown while a smart album filters the library -->
+        <div id="media-album-bar" class="media-album-bar hidden" role="region" aria-label="Active smart album">
+          <span class="media-album-label" aria-hidden="true">🗂</span>
+          <span id="media-album-name" class="media-album-name"></span>
+          <span id="media-album-count" class="media-album-count"></span>
+          <button id="media-album-clear" class="mini pill" title="Leave the album and show the whole library">✕ Show all</button>
         </div>
         <div id="media-list"></div>
         <div id="media-empty" class="empty-state">
@@ -637,10 +656,149 @@
         </div>
         <div id="sc-broll" class="mg-list"></div>
         <div id="sc-broll-hint" class="export-hint hidden">Long shots (≥ min length) appear here — pick a video or photo above and drop it over the shot.</div>
+        <!-- Sprint 18B: tagged-media suggestions for short shots / gaps -->
+        <div class="export-targets-head">💡 Tagged B-roll for short shots</div>
+        <div class="prop-row"><label> Max short shot</label>
+          <input type="number" id="sg-sec" min="1" max="15" step="0.5" value="4"><span class="unit wide">s</span>
+        </div>
+        <div id="sg-list" class="mg-list"></div>
+        <div id="sg-hint" class="export-hint hidden">Every clip on the timeline is longer than the limit above — nothing needs covering right now.</div>
       </div>
     </div>
     <div class="modal-actions">
       <button id="sc-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- bulk organize prompt (Sprint 18B): tag/rate/keyword for a media selection.
+     A modal, not window.prompt() - Electron does not support prompt(). -->
+<div id="bulk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Bulk media action">
+  <div class="modal-box">
+    <div class="modal-title" id="bulk-title">Bulk action <button id="bulk-close" class="mini close" aria-label="Close bulk action dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <p class="mg-hint" id="bulk-hint"></p>
+      <label class="fld wide" id="bulk-input-row">Value
+        <input type="text" id="bulk-input" maxlength="24" spellcheck="false" placeholder="type here…">
+      </label>
+      <div class="prop-row hidden" id="bulk-rate-row"><label> Rating</label>
+        <select id="bulk-rate" aria-label="Rating to apply" title="The rating applied to every selected media">
+          <option value="clear" selected>Clear rating</option>
+          <option value="1">1 ★</option>
+          <option value="2">2 ★★</option>
+          <option value="3">3 ★★★</option>
+          <option value="4">4 ★★★★</option>
+          <option value="5">5 ★★★★★</option>
+        </select>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="bulk-cancel" class="tbtn">Cancel</button>
+      <button id="bulk-apply" class="tbtn accent big">Apply</button>
+    </div>
+  </div>
+</div>
+
+<!-- smart albums (Sprint 18B): saved filter sets over the media library -->
+<div id="albums-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Smart albums">
+  <div class="modal-box wide">
+    <div class="modal-title">🗂 Smart albums <button id="sa-close" class="mini close" aria-label="Close smart albums dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body sa-body">
+      <div class="sa-left">
+        <div class="export-targets-head">Filters <span class="sa-and">(AND-composed)</span></div>
+        <div class="prop-row"><label> Kinds</label>
+          <label class="chk"><input type="checkbox" id="sa-kind-video" checked> Video</label>
+          <label class="chk"><input type="checkbox" id="sa-kind-image" checked> Image</label>
+          <label class="chk"><input type="checkbox" id="sa-kind-audio"> Audio</label>
+        </div>
+        <label class="fld wide">Tags (any of, comma-separated)
+          <input type="text" id="sa-tags" placeholder="beach, drone" spellcheck="false">
+        </label>
+        <div class="prop-row"><label> Rating</label>
+          <select id="sa-rating" aria-label="Minimum rating" title="Only media rated at least this many stars">
+            <option value="" selected>any rating</option>
+            <option value="1">1★ &amp; up</option>
+            <option value="2">2★ &amp; up</option>
+            <option value="3">3★ &amp; up</option>
+            <option value="4">4★ &amp; up</option>
+            <option value="5">5★ only</option>
+          </select>
+        </div>
+        <label class="fld wide">Keyword (whole token)
+          <input type="text" id="sa-keyword" placeholder="sunset" spellcheck="false">
+        </label>
+        <label class="fld wide">Name contains
+          <input type="text" id="sa-nameinc" placeholder="drone" spellcheck="false">
+        </label>
+        <div id="sa-count" class="export-summary"></div>
+        <div id="sa-results" class="mg-list"></div>
+      </div>
+      <div class="sa-right">
+        <div class="export-targets-head">Save the filter set</div>
+        <label class="fld wide">Album name
+          <input type="text" id="sa-album-name" maxlength="40" placeholder="Best beach B-roll">
+        </label>
+        <button id="sa-save" class="tbtn accent" style="width:100%">💾 Save album</button>
+        <div class="export-targets-head">Saved albums <span id="sa-albums-count" class="sa-and"></span></div>
+        <div id="sa-albums" class="mg-list"></div>
+        <div class="export-hint sa-persist-note"><b>Where albums live:</b> saved albums are stored in your app data folder (the same <code>ui-prefs</code> file as the first-run tour flag) — <b>not</b> inside the <code>.ncproj</code>, so projects stay shareable. The album currently filtering the media panel is session-only.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="sa-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- disk report (Sprint 18B): what the media library costs on disk -->
+<div id="disk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Disk report">
+  <div class="modal-box wide">
+    <div class="modal-title">📦 Disk report <button id="dk-close" class="mini close" aria-label="Close disk report dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body dk-body">
+      <div id="dk-status" class="export-summary">Scanning media files…</div>
+      <div id="dk-totals" class="dk-totals hidden">
+        <span class="dk-total">On disk <b id="dk-total-bytes">—</b></span>
+        <span class="dk-total orphan">Orphaned <b id="dk-orphan-bytes">—</b> · <span id="dk-orphan-count">0 files</span></span>
+        <span class="dk-total missing">Missing <b id="dk-missing-count">0 files</b></span>
+      </div>
+      <div class="prop-row" id="dk-controls">
+        <label> Show</label>
+        <button id="dk-f-all" class="mini pill dk-filter active" title="Show every media entry">All</button>
+        <button id="dk-f-used" class="mini pill dk-filter" title="Only media referenced by at least one clip">Used</button>
+        <button id="dk-f-orphan" class="mini pill dk-filter" title="Only media no clip references (safe to review for removal)">Orphaned</button>
+        <button id="dk-f-missing" class="mini pill dk-filter" title="Only media whose file could not be found">Missing</button>
+        <label> Sort</label>
+        <select id="dk-sort" aria-label="Sort the disk report" title="Row order">
+          <option value="library" selected>Library order</option>
+          <option value="size">Size (big first)</option>
+          <option value="name">Name (A→Z)</option>
+        </select>
+      </div>
+      <div id="dk-table" class="dk-table"></div>
+      <div id="dk-hint" class="export-hint hidden"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="dk-select-orphans" class="tbtn" title="Select every orphaned media in the media panel — bulk-tag, rate or remove them">🎯 Select orphaned media</button>
+      <button id="dk-refresh" class="tbtn">🔄 Re-scan</button>
+      <button id="dk-done" class="tbtn accent">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- project versions (Sprint 18B): timestamped snapshots of the project file -->
+<div id="versions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Project versions">
+  <div class="modal-box">
+    <div class="modal-title">🕘 Project versions <button id="vs-close" class="mini close" aria-label="Close project versions dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body vs-body">
+      <div class="export-hint vs-intro">Every snapshot is a plain sibling copy of your project file with the timestamp <b>embedded in its name</b> — no extra manifest files. The <b id="vs-cap-note">newest 10</b> are kept; older ones are deleted automatically after each snapshot or restore.</div>
+      <div id="vs-status" class="export-summary"></div>
+      <div id="vs-list" class="vs-list"></div>
+      <div id="vs-hint" class="export-hint hidden"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="vs-snapshot" class="tbtn accent">📸 Snapshot now</button>
+      <button id="vs-refresh" class="tbtn">🔄 Refresh</button>
+      <button id="vs-done" class="tbtn">Done</button>
     </div>
   </div>
 </div>

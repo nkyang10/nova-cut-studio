@@ -11,7 +11,7 @@
 
 ![NovaCut Studio editor](docs/screenshot.png)
 
-NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, one-click silence-removing Auto Cut, cute title cards, styled captions, a brand watermark, safe-zone guides, auto-ducking + loudness normalisation, batch export in every aspect ratio and a background export queue that keeps rendering while you keep editing** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
+NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, one-click silence-removing Auto Cut, cute title cards, styled captions, a brand watermark, safe-zone guides, tag/rating/smart-album organization for large media libraries, disk-space and project-version reports, auto-ducking + loudness normalisation, batch export in every aspect ratio and a background export queue that keeps rendering while you keep editing** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
 
 It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, analyse beats, plan montages, render preview frames and export finished videos without opening a window.
 
@@ -65,6 +65,14 @@ It also ships a **headless automation CLI** that drives the exact same project a
 - **Split at playhead** (`Ctrl+K`) for quick cuts at the current position
 - **Merge adjacent clips** back into a single clip
 - **Undo/redo** with 60 history steps — every edit is reversible
+
+### Media & Project Management
+- **Media organization** — tag clips with **chips** (case-insensitive, up to 12 per media), rate them **0–5 stars** (click a star to set, click the current rating to clear) and attach **search keywords** — all from the media panel (hover a clip); every change is one undo step
+- **Bulk organization** — *tag 50 clips* in a few clicks: **click + Ctrl+click** to select media (or **All**), then apply a tag, a rating or a keyword to the whole selection from the bulk bar
+- **🗂 Smart albums** — saved filter sets (**kinds, tags, minimum rating, keyword, name contains**) query the library live and follow every import, tag and rating change; results are drag-to-timeline or one-click **at playhead / at end**, and applying an album filters the media panel. Albums are saved in your **app data folder** (the same `ui-prefs` file as the tour flag) — *not* inside the `.ncproj` — so projects stay shareable
+- **📦 Disk report** — what the library costs on disk: per-file sizes, **orphaned** media (no clip references them), **missing** files and totals, with used/orphaned/missing filters and size sorting. One click **selects all orphaned media** for bulk cleanup, and every missing row offers **🔗 Relink** — point the media at a replacement file (kind-checked, one undo step)
+- **🕘 Project versions** — one-click **snapshots** of the project file: a plain sibling copy with the timestamp **embedded in its name** (no manifest files), the **newest 10 kept** automatically. **Restore** takes a pre-restore **safety copy** first (it counts toward the cap and is itself restorable), then reloads the editor from the restored file
+- **💡 B-roll for short shots** — the Scene cuts dialog flags **shots and clips too short to carry the edit** (scene cache when analyzed, otherwise a clip-length heuristic) and suggests **rated video/photo candidates** for them — one click drops the pick onto the B-roll lane
 
 ### Transitions
 NovaCut Studio's transition system is built directly into the timeline:
@@ -284,7 +292,11 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 ### Media Library Items
 - **Add to Timeline at Playhead**
 - **Add to End of Track**
+- **🏷 Add tag… / ★ Rate… / 🔑 Add keyword…** — organize a single media
+- **Use as Brand Watermark**
 - **Remove from Library**
+
+Media items also support **click / Ctrl+click multi-selection** — the bulk bar then offers **🏷 Tag… / ★ Rate… / 🔑 Keyword… / All / Clear** for the whole selection.
 
 ---
 
@@ -309,7 +321,7 @@ Context menus in NovaCut Studio put the most common editing actions one click aw
 | Problem | Solution |
 |---|---|
 | A file won't import or play | The codec may be unsupported. We recommend **H.264-encoded MP4** sources for best compatibility. |
-| Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, simply **re-import** them or relink via the media panel. |
+| Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, open the **📦 Disk report** (Media panel) — missing files are listed there with a **🔗 Relink** button — or simply **re-import** them. |
 | Export fails | Check that your **destination disk has enough free space** and that you have write permission to the folder. |
 | No audio during playback | Make sure the **master volume** is not muted and the track's **mute** button is off. |
 | Vertical video looks tiny in the middle | Set the clip's **Fit** to **Blur fill** (or press `F`) to fill the frame with a soft blurred background. |

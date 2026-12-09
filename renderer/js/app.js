@@ -12,7 +12,8 @@ import {
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip,
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
-  addComment, removeComment, getCommentsAt, importReviewComments
+  addComment, removeComment, getCommentsAt, importReviewComments,
+  setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -80,6 +81,15 @@ import { bestEncoder, HW_PREFERENCE_ALL } from './encoders.js';
 import {
   parseReviewDocument, buildReviewDocument, contactSheetLayout, FEEDBACK_LIMITS
 } from './feedback.js';
+// Sprint 18B (task-42): the shipped S18-A media-org engine + the pure GUI
+// helpers appended to it in S18-B (byte formatting, diskusage size mapping,
+// snapshot-stamp parsing, B-roll suggestions, short-shot intervals).
+import {
+  smartAlbumQuery, diskReportRows, diskSizesFromFiles, formatBytes,
+  parseSnapshotStamp, suggestBroll, shortShotIntervals, clampMediaRating,
+  restorePlan, RETENTION_CAP, MEDIA_TAG_MAX, MEDIA_TAG_CHAR_MAX,
+  MEDIA_KEYWORD_MAX, MEDIA_KEYWORD_CHAR_MAX
+} from './mediaorg.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -179,35 +189,54 @@ async function importMedia(paths) {
 }
 
 // ---------- media bin ----------
+// Sprint 18B (task-42): the bin grew organization controls - per-media tag
+// chips, a 0-5 star rating widget and keyword tokens (all through the S18-A
+// store APIs, so every real change is ONE undo step), a session multi-select
+// with a bulk bar ("tag 50 clips" = Ctrl+click + one prompt), and an optional
+// smart-album filter mode (see the Sprint 18B section below).
 function mediaKindBadge(m) {
   if (m.kind === 'audio') return 'AUDIO';
   if (m.kind === 'image') return 'IMAGE';
   return m.hasAudio ? 'VIDEO' : 'VIDEO';
 }
 
+// Session selection over the media library (bulk tag/rate flows). Deliberately
+// NOT state.selection: that Set holds TIMELINE clip ids and the timeline owns
+// it - media selection is a panel-local concern and must never leak into clip
+// selection, the project file or the undo history.
+const mediaSelection = new Set();
+
 function renderMediaBin() {
   const list = $('media-list');
   if (!list) return;
   const empty = $('media-empty');
   list.innerHTML = '';
-  const media = state.project.media;
-  if (empty) empty.classList.toggle('hidden', media.length > 0);
+  // prune the selection to media that still exist (removeMedia / new project)
+  const alive = new Set(state.project.media.map(m => m.id));
+  for (const id of [...mediaSelection]) if (!alive.has(id)) mediaSelection.delete(id);
+  const media = mediaBinList();
+  if (empty) empty.classList.toggle('hidden', state.project.media.length > 0);
+  updateMediaBulkBar();
+  updateMediaAlbumBar();
   for (const m of media) {
     const item = document.createElement('div');
-    item.className = 'media-item';
+    item.className = 'media-item' + (mediaSelection.has(m.id) ? ' selected' : '');
     item.draggable = true;
-    item.title = `${m.name}\n${m.path}\nDrag to the timeline · double-click to add at the playhead`;
+    item.title = `${m.name}\n${m.path}\nDrag to the timeline · double-click to add at the playhead\nClick to select · Ctrl+click adds · hover for tags ★ rating keywords`;
+    // top row: thumb + name/dur + badge + stars (the original layout + stars)
+    const top = document.createElement('div');
+    top.className = 'media-top';
     if (m.thumbUrl) {
       const img = document.createElement('img');
       img.className = 'media-thumb';
       img.src = withToken(m.thumbUrl);
       img.alt = '';
-      item.appendChild(img);
+      top.appendChild(img);
     } else {
       const thumb = document.createElement('div');
       thumb.className = 'media-thumb icon';
       thumb.textContent = m.kind === 'video' ? '🎬' : m.kind === 'audio' ? '🎵' : '🖼️';
-      item.appendChild(thumb);
+      top.appendChild(thumb);
     }
     const meta = document.createElement('div');
     meta.className = 'media-meta';
@@ -221,11 +250,34 @@ function renderMediaBin() {
     const badge = document.createElement('span');
     badge.className = 'media-badge';
     badge.textContent = mediaKindBadge(m);
-    item.append(meta, badge);
+    top.append(meta, badge, renderMediaStars(m));
+    // org row (revealed on hover/selection via CSS): tag chips, keyword
+    // tokens and their add buttons
+    const org = document.createElement('div');
+    org.className = 'media-org';
+    renderMediaOrgRow(m, org);
+    item.append(top, org);
 
     item.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('text/novacut-media', m.id);
       e.dataTransfer.effectAllowed = 'copy';
+    });
+    // click-to-select (the timeline's model): plain click selects only this
+    // media (clicking the sole selection clears it), Ctrl/Meta/Shift adds or
+    // toggles. Detail >= 2 belongs to the dblclick handler.
+    item.addEventListener('click', (e) => {
+      if (e.detail >= 2) return;
+      const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+      if (additive) {
+        if (mediaSelection.has(m.id)) mediaSelection.delete(m.id);
+        else mediaSelection.add(m.id);
+      } else if (mediaSelection.size === 1 && mediaSelection.has(m.id)) {
+        mediaSelection.clear();
+      } else {
+        mediaSelection.clear();
+        mediaSelection.add(m.id);
+      }
+      renderMediaBin();
     });
     item.addEventListener('dblclick', () => addMediaAtPlayhead(m));
     item.addEventListener('contextmenu', (e) => {
@@ -233,6 +285,10 @@ function renderMediaBin() {
       const items = [
         { label: 'Add to Timeline at Playhead', fn: () => addMediaAtPlayhead(m) },
         { label: 'Add to End of Track', fn: () => addMediaAtEnd(m) },
+        { sep: true },
+        { label: '🏷 Add tag…', fn: () => bulkTag([m.id]) },
+        { label: '★ Rate…', fn: () => bulkRate([m.id]) },
+        { label: '🔑 Add keyword…', fn: () => bulkKeyword([m.id]) },
         { sep: true },
         { label: 'Use as Brand Watermark', fn: () => useAsBrand(m) },
         { sep: true },
@@ -243,6 +299,7 @@ function renderMediaBin() {
             : `Remove "${m.name}" from the library?`;
           if (!confirm(msg)) return;
           removeMedia(m.id);
+          mediaSelection.delete(m.id);
           preview.releaseMedia(m.id);
           renderMediaBin();
           renderBrandPicker();
@@ -253,6 +310,259 @@ function renderMediaBin() {
     });
     list.appendChild(item);
   }
+}
+
+// The star rating widget: 5 stars, click to set, click the current rating to
+// clear (setMediaRating(null) is the canonical unrated shape).
+function renderMediaStars(m) {
+  const wrap = document.createElement('span');
+  wrap.className = 'media-stars';
+  wrap.title = 'Click a star to rate · click the current rating to clear';
+  const rating = clampMediaRating(m.rating); // null when unrated/junk
+  for (let i = 1; i <= 5; i++) {
+    const s = document.createElement('span');
+    s.className = 'media-star' + (rating !== null && i <= rating ? ' on' : '');
+    s.textContent = '★';
+    s.addEventListener('click', (e) => {
+      e.stopPropagation(); // never toggles the selection
+      const cur = clampMediaRating(m.rating);
+      if (setMediaRating(m.id, cur === i ? null : i)) {
+        renderMediaBin();
+      }
+    });
+    wrap.appendChild(s);
+  }
+  return wrap;
+}
+
+// Tag chips + keyword tokens + their add buttons. Chips carry a ✕ that removes
+// exactly that token (the store APIs normalize case, so "Beach" === "beach").
+function renderMediaOrgRow(m, org) {
+  const tags = Array.isArray(m.tags) ? m.tags : [];
+  for (const t of tags) {
+    const chip = document.createElement('span');
+    chip.className = 'org-chip tag';
+    const label = document.createElement('span');
+    label.textContent = '#' + t;
+    const x = document.createElement('button');
+    x.className = 'chip-x';
+    x.type = 'button';
+    x.textContent = '✕';
+    x.title = `Remove tag "${t}"`;
+    x.setAttribute('aria-label', x.title);
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMediaTags(m.id, tags.filter(v => v !== t));
+      renderMediaBin();
+    });
+    chip.append(label, x);
+    org.appendChild(chip);
+  }
+  const keywords = Array.isArray(m.keywords) ? m.keywords : [];
+  for (const k of keywords) {
+    const chip = document.createElement('span');
+    chip.className = 'org-chip kw';
+    const label = document.createElement('span');
+    label.textContent = k;
+    const x = document.createElement('button');
+    x.className = 'chip-x';
+    x.type = 'button';
+    x.textContent = '✕';
+    x.title = `Remove keyword "${k}"`;
+    x.setAttribute('aria-label', x.title);
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeMediaKeyword(m.id, k);
+      renderMediaBin();
+    });
+    chip.append(label, x);
+    org.appendChild(chip);
+  }
+  addOrgTokenButton(m, 'tag', org);
+  addOrgTokenButton(m, 'kw', org);
+}
+
+// The inline "＋ tag" / "＋ keyword" button: swaps itself for a small text
+// input (Enter/blur commits, Escape cancels). The item stops being draggable
+// while the input is open so text selection never drags the whole row.
+function addOrgTokenButton(m, kind, org) {
+  const item = org.closest('.media-item');
+  const btn = document.createElement('button');
+  btn.className = 'mini pill org-add';
+  btn.type = 'button';
+  btn.textContent = kind === 'tag' ? '＋ tag' : '＋ keyword';
+  btn.title = kind === 'tag'
+    ? `Add a tag — case-insensitive, up to ${MEDIA_TAG_MAX} per media, ${MEDIA_TAG_CHAR_MAX} chars each`
+    : `Add a search keyword — case-insensitive, up to ${MEDIA_KEYWORD_MAX} per media`;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'org-input';
+    input.placeholder = kind === 'tag' ? 'new tag…' : 'new keyword…';
+    input.maxLength = kind === 'tag' ? MEDIA_TAG_CHAR_MAX : MEDIA_KEYWORD_CHAR_MAX;
+    input.setAttribute('aria-label', input.placeholder);
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      input.remove();
+      btn.classList.remove('hidden');
+      if (item) item.draggable = true;
+    };
+    const commit = () => {
+      if (closed) return;
+      const v = input.value.trim();
+      if (!v) { close(); return; }
+      let ok = false;
+      if (kind === 'tag') {
+        const tags = Array.isArray(m.tags) ? m.tags : [];
+        ok = setMediaTags(m.id, [...tags, v]);
+      } else {
+        ok = addMediaKeyword(m.id, v);
+      }
+      if (!ok) {
+        toast(kind === 'tag'
+          ? `"${v.slice(0, MEDIA_TAG_CHAR_MAX)}" — duplicate, or the ${MEDIA_TAG_MAX}-tag cap is reached`
+          : `"${v.slice(0, MEDIA_KEYWORD_CHAR_MAX)}" — duplicate, or the ${MEDIA_KEYWORD_MAX}-keyword cap is reached`, 'warn', 3200);
+      }
+      close();
+      renderMediaBin();
+    };
+    input.addEventListener('keydown', (e) => {
+      e.stopPropagation(); // keep global shortcuts (incl. Esc) out of the input
+      if (e.key === 'Enter') { e.preventDefault(); commit(); }
+      else if (e.key === 'Escape') { e.preventDefault(); close(); }
+    });
+    input.addEventListener('blur', commit);
+    input.addEventListener('click', (e) => e.stopPropagation());
+    btn.classList.add('hidden');
+    org.appendChild(input);
+    input.focus();
+    if (item) item.draggable = false;
+  });
+  org.appendChild(btn);
+}
+
+// ---------- media bulk bar (Sprint 18B) ----------
+// "Tag 50 clips" in a few clicks: Ctrl+click (or All) to select, then one
+// small dialog applies to the whole selection. The dialog is a MODAL, not
+// window.prompt() - Electron does not support prompt() (verified on this
+// build: it throws "prompt() is not supported"). Each store API call is its
+// own undo step - the bulk run is N undo steps by design (the house has no
+// bulk-mutation store API, and per-media undo granularity is the safer
+// default here).
+let bulkMode = 'tag';   // tag | rate | kw
+let bulkIds = [];
+
+function updateMediaBulkBar() {
+  const bar = $('media-bulk-bar');
+  if (!bar) return;
+  bar.classList.toggle('hidden', mediaSelection.size === 0);
+  const count = $('media-sel-count');
+  if (count) count.textContent = `${mediaSelection.size} selected`;
+}
+
+const BULK_ORG_COPY = {
+  tag: {
+    title: '🏷 Tag media',
+    hint: 'Case-insensitive - existing tags are kept and duplicates drop silently. Up to 12 tags per media.',
+    input: 'new tag…'
+  },
+  rate: {
+    title: '★ Rate media',
+    hint: 'The rating applied to every selected media - "Clear rating" removes it. (Clicking a star on a media item works too.)',
+    input: ''
+  },
+  kw: {
+    title: '🔑 Keyword media',
+    hint: 'Case-insensitive search token - duplicates drop silently. Up to 24 keywords per media.',
+    input: 'new keyword…'
+  }
+};
+
+function openBulkOrg(mode, ids) {
+  const list = ids.filter(id => getMedia(id));
+  if (!list.length) { toast('Select media first (click + Ctrl+click in the media panel)', 'warn'); return; }
+  bulkMode = mode;
+  bulkIds = list;
+  const copy = BULK_ORG_COPY[mode];
+  $('bulk-title').firstChild.textContent = `${copy.title} ${list.length} media `;
+  $('bulk-hint').textContent = copy.hint;
+  $('bulk-input-row').classList.toggle('hidden', mode === 'rate');
+  $('bulk-rate-row').classList.toggle('hidden', mode !== 'rate');
+  $('bulk-input').value = '';
+  $('bulk-input').placeholder = copy.input || 'type here…';
+  if (mode === 'rate') $('bulk-rate').value = '3';
+  $('bulk-modal').classList.remove('hidden');
+  if (mode !== 'rate') $('bulk-input').focus();
+}
+
+function closeBulkOrg() {
+  bulkIds = [];
+  $('bulk-modal').classList.add('hidden');
+}
+
+function applyBulkOrg() {
+  const ids = bulkIds.filter(id => getMedia(id));
+  if (!ids.length) { closeBulkOrg(); return; }
+  let changed = 0;
+  let doneMsg = '';
+  let noneMsg = '';
+  if (bulkMode === 'tag') {
+    const token = $('bulk-input').value.trim();
+    if (!token) { toast('Type a tag first', 'warn'); return; }
+    for (const id of ids) {
+      const m = getMedia(id);
+      const tags = Array.isArray(m.tags) ? m.tags : [];
+      if (setMediaTags(id, [...tags, token])) changed++;
+    }
+    doneMsg = `Tag "${token.toLowerCase()}" applied to ${changed} media 🏷`;
+    noneMsg = 'Nothing changed — already tagged (or the 12-tag cap is reached)';
+    setStatus(`Bulk tag: ${changed} media updated`);
+  } else if (bulkMode === 'rate') {
+    const v = $('bulk-rate').value;
+    const rating = v === 'clear' ? null : Number(v);
+    for (const id of ids) if (setMediaRating(id, rating)) changed++;
+    doneMsg = rating === null ? `Rating cleared on ${changed} media` : `${changed} media rated ${rating}★`;
+    noneMsg = 'Nothing changed — every selected media already had that rating';
+    setStatus(`Bulk rating: ${changed} media updated`);
+  } else {
+    const token = $('bulk-input').value.trim();
+    if (!token) { toast('Type a keyword first', 'warn'); return; }
+    for (const id of ids) if (addMediaKeyword(id, token)) changed++;
+    doneMsg = `Keyword "${token.toLowerCase()}" added to ${changed} media 🔑`;
+    noneMsg = 'Nothing changed — already present (or the 24-keyword cap is reached)';
+    setStatus(`Bulk keyword: ${changed} media updated`);
+  }
+  closeBulkOrg();
+  renderMediaBin();
+  toast(changed ? doneMsg : noneMsg, changed ? 'good' : 'info');
+}
+
+// Thin openers (the bulk bar buttons + the media context menu call these).
+function bulkTag(ids) { openBulkOrg('tag', ids); }
+function bulkRate(ids) { openBulkOrg('rate', ids); }
+function bulkKeyword(ids) { openBulkOrg('kw', ids); }
+
+function wireMediaOrg() {
+  $('btn-bulk-tag').addEventListener('click', () => bulkTag([...mediaSelection]));
+  $('btn-bulk-rate').addEventListener('click', () => bulkRate([...mediaSelection]));
+  $('btn-bulk-kw').addEventListener('click', () => bulkKeyword([...mediaSelection]));
+  $('btn-bulk-all').addEventListener('click', () => {
+    for (const m of mediaBinList()) mediaSelection.add(m.id);
+    renderMediaBin();
+  });
+  $('btn-bulk-clear').addEventListener('click', () => {
+    mediaSelection.clear();
+    renderMediaBin();
+  });
+  $('bulk-close').addEventListener('click', closeBulkOrg);
+  $('bulk-cancel').addEventListener('click', closeBulkOrg);
+  $('bulk-apply').addEventListener('click', applyBulkOrg);
+  $('bulk-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); applyBulkOrg(); }
+  });
 }
 
 function firstTrackFor(m) {
@@ -3242,6 +3552,7 @@ function renderSceneCuts() {
     }
   }
   if (hintEl) hintEl.classList.toggle('hidden', brollEl.childNodes.length > 0);
+  renderBrollSuggestions(); // Sprint 18B: short-shot suggestions ride along
 }
 
 function populateSceneMediaPicker() {
@@ -3260,8 +3571,10 @@ function populateSceneMediaPicker() {
   else if (items.length) sel.value = items[0].id;
 }
 
-function dropBroll(tlRange) {
-  const mediaId = $('sc-media').value;
+// Sprint 18B: the drop logic is now media-agnostic (dropBrollAt) so the
+// short-shot suggestion chips can drop THEIR pick directly; dropBroll keeps
+// the scene-cuts picker behavior (its button passes the picker's value).
+function dropBrollAt(mediaId, tlRange) {
   const media = getMedia(mediaId);
   if (!media) { toast('Pick a B-roll video or photo first', 'warn'); return; }
   // first unlocked, clip-free video track; otherwise a fresh "B-roll" track
@@ -3286,6 +3599,10 @@ function dropBroll(tlRange) {
   refreshPreviewEmpty();
   toast(`B-roll "${media.name}" dropped at ${fmtTC(tlRange.from, state.project.fps)} ✨`, 'good', 3800);
   setStatus(`B-roll dropped on "${track.name}"`);
+}
+
+function dropBroll(tlRange) {
+  dropBrollAt($('sc-media').value, tlRange);
 }
 
 function addSceneMarkers() {
@@ -3344,6 +3661,7 @@ function openSceneCuts() {
   $('sc-threshold-val').textContent = String(scLastThreshold);
   $('sc-min').value = String(scMinGapSec);
   $('sc-min-val').textContent = `${scMinGapSec}s`;
+  $('sg-sec').value = String(sgMaxSec); // Sprint 18B: keep the suggestion limit in sync
   populateSceneMediaPicker();
   $('scenecut-modal').classList.remove('hidden');
   renderSceneCuts();   // show whatever is already cached right away
@@ -3367,8 +3685,720 @@ function wireSceneCuts() {
     $('sc-min-val').textContent = `${scMinGapSec}s`;
     renderSceneCuts(); // candidate list only — no re-analysis needed
   });
+  // Sprint 18B: the short-shot suggestion limit re-renders the suggestion list
+  // only (no re-analysis - the scene cache is threshold-independent here)
+  $('sg-sec').addEventListener('input', () => {
+    const v = parseFloat($('sg-sec').value);
+    sgMaxSec = Number.isFinite(v) ? clamp(v, 1, 15) : 4;
+    renderBrollSuggestions();
+  });
   // timeline.js context menu opens the dialog through the store event bus
   on('scenes-open', openSceneCuts);
+}
+
+// ============================================================================
+// Media & Project Management (Sprint 18B, task-42) - the GUI half of the
+// shipped S18-A engine (store.js media-organization APIs + mediaorg.js pure
+// helpers + main.js Sprint 18A IPC). Four surfaces live here:
+//   🗂 smart albums   saved smartAlbumQuery filter sets over the library
+//   📦 disk report    diskUsage -> diskReportRows table + orphan/missing math
+//   🕘 versions       snapshots() list + snapshot/restore with the safety copy
+//   💡 B-roll ideas   short-shot gaps -> suggestBroll picks -> dropBrollAt
+//
+// ALBUM PERSISTENCE DECISION (documented): a project-field album would need a
+// store.js/validate.js change, which is OUT of S18-B scope - so saved albums
+// live in the house ui-prefs file (userData/ui-prefs.json via the S8 tour's
+// readUiPrefs/writeUiPrefs) and the ACTIVE album is session-only. Projects
+// stay shareable: filter sets are machine-local UI preferences, like the tour
+// flag, never .ncproj content.
+// ============================================================================
+
+// ---------- smart albums ----------
+const SMART_ALBUM_MAX = 24;        // saved-album cap (documented)
+const SMART_ALBUM_NAME_MAX = 40;   // name cap (code points, like the engine caps)
+let smartAlbums = null;            // null = not loaded from ui-prefs yet
+let activeAlbumId = null;          // session-only: which album filters the bin
+
+// The library the bin renders: everything, or the active album's query
+// results (smartAlbumQuery is junk-tolerant, so a hand-edited ui-prefs file
+// can never break the panel).
+function mediaBinList() {
+  const all = state.project.media;
+  const album = activeAlbumId ? (smartAlbums || []).find(a => a.id === activeAlbumId) : null;
+  if (!album) return all;
+  return smartAlbumQuery(all, album.criteria || {}).media;
+}
+
+function updateMediaAlbumBar() {
+  const bar = $('media-album-bar');
+  if (!bar) return;
+  const album = activeAlbumId ? (smartAlbums || []).find(a => a.id === activeAlbumId) : null;
+  if (!album) {
+    activeAlbumId = null;
+    bar.classList.add('hidden');
+    return;
+  }
+  bar.classList.remove('hidden');
+  const n = mediaBinList().length;
+  $('media-album-name').textContent = album.name;
+  $('media-album-count').textContent = `${n} result${n === 1 ? '' : 's'}`;
+}
+
+// ui-prefs -> sanitized album list (the load path repairs like every other
+// untrusted input here; junk albums drop with a console note, never a crash).
+function sanitizeAlbums(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const a of raw) {
+    if (!a || typeof a !== 'object' || Array.isArray(a)) continue;
+    const name = typeof a.name === 'string' ? a.name.trim().slice(0, SMART_ALBUM_NAME_MAX) : '';
+    if (!name) continue;
+    out.push({
+      id: typeof a.id === 'string' && a.id ? a.id : uid(),
+      name,
+      criteria: (a.criteria && typeof a.criteria === 'object' && !Array.isArray(a.criteria)) ? a.criteria : {}
+    });
+    if (out.length >= SMART_ALBUM_MAX) break;
+  }
+  return out;
+}
+
+async function loadSmartAlbums() {
+  if (smartAlbums !== null) return;
+  try {
+    const prefs = await readUiPrefs();
+    smartAlbums = sanitizeAlbums(prefs.smartAlbums);
+  } catch (e) {
+    smartAlbums = []; // unreadable prefs: session-only albums for now
+  }
+}
+
+async function persistSmartAlbums() {
+  try { await writeUiPrefs({ smartAlbums: smartAlbums || [] }); }
+  catch (e) { /* the album system must never break the app */ }
+}
+
+// The filter form -> smartAlbumQuery criteria. All-checked kinds means "any"
+// (the criterion is omitted - smartAlbumQuery treats an empty list as
+// unconfigured, and all three kinds cover the whole library anyway).
+function saCriteriaFromForm() {
+  const criteria = {};
+  const kinds = [];
+  if ($('sa-kind-video').checked) kinds.push('video');
+  if ($('sa-kind-image').checked) kinds.push('image');
+  if ($('sa-kind-audio').checked) kinds.push('audio');
+  if (kinds.length && kinds.length < 3) criteria.kinds = kinds;
+  const tags = $('sa-tags').value.split(',').map(s => s.trim()).filter(Boolean);
+  if (tags.length) criteria.tags = tags;
+  const rMin = $('sa-rating').value;
+  if (rMin !== '') criteria.ratingMin = Number(rMin);
+  const kw = $('sa-keyword').value.trim();
+  if (kw) criteria.keyword = kw;
+  const nm = $('sa-nameinc').value.trim();
+  if (nm) criteria.nameIncludes = nm;
+  return criteria;
+}
+
+function albumSummary(a) {
+  const c = (a && a.criteria) || {};
+  const parts = [];
+  if (Array.isArray(c.kinds) && c.kinds.length) parts.push(c.kinds.join('+'));
+  if (Array.isArray(c.tags) && c.tags.length) parts.push('#' + c.tags.join(' #'));
+  if (typeof c.ratingMin === 'number' && Number.isFinite(c.ratingMin)) parts.push(`≥${c.ratingMin}★`);
+  if (typeof c.keyword === 'string' && c.keyword) parts.push(`kw:${c.keyword}`);
+  if (typeof c.nameIncludes === 'string' && c.nameIncludes) parts.push(`"${c.nameIncludes}"`);
+  return parts.length ? parts.join(' · ') : 'everything';
+}
+
+const SA_PREVIEW_MAX = 60; // preview rows before "apply the album to see all"
+
+function renderSaResults() {
+  const host = $('sa-results');
+  const count = $('sa-count');
+  if (!host) return;
+  const { media } = smartAlbumQuery(state.project.media, saCriteriaFromForm());
+  if (count) {
+    count.textContent = `${media.length} of ${state.project.media.length} media match`;
+  }
+  host.textContent = '';
+  for (const m of media.slice(0, SA_PREVIEW_MAX)) {
+    const row = document.createElement('div');
+    row.className = 'sa-row';
+    row.draggable = true;
+    row.addEventListener('dragstart', (e) => {
+      e.dataTransfer.setData('text/novacut-media', m.id);
+      e.dataTransfer.effectAllowed = 'copy';
+    });
+    const info = document.createElement('div');
+    info.className = 'sa-row-info';
+    const line1 = document.createElement('span');
+    const rating = clampMediaRating(m.rating);
+    line1.textContent = `${m.kind === 'image' ? '🖼' : m.kind === 'audio' ? '🎵' : '🎬'} ${m.name}${rating !== null ? ' · ' + '★'.repeat(rating) : ''}`;
+    const line2 = document.createElement('span');
+    line2.className = 'sa-row-sub';
+    const tags = Array.isArray(m.tags) ? m.tags : [];
+    line2.textContent = [
+      m.kind === 'image' ? 'Still image' : fmtDur(m.duration),
+      tags.length ? '#' + tags.join(' #') : ''
+    ].filter(Boolean).join(' · ');
+    info.append(line1, line2);
+    row.appendChild(info);
+    const atPlay = document.createElement('button');
+    atPlay.className = 'mini pill';
+    atPlay.type = 'button';
+    atPlay.textContent = '▶ At playhead';
+    atPlay.title = `Add "${m.name}" to a compatible track at the playhead`;
+    atPlay.addEventListener('click', () => addMediaAtPlayhead(m));
+    const atEnd = document.createElement('button');
+    atEnd.className = 'mini pill';
+    atEnd.type = 'button';
+    atEnd.textContent = '＋ At end';
+    atEnd.title = `Add "${m.name}" to the end of a compatible track`;
+    atEnd.addEventListener('click', () => addMediaAtEnd(m));
+    const hint = document.createElement('span');
+    hint.className = 'sa-row-sub';
+    hint.textContent = 'drag to the timeline works too';
+    row.append(atPlay, atEnd, hint);
+    host.appendChild(row);
+  }
+  if (media.length > SA_PREVIEW_MAX) {
+    const more = document.createElement('div');
+    more.className = 'sa-row-sub';
+    more.textContent = `…and ${media.length - SA_PREVIEW_MAX} more — apply the album to see the whole result in the media panel.`;
+    host.appendChild(more);
+  }
+  if (!media.length && state.project.media.length) {
+    const none = document.createElement('div');
+    none.className = 'export-hint';
+    none.textContent = 'No media matches these filters — loosen a criterion (tags/rating/keyword/name) or import more media.';
+    host.appendChild(none);
+  }
+}
+
+function renderSmartAlbumList() {
+  const host = $('sa-albums');
+  const pill = $('sa-albums-count');
+  if (!host) return;
+  host.textContent = '';
+  const albums = smartAlbums || [];
+  if (pill) pill.textContent = albums.length ? `${albums.length} / ${SMART_ALBUM_MAX}` : '';
+  if (!albums.length) {
+    const empty = document.createElement('div');
+    empty.className = 'export-hint';
+    empty.textContent = 'No saved albums yet — build a filter set on the left, name it and 💾 Save. Albums re-run the query live, so they follow every import, tag and rating change.';
+    host.appendChild(empty);
+    return;
+  }
+  for (const a of albums) {
+    const row = document.createElement('div');
+    row.className = 'sa-row' + (a.id === activeAlbumId ? ' active' : '');
+    const info = document.createElement('div');
+    info.className = 'sa-row-info';
+    const line1 = document.createElement('span');
+    line1.className = 'sa-row-name';
+    line1.textContent = '🗂 ' + a.name;
+    const line2 = document.createElement('span');
+    line2.className = 'sa-row-sub';
+    line2.textContent = albumSummary(a);
+    info.append(line1, line2);
+    row.appendChild(info);
+    const apply = document.createElement('button');
+    apply.className = 'mini pill';
+    apply.type = 'button';
+    apply.textContent = a.id === activeAlbumId ? '✓ Applied' : 'Apply';
+    apply.title = 'Filter the media panel by this album';
+    apply.disabled = a.id === activeAlbumId;
+    apply.addEventListener('click', () => applySmartAlbum(a.id));
+    const del = document.createElement('button');
+    del.className = 'mini close';
+    del.type = 'button';
+    del.textContent = '✕';
+    del.title = `Delete album "${a.name}"`;
+    del.setAttribute('aria-label', del.title);
+    del.addEventListener('click', () => deleteSmartAlbum(a.id));
+    row.append(apply, del);
+    host.appendChild(row);
+  }
+}
+
+function saveSmartAlbum() {
+  const name = $('sa-album-name').value.trim().slice(0, SMART_ALBUM_NAME_MAX);
+  if (!name) { toast('Name the album first', 'warn'); return; }
+  if ((smartAlbums || []).length >= SMART_ALBUM_MAX) {
+    toast(`Album cap reached (${SMART_ALBUM_MAX}) — delete one first`, 'warn');
+    return;
+  }
+  const album = { id: uid(), name, criteria: saCriteriaFromForm() };
+  smartAlbums = [...(smartAlbums || []), album];
+  persistSmartAlbums();
+  $('sa-album-name').value = '';
+  renderSmartAlbumList();
+  toast(`Album "${name}" saved 🗂 — apply it to filter the media panel`, 'good', 3800);
+}
+
+function applySmartAlbum(id) {
+  activeAlbumId = id;
+  const a = (smartAlbums || []).find(x => x.id === id);
+  $('albums-modal').classList.add('hidden');
+  switchTab('media');
+  renderMediaBin();
+  renderSmartAlbumList();
+  toast(`Album "${a ? a.name : ''}" applied to the media panel 🗂`, 'good');
+  setStatus(`Smart album "${a ? a.name : ''}" filtering the media panel`);
+}
+
+function deleteSmartAlbum(id) {
+  const a = (smartAlbums || []).find(x => x.id === id);
+  smartAlbums = (smartAlbums || []).filter(x => x.id !== id);
+  if (activeAlbumId === id) activeAlbumId = null;
+  persistSmartAlbums();
+  renderSmartAlbumList();
+  renderMediaBin();
+  toast(a ? `Album "${a.name}" deleted` : 'Album deleted', 'info', 2200);
+}
+
+async function openAlbums() {
+  if (!state.project) return;
+  await loadSmartAlbums();
+  renderSaResults();
+  renderSmartAlbumList();
+  $('albums-modal').classList.remove('hidden');
+}
+
+function wireAlbums() {
+  $('btn-albums').addEventListener('click', openAlbums);
+  $('sa-close').addEventListener('click', () => $('albums-modal').classList.add('hidden'));
+  $('sa-done').addEventListener('click', () => $('albums-modal').classList.add('hidden'));
+  $('sa-save').addEventListener('click', saveSmartAlbum);
+  $('media-album-clear').addEventListener('click', () => {
+    activeAlbumId = null;
+    renderMediaBin();
+  });
+  for (const id of ['sa-kind-video', 'sa-kind-image', 'sa-kind-audio', 'sa-tags', 'sa-rating', 'sa-keyword', 'sa-nameinc']) {
+    $(id).addEventListener('input', renderSaResults);
+    $(id).addEventListener('change', renderSaResults);
+  }
+}
+
+// ---------- 📦 disk report ----------
+let diskReport = null;    // last diskReportRows() result (null = not scanned)
+let diskFilter = 'all';   // all | used | orphan | missing
+let diskSort = 'library'; // library | size | name
+
+async function openDiskReport() {
+  if (!state.project) return;
+  $('disk-modal').classList.remove('hidden');
+  await runDiskScan();
+}
+
+async function runDiskScan() {
+  const status = $('dk-status');
+  const hint = $('dk-hint');
+  if (!state.currentFile) {
+    // main.js stats the paths the SAVED project file references - an unsaved
+    // project has nothing on disk to scan yet.
+    diskReport = null;
+    $('dk-totals').classList.add('hidden');
+    $('dk-table').textContent = '';
+    if (status) status.textContent = '';
+    if (hint) {
+      hint.classList.remove('hidden');
+      hint.textContent = 'The disk report stats the files your project references, so save the project first (Ctrl+S). Orphan/missing detection then works on the saved file list.';
+    }
+    return;
+  }
+  if (hint) hint.classList.add('hidden');
+  if (status) status.textContent = 'Scanning media files…';
+  try {
+    const res = await window.api.diskUsage(state.currentFile);
+    const sizes = diskSizesFromFiles(res && res.files);
+    diskReport = diskReportRows(state.project.media, sizes, allClips());
+    renderDiskReport();
+    if (status) status.textContent = '';
+  } catch (e) {
+    diskReport = null;
+    $('dk-totals').classList.add('hidden');
+    $('dk-table').textContent = '';
+    if (status) status.textContent = 'Disk scan failed: ' + String((e && e.message) || e).slice(0, 200);
+  }
+}
+
+function renderDiskReport() {
+  const table = $('dk-table');
+  if (!table || !diskReport) return;
+  $('dk-totals').classList.remove('hidden');
+  const orphanRows = diskReport.rows.filter(r => !r.usedByClips);
+  $('dk-total-bytes').textContent = formatBytes(diskReport.totalBytes);
+  $('dk-orphan-bytes').textContent = formatBytes(diskReport.orphanBytes);
+  $('dk-orphan-count').textContent = `${orphanRows.length} file${orphanRows.length === 1 ? '' : 's'}`;
+  $('dk-missing-count').textContent = `${diskReport.missingBytes} file${diskReport.missingBytes === 1 ? '' : 's'}`;
+  // filter + sort (the report itself stays in library order; views derive)
+  let rows = diskReport.rows;
+  if (diskFilter === 'used') rows = rows.filter(r => r.usedByClips);
+  else if (diskFilter === 'orphan') rows = rows.filter(r => !r.usedByClips);
+  else if (diskFilter === 'missing') rows = rows.filter(r => r.sizeBytes === null);
+  if (diskSort === 'size') {
+    rows = [...rows].sort((a, b) => (b.sizeBytes === null ? -1 : b.sizeBytes) - (a.sizeBytes === null ? -1 : a.sizeBytes));
+  } else if (diskSort === 'name') {
+    rows = [...rows].sort((a, b) => {
+      const na = a.name.toLowerCase(), nb = b.name.toLowerCase();
+      return na < nb ? -1 : na > nb ? 1 : 0;
+    });
+  }
+  table.textContent = '';
+  const head = document.createElement('div');
+  head.className = 'dk-row dk-head';
+  for (const [cls, label] of [
+    ['dk-c-name', 'Media'], ['dk-c-size', 'Size'], ['dk-c-used', 'On timeline'],
+    ['dk-c-clips', 'Clips'], ['dk-c-act', '']
+  ]) {
+    const cell = document.createElement('span');
+    cell.className = cls;
+    cell.textContent = label;
+    head.appendChild(cell);
+  }
+  table.appendChild(head);
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'export-hint';
+    empty.textContent = diskReport.rows.length
+      ? 'No rows match this filter — switch back to All.'
+      : 'The library is empty — import media (Ctrl+I) first.';
+    table.appendChild(empty);
+    return;
+  }
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'dk-row';
+    const name = document.createElement('span');
+    name.className = 'dk-c-name';
+    name.textContent = r.name;
+    const media = r.mediaId ? getMedia(r.mediaId) : null;
+    name.title = media ? media.path : r.name;
+    const size = document.createElement('span');
+    size.className = 'dk-c-size';
+    if (r.sizeBytes === null) {
+      const chip = document.createElement('span');
+      chip.className = 'dk-chip missing';
+      chip.textContent = 'missing';
+      chip.title = 'The file was not found at its recorded path';
+      size.appendChild(chip);
+    } else {
+      size.textContent = formatBytes(r.sizeBytes);
+    }
+    const used = document.createElement('span');
+    used.className = 'dk-c-used';
+    used.textContent = r.usedByClips ? '✓' : '—';
+    used.title = r.usedByClips ? 'At least one clip references this media' : 'No clip references this media (orphan)';
+    const clips = document.createElement('span');
+    clips.className = 'dk-c-clips';
+    clips.textContent = String(r.clipCount);
+    const act = document.createElement('span');
+    act.className = 'dk-c-act';
+    if (r.sizeBytes === null && media) {
+      const relink = document.createElement('button');
+      relink.className = 'mini pill';
+      relink.type = 'button';
+      relink.textContent = '🔗 Relink…';
+      relink.title = `Point "${r.name}" at a replacement file (one undo step)`;
+      relink.addEventListener('click', () => relinkMedia(media));
+      act.appendChild(relink);
+    } else if (!r.usedByClips && r.sizeBytes !== null) {
+      const chip = document.createElement('span');
+      chip.className = 'dk-chip orphan';
+      chip.textContent = 'orphan';
+      chip.title = 'Nothing on the timeline uses this media';
+      act.appendChild(chip);
+    }
+    row.append(name, size, used, clips, act);
+    table.appendChild(row);
+  }
+}
+
+// Relink decision (documented, task-42 deliverable 6): S18-B studied the
+// existing flow and found NONE - app.js had no missing-media/relink handling
+// at all (the README troubleshooting line promised a media-panel relink that
+// never existed), and the store has no path-replacement API (store.js is out
+// of S18-B scope). So instead of skipping, the wizard lives here as a
+// disk-report-assisted single-media relink on the house bulk-mutation pattern
+// (pushHistory + direct patch + emit - the renameMulticamGroup precedent):
+// pick a replacement, probe it, accept only a kind-compatible file, patch
+// path/dimensions, refresh the thumbnail, ONE undo step. The display name is
+// KEPT (tags/albums/size lookups key off it). A full batch wizard (folder
+// matching, multi-select relink) is deferred - it needs a store API.
+async function relinkMedia(m) {
+  if (!m) return;
+  const paths = await window.api.openMediaDialog();
+  if (!paths.length) return; // cancelled
+  const p = paths[0];
+  try {
+    const info = await window.api.probe(p);
+    if (!info || (info.kind && m.kind && info.kind !== m.kind)) {
+      toast(`That file is ${info && info.kind ? info.kind : 'unknown'} media — "${m.name}" is ${m.kind}. Pick a ${m.kind} file.`, 'warn', 5200);
+      return;
+    }
+    pushHistory(); // ONE undo step (house bulk pattern - no store rename API)
+    m.path = (info.path || p);
+    m.duration = info.duration;
+    m.width = info.width;
+    m.height = info.height;
+    m.fps = info.fps;
+    m.hasVideo = info.hasVideo;
+    m.hasAudio = info.hasAudio;
+    m.thumbUrl = null; // the old thumb is stale; regenerate below
+    state.dirty = true;
+    emit('media');
+    generateThumb(m);
+    toast(`Relinked "${m.name}" — one undo step 🔗`, 'good', 4200);
+    setStatus(`Relinked "${m.name}" to ${p}`);
+    await runDiskScan(); // the report refreshes from the new path
+  } catch (e) {
+    toast(`Could not probe that file: ${String((e && e.message) || e).slice(0, 160)}`, 'bad', 5200);
+  }
+}
+
+function selectOrphanedMedia() {
+  if (!diskReport) { toast('Run a disk scan first', 'warn'); return; }
+  mediaSelection.clear();
+  for (const r of diskReport.rows) {
+    if (!r.usedByClips && r.mediaId && getMedia(r.mediaId)) mediaSelection.add(r.mediaId);
+  }
+  const n = mediaSelection.size;
+  $('disk-modal').classList.add('hidden');
+  switchTab('media');
+  renderMediaBin();
+  toast(n
+    ? `${n} orphaned media selected — bulk-tag, rate or remove them 🎯`
+    : 'No orphaned media — everything in the library is on the timeline', n ? 'good' : 'info', 4200);
+  setStatus(n ? `${n} orphaned media selected` : 'Disk report: no orphaned media');
+}
+
+function wireDiskReport() {
+  $('btn-disk').addEventListener('click', openDiskReport);
+  $('dk-close').addEventListener('click', () => $('disk-modal').classList.add('hidden'));
+  $('dk-done').addEventListener('click', () => $('disk-modal').classList.add('hidden'));
+  $('dk-refresh').addEventListener('click', runDiskScan);
+  $('dk-select-orphans').addEventListener('click', selectOrphanedMedia);
+  $('dk-sort').addEventListener('change', () => {
+    diskSort = $('dk-sort').value;
+    renderDiskReport();
+  });
+  for (const [id, filter] of [['dk-f-all', 'all'], ['dk-f-used', 'used'], ['dk-f-orphan', 'orphan'], ['dk-f-missing', 'missing']]) {
+    $(id).addEventListener('click', () => {
+      diskFilter = filter;
+      for (const other of ['dk-f-all', 'dk-f-used', 'dk-f-orphan', 'dk-f-missing']) {
+        $(other).classList.toggle('active', other === id);
+      }
+      renderDiskReport();
+    });
+  }
+}
+
+// ---------- 🕘 project versions ----------
+// Lead decision (S18-B): NO manifest sidecar - a snapshot is a plain sibling
+// copy whose name embeds the timestamp, and the list renders from
+// snapshots() + parseSnapshotStamp(). Retention: the newest RETENTION_CAP
+// (10) survive; main.js trims after every snapshot AND after the pre-restore
+// safety copy (the safety copy is newest, so it always survives).
+async function openVersions() {
+  if (!state.project) return;
+  $('vs-cap-note').textContent = `newest ${RETENTION_CAP}`;
+  $('versions-modal').classList.remove('hidden');
+  await renderVersions();
+}
+
+async function renderVersions() {
+  const status = $('vs-status');
+  const list = $('vs-list');
+  const hint = $('vs-hint');
+  if (!list) return;
+  list.textContent = '';
+  if (!state.currentFile) {
+    if (status) status.textContent = '';
+    $('vs-snapshot').disabled = true;
+    if (hint) {
+      hint.classList.remove('hidden');
+      hint.textContent = 'Snapshots live next to the project file — save the project first (Ctrl+S).';
+    }
+    return;
+  }
+  $('vs-snapshot').disabled = false;
+  if (hint) hint.classList.add('hidden');
+  if (status) status.textContent = 'Loading snapshots…';
+  try {
+    const res = await window.api.snapshots(state.currentFile);
+    const snaps = restorePlan((res && res.snapshots) || []); // newest first
+    if (status) {
+      status.textContent = snaps.length
+        ? ''
+        : 'No snapshots yet — "📸 Snapshot now" creates the first one (a plain copy of the project file, timestamp embedded in its name).';
+    }
+    for (const s of snaps) {
+      const row = document.createElement('div');
+      row.className = 'vs-row';
+      const info = document.createElement('div');
+      info.className = 'vs-row-info';
+      const line1 = document.createElement('span');
+      const d = parseSnapshotStamp(s.name); // embedded stamp -> friendly date
+      line1.textContent = d
+        ? `🕘 ${d.toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+        : `🕘 ${s.name}`;
+      const line2 = document.createElement('span');
+      line2.className = 'vs-row-sub';
+      line2.textContent = `${formatBytes(s.sizeBytes)} · ${s.name}`;
+      info.append(line1, line2);
+      row.appendChild(info);
+      const restore = document.createElement('button');
+      restore.className = 'mini pill';
+      restore.type = 'button';
+      restore.textContent = '↩ Restore';
+      restore.title = `Replace the project file with this snapshot (a safety copy is taken first)`;
+      restore.addEventListener('click', () => restoreSnapshotNamed(s.name));
+      row.appendChild(restore);
+      list.appendChild(row);
+    }
+  } catch (e) {
+    if (status) status.textContent = 'Could not list snapshots: ' + String((e && e.message) || e).slice(0, 200);
+  }
+}
+
+async function snapshotNow() {
+  if (!state.currentFile) { toast('Save the project first (Ctrl+S)', 'warn'); return; }
+  try {
+    const res = await window.api.snapshot(state.currentFile);
+    toast(`Snapshot "${res.name}" saved 📸${res.deleted && res.deleted.length
+      ? ` — ${res.deleted.length} older snapshot${res.deleted.length === 1 ? '' : 's'} trimmed (newest ${RETENTION_CAP} kept)`
+      : ''}`, 'good', 5200);
+    setStatus(`Snapshot saved: ${res.name}`);
+    await renderVersions();
+  } catch (e) {
+    toast('Snapshot failed: ' + String((e && e.message) || e).slice(0, 200), 'bad', 5200);
+  }
+}
+
+async function restoreSnapshotNamed(name) {
+  if (!state.currentFile) return;
+  const ok = confirm(
+    `Restore "${name}"?\n\n` +
+    'Your CURRENT project file is snapshotted first (a safety copy - it appears in this list and counts toward the 10-snapshot cap), ' +
+    'then the project file is replaced with the selected snapshot and the editor reloads it.\n\n' +
+    'Unsaved in-memory changes are lost.'
+  );
+  if (!ok) return;
+  try {
+    const res = await window.api.restoreSnapshot(state.currentFile, name);
+    if (res && res.safetySnapshot) {
+      toast(`Safety copy "${res.safetySnapshot}" saved first 🛟`, 'info', 5200);
+    }
+    await openProjectPath(state.currentFile); // reload everything from the restored file
+    await renderVersions(); // the safety copy (and the restored file's new state) show up here
+    toast(`Project restored from "${name}" 🕘`, 'good', 4200);
+    setStatus(`Project restored from snapshot "${name}"`);
+  } catch (e) {
+    toast('Restore failed: ' + String((e && e.message) || e).slice(0, 200), 'bad', 6000);
+  }
+}
+
+function wireVersions() {
+  $('btn-versions').addEventListener('click', openVersions);
+  $('vs-close').addEventListener('click', () => $('versions-modal').classList.add('hidden'));
+  $('vs-done').addEventListener('click', () => $('versions-modal').classList.add('hidden'));
+  $('vs-snapshot').addEventListener('click', snapshotNow);
+  $('vs-refresh').addEventListener('click', renderVersions);
+}
+
+// ---------- 💡 B-roll suggestions for short shots (deliverable 5) ----------
+// DOCUMENTED HEURISTIC: a "gap" is a shot or clip too short to carry the edit
+// on its own, per video clip on the timeline:
+//   - scene cache present for the clip's media -> shots at most sgMaxSec long
+//     (shortShotIntervals, the complement of scenes.js sceneCandidates) mapped
+//     onto the timeline through the FIRST clip of that media covering the shot
+//     (the scene-cuts B-roll mapping pattern); a clip trimmed to a snippet of
+//     a long media therefore still yields its on-screen piece;
+//   - no cache for that media -> the whole clip when it is at most sgMaxSec
+//     long (no ffmpeg needed - the fallback works on a fresh project).
+// Suggestions: suggestBroll (video+image, rating >= 3 by default, the gap's
+// own media excluded) - one click drops the pick via dropBrollAt (the
+// scene-cuts B-roll lane pattern: first free video track, else a fresh
+// "B-roll" track). Audio media are never gaps and never suggestions.
+let sgMaxSec = 4;
+
+function brollGapRows() {
+  const targets = sceneCutVideoClips();
+  const byMedia = sceneCutScenesByMedia(targets);
+  const rows = [];
+  for (const { clip, media } of targets) {
+    const scenes = byMedia[media.id];
+    if (scenes && scenes.length) {
+      const mediaDur = Number(media.duration) > 0 ? Number(media.duration) : undefined;
+      for (const shot of shortShotIntervals(scenes, { maxSec: sgMaxSec, mediaDuration: mediaDur })) {
+        let tl = null;
+        for (const { clip: c2, media: m2 } of targets) {
+          if (m2.id !== media.id) continue;
+          tl = mapSourceRange(c2, shot.from, shot.to);
+          if (tl) break;
+        }
+        if (!tl) continue; // the shot was trimmed away
+        rows.push({ media, tl, source: 'scene' });
+      }
+    } else if (Number.isFinite(Number(clip.duration)) && Number(clip.duration) <= sgMaxSec) {
+      rows.push({
+        media,
+        tl: { from: clip.start, to: clipEnd(clip), duration: Number(clip.duration) },
+        source: 'clip'
+      });
+    }
+  }
+  return rows;
+}
+
+function renderBrollSuggestions() {
+  const list = $('sg-list');
+  const hint = $('sg-hint');
+  if (!list) return;
+  list.textContent = '';
+  const rows = brollGapRows();
+  const fps = state.project.fps;
+  if (!rows.length) {
+    if (hint) {
+      hint.classList.remove('hidden');
+      hint.textContent = 'No short shots right now — every clip on the timeline is longer than the limit above (analyze with Scene cuts for shot-level gaps).';
+    }
+    return;
+  }
+  if (hint) hint.classList.add('hidden');
+  for (const gap of rows) {
+    const row = document.createElement('div');
+    row.className = 'sg-row';
+    const info = document.createElement('div');
+    info.className = 'sc-broll-info';
+    const line1 = document.createElement('span');
+    line1.textContent = `${gap.source === 'scene' ? '🎞 shot' : '🎬 clip'} in "${gap.media.name}" · ${fmtDur(gap.tl.duration)} @ ${fmtTC(gap.tl.from, fps)}`;
+    const line2 = document.createElement('span');
+    line2.className = 'sc-broll-sub';
+    line2.textContent = gap.source === 'scene'
+      ? `short shot (≤ ${sgMaxSec}s, scene cache)`
+      : `short clip (≤ ${sgMaxSec}s, no scene cache for this media)`;
+    info.append(line1, line2);
+    row.appendChild(info);
+    const picks = suggestBroll(state.project.media, { excludeMediaIds: [gap.media.id], limit: 3 });
+    if (!picks.length) {
+      const none = document.createElement('span');
+      none.className = 'sc-broll-sub';
+      none.textContent = 'no rated video/photo candidates — tag & rate media (★) first';
+      row.appendChild(none);
+    }
+    for (const p of picks) {
+      const btn = document.createElement('button');
+      btn.className = 'mini pill sg-pick';
+      btn.type = 'button';
+      btn.textContent = `${p.kind === 'image' ? '🖼' : '🎬'} ${p.name}${clampMediaRating(p.rating) !== null ? ' ★' + clampMediaRating(p.rating) : ''}`;
+      btn.title = `Drop "${p.name}" over this short shot (B-roll lane)`;
+      btn.addEventListener('click', () => dropBrollAt(p.id, gap.tl));
+      row.appendChild(btn);
+    }
+    list.appendChild(row);
+  }
 }
 
 // ---------- multicam (Sprint 13B: Multicam & Sync, GUI half) ----------
@@ -5614,6 +6644,9 @@ function openHelp() {
       ['🎥 Multicam — angle groups, waveform sync, switch-plan live cuts', '🎥 Multicam toolbar button'],
       ['🖼 Covers — platform-sized thumbnails, safe-zone guide, A/B test set', '🖼 Covers toolbar button'],
       ['💬 Review — time-stamped comments, annotated frame exports & contact sheets', '💬 Review toolbar button'],
+      ['🗂 Smart albums — saved tag / rating / name filters over the library', 'Media panel → 🗂 Albums'],
+      ['📦 Disk report — sizes, orphans & missing files', 'Media panel → 📦 Disk'],
+      ['🕘 Project versions — snapshots & restore (safety copy first)', 'Media panel → 🕘 Versions'],
       ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
       ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
@@ -5625,6 +6658,12 @@ function openHelp() {
       ['Noise removal + voice presets', 'Studio tab → 🎚 Sound'],
       ['Export', 'Ctrl + E'],
       ['Shortcuts & tips', 'F1']
+    ]],
+    ['Media organization', [
+      ['Tags, ★ ratings & keywords per media', 'Media panel — hover a clip'],
+      ['Bulk tag / rate / keyword ("tag 50 clips")', 'Click + Ctrl+click media → bulk bar'],
+      ['🔗 Relink a missing file', '📦 Disk report → missing row'],
+      ['💡 B-roll for short shots — one-click drops', '🎞 Scene cuts → suggestions']
     ]],
     ['Projects', [
       ['New project', 'Ctrl + N'],
@@ -5699,6 +6738,10 @@ function wireKeys() {
       $('multicam-modal').classList.add('hidden');
       $('covers-modal').classList.add('hidden');
       $('review-modal').classList.add('hidden');
+      $('albums-modal').classList.add('hidden');
+      $('disk-modal').classList.add('hidden');
+      $('versions-modal').classList.add('hidden');
+      $('bulk-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
@@ -5851,6 +6894,10 @@ async function boot() {
   wireMulticam();
   wireCovers();
   wireReview();
+  wireMediaOrg();   // Sprint 18B: bulk bar + album bar wiring
+  wireAlbums();     // Sprint 18B: smart albums
+  wireDiskReport(); // Sprint 18B: 📦 disk report
+  wireVersions();   // Sprint 18B: 🕘 project versions
   wireShorts();
   wireCard();
   wireTemplates();
@@ -5905,7 +6952,10 @@ async function boot() {
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
+      // Sprint 18B (Media & Project Management) hooks
+      openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
+      addMediaKeyword, removeMediaKeyword, dropBrollAt
     };
   }
 }

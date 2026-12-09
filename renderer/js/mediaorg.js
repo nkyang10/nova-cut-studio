@@ -18,6 +18,12 @@
 //   formatSnapshotStamp()     the <YYYYMMDD-HHmmss> piece (main.js CJS mirror pin)
 //   restorePlan()             snapshot file descriptors -> newest-first ordered list
 //   retentionPlan()           which snapshots to keep vs delete (RETENTION_CAP)
+// Sprint 18B additions (GUI helpers - pure, appended below):
+//   formatBytes()             human byte string for the 📦 Disk report
+//   diskSizesFromFiles()      media:diskusage files -> sizesByName map
+//   parseSnapshotStamp()      decode the embedded stamp back to a local Date
+//   suggestBroll()            rated video/image picks for B-roll drops
+//   shortShotIntervals()      shots <= maxSec (sceneCandidates' complement)
 //
 // DATA MODEL (optional keys on project.media entries; normalized by validate.js
 // on load, written by the store.js S18A APIs)
@@ -405,3 +411,191 @@ export function retentionPlan(snapshotFiles) {
   const plan = restorePlan(snapshotFiles);
   return { keep: plan.slice(0, RETENTION_CAP), delete: plan.slice(RETENTION_CAP) };
 }
+
+// ============================================================================
+// Sprint 18B (task-42) GUI helpers - APPENDED, pure. The S18-B GUI (app.js)
+// renders the disk report, the versions list and the B-roll suggestions from
+// these; every helper keeps the module's contract: pure ESM, dependency-free,
+// junk-tolerant (repairs with sane defaults instead of throwing - the only
+// exception style is the snapshot-name family above, which is write-side).
+// ============================================================================
+
+// ---------- byte formatting (disk report) ----------
+// formatBytes(value) -> human string for the 📦 Disk report.
+// 1024-based units labelled KB/MB/GB/TB (the file-manager convention; the
+// diskUsage IPC returns raw byte counts). Value rules: a finite number >= 0
+// formats (B below 1 KiB; otherwise 1-3 significant digits, trailing ".0"
+// trimmed); null/undefined/junk/negative -> '—' (the report's missing marker
+// is handled by the caller, but a junk size must never print "NaN GB").
+export function formatBytes(value) {
+  // strict coercion: arrays/objects must NOT sneak through (Number([]) is 0)
+  let n;
+  if (typeof value === 'number') n = value;
+  else if (typeof value === 'string' && value.trim() !== '') n = Number(value);
+  else return '—';
+  if (!Number.isFinite(n) || n < 0) return '—';
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  let s;
+  if (v >= 100) s = String(Math.round(v));
+  else {
+    s = v >= 10 ? v.toFixed(1) : v.toFixed(2);
+    if (s.includes('.')) s = s.replace(/0+$/, '').replace(/\.$/, '');
+  }
+  return `${s} ${units[i]}`;
+}
+
+// ---------- diskusage files -> sizesByName map ----------
+// diskSizesFromFiles(files) -> { <media name>: bytes } ready for
+// diskReportRows(mediaList, sizes, clips). Input is the main.js
+// media:diskusage { files: [{ name, path, sizeBytes|null }] } list.
+// Rules: non-object entries and empty names are skipped; a null sizeBytes -
+// the missing-file marker - maps the name to null, which diskReportRows
+// counts as missing (same effect as an absent name). Per name the FIRST
+// FINITE size wins; a finite size found later upgrades an earlier missing
+// marker (main.js dedupes stats by source PATH, so two media sharing one name
+// can appear twice - if one stat succeeded and the other did not, the real
+// size is the better answer). Junk input -> {}.
+export function diskSizesFromFiles(files) {
+  const out = {};
+  const list = Array.isArray(files) ? files : [];
+  for (const f of list) {
+    if (!isObj(f)) continue;
+    const name = typeof f.name === 'string' ? f.name : '';
+    if (!name) continue;
+    // null/undefined/'' are the missing marker - Number(null) is 0, so the
+    // coercion must not run on them
+    const raw = f.sizeBytes;
+    let size = null;
+    if (raw !== null && raw !== undefined && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n >= 0) size = n;
+    }
+    if (name in out) {
+      if (size !== null && out[name] === null) out[name] = size; // upgrade missing -> real
+      continue;
+    }
+    out[name] = size;
+  }
+  return out;
+}
+
+// ---------- snapshot stamp parsing (versions list display) ----------
+// parseSnapshotStamp(name) -> Date in LOCAL time, or null.
+// Accepts the snapshot-name shape '<anything>.bak-<YYYYMMDD-HHmmss>[-N]'
+// (the SNAPSHOT_STAMP_PATTERN piece anchored at the end - the same shape
+// main.js pins with snapshotPatternFor). The embedded stamp is the version
+// record itself (the lead's S18-B decision: NO manifest sidecar - the UI
+// renders from snapshots() + these stamps), so the GUI decodes the friendly
+// date from the file name. Impossible dates (month 13, day 45, rolled-over
+// hours) return null instead of a Date the JS constructor would silently
+// shift. Unlike snapshotName()/snapshotNameFor() (write-side, throw on junk),
+// this read-side helper never throws.
+export function parseSnapshotStamp(name) {
+  const s = typeof name === 'string' ? name : '';
+  const m = s.match(new RegExp(`\\.bak-(${SNAPSHOT_STAMP_PATTERN})$`));
+  if (!m) return null;
+  const core = m[1].slice(0, 15); // YYYYMMDD-HHmmss (drop any -N suffix)
+  const y = Number(core.slice(0, 4));
+  const mo = Number(core.slice(4, 6));
+  const d = Number(core.slice(6, 8));
+  const h = Number(core.slice(9, 11));
+  const mi = Number(core.slice(11, 13));
+  const se = Number(core.slice(13, 15));
+  const dt = new Date(y, mo - 1, d, h, mi, se);
+  // component round-trip: rejects 20261332 etc. (Date would roll over)
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d ||
+      dt.getHours() !== h || dt.getMinutes() !== mi || dt.getSeconds() !== se) {
+    return null;
+  }
+  return dt;
+}
+
+// ---------- B-roll suggestions for short shots (S18-B deliverable 5) ----------
+// suggestBroll(mediaList, opts) -> a short, deterministic list of media
+// suitable for one-click B-roll drops over short shots/gaps.
+// Built on smartAlbumQuery (so the sort - rating desc, name asc, id asc - and
+// the junk tolerance are inherited) with:
+//   opts.kinds          kinds to consider (default ['video', 'image'] - the
+//                       B-roll lane is visual; audio is never suggested).
+//   opts.ratingMin      quality floor (default 3; an explicit 0 means "any
+//                       RATED media" - unrated never matches while the
+//                       criterion is set, the smartAlbumQuery rule).
+//   opts.excludeMediaIds  media ids to leave out (the gap's own source media -
+//                       covering a shot with its own footage is never the
+//                       point of B-roll). Junk ids are ignored.
+//   opts.limit          max results (default 5; junk/<= 0 -> 5).
+// The GAP-side heuristic (which timeline moments deserve coverage) lives in
+// app.js next to the scene cache; shortShotIntervals() below is the pure
+// scene-cache half of it.
+export function suggestBroll(mediaList, opts = {}) {
+  const o = isObj(opts) ? opts : {};
+  const kinds = Array.isArray(o.kinds) && o.kinds.length ? o.kinds : ['video', 'image'];
+  let ratingMin = 3;
+  const r = clampMediaRating(o.ratingMin);
+  if (r !== null) ratingMin = r;
+  const limitRaw = Number(o.limit);
+  const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.floor(limitRaw) : 5;
+  const exclude = new Set();
+  if (Array.isArray(o.excludeMediaIds)) {
+    for (const id of o.excludeMediaIds) {
+      if (typeof id === 'string' && id) exclude.add(id);
+    }
+  }
+  const { media } = smartAlbumQuery(mediaList, { kinds, ratingMin });
+  const out = [];
+  for (const m of media) {
+    const id = typeof m.id === 'string' ? m.id : '';
+    if (id && exclude.has(id)) continue;
+    out.push(m);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+// shortShotIntervals(scenes, opts) -> [{ from, to, duration }] shots that are
+// at most maxSec long, in SOURCE seconds - the COMPLEMENT of scenes.js
+// sceneCandidates (which keeps shots >= minGapSec). Same interval model and
+// junk policy as sceneCandidates: the scene times split the media into
+// [0, first), [i, i+1) and (when opts.mediaDuration is known) [last, end);
+// zero-length pieces never appear; junk scene entries are dropped; media with
+// no scenes yield one whole-file interval when mediaDuration is known (a
+// short clip is a short-scene candidate too).
+//   opts.maxSec         keep shots with duration <= maxSec (default 4,
+//                       INCLUSIVE - a 4.0s shot counts as short).
+//   opts.mediaDuration  optional end of the media; without it the
+//                       post-last-scene range cannot be sized and is omitted
+//                       (same policy as sceneCandidates).
+// Pure: inputs are never mutated.
+export function shortShotIntervals(scenes, opts = {}) {
+  const maxRaw = Number(opts && opts.maxSec);
+  const maxSec = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : 4;
+  const endRaw = Number(opts && opts.mediaDuration);
+  const mediaEnd = Number.isFinite(endRaw) && endRaw > 0 ? endRaw : null;
+  const times = (Array.isArray(scenes) ? scenes : [])
+    .map(s => (s && Number.isFinite(Number(s.time)) ? Number(s.time) : NaN))
+    .filter(t => Number.isFinite(t) && t >= 0)
+    .map(t => (mediaEnd !== null ? Math.min(t, mediaEnd) : t))
+    .sort((a, b) => a - b);
+  const out = [];
+  const push = (from, to) => {
+    const hi = mediaEnd !== null ? Math.min(to, mediaEnd) : to;
+    if (!(hi > from)) return;
+    const duration = r6Local(hi - from);
+    if (duration <= maxSec) out.push({ from: r6Local(from), to: r6Local(hi), duration });
+  };
+  if (!times.length) {
+    if (mediaEnd !== null && mediaEnd <= maxSec) push(0, mediaEnd); // short whole file
+    return out;
+  }
+  push(0, times[0]);
+  for (let i = 1; i < times.length; i++) push(times[i - 1], times[i]);
+  if (mediaEnd !== null) push(times[times.length - 1], mediaEnd);
+  return out;
+}
+
+// local r6 twin (mediaorg.js is dependency-free; scenes.js owns the original)
+function r6Local(x) { return Math.round(x * 1e6) / 1e6; }
