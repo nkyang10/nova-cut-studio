@@ -59,7 +59,7 @@ Full QA sweep (all suites + export-smoke + perf-probe + live CDP smoke over phas
 | Sprint | Theme | Status |
 |---|---|---|
 | 29 | Auto Cut Review Flow | ⚪ planned (engine dispatched wave 1) |
-| 30 | CJK/Bilingual Subtitles | ⚪ planned (engine dispatched wave 1) |
+| 30 | CJK/Bilingual Subtitles | 🟡 engine ✅ (task-61: subtitles.js — kinsoku-aware breakCjkLine (CJK/fullwidth punctuation only, Latin semantics pinned byte-identical), SUBTITLE_PROFILES (youtubeSrt 42/20, reelsBurned 32/16, genericSrt fallback — cited calibration), cuesToSrtProfiled pure generator, CJK_FONT_FALLBACK via existing fontFor (no bundling); exporter.js profile-aware ASS/SRT wiring + CJK gap rule; 95/95; commit c5d2048); GUI queued (S30-B, wave 2) |
 | 31 | Publish Pack Export | ⚪ planned (after S30-A) |
 | 32 | Shorts Factory v2 | ⚪ planned (wave 2) |
 | 33 | Podcast Multicam Auto-Switch | 🟡 engine ✅ (task-62: multicam.js append — audioEnergyPlan (hysteresis state machine on fine frames, majority-per-window aggregation, 26ms/60min synthetic) + driftCorrection (correlationSync reuse, confidence-gated, ±0.05s verified), 62/62; commit dff0e6c); GUI queued (S33-B, wave 2) |
