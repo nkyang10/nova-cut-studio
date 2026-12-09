@@ -6670,3 +6670,269 @@ test('S72-B: the advanced grading CSS block is token-riding, motion-free and col
   assert.ok(!/animation\s*:/.test(stripped), 'S72-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S72-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 73B (task-126) - Grading Looks Browser GUI: the 🎭 Studio card
+// (the color cluster's capstone: scopes -> LUT -> match -> advanced ->
+// looks), the category-grouped browse (the 9 built-in LOOKS by cinematic /
+// conversion / creative + the custom library), the patch preview (the knobs
+// + the resolved LUT the look applies), the apply-one-undo-step seam
+// (lookToColorModel -> normalizeClipColor base -> patch merge -> on forced
+// true -> setClipProp('color')), the <userData>/looks.json library
+// persistence (the luts.json precedent) and the ?dev=1 hooks, on the S73-A
+// engine (looks.js - READ-ONLY). Same hermetic static-assert pattern as the
+// S69-B/S70-B/S71-B/S72-B blocks above.
+// =====================================================================
+
+test('S73-B: the looks browser ships as a Studio card with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel AFTER the advanced grading card (the
+  // documented cluster order: scopes -> LUT -> match -> advanced -> looks)
+  assert.match(html, /<div class="card" id="lk-card">/);
+  const agIdx = html.indexOf('id="ag-card"');
+  const lkIdx = html.indexOf('id="lk-card"');
+  assert.ok(agIdx > 0 && lkIdx > agIdx, 'the 🎭 looks card must ride under the 🎛 advanced grading card');
+  // the fixed containers live in the markup (the rows are runtime-built in
+  // app.js - the renderLutBrowser / renderAgCurves precedent)
+  for (const id of ['lk-list', 'lk-empty', 'lk-state', 'lk-catfilter', 'lk-clip-name',
+    'lk-preview-body', 'lk-entry-name', 'lk-entry-cat', 'lk-status', 'lk-save', 'lk-apply']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the list is a role="list" (the S70-B lut-list precedent)
+  assert.match(html, /<div id="lk-list" class="lk-list" role="list"/);
+  // the status line carries aria-live="polite" (the S59-B/S67 announce
+  // contract); the preview body deliberately carries NO aria-live
+  assert.match(html, /<div id="lk-status" class="lk-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="lk-preview-body"[^>]*aria-live/.test(html), 'the preview lines repaint per selection - no aria-live');
+  // the S73-A engine is imported (named imports - the looks.js surface)
+  assert.match(appJs, /import \{\s*\n\s*LOOKS, LOOK_CATEGORIES, LOOK_LIMITS, lookById, lookToColorModel,\s*\n\s*normalizeLook, serializeLookLibrary, deserializeLookLibrary\s*\n\} from '\.\/looks\.js';/);
+  // boot wiring: wireLooksCard() rides AFTER wireAdvancedCard() (the card
+  // order follows), the library restores from looks.json BEFORE the first
+  // paint and the list paints at boot (the loadLutLibrary / renderLutBrowser
+  // precedent)
+  assert.match(appJs, /function wireLooksCard\(\) \{/);
+  const advWire = appJs.indexOf('wireAdvancedCard(); // Sprint 72B');
+  const lkWire = appJs.indexOf('wireLooksCard();    // Sprint 73B');
+  assert.ok(advWire > 0 && lkWire > advWire, 'boot wires wireLooksCard() after wireAdvancedCard()');
+  assert.match(appJs, /try \{ await loadLooksLibrary\(\); \} catch \(e\) \{ \/\* library restore must never block boot \*\/ \}/);
+  assert.match(appJs, /renderLooksBrowser\(\); \/\/ Sprint 73B: the looks card's list \+ library state text/);
+});
+
+test('S73-B: the browse list groups the 9 built-in looks by category + the custom library', () => {
+  // the built-in rows are built FROM the frozen engine registry, grouped by
+  // the LOOK_CATEGORIES order (cinematic / conversion / creative)
+  assert.match(appJs, /for \(const cat of LOOK_CATEGORIES\) \{/);
+  assert.match(appJs, /for \(const look of LOOKS\) \{/);
+  // the category labels ride an EXPLICIT literal-key map (the i18n extraction
+  // scans literal t() keys - the S70-B LUT_KIND_KEYS precedent)
+  assert.match(appJs, /const LK_CAT_KEYS = \{\s*\n\s*cinematic: 'lk\.cat\.cinematic',\s*\n\s*conversion: 'lk\.cat\.conversion',\s*\n\s*creative: 'lk\.cat\.creative'\s*\n\};/);
+  // the custom library rides BELOW the built-in groups as its own group
+  // (cat null -> the 'Your looks' head)
+  assert.match(appJs, /if \(custom\.length\) groups\.push\(\{ cat: null, rows: custom \}\);/);
+  assert.match(appJs, /head\.textContent = g\.cat \? lkCatName\(g\.cat\) : t\('lk\.group\.custom'\);/);
+  // the category filter narrows BOTH groups ('all' passes everything)
+  assert.match(appJs, /lkCatFilter === 'all' \|\| lkCatFilter === cat/);
+  assert.match(appJs, /lkCatFilter === 'all' \|\| lkCatFilter === entry\.category/);
+  // the rows ride the S54-B macro-row chrome (the S70-B LUT browser precedent)
+  assert.match(appJs, /row\.className = 'macro-row lk-row';/);
+  // the built-in registry WINS over a same-id library entry: the custom
+  // library feeds lookToColorModel's opts.looks (the engine's documented
+  // lookup stance - a built-in id always wins)
+  assert.match(appJs, /looks: lkLibrary \|\| \[\],/);
+  // ▶ applies the row directly; 🗑 removes a CUSTOM entry only (the registry
+  // is frozen engine data)
+  assert.match(appJs, /if \(r\.kind === 'custom'\) \{\s*\n\s*actions\.appendChild\(mkBtn\('🗑'/);
+  assert.match(appJs, /function lkDeleteRow\(r\) \{\s*\n\s*if \(r\.kind !== 'custom'\) return; \/\/ built-ins are frozen engine data/);
+});
+
+test('S73-B: apply rides clip.color via lookToColorModel in ONE undo step (patch merge, on forced, LUT kept/overlaid)', () => {
+  // the guards: a selected clip, a selected look
+  assert.match(appJs, /if \(!clip\) \{ toast\(t\('lk\.apply\.noclip'\), 'warn'\); return; \}/);
+  assert.match(appJs, /if \(!lkSelected\) \{ toast\(t\('lk\.apply\.noselect'\), 'warn'\); return; \}/);
+  // the patch: lookToColorModel with the custom library + the LUT library fed
+  // in (the engine's resolution contract); an unknown look is null (the
+  // engine's lookup-miss stance) and NOTHING is applied (never half-applies)
+  assert.match(appJs, /const patch = lookToColorModel\(lkSelected\.item\.id, \{/);
+  assert.match(appJs, /if \(!patch\) \{/);
+  // the base: normalizeClipColor repair (the engine stays the authority) +
+  // the PATCH MERGE over it (present keys override, absent keys keep - the
+  // applyLooksToGroup merge shape for the single selected clip) + on FORCED
+  // true. The clip's LUT is KEPT when the patch carries no lut key and
+  // OVERLAID when it does (the merge writes patch.lut only when present).
+  assert.match(appJs, /const base = normalizeClipColor\(clip\.color, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /for \(const key of \['exposure', 'contrast', 'saturation', 'temperature', 'lut'\]\) \{\s*\n\s*if \(patch\[key\] !== undefined\) next\[key\] = patch\[key\];\s*\n\s*\}/);
+  assert.match(appJs, /next\.on = true; \/\/ applying a look means grading is on/);
+  // ONE undo step: the composed object commits through setClipProp('color')
+  // (the S70-B/S71-B/S72-B apply precedent - the store deep-merges +
+  // re-sanitises, the export rides buildColorFilters(clip.color) unchanged)
+  assert.match(appJs, /setClipProp\(clip\.id, 'color', next\); \/\/ ONE undo step/);
+  // the apply is the ONLY setClipProp call in the looks section's CODE (the
+  // row ▶ rides the same apply; the section header's prose mentions the API,
+  // so the count strips comments; the slice is bounded at the S72B marker -
+  // the section rides ABOVE it, the documented placement that keeps the
+  // S71-B "exactly two" AND the S72-B "exactly one" pins intact)
+  const lkStart = appJs.indexOf('// ---------- Sprint 73B (task-126): Grading Looks Browser GUI ----------');
+  const lkEnd = appJs.indexOf('// ---------- Sprint 72B (task-125): Advanced Grading Controls GUI ----------', lkStart);
+  assert.ok(lkStart > 0 && lkEnd > lkStart, 'the S73B section must exist and ride ABOVE the S72B section');
+  const sectionCode = appJs
+    .slice(lkStart, lkEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const colorWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(colorWrites.length, 1, 'the looks section carries exactly one setClipProp call site (apply)');
+  // the section header documents the placement stance (the S72-B precedent)
+  assert.match(appJs.slice(lkStart, lkEnd), /PLACEMENT: this section rides ABOVE the S72B section on purpose/);
+  // the patch preview resolves through the SAME engine call (the knobs + the
+  // resolved LUT the look applies) and rides the literal knob-key map
+  assert.match(appJs, /function lkSelectedPatch\(\) \{/);
+  assert.match(appJs, /return lookToColorModel\(lkSelected\.item\.id, \{\s*\n\s*looks: lkLibrary \|\| \[\],\s*\n\s*library: lutLibrary \|\| \[\],\s*\n\s*warn: null\s*\n\s*\}\);/);
+  assert.match(appJs, /const LK_KNOB_KEYS = \{/);
+});
+
+test('S73-B: the custom library persists to <userData>/looks.json all-or-nothing (strict write, lenient read)', () => {
+  // the documented persistence choice: a dedicated userData file through the
+  // EXISTING userData IPC (the luts.json / chains.json / templates.json
+  // precedent - the engine's serialize/deserialize operate on the whole file
+  // text, while ui-prefs is read-modify-WHOLE-file on every prefs write)
+  assert.match(appJs, /lkLibPath = ud \+ '\\\\looks\.json';/);
+  assert.match(appJs, /const text = await window\.api\.readProject\(await getLooksLibraryPath\(\)\);/);
+  assert.match(appJs, /lkLibrary = deserializeLookLibrary\(text\);/);
+  // STRICT write: serializeLookLibrary refuses a junk entry or a duplicate id
+  // - nothing is written; the state commits only after the write succeeded
+  assert.match(appJs, /json = serializeLookLibrary\(entries\);/);
+  assert.match(appJs, /await window\.api\.writeProject\(await getLooksLibraryPath\(\), json\);/);
+  assert.match(appJs, /lkLibrary = entries; \/\/ committed only after the write succeeded/);
+  // LENIENT read: an unreadable/missing/corrupt file degrades to EMPTY (the
+  // engine never half-loads - one bad entry refuses the whole library)
+  assert.match(appJs, /lkLibrary = \[\]; \/\/ unreadable\/missing\/corrupt file: the library degrades to empty/);
+  // the cap mirrors the library caps (CHAINS_MAX / TEMPLATES_MAX / LUT_MAX)
+  assert.match(appJs, /const LOOK_MAX = 64;/);
+  // 💾 Save from clip: the four knobs ride the repaired state; the LUT is
+  // captured ONLY when the clip carries one ('none' is never captured - a
+  // saved look must not force another clip's LUT off)
+  assert.match(appJs, /if \(base\.lut && base\.lut !== 'none'\) patch\.lut = base\.lut;/);
+  assert.match(appJs, /const raw = \{ id: uid\(\), name, category, patch \};/);
+  assert.match(appJs, /const entry = normalizeLook\(raw\);/);
+  // 🗑 delete persists the filtered library (the house direct pattern)
+  assert.match(appJs, /void persistLkLibrary\(next\)\.then\(\(ok\) => \{/);
+  // the boot restore never blocks boot (the loadLutLibrary precedent)
+  assert.match(appJs, /try \{ await loadLooksLibrary\(\); \} catch/);
+});
+
+test('S73-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'lk.title', 'lk.hint', 'lk.target.label', 'lk.catfilter', 'lk.catfilter.title',
+    'lk.cats.all', 'lk.cat.cinematic', 'lk.cat.conversion', 'lk.cat.creative',
+    'lk.group.custom', 'lk.list.aria', 'lk.empty', 'lk.state',
+    'lk.row.apply.title', 'lk.row.remove.title',
+    'lk.preview.head', 'lk.preview.knob', 'lk.preview.lut', 'lk.preview.none',
+    'lk.preview.empty', 'lk.preview.note',
+    'lk.knob.exposure', 'lk.knob.contrast', 'lk.knob.saturation', 'lk.knob.temperature',
+    'lk.lut.none', 'lk.lut.custom',
+    'lk.entryname', 'lk.entryname.ph', 'lk.entrycat',
+    'lk.save', 'lk.save.title', 'lk.save.noclip', 'lk.save.noname', 'lk.save.cap',
+    'lk.save.done', 'lk.save.badentry', 'lk.save.fail', 'lk.repair.warn', 'lk.delete.done',
+    'lk.apply', 'lk.apply.title', 'lk.apply.noclip', 'lk.apply.noselect',
+    'lk.apply.unknown', 'lk.apply.done', 'lk.apply.warn',
+    'lk.status.noselect', 'lk.status.ready',
+    'help.row.looks', 'help.row.looks.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {name}/{n}/{message}/
+  // {knob}/{value}/{path} contract)
+  const paramKeys = {
+    'lk.state': ['{n}'],
+    'lk.row.apply.title': ['{name}'],
+    'lk.row.remove.title': ['{name}'],
+    'lk.preview.knob': ['{knob}', '{value}'],
+    'lk.preview.lut': ['{value}'],
+    'lk.lut.custom': ['{path}'],
+    'lk.save.cap': ['{n}'],
+    'lk.save.done': ['{name}'],
+    'lk.save.fail': ['{message}'],
+    'lk.repair.warn': ['{message}'],
+    'lk.delete.done': ['{name}'],
+    'lk.apply.unknown': ['{name}'],
+    'lk.apply.done': ['{name}'],
+    'lk.apply.warn': ['{message}'],
+    'lk.status.ready': ['{name}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 调色风格 / 电影感 / 转换 / 创意 (never a
+  // transliteration); the engine's knob/LUT vocabulary stays as-is (the house
+  // keeps industry terms, the ag.* precedent)
+  assert.equal(zh['lk.title'], '🎭 调色风格');
+  assert.equal(zh['lk.cat.cinematic'], '电影感');
+  assert.equal(zh['lk.cat.conversion'], '转换');
+  assert.equal(zh['lk.cat.creative'], '创意');
+  assert.equal(zh['lk.apply'], '💧 应用到片段');
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.looks.keys'], '工作室面板 → 🎭 调色风格');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S73-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.looks'\), t\('help\.row\.looks\.keys'\)\],/);
+  // the dev hooks expose the session + the select/save/delete/apply entry
+  // points for automation parity (the S73-A engine stays a pure import; the
+  // library + card state are the GUI's)
+  assert.match(appJs, /getLooksSession: \(\) => \(\{/);
+  assert.match(appJs, /selected: lkSelected \? \{ kind: lkSelected\.kind, key: lkRowKey\(lkSelected\) \} : null,/);
+  assert.match(appJs, /patch: lkSelectedPatch\(\),/);
+  assert.match(appJs, /limits: \{ id: LOOK_LIMITS\.id, name: LOOK_LIMITS\.name \},/);
+  assert.match(appJs, /categories: LOOK_CATEGORIES\.slice\(\),/);
+  assert.match(appJs, /builtinCount: LOOKS\.length/);
+  assert.match(appJs, /lkSelectNow: \(kind, id\) => \{/);
+  assert.match(appJs, /lkSaveNow: \(name, category\) => lkSaveFromClipNow\(name, category\),/);
+  assert.match(appJs, /lkDeleteNow: \(id\) => \{/);
+  assert.match(appJs, /lkApplyNow: \(\) => lkApplyNow\(\),/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S73B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S73-B: the looks browser CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 73B (task-126): Grading Looks Browser GUI =====');
+  assert.ok(start > 0, 'the S73-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-* namespaces belong to the scene-cut rows +
+  // the scopes card + the LUT browser + the match card + the advanced card
+  // (the S47/S69-B/S70-B/S71-B/S72-B collision guards): the looks card rides
+  // .lk-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S73-B block must not use the .sc-* namespace');
+  assert.ok(!/\.csc-/.test(stripped), 'the S73-B block must not use the .csc-* namespace');
+  assert.ok(!/\.lut-/.test(stripped), 'the S73-B block must not use the .lut-* namespace');
+  assert.ok(!/\.cm-/.test(stripped), 'the S73-B block must not use the .cm-* namespace');
+  assert.ok(!/\.ag-/.test(stripped), 'the S73-B block must not use the .ag-* namespace');
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S73-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S73-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S73-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S73-B CSS must not introduce keyframes');
+});

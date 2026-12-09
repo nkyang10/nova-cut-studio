@@ -653,6 +653,80 @@
           </div>
         </div>
 
+        <!-- Sprint 73B (task-126): Grading Looks Browser GUI on top of the
+             S73-A engine (renderer/js/looks.js - READ-ONLY: LOOKS /
+             LOOK_CATEGORIES / LOOK_LIMITS / lookById / lookToColorModel /
+             normalizeLook / serializeLookLibrary / deserializeLookLibrary).
+             SURFACE DECISION (documented): rides the Studio panel as its own
+             🎭 card directly under 🎛 Advanced grading - the capstone of the
+             color cluster (scopes -> LUT -> match -> advanced -> looks; the
+             phase-8 dk/arp/mst/met/cln + S69-B/S70-B/S71-B/S72-B card
+             precedent). A LOOK is a named grading preset (a category + a
+             patch of the basic knobs + LUT - a patch key present overrides
+             the clip, one absent keeps it). The card browses the 9 built-in
+             looks grouped by category (cinematic / conversion / creative)
+             plus the custom library (<userData>/looks.json, the luts.json
+             precedent), previews the selected look's resolved patch and
+             applies it to the selected clip as ONE undo step (grading forces
+             on; the LUT is kept or overlaid per the patch). 💾 Save from clip
+             captures the selected clip's current grade as a reusable look.
+             The list rows are runtime-built in app.js (renderLooksBrowser -
+             direct element refs, no dynamic ids); only the fixed containers
+             live here. The status line carries aria-live="polite" (it
+             repaints on explicit actions only - the S59-B/S67 announce
+             contract; the preview lines repaint per selection and
+             deliberately carry NO aria-live). -->
+        <div class="card" id="lk-card">
+          <div class="card-head" data-i18n="lk.title">🎭 Grading looks</div>
+          <div class="beats-info" data-i18n="lk.hint">A look is a named grading preset — a category plus a patch of the basic knobs + LUT. Browse the nine built-in looks grouped by category (cinematic / conversion / creative) plus your saved looks, preview the patch a look applies, and apply it to the selected clip in ONE undo step: a knob the patch mentions overrides the clip, a knob it does not keeps it; grading forces on. Custom looks persist in the app data folder (all-or-nothing, the LUT library precedent).</div>
+
+          <div class="lk-target">
+            <span class="lk-target-label" data-i18n="lk.target.label">Target clip</span>
+            <span id="lk-clip-name" class="lk-clip-name">—</span>
+          </div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="lk.catfilter">Category</span>
+              <select id="lk-catfilter" data-i18n-title="lk.catfilter.title" title="Filter the browser by look category">
+                <option value="all" data-i18n="lk.cats.all">All categories</option>
+                <option value="cinematic" data-i18n="lk.cat.cinematic">Cinematic</option>
+                <option value="conversion" data-i18n="lk.cat.conversion">Conversion</option>
+                <option value="creative" data-i18n="lk.cat.creative">Creative</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="lk-list" class="lk-list" role="list" data-i18n-aria="lk.list.aria" aria-label="Available grading looks"></div>
+          <div id="lk-empty" class="lk-empty hidden" data-i18n="lk.empty">No looks match this filter.</div>
+          <div id="lk-state" class="csc-status"></div>
+
+          <div class="lk-block">
+            <div class="lk-block-head" data-i18n="lk.preview.head">What this look applies</div>
+            <div id="lk-preview-body" class="lk-preview-body"></div>
+            <div class="lk-note" data-i18n="lk.preview.note">A knob the look does not mention keeps the clip's current value; grading forces on and the LUT is kept or overlaid per the patch.</div>
+          </div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="lk.entryname">Look name</span>
+              <input type="text" id="lk-entry-name" maxlength="120" data-i18n-ph="lk.entryname.ph" placeholder="Name for the saved look">
+            </label>
+            <label class="fld"><span data-i18n="lk.entrycat">Category</span>
+              <select id="lk-entry-cat">
+                <option value="cinematic" data-i18n="lk.cat.cinematic">Cinematic</option>
+                <option value="conversion" data-i18n="lk.cat.conversion">Conversion</option>
+                <option value="creative" data-i18n="lk.cat.creative">Creative</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="lk-status" class="lk-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="lk-save" class="mini pill" data-i18n="lk.save" data-i18n-title="lk.save.title" title="Save the selected clip's current grade (knobs + LUT) as a custom look (persisted in the app data folder)">💾 Save from clip</button>
+            <span class="tb-spacer"></span>
+            <button id="lk-apply" class="mini pill accent" data-i18n="lk.apply" data-i18n-title="lk.apply.title" title="Apply the selected look to the selected clip (ONE undo step; the patch overrides only the knobs it mentions, grading forces on)">💧 Apply to clip</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

@@ -3614,3 +3614,62 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 73B (task-126): Grading Looks Browser GUI ===== */
+/* Namespaced .lk-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B/S72-B collision-guard convention - the .sc-/.csc-/.lut-/.cm-/
+   .ag-* namespaces belong to the scene-cut rows + the scopes card + the LUT
+   browser + the match card + the advanced card). No
+   transitions/animations/keyframes (the S43/S67 motion stance - the browser
+   list re-renders discretely per select/filter/apply). The rows reuse the
+   S54-B macro-row chrome (.macro-row family, the S70-B precedent); only the
+   list scroll, the group heads, the selection state, the empty note, the
+   target row, the preview block and the status line are new. Every color
+   rides the house tokens (no hardcoded hex, the S69-B/S70-B/S71-B/S72-B
+   token stance); the ink tiers are the S46-audited --nc-text-soft labels /
+   --nc-text-muted notes; the preview lines ride the house mono stack (the
+   ducking/match/advanced filter-preview precedent). */
+.lk-list {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; max-height: 264px; overflow-y: auto;
+}
+.lk-group-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-top: 4px;
+}
+.lk-row { cursor: pointer; }
+.lk-row.selected {
+  border-color: var(--nc-accent);
+  background: var(--nc-surface);
+}
+.lk-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.lk-target { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+.lk-target-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.lk-clip-name {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.lk-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.lk-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.lk-preview-body {
+  font-size: 10.5px; color: var(--nc-text-soft);
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.lk-preview-line { margin-top: 2px; }
+.lk-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.lk-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

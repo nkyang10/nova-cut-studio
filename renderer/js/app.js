@@ -387,6 +387,22 @@ import {
 import {
   frameStats, matchCorrection, matchClipColor
 } from './colormatch.js';
+// Sprint 73B (task-126): the S73-A Grading Looks engine (renderer/js/looks.js
+// - READ-ONLY this sprint; commit 275daf3, its only imports are color.js's
+// stable normalizeClipColor/normalizeLut/lutById + lutmanager.js's
+// lutEntryById/entryToColorLut - compose, never duplicate). Pure ESM: LOOKS
+// (the 9 built-in looks registry {id,name,category,patch}), LOOK_CATEGORIES /
+// LOOK_LIMITS, lookById (a lookup miss is null), lookToColorModel (lookId ->
+// deep-frozen clip.color patch or null; PATCH SEMANTICS: a present key
+// overrides, an absent key keeps the base), normalizeLook (the library entry
+// shape) and serializeLookLibrary/deserializeLookLibrary (the all-or-nothing
+// 'novacut-look-library' envelope). The engine never touches the DOM or the
+// file system - the GUI owns the browser, the library persistence and the
+// ONE-undo-step apply.
+import {
+  LOOKS, LOOK_CATEGORIES, LOOK_LIMITS, lookById, lookToColorModel,
+  normalizeLook, serializeLookLibrary, deserializeLookLibrary
+} from './looks.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -16886,6 +16902,8 @@ function openHelp() {
       [t('help.row.match'), t('help.row.match.keys')],
       // Sprint 72B (task-125): Advanced Grading Controls GUI (curves + color balance + channel mixer composing the S72-A advanced stages)
       [t('help.row.advgraded'), t('help.row.advgraded.keys')],
+      // Sprint 73B (task-126): Grading Looks browser GUI (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
+      [t('help.row.looks'), t('help.row.looks.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22985,6 +23003,443 @@ function wireLutBrowser() {
   renderLutBrowser();
 }
 
+// ---------- Sprint 73B (task-126): Grading Looks Browser GUI ----------
+// PLACEMENT: this section rides ABOVE the S72B section on purpose - the
+// S71-B apply pin counts the setClipProp call sites from its section marker
+// to EOF (its "exactly two" contract) and the S72-B pin counts them between
+// the S72B and S71B markers (its "exactly one" contract), so a section
+// carrying a setClipProp call site may not ride below the S72B marker, and
+// the S73-B apply needs exactly one. The same "ride ABOVE ... the pin
+// stands" stance S72-B took over the S71-B marker. The Studio CARD order is
+// unaffected - the HTML carries the placement (scopes -> LUT -> match ->
+// advanced -> looks), and boot wires wireLooksCard() after wireAdvancedCard().
+//
+// The GUI half of renderer/js/looks.js (the S73-A engine, READ-ONLY, commit
+// 275daf3): a 🎭 Grading looks card in the Studio panel, directly under 🎛
+// Advanced grading (the phase-8 dk/arp/mst/met/cln + S69-B/S70-B/S71-B/
+// S72-B card precedent) - the capstone of the color cluster (scopes -> LUT
+// -> match -> advanced -> looks). A LOOK is a named grading preset:
+// { id, name, category, patch }, the patch ANY subset of the basic knobs
+// { exposure?, contrast?, saturation?, temperature?, lut? } - PATCH
+// SEMANTICS (the engine's whole contract): a patch key PRESENT OVERRIDES that
+// key in the base color state, a key ABSENT KEEPS the base value. Applying a
+// look therefore never silently resets a knob the look does not mention.
+//
+// FLOWS
+//   - BROWSE: the list groups the 9 built-in LOOKS by category (cinematic /
+//     conversion / creative - the LOOK_CATEGORIES order) with the custom
+//     library ('Your looks') below, narrowed by the category filter (a
+//     custom entry carries its category too - normalizeLook repairs a junk
+//     one to 'creative'). Rows ride the S54-B macro-row chrome (the S70-B
+//     LUT browser precedent); the list rows are runtime-built with direct
+//     element refs (no dynamic ids - the props.js pattern).
+//   - PREVIEW: selecting a row resolves the look through lookToColorModel
+//     (opts.looks = the custom library, opts.library = the LUT library - the
+//     engine's resolution contract: a library-entry LUT reference lands as
+//     the pack id or {custom} value color.js's normalizeLut accepts) and
+//     prints the patch it applies: the knob values + the resolved LUT.
+//   - APPLY: the selected clip's color is repaired through normalizeClipColor
+//     (the engine stays the authority), the patch merges OVER it (present
+//     keys override, absent keys keep - the applyLooksToGroup merge shape,
+//     for the single selected clip) and on is FORCED true (applying a look
+//     means grading is on - the composeClipColor precedent). The clip's LUT
+//     is KEPT when the patch carries no lut key and OVERLAID when it does
+//     (the resolved value rides color.js's normalizeLut at the store's next
+//     load). setClipProp(clip.id, 'color', next) commits it as ONE undo step
+//     (the S70-B/S71-B/S72-B apply precedent).
+//   - SAVE/DELETE: 💾 Save from clip captures the SELECTED clip's current
+//     color state (the four knobs + the LUT ONLY when the clip carries one -
+//     'none' is never captured, so a saved look never forces another clip's
+//     LUT off) as a custom look under a user-given name + category; 🗑
+//     removes a custom entry (persisted delete; built-in rows carry none -
+//     the registry is frozen engine data).
+//
+// PERSISTENCE (documented choice): <userData>/looks.json - a dedicated file
+// read/written through the EXISTING userData IPC (window.api.readProject/
+// writeProject, the same pair the S56-B template library, the S58-B chain
+// library and the S70-B LUT library ride), so NO new main.js/preload IPC was
+// needed. Same rationale as luts.json: the engine's
+// serializeLookLibrary/deserializeLookLibrary operate on the whole file text
+// (ALL-OR-NOTHING), while ui-prefs is read-modify-WHOLE-file on every
+// unrelated prefs write (locale, tour flag, queue, shortcuts...). Write is
+// STRICT (serializeLookLibrary refuses a junk entry or a duplicate id - the
+// write never happens); read degrades an unreadable/missing/corrupt file to
+// an EMPTY library (the engine never half-loads - one bad entry refuses the
+// whole library, exactly as documented). Cap: LOOK_MAX = 64 mirrors
+// CHAINS_MAX / TEMPLATES_MAX / LUT_MAX. At lookup time the BUILT-IN registry
+// wins over a same-id library entry (the engine's documented stance - the
+// library stays portable across engine versions).
+//
+// INTEGRATION SEAM: the look patch composes into the EXISTING clip.color
+// fields - NO new project key. The export rides buildColorFilters(clip.color)
+// unchanged (color.js stays the model authority), so a looked clip exports
+// byte-identically to the same knobs + LUT set by hand in the inspector.
+
+const LOOK_MAX = 64;                          // mirrors CHAINS_MAX / TEMPLATES_MAX / LUT_MAX
+const LOOK_NAME_MAX_UI = LOOK_LIMITS.name;    // the engine caps names itself
+
+let lkLibrary = null;          // frozen entry array (engine) or null (never loaded)
+let lkLibPath = null;
+let lkSelected = null;         // { kind: 'builtin'|'custom', item } | null
+let lkCatFilter = 'all';       // 'all' | a LOOK_CATEGORIES member
+
+async function getLooksLibraryPath() {
+  if (!lkLibPath) {
+    const ud = await window.api.userData();
+    lkLibPath = ud + '\\looks.json';
+  }
+  return lkLibPath;
+}
+
+async function loadLooksLibrary() {
+  lkLibrary = [];
+  try {
+    const text = await window.api.readProject(await getLooksLibraryPath());
+    // ALL-OR-NOTHING (the engine contract): one bad entry or a duplicate id
+    // throws and the whole library refuses - the catch degrades to EMPTY
+    // (the luts.json precedent: an unreadable/missing file never blocks boot).
+    lkLibrary = deserializeLookLibrary(text);
+  } catch (e) {
+    lkLibrary = []; // unreadable/missing/corrupt file: the library degrades to empty
+  }
+}
+
+// STRICT write (the chain/LUT library precedent): serializeLookLibrary refuses
+// a junk entry or a duplicate id - nothing is written. `entries` is the next
+// library state; it commits only after the write succeeded.
+async function persistLkLibrary(entries) {
+  if (!lkLibrary) return false;
+  let json;
+  try {
+    json = serializeLookLibrary(entries);
+  } catch (e) {
+    toast(t('lk.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getLooksLibraryPath(), json);
+    lkLibrary = entries; // committed only after the write succeeded
+    return true;
+  } catch (e) {
+    toast(t('lk.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+// ---------- browse ----------
+// The category labels ride an EXPLICIT key map: the i18n extraction test
+// scans literal t() call keys in this file, so a dynamically concatenated
+// category suffix would be a false positive - the house pattern is literal
+// keys, like the S70-B LUT_KIND_KEYS map.
+const LK_CAT_KEYS = {
+  cinematic: 'lk.cat.cinematic',
+  conversion: 'lk.cat.conversion',
+  creative: 'lk.cat.creative'
+};
+const lkCatName = (cat) => t(LK_CAT_KEYS[cat] || 'lk.cat.creative');
+
+// The patch knob -> catalog key (the same literal-key map stance).
+const LK_KNOB_KEYS = {
+  exposure: 'lk.knob.exposure',
+  contrast: 'lk.knob.contrast',
+  saturation: 'lk.knob.saturation',
+  temperature: 'lk.knob.temperature'
+};
+
+// The browse groups: the built-in registry grouped by category (the
+// LOOK_CATEGORIES order), then the custom library as its own group (cat
+// null). The category filter narrows BOTH groups (a custom entry carries its
+// category too). Empty groups drop out.
+function lkBrowseGroups() {
+  const groups = [];
+  for (const cat of LOOK_CATEGORIES) {
+    const rows = [];
+    for (const look of LOOKS) {
+      if (look.category === cat && (lkCatFilter === 'all' || lkCatFilter === cat)) {
+        rows.push({ kind: 'builtin', item: look });
+      }
+    }
+    if (rows.length) groups.push({ cat, rows });
+  }
+  const custom = [];
+  for (const entry of lkLibrary || []) {
+    if (lkCatFilter === 'all' || lkCatFilter === entry.category) {
+      custom.push({ kind: 'custom', item: entry });
+    }
+  }
+  if (custom.length) groups.push({ cat: null, rows: custom });
+  return groups;
+}
+
+function lkRowKey(r) {
+  return r.kind === 'custom' ? 'cust:' + r.item.id : 'bin:' + r.item.id;
+}
+
+function lkRowName(r) { return r.item.name; }
+
+// The row meta: the look's category label (the built-in groups already speak
+// the category through their head; the custom group needs it per row).
+function lkRowMeta(r) { return lkCatName(r.item.category); }
+
+function buildLkRow(r) {
+  const row = document.createElement('div');
+  row.className = 'macro-row lk-row';
+  row.setAttribute('role', 'listitem'); // #lk-list is role="list"
+  if (lkSelected && lkRowKey(lkSelected) === lkRowKey(r)) row.classList.add('selected');
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = lkRowName(r);
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = lkRowMeta(r);
+  info.append(nameEl, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  };
+  // ▶ applies the row directly (the row click selects + previews); 🗑
+  // removes a CUSTOM entry (persisted delete - the S70-B house direct
+  // pattern; built-in rows carry none, the registry is frozen engine data).
+  actions.appendChild(mkBtn('▶', t('lk.row.apply.title', { name: lkRowName(r) }), () => lkApplyRow(r)));
+  if (r.kind === 'custom') {
+    actions.appendChild(mkBtn('🗑', t('lk.row.remove.title', { name: lkRowName(r) }), () => lkDeleteRow(r)));
+  }
+
+  row.append(info, actions);
+  row.addEventListener('click', () => lkSelectRow(r));
+  return row;
+}
+
+function renderLooksBrowser() {
+  const host = $('lk-list');
+  const empty = $('lk-empty');
+  const stateEl = $('lk-state');
+  if (!host || !empty) return;
+  const groups = lkBrowseGroups();
+  host.innerHTML = '';
+  let total = 0;
+  for (const g of groups) {
+    total += g.rows.length;
+    const head = document.createElement('div');
+    head.className = 'lk-group-head';
+    head.textContent = g.cat ? lkCatName(g.cat) : t('lk.group.custom');
+    host.appendChild(head);
+    for (const r of g.rows) host.appendChild(buildLkRow(r));
+  }
+  empty.classList.toggle('hidden', total > 0);
+  if (stateEl) {
+    stateEl.textContent = t('lk.state', { n: (lkLibrary || []).length });
+  }
+}
+
+function lkSelectRow(r) {
+  lkSelected = r;
+  renderLooksBrowser();
+  renderLkPreview();
+  lkRenderStatus();
+}
+
+function lkApplyRow(r) {
+  lkSelected = r;
+  lkApplyNow();
+}
+
+// ---------- preview ----------
+// The resolved patch of the current selection (lookToColorModel with the
+// custom library + the LUT library fed in - the engine's opts contract), or
+// null when nothing is selected. The engine degrades every unresolvable LUT
+// reference to 'none' with a warning; the preview drops the warnings (the
+// apply toasts the first - the S71-B cm.sample.warn precedent).
+function lkSelectedPatch() {
+  if (!lkSelected) return null;
+  return lookToColorModel(lkSelected.item.id, {
+    looks: lkLibrary || [],
+    library: lutLibrary || [],
+    warn: null
+  });
+}
+
+// The resolved patch LUT as display text (resolveLookLut's contract: every
+// reference form lands as 'none' | a LUT_PACK id | {custom}).
+function lkLutText(lut) {
+  if (lut === 'none') return t('lk.lut.none');
+  if (typeof lut === 'string') return lut;
+  if (lut && typeof lut.custom === 'string') return t('lk.lut.custom', { path: lut.custom });
+  return String(lut);
+}
+
+// The patch preview: the knobs + the resolved LUT the selected look applies.
+// The line repaints per selection and deliberately carries NO aria-live (the
+// S59-B/S67 stance - the announce contract lives on the status line, which
+// repaints on explicit actions only).
+function renderLkPreview() {
+  const body = $('lk-preview-body');
+  if (!body) return;
+  body.innerHTML = '';
+  const mkLine = (text) => {
+    const line = document.createElement('div');
+    line.className = 'lk-preview-line';
+    line.textContent = text;
+    body.appendChild(line);
+  };
+  const patch = lkSelectedPatch();
+  if (!patch) {
+    mkLine(t('lk.preview.none'));
+    return;
+  }
+  let any = false;
+  for (const key of ['exposure', 'contrast', 'saturation', 'temperature']) {
+    if (patch[key] === undefined) continue;
+    any = true;
+    mkLine(t('lk.preview.knob', { knob: t(LK_KNOB_KEYS[key]), value: patch[key].toFixed(2) }));
+  }
+  if (patch.lut !== undefined) {
+    any = true;
+    mkLine(t('lk.preview.lut', { value: lkLutText(patch.lut) }));
+  }
+  if (!any) mkLine(t('lk.preview.empty'));
+}
+
+// ---------- target + status ----------
+function lkRenderClipName() {
+  const el = $('lk-clip-name');
+  if (!el) return;
+  const clip = selectedClip();
+  el.textContent = clip ? cmClipName(clip) : '—';
+}
+
+function lkRenderStatus() {
+  const el = $('lk-status');
+  if (!el) return;
+  el.textContent = lkSelected
+    ? t('lk.status.ready', { name: lkRowName(lkSelected) })
+    : t('lk.status.noselect');
+}
+
+function renderLkAll() {
+  lkRenderClipName();
+  renderLooksBrowser();
+  renderLkPreview();
+  lkRenderStatus();
+}
+
+// ---------- apply (the ONE-undo-step commit) ----------
+// The patch merges over the repaired base (present keys override, absent
+// keys keep - the applyLooksToGroup merge shape for the single selected
+// clip), on is FORCED true and the clip's LUT is kept or overlaid per the
+// patch. The composed object commits through setClipProp('color', ...) as
+// ONE undo step (the store deep-merges + re-sanitises, the export rides
+// buildColorFilters(clip.color) unchanged).
+function lkApplyNow() {
+  const clip = selectedClip();
+  if (!clip) { toast(t('lk.apply.noclip'), 'warn'); return; }
+  if (!lkSelected) { toast(t('lk.apply.noselect'), 'warn'); return; }
+  const warns = [];
+  const patch = lookToColorModel(lkSelected.item.id, {
+    looks: lkLibrary || [],
+    library: lutLibrary || [],
+    warn: (m) => warns.push(m)
+  });
+  if (!patch) {
+    // the engine's unknown-look contract (a lookup miss is null, never a
+    // throw): nothing is applied - the never-half-applies rule.
+    toast(t('lk.apply.unknown', { name: lkRowName(lkSelected) }), 'bad', 6000);
+    return;
+  }
+  const base = normalizeClipColor(clip.color, (m) => warns.push(m));
+  const next = { ...base };
+  for (const key of ['exposure', 'contrast', 'saturation', 'temperature', 'lut']) {
+    if (patch[key] !== undefined) next[key] = patch[key];
+  }
+  next.on = true; // applying a look means grading is on (the composeClipColor precedent)
+  setClipProp(clip.id, 'color', next); // ONE undo step (the S70-B/S71-B/S72-B precedent)
+  const name = lkRowName(lkSelected);
+  toast(t('lk.apply.done', { name }));
+  setStatus(t('lk.apply.done', { name }));
+  if (warns.length) toast(t('lk.apply.warn', { message: warns[0] }), 'warn', 6000);
+  renderLkAll();
+}
+
+// ---------- save / delete (the custom library) ----------
+// 💾 Save from clip: the selected clip's current color state becomes a custom
+// look. The four knobs ride the repaired state; the LUT is captured ONLY when
+// the clip carries one ('none' is never captured - a saved look must not
+// force another clip's LUT off). forcedName/forcedCategory (the ?dev=1 hook)
+// override the save row's inputs; the UI path reads them.
+async function lkSaveFromClipNow(forcedName = null, forcedCategory = null) {
+  const clip = selectedClip();
+  if (!clip) { toast(t('lk.save.noclip'), 'warn'); return; }
+  const nameEl = $('lk-entry-name');
+  const name = (forcedName !== null
+    ? String(forcedName)
+    : String((nameEl && nameEl.value) || '')).trim().slice(0, LOOK_NAME_MAX_UI);
+  if (!name) { toast(t('lk.save.noname'), 'warn'); return; }
+  if ((lkLibrary || []).length >= LOOK_MAX) {
+    toast(t('lk.save.cap', { n: LOOK_MAX }), 'warn');
+    return;
+  }
+  const catSel = $('lk-entry-cat');
+  const category = forcedCategory !== null && LOOK_CATEGORIES.includes(forcedCategory)
+    ? forcedCategory
+    : (catSel && LOOK_CATEGORIES.includes(catSel.value) ? catSel.value : 'creative');
+  const warns = [];
+  const base = normalizeClipColor(clip.color, (m) => warns.push(m));
+  if (warns.length) toast(t('lk.repair.warn', { message: warns[0] }), 'warn', 6000);
+  const patch = {
+    exposure: base.exposure,
+    contrast: base.contrast,
+    saturation: base.saturation,
+    temperature: base.temperature
+  };
+  if (base.lut && base.lut !== 'none') patch.lut = base.lut; // normalizeLook re-validates the reference forms
+  const raw = { id: uid(), name, category, patch };
+  const entry = normalizeLook(raw);
+  if (!entry) { toast(t('lk.save.badentry'), 'bad'); return; }
+  const ok = await persistLkLibrary([...(lkLibrary || []), entry]);
+  if (ok) {
+    toast(t('lk.save.done', { name: entry.name }));
+    if (nameEl) nameEl.value = '';
+    lkSelected = { kind: 'custom', item: entry };
+    renderLkAll();
+  }
+}
+
+function lkDeleteRow(r) {
+  if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  const next = (lkLibrary || []).filter((e) => e.id !== r.item.id);
+  void persistLkLibrary(next).then((ok) => {
+    if (!ok) return;
+    if (lkSelected && lkSelected.kind === 'custom' && lkSelected.item.id === r.item.id) lkSelected = null;
+    toast(t('lk.delete.done', { name: r.item.name }));
+    renderLkAll();
+  });
+}
+
+function wireLooksCard() {
+  $('lk-catfilter').addEventListener('change', (e) => {
+    lkCatFilter = e.target.value === 'all' || LOOK_CATEGORIES.includes(e.target.value) ? e.target.value : 'all';
+    renderLkAll();
+  });
+  $('lk-save').addEventListener('click', () => { void lkSaveFromClipNow(); });
+  $('lk-apply').addEventListener('click', () => lkApplyNow());
+  on('selection', () => lkRenderClipName()); // the target line follows the selection
+  on('change', () => lkRenderClipName());    // ... and the apply's own repaint keeps it honest
+  onLocaleChange(() => renderLkAll()); // re-translate rows + groups + preview + status
+  renderLkAll();
+}
+
 // ---------- Sprint 72B (task-125): Advanced Grading Controls GUI ----------
 // PLACEMENT: this section rides ABOVE the S71-B section on purpose - the
 // S71-B apply pin counts the setClipProp call sites from its section marker
@@ -23903,6 +24358,7 @@ async function boot() {
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
   wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
   wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
+  wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -23953,6 +24409,12 @@ async function boot() {
   // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
   // file degrades to empty - the chains.json precedent).
   try { await loadLutLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 73B (task-126): restore the custom look library from
+  // <userData>/looks.json BEFORE the first card render so the list paints
+  // loaded (the engine's ALL-OR-NOTHING deserialize never half-loads; an
+  // unreadable/missing/corrupt file degrades to empty - the luts.json
+  // precedent).
+  try { await loadLooksLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -23964,6 +24426,7 @@ async function boot() {
   renderTemplateList(); // Sprint 56B: the template card's list + library state text
   renderChainList(); // Sprint 58B: the chain card's list + library state text
   renderLutBrowser(); // Sprint 70B: the LUT card's list + library state text
+  renderLooksBrowser(); // Sprint 73B: the looks card's list + library state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -24455,6 +24918,36 @@ async function boot() {
       agSeedNow: () => { agSeedFromClip(true); return { clipId: agClipId }; },
       agResetNow: () => { agResetNow(); return { clipId: agClipId }; },
       agApplyNow: () => agApplyNow(),
+      // Sprint 73B (task-126): Grading Looks Browser GUI - session inspection
+      // + the select/save/delete/apply entry points for automation parity (the
+      // S73-A engine stays a pure import; the library + card state are the
+      // GUI's). The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B
+      // way - its pin stands).
+      getLooksSession: () => ({
+        selected: lkSelected ? { kind: lkSelected.kind, key: lkRowKey(lkSelected) } : null,
+        catFilter: lkCatFilter,
+        library: (lkLibrary || []).map((e) => ({ id: e.id, name: e.name, category: e.category })),
+        patch: lkSelectedPatch(),
+        limits: { id: LOOK_LIMITS.id, name: LOOK_LIMITS.name },
+        categories: LOOK_CATEGORIES.slice(),
+        builtinCount: LOOKS.length
+      }),
+      lkSelectNow: (kind, id) => {
+        const item = kind === 'custom'
+          ? (lkLibrary || []).find((e) => e.id === id)
+          : lookById(id);
+        if (!item) return false;
+        lkSelectRow({ kind: kind === 'custom' ? 'custom' : 'builtin', item });
+        return true;
+      },
+      lkSaveNow: (name, category) => lkSaveFromClipNow(name, category),
+      lkDeleteNow: (id) => {
+        const entry = (lkLibrary || []).find((e) => e.id === id);
+        if (!entry) return false;
+        lkDeleteRow({ kind: 'custom', item: entry });
+        return true;
+      },
+      lkApplyNow: () => lkApplyNow(),
       ingestLoudnessMeasure
     };
   }
