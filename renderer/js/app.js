@@ -66,11 +66,13 @@ import {
   getExportQueue, onExportQueueChange
 } from './exporter.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
-// ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode;
-// HW_PREFERENCE doubles as the encoders.js KNOWN_ENCODER set minus libx264
-// (that set is not exported, so the dialog mirrors it below). encoders.js is
+// ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
+// the default ranking stays H.264-only (frozen contract). Sprint 15D
+// follow-up B (task-41): HW_PREFERENCE_ALL adds the HEVC/AV1 hardware
+// families for membership checks; the KNOWN_ENCODERS set is not exported, so
+// the dialog mirrors it below (EXPORTABLE_ENCODERS). encoders.js is
 // import-safe in the renderer (no DOM, no top-level node: imports).
-import { bestEncoder, HW_PREFERENCE } from './encoders.js';
+import { bestEncoder, HW_PREFERENCE_ALL } from './encoders.js';
 // Sprint 17B (task-37): the shipped Review & Feedback engine + the pure GUI
 // helpers appended to it in S17-B (comment dedupe key, annotation-op repair,
 // annotation-to-comment matching, review-doc builder). feedback.js is
@@ -1972,27 +1974,70 @@ const ENCODER_PRESET_LADDERS = {
   h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
   h264_amf: ['speed', 'balanced', 'quality'],
-  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  // Sprint 15D follow-up B (task-41): mirrors cli/cli.mjs ENCODER_PRESETS +
+  // encoders.js SVT_PRESETS/NVENC_PRESETS/QSV_PRESETS. libx265 reuses the
+  // x264 speed names starting at veryfast (encoders.js pins 'medium' like
+  // libx264); libsvtav1 runs fastest-first ('13'..'0' - SVT-AV1 direction:
+  // higher preset = faster); the HEVC/AV1 hardware variants reuse their
+  // vendor's ladder (same wrapper options, encoders.js header).
+  libx265: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo'],
+  libsvtav1: ['13', '12', '11', '10', '9', '8', '7', '6', '5', '4', '3', '2', '1', '0'],
+  hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
 };
 // <<< encoder preset ladders <<<
 // Medium-bucket default per family (encoders.js NVENC_PRESET/QSV_PRESET/
 // AMF_QUALITY medium values; libx264 'medium' matches its pinned preset).
-const ENCODER_PRESET_DEFAULTS = { h264_nvenc: 'p5', h264_qsv: 'medium', h264_amf: 'balanced', libx264: 'medium' };
+// Sprint 15D: libx265 pins 'medium' like libx264; libsvtav1 '8' is the
+// SVT-AV1 app/library default (the encoders.js medium bucket); the HEVC/AV1
+// hardware variants reuse their vendor's medium-bucket value.
+const ENCODER_PRESET_DEFAULTS = {
+  h264_nvenc: 'p5', h264_qsv: 'medium', h264_amf: 'balanced', libx264: 'medium',
+  libx265: 'medium', libsvtav1: '8', hevc_nvenc: 'p5', av1_nvenc: 'p5',
+  hevc_qsv: 'medium', av1_qsv: 'medium'
+};
 // Display names + parity-note speeds. The speeds mirror cli/cli.mjs
 // ENCODER_SPEEDUP_ESTIMATE (S15 ranking notes: NVENC ~2-4x faster than x264,
 // AMF/QSV ~2-3x, VAAPI/VideoToolbox ~2x vs the x264 medium reference).
+// Sprint 15D: the hardware HEVC/AV1 variants run ~2-3x like their H.264
+// siblings (same vendor wrappers); the SOFTWARE families are SLOWER than
+// x264 medium on CPU (AV1 software encode is notably slow) - the note says
+// so honestly instead of quoting a speedup. (cli.mjs has no benchmark
+// estimate on file for the new families yet and reports speedupVsSoftware 1.)
 // kept in sync: renderer/js/encoders.js HW_LABELS + cli/cli.mjs
 const HW_DISPLAY = {
   h264_nvenc: 'NVENC H.264',
   h264_amf: 'AMD AMF H.264',
   h264_qsv: 'Intel Quick Sync H.264',
   h264_vaapi: 'VAAPI H.264',
-  h264_videotoolbox: 'VideoToolbox H.264'
+  h264_videotoolbox: 'VideoToolbox H.264',
+  // Sprint 15D follow-up B (task-41): extended families (HW_LABELS names the
+  // vendors; the dialog convention is "<vendor> <codec>").
+  hevc_nvenc: 'NVENC HEVC',
+  av1_nvenc: 'NVENC AV1',
+  hevc_qsv: 'Intel Quick Sync HEVC',
+  av1_qsv: 'Intel Quick Sync AV1'
 };
-const HW_SPEED_NOTE = { h264_nvenc: '~2-4x', h264_amf: '~2-3x', h264_qsv: '~2-3x', h264_vaapi: '~2x', h264_videotoolbox: '~2x' };
+// Sprint 15D software display names (dropdown, summary line, parity note).
+const SW_DISPLAY = { libx264: 'x264', libx265: 'HEVC (x265)', libsvtav1: 'AV1 (SVT)' };
+const encoderDisplayName = (name) => HW_DISPLAY[name] || SW_DISPLAY[name] || name;
+const HW_SPEED_NOTE = {
+  h264_nvenc: '~2-4x', h264_amf: '~2-3x', h264_qsv: '~2-3x', h264_vaapi: '~2x', h264_videotoolbox: '~2x',
+  // Sprint 15D: HW HEVC/AV1 ~2-3x like their H.264 siblings.
+  hevc_nvenc: '~2-3x', av1_nvenc: '~2-3x', hevc_qsv: '~2-3x', av1_qsv: '~2-3x',
+  // Software families: honest "slower than x264" notes (never a speedup).
+  libx265: 'slower', libsvtav1: 'much slower'
+};
 // The encoder ids the export pipeline can build argv for: mirrors
-// encoders.js KNOWN_ENCODERS (that set is not exported).
-const EXPORTABLE_ENCODERS = new Set(['libx264', ...HW_PREFERENCE]);
+// encoders.js KNOWN_ENCODERS (that set is not exported). Sprint 15D
+// follow-up B: libx265/libsvtav1 + the hardware HEVC/AV1 variants join. HW
+// runtime-fallback membership (failed hw encoder retries libx264) is
+// exporter.js's job and already uses HW_PREFERENCE_ALL - app.js only lists
+// ids here, it never decides fallback.
+const EXPORTABLE_ENCODERS = new Set(['libx264', ...HW_PREFERENCE_ALL, 'libx265', 'libsvtav1']);
 
 let encoderCatalogPromise = null; // in-flight/loaded probe promise (never null after first open)
 let encoderList = null;           // resolved [{ id, name, type, vendors }] | null
@@ -2047,16 +2092,28 @@ function populateEncoderSelect() {
     o.textContent = label;
     sel.appendChild(o);
   };
-  add('auto', 'Auto (best available)');
+  // Auto keeps the encoders.js default-ranking semantics: best H.264 hardware
+  // available, else the x264 fallback. The extended HEVC/AV1 families are
+  // OPT-IN - they never win Auto; the user must pick them explicitly.
+  add('auto', 'Auto (best available - H.264 preferred)');
   const list = Array.isArray(encoderList) ? encoderList : [];
-  // main.js already orders hardware encoders by the HW preference; keep that
-  // order and drop anything the export pipeline cannot build argv for.
+  // main.js already orders hardware encoders by the extended HW preference
+  // (frozen H.264 block first, then HEVC, then AV1); keep that order and drop
+  // anything the export pipeline cannot build argv for.
   for (const e of list) {
     const id = e && e.id;
     if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'hw') continue;
     add(id, `${HW_DISPLAY[id] || id} (GPU)`);
   }
+  // Sprint 15D: software families. x264 first as the compatibility anchor,
+  // then the other cataloged software encoders in probe order (libx265,
+  // libsvtav1 - present only when the build compiled them in).
   add('libx264', 'x264 (CPU) - maximum compatibility');
+  for (const e of list) {
+    const id = e && e.id;
+    if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'sw') continue;
+    add(id, `${SW_DISPLAY[id] || id} - CPU`);
+  }
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
 }
 
@@ -2091,9 +2148,10 @@ function refreshEncoderPresetUI() {
   row.classList.remove('hidden');
 }
 
-// Quality-parity note: shown when a hardware encoder is selected (short text
-// per the S15 ranking notes), plus a probe-failure state so a degraded
-// catalog is never silent.
+// Quality-parity note: shown when a non-x264 encoder is selected (short text
+// per the S15 ranking notes; Sprint 15D: hardware gets the speedup wording,
+// the software HEVC/AV1 families get honest "slower than x264" wording),
+// plus a probe-failure state so a degraded catalog is never silent.
 function updateEncoderNote() {
   const note = $('exp-encoder-note');
   if (!note) return;
@@ -2109,13 +2167,22 @@ function updateEncoderNote() {
     return;
   }
   const name = selectedEncoderName();
-  if (!name || !HW_PREFERENCE.includes(name)) {
+  const speed = HW_SPEED_NOTE[name];
+  // libx264 (the reference) and any id without a note stay silent.
+  if (!name || !speed) {
     note.classList.add('hidden');
     note.textContent = '';
     return;
   }
-  note.textContent = `${HW_DISPLAY[name] || name} is ${HW_SPEED_NOTE[name] || '~2x'} faster than x264 medium; `
-    + 'the x264 slowest preset still wins some quality cases - A/B before delivery.';
+  if (HW_PREFERENCE_ALL.includes(name)) {
+    note.textContent = `${HW_DISPLAY[name] || name} is ${speed} faster than x264 medium; `
+      + 'the x264 slowest preset still wins some quality cases - A/B before delivery.';
+  } else {
+    // Sprint 15D software families: honest "slower than x264" wording -
+    // never imply a speedup (AV1 software encode is slow on CPU).
+    note.textContent = `${encoderDisplayName(name)} is ${speed} than x264 medium on CPU - `
+      + 'pick it for file size / quality per bit, not speed.';
+  }
   note.classList.remove('hidden');
 }
 
@@ -2299,8 +2366,9 @@ function updateExportSummary() {
   else parts.push(`<b>${width}×${height}</b> · ${fpsForExport()} fps · ${fmt}`);
   parts.push(`${$('exp-quality').value} quality`);
   // Sprint 15B: name the encoder when it is not the default x264.
+  // Sprint 15D: the lookup covers the software families too (HW + SW names).
   const encName = selectedEncoderName();
-  if (encName && encName !== 'libx264') parts.push(HW_DISPLAY[encName] || encName);
+  if (encName && encName !== 'libx264') parts.push(encoderDisplayName(encName));
   if ($('exp-loudnorm').checked) parts.push('loudness −14 LUFS');
   if ($('exp-ducking').checked) parts.push('auto-ducking');
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);

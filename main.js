@@ -964,8 +964,19 @@ handle('media:colorstats', async (_e, { src, time }) => {
 // handler, and a second process would add spawn+quoting fragility for zero
 // benefit. The mirror covers ONLY what the dialog needs: the video-encoder
 // line parser, the hardware preference order, and a vendor tag per encoder.
+// Sprint 15D follow-up B (task-41): hardware membership now follows the
+// encoders.js HW_PREFERENCE_ALL semantics (the frozen H.264 block first, then
+// HEVC, then AV1) so the extended families reach the dialog; the parse/rank
+// faithfulness against encoders.js is pinned by tests/encoders.test.mjs.
 // >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>
-const ENCODER_HW_PREFERENCE_MIRROR = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox'];
+// Sprint 15D (task-41): mirrors encoders.js HW_HEVC_PREFERENCE +
+// HW_AV1_PREFERENCE + HW_PREFERENCE_ALL ([...HW_PREFERENCE, ...HEVC, ...AV1]).
+// The H.264 block of the list is the frozen encoders.js HW_PREFERENCE order
+// (bestEncoder/auto keep ranking H.264-only; the extended families are opt-in
+// and never win Auto - see renderer/js/app.js).
+const ENCODER_HW_HEVC_PREFERENCE_MIRROR = ['hevc_nvenc', 'hevc_qsv'];
+const ENCODER_HW_AV1_PREFERENCE_MIRROR = ['av1_nvenc', 'av1_qsv'];
+const ENCODER_HW_PREFERENCE_ALL_MIRROR = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox', ...ENCODER_HW_HEVC_PREFERENCE_MIRROR, ...ENCODER_HW_AV1_PREFERENCE_MIRROR];
 // Same tolerant line pattern as encoders.js ENCODER_LINE_RE: 6 capability
 // chars, the encoder name, free-form description. Video encoders only.
 const ENCODER_LINE_RE_MIRROR = /^\s*([A-Z.#]{6})\s+([A-Za-z][A-Za-z0-9_.-]*)\s*(.*)$/;
@@ -974,7 +985,12 @@ const ENCODER_VENDORS_MIRROR = {
   h264_qsv: ['intel'],
   h264_amf: ['amd'],
   h264_vaapi: ['generic'],
-  h264_videotoolbox: ['apple']
+  h264_videotoolbox: ['apple'],
+  // Sprint 15D: the extended hardware variants reuse their vendor's tag.
+  hevc_nvenc: ['nvidia'],
+  av1_nvenc: ['nvidia'],
+  hevc_qsv: ['intel'],
+  av1_qsv: ['intel']
 };
 
 function parseEncodersMirror(text) {
@@ -988,6 +1004,33 @@ function parseEncodersMirror(text) {
   }
   return out;
 }
+
+// Dialog list shape (kept in sync: renderer/js/encoders.js ranking +
+// main.js media:encoders handler contract): hardware entries first ordered by
+// HW_PREFERENCE_ALL (H.264 block, then HEVC, then AV1), everything else after
+// in `ffmpeg -encoders` order (software: libx264, libx265, libsvtav1, ...),
+// deduped by name. Pure - pinned against encoders.js by tests/encoders.test.mjs.
+function buildEncoderListMirror(parsed) {
+  // Defensive like encoders.js rankHardwareEncoders: non-array input yields
+  // an empty list (the handler always passes parseEncodersMirror output).
+  const list0 = Array.isArray(parsed) ? parsed : [];
+  const rank = new Map(ENCODER_HW_PREFERENCE_ALL_MIRROR.map((n, i) => [n, i]));
+  const hw = list0.filter(e => rank.has(e.name))
+    .sort((a, b) => rank.get(a.name) - rank.get(b.name));
+  const seen = new Set();
+  const list = [];
+  for (const e of hw.concat(list0)) {
+    if (seen.has(e.name)) continue;
+    seen.add(e.name);
+    list.push({
+      id: e.name,
+      name: e.name,
+      type: rank.has(e.name) ? 'hw' : 'sw',
+      vendors: ENCODER_VENDORS_MIRROR[e.name] || []
+    });
+  }
+  return list;
+}
 // <<< encoder probe mirror <<<
 
 // Probe result cached per app session: the bundled ffmpeg binary cannot change
@@ -998,8 +1041,11 @@ let encodersProbeCache = null;
 
 // Response shape (consumed by renderer/js/app.js):
 // { encoders: [{ id, name, type: 'hw'|'sw', vendors: string[] }], error }
-// - hardware encoders first, ordered by the encoders.js HW preference;
-// - software encoders after, in `ffmpeg -encoders` order (libx264 included);
+// - hardware encoders first, ordered by the extended HW preference
+//   (HW_PREFERENCE_ALL: frozen H.264 block, then HEVC, then AV1 - Sprint
+//   15D follow-up B);
+// - software encoders after, in `ffmpeg -encoders` order (libx264, libx265,
+//   libsvtav1 included);
 // - `error` is null on success, a short message when the probe failed (the
 //   handler never throws: the dialog degrades to its static Auto/x264 options).
 handle('media:encoders', async () => {
@@ -1008,23 +1054,7 @@ handle('media:encoders', async () => {
   if (code !== 0) {
     return { encoders: [], error: 'encoder probe failed: ' + String(stderr).slice(-300) };
   }
-  const parsed = parseEncodersMirror(stdout);
-  const rank = new Map(ENCODER_HW_PREFERENCE_MIRROR.map((n, i) => [n, i]));
-  const hw = parsed.filter(e => rank.has(e.name))
-    .sort((a, b) => rank.get(a.name) - rank.get(b.name));
-  const seen = new Set();
-  const list = [];
-  for (const e of hw.concat(parsed)) {
-    if (seen.has(e.name)) continue;
-    seen.add(e.name);
-    list.push({
-      id: e.name,
-      name: e.name,
-      type: rank.has(e.name) ? 'hw' : 'sw',
-      vendors: ENCODER_VENDORS_MIRROR[e.name] || []
-    });
-  }
-  encodersProbeCache = { encoders: list, error: null };
+  encodersProbeCache = { encoders: buildEncoderListMirror(parseEncodersMirror(stdout)), error: null };
   return encodersProbeCache;
 });
 

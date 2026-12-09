@@ -4,7 +4,9 @@
 // be empty on machines without a supported GPU - the test passes either way).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { core, FFMPEG, media, clip, track, project, settings } from './helpers.mjs';
+import fs from 'node:fs';
+import nodePath from 'node:path';
+import { core, FFMPEG, ROOT, media, clip, track, project, settings } from './helpers.mjs';
 
 const E = await core('encoders');
 const {
@@ -587,4 +589,144 @@ test('S15-D: real probe parses the extended ids gracefully (presence-dependent)'
   // the frozen default ranking/bestEncoder contract holds on the real list too
   const best = bestEncoder(list);
   assert.ok(best.isHardware ? HW_PREFERENCE.includes(best.name) : best.name === 'libx264');
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 15D follow-up B (task-41): main.js media:encoders CJS mirror
+// faithfulness pin. The marked mirror block is extracted from main.js source
+// and executed (the vm/Function marked-block pattern used by
+// tests/proxy.test.mjs, tests/tts.test.mjs and tests/mediaorg.test.mjs -
+// main.js is Electron-bound CJS and not importable under node --test), then
+// compared against the encoders.js reference (parseEncoders +
+// rankHardwareEncoders with HW_PREFERENCE_ALL) on a sample `ffmpeg -encoders`
+// fixture that includes the extended HEVC/AV1 families. Hermetic: no real
+// ffmpeg, no spawn.
+// ---------------------------------------------------------------------------
+
+const MIRROR_FIXTURE = [
+  'ffmpeg version 6.1.1-essentials_build-www.gyan.dev Copyright (c) 2000-2023 the FFmpeg developers',
+  'built with gcc 12.2.0 (Rev10, Built by MSYS2 project)',
+  'configuration: --toolchain=msvc --enable-libx264 --enable-gpl',
+  'Encoders:',
+  '  V..... = Video',
+  '  A..... = Audio',
+  '  ------',
+  '  V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC (codec h264)',
+  '  V....D libx264rgb           libx264 H.264 / AVC RGB (codec h264)',
+  '  V....D libx265              libx265 H.265 / HEVC (codec hevc)',
+  '  V....D libsvtav1            SVT-AV1(Scalable Video Technology for AV1) encoder (codec av1)',
+  '  V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)',
+  '  V....D hevc_nvenc           NVIDIA NVENC hevc encoder (codec hevc)',
+  '  V....D av1_nvenc            NVIDIA NVENC av1 encoder (codec av1)',
+  '  V..... h264_qsv             H.264 (Intel Quick Sync Video acceleration) (codec h264)',
+  '  V..... hevc_qsv             HEVC (Intel Quick Sync Video acceleration) (codec hevc)',
+  '  V..... av1_qsv              AV1 (Intel Quick Sync Video acceleration) (codec av1)',
+  '  V....D h264_amf             AMD AMF H.264 Encoder (codec h264)',
+  '  V....D h264_vaapi           H.264/AVC (VAAPI) (codec h264)',
+  '  V....D h264_videotoolbox    H.264/AVC (VideoToolbox) (codec h264)',
+  '  A..... aac                  AAC (Advanced Audio Coding)',
+  '  S..... subrip               SubViewer subtitle',
+  '',
+  '   ',
+  'this line is garbage and has no flags column'
+].join('\n');
+
+test('main.js encoder mirror: marked block extracts and is pure', () => {
+  const main = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+  const start = main.indexOf('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>');
+  const end = main.indexOf('// <<< encoder probe mirror <<<');
+  assert.ok(start >= 0 && end > start, 'main.js must carry the marked encoder probe mirror');
+  const snippet = main.slice(start, end);
+  // Pure block: no electron/fs/runProcess references may leak in (the proxy
+  // mirror precedent). Executing it under new Function proves it binds
+  // nothing from its module scope.
+  assert.ok(!/require\(|electron|runProcess|__dirname|process\./.test(snippet), 'mirror block must stay pure');
+  const M = new Function(`${snippet}\nreturn { parseEncodersMirror, buildEncoderListMirror, ENCODER_HW_PREFERENCE_ALL_MIRROR };`)();
+  assert.equal(typeof M.parseEncodersMirror, 'function');
+  assert.equal(typeof M.buildEncoderListMirror, 'function');
+  // The mirror's extended hardware preference equals encoders.js
+  // HW_PREFERENCE_ALL (frozen H.264 block first, then HEVC, then AV1).
+  assert.deepEqual(M.ENCODER_HW_PREFERENCE_ALL_MIRROR, HW_PREFERENCE_ALL);
+});
+
+test('main.js encoder mirror: parse + extended rank match encoders.js on the fixture', () => {
+  const main = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+  const start = main.indexOf('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>');
+  const end = main.indexOf('// <<< encoder probe mirror <<<');
+  assert.ok(start >= 0 && end > start, 'main.js must carry the marked encoder probe mirror');
+  const M = new Function(
+    `${main.slice(start, end)}\nreturn { parseEncodersMirror, buildEncoderListMirror };`
+  )();
+
+  const ref = parseEncoders(MIRROR_FIXTURE);           // encoders.js reference
+  const mine = M.parseEncodersMirror(MIRROR_FIXTURE);  // main.js mirror
+
+  // 1) parse faithfulness: same video-encoder names in the same order
+  //    (banner/legend/separator/audio/subtitle/garbage dropped by both).
+  assert.deepEqual(mine.map(e => e.name), ref.map(e => e.name));
+  for (const e of mine) assert.ok(e.flags.includes('V'), `${e.name}: mirror flags lack V`);
+
+  const list = M.buildEncoderListMirror(mine);
+
+  // 2) HW membership + order follow HW_PREFERENCE_ALL semantics (NOT the
+  //    frozen H.264-only HW_PREFERENCE): H.264 block first, then HEVC, AV1.
+  const refHw = rankHardwareEncoders(ref, HW_PREFERENCE_ALL).map(e => e.name);
+  const gotHw = list.filter(e => e.type === 'hw').map(e => e.id);
+  assert.deepEqual(gotHw, refHw);
+  assert.deepEqual(gotHw, [
+    'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox',
+    'hevc_nvenc', 'hevc_qsv', 'av1_nvenc', 'av1_qsv'
+  ]);
+
+  // 3) software entries: everything non-hardware keeps `ffmpeg -encoders`
+  //    order (the pre-S15D contract), including the new software families;
+  //    libx264rgb rides along as unfiltered video (app.js whitelists later).
+  const refSw = ref.map(e => e.name).filter(n => !HW_PREFERENCE_ALL.includes(n));
+  const gotSw = list.filter(e => e.type === 'sw').map(e => e.id);
+  assert.deepEqual(gotSw, refSw);
+  assert.ok(gotSw.includes('libx265') && gotSw.includes('libsvtav1'), 'software HEVC/AV1 ids must surface');
+
+  // 4) list shape: unique ids, hw-first, every hw id carries its vendor tag.
+  const ids = list.map(e => e.id);
+  assert.equal(new Set(ids).size, ids.length, 'duplicate ids in mirror list');
+  const firstSw = ids.indexOf(gotSw[0]);
+  assert.equal(ids.slice(0, gotHw.length).filter(id => gotHw.includes(id)).length, gotHw.length, 'hw block must come first');
+  assert.ok(firstSw === gotHw.length, 'software entries must follow the hardware block');
+  for (const e of list) {
+    assert.equal(e.name, e.id);
+    assert.ok(Array.isArray(e.vendors));
+    if (e.type === 'hw') assert.ok(e.vendors.length > 0, `${e.id} missing vendor tag`);
+  }
+  // spot-check the vendor tags of the extended hardware ids
+  const vend = id => list.find(e => e.id === id).vendors;
+  assert.deepEqual(vend('hevc_nvenc'), ['nvidia']);
+  assert.deepEqual(vend('av1_nvenc'), ['nvidia']);
+  assert.deepEqual(vend('hevc_qsv'), ['intel']);
+  assert.deepEqual(vend('av1_qsv'), ['intel']);
+});
+
+test('main.js encoder mirror: tolerant of empty input like parseEncoders', () => {
+  const main = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+  const start = main.indexOf('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>');
+  const end = main.indexOf('// <<< encoder probe mirror <<<');
+  assert.ok(start >= 0 && end > start, 'main.js must carry the marked encoder probe mirror');
+  const M = new Function(
+    `${main.slice(start, end)}\nreturn { parseEncodersMirror, buildEncoderListMirror };`
+  )();
+  for (const junk of ['', null, undefined, '\n\n   \n', 'Encoders:\n  ------\n']) {
+    assert.deepEqual(M.parseEncodersMirror(junk), parseEncoders(junk), `parse drift for ${JSON.stringify(junk)}`);
+  }
+  assert.deepEqual(M.buildEncoderListMirror([]), []);
+  assert.deepEqual(M.buildEncoderListMirror(null), []);
+});
+
+test('main.js media:encoders handler routes through the mirror', () => {
+  const main = fs.readFileSync(nodePath.join(ROOT, 'main.js'), 'utf8');
+  assert.ok(main.includes("handle('media:encoders'"), 'main.js must handle media:encoders');
+  // the handler builds its response from the mirror functions (one place to
+  // keep in sync) and never caches a failed probe
+  assert.ok(main.includes('buildEncoderListMirror(parseEncodersMirror(stdout))'), 'handler must use the mirror');
+  assert.ok(main.includes('// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>'), 'kept-in-sync marker must survive');
+  const handler = main.slice(main.indexOf("handle('media:encoders'"), main.indexOf('// ---------- proxy media'));
+  assert.ok(!handler.includes('rank.has(e.name) ? '), 'ranking must live in the mirror block, not the handler');
 });
