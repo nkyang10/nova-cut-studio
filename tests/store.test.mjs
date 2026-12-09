@@ -1359,3 +1359,83 @@ test('S48 coverPlans: the store never caps - 65 distinct plans all write (the GU
   assert.equal(state.project.coverPlans[ids[0]].headline, ids[0],
     'one undo step restores the pre-overwrite record');
 });
+
+// =====================================================================
+// Sprint 51 (task-89) - item 4: undo depth on transcript-heavy sessions.
+// MEASURED (S35 96 MB cap re-run post-phase-5):
+//   - the S35 fixture (240 clips + 3000 cues, ~0.89 MB/snapshot) still
+//     returns the full 60 steps - the COUNT cap binds, the S35 promise holds.
+//   - the SAME logical project as it looks post-phase-5 (S42's
+//     trEstimateAllTimings patched cue.words onto every cue - app.js
+//     `p.cue.words = p.words` - plus S47 overdub audio clips) serializes
+//     ~4.75 MB/snapshot, so the BYTE cap now binds at ~20 steps. The
+//     mechanism is exactly as designed (depth = floor(96 MB / snapshot MB));
+//     the S35 "60 steps on 1h+ transcript-heavy" HEADLINE no longer covers
+//     the inflated word-timed snapshots.
+// DEFERRED (not fixed this sprint): the fix is a store.js change (raise
+// HISTORY_MAX_BYTES or move to delta/structural snapshots) and store.js
+// LOGIC is out of the S51 scope. These pins record the mechanism + the
+// current numbers so a future cap change is a visible, deliberate edit.
+// =====================================================================
+
+function s51WordTimedFixture() {
+  S.newProject();
+  const clips = Array.from({ length: 240 }, (_, i) => clip('big' + i, 'm1', i * 15, 15));
+  state.project.tracks[0].clips = clips;
+  state.project.media = [media('m1', 'long.mp4', 'video', 3600)];
+  state.project.subtitles = Array.from({ length: 3000 }, (_, i) => ({
+    id: 's' + i, start: i * 1.2, end: i * 1.2 + 1,
+    text: 'cue number ' + i + ' with a reasonably long line of subtitle text to measure bytes'
+  }));
+  // S42 shape: word-level timings on every cue ({ word, start, end }, one
+  // entry per text token - the trEstimateAllTimings patch shape)
+  for (const cue of state.project.subtitles) {
+    const tokens = cue.text.split(/\s+/);
+    cue.words = tokens.map((w, k) => ({
+      word: w,
+      start: Math.round((cue.start + ((cue.end - cue.start) * k) / tokens.length) * 1000) / 1000,
+      end: Math.round((cue.start + ((cue.end - cue.start) * (k + 1)) / tokens.length) * 1000) / 1000
+    }));
+  }
+  // S47 shape: a realistic overdub session - TTS replacement clips on an
+  // Overdub track (replaceSegmentWithAudio's placement model)
+  state.project.tracks.push(track('ovd', 'audio',
+    Array.from({ length: 12 }, (_, i) => clip('ovd' + i, 'tts' + i, i * 300 + 30, 24))));
+  state.project.media.push(...Array.from({ length: 12 }, (_, i) => media('tts' + i, `ovd${i}.wav`, 'audio', 24)));
+  return state.project;
+}
+
+test('S51: undo depth - the S35 fixture still holds 60 steps (count cap binds)', () => {
+  // the exact S35 task-71 shape, WITHOUT the phase-5 word timings: the
+  // promised 60-step depth must survive (this is the S35 contract).
+  s51WordTimedFixture(); // build, then strip the word timings back to S35
+  for (const cue of state.project.subtitles) delete cue.words;
+  state.project.tracks = state.project.tracks.filter(t => t.id !== 'ovd');
+  state.project.media = state.project.media.filter(m => m.id !== 'ovd' && !m.id.startsWith('tts'));
+  const snapMb = JSON.stringify(state.project).length * 2 / 1024 / 1024;
+  assert.ok(snapMb > 0.5 && snapMb < 1.5, `the S35 fixture must stay ~0.9 MB/snapshot (got ${snapMb.toFixed(2)})`);
+  for (let i = 0; i < 200; i++) S.setClipProp('big0', 'volume', 0.4 + i / 10000);
+  let n = 0;
+  while (S.undo()) n++;
+  assert.equal(n, 60, 'the 60-step count cap must bind on the S35-shaped project');
+});
+
+test('S51: undo depth - post-phase-5 word timings make the BYTE cap bind (mechanism recorded)', () => {
+  // the same project with S42 cue.words + S47 overdubs: the snapshot is ~5x
+  // larger, so the 96 MB byte cap now binds. The mechanism must stay exact -
+  // depth = min(60, floor(96 MB / snapshot MB)) - and the S51 audit record
+  // (~20 steps on this fixture) is what a future cap change must revisit.
+  s51WordTimedFixture();
+  const snapMb = JSON.stringify(state.project).length * 2 / 1024 / 1024;
+  assert.ok(snapMb > 3, `the word-timed fixture must be multi-MB (got ${snapMb.toFixed(2)} MB/snapshot)`);
+  const byteBound = Math.floor(96 / snapMb);
+  for (let i = 0; i < 60; i++) S.setClipProp('big0', 'volume', 0.4 + i / 10000);
+  let n = 0;
+  while (S.undo()) n++;
+  assert.equal(n, Math.min(60, byteBound),
+    `the byte cap must bind exactly: snapshot ${snapMb.toFixed(2)} MB -> floor(96/${snapMb.toFixed(2)}) = ${byteBound}`);
+  assert.ok(n < 60, 'the word-timed fixture must be byte-bound (the S35 headline no longer covers it)');
+  // S51 RECORD (2026-12-10): measured depth on this fixture ~20. Raising the
+  // cap / delta snapshots is a store.js decision deferred out of S51 scope.
+  assert.ok(n >= 15 && n <= 25, `S51 record: the post-phase-5 depth sits near 20 (got ${n})`);
+});

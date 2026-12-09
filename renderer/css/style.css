@@ -50,6 +50,19 @@
   --nc-focus: rgba(255, 92, 147, .40);
   --nc-focus-ring: rgba(255, 92, 147, .28);
   --nc-scrim: rgba(74, 59, 82, .34);
+  /* S51 (task-89): status-chip ink tokens - pays down the S46 follow-up
+     ticket #1. The health/disk/relink chip inks used to be hardcoded
+     (#2E7D6B / #9A6B00 / #C0392B in app.js + style.css) and failed WCAG AA
+     on their pastel grounds: ok 4.32 on mint-100, warn 4.27 on butter-100,
+     fail 4.49 on #FFE3E3. Darkened LIGHTNESS-only, hue-locked (the S46
+     stance): ok H 166.3, warn H 41.7, fail H 5.6 all survive. After: ok
+     4.75 on mint-100, warn 4.77 on butter-100, fail 4.76 on #FFE3E3 - and
+     every one clears 4.5 on the blush-50 health-detail rows and on white
+     (.dk-c-used) too. The ui-wiring pin recomputes the ratios from the
+     shipped CSS + app.js (the S43/S46 pattern). */
+  --nc-status-ok: #2B7665;
+  --nc-status-warn: #906400;
+  --nc-status-fail: #B9372A;
 
   --cream: #FFF7FB;
   --paper: #FFFFFF;
@@ -1307,8 +1320,12 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10px; font-weight: 800; white-space: nowrap;
   padding: 2px 7px; border-radius: var(--r-pill);
 }
-.mc-conf.ok { background: var(--mint-100); color: #1FA98A; }
-.mc-conf.warn { background: var(--butter-100); color: #B7791F; }
+/* S51 (task-89): the multicam confidence chips ride the same pastel status
+   grounds as the health/disk chips and measured 2.60 (ok) / 3.31 (warn) -
+   far under AA. Same lightness-only fix, hue-locked per badge (ok H 166.5
+   keeps the status-ok family hue, warn H 35.5-35.6 survives): 4.79 / 4.75. */
+.mc-conf.ok { background: var(--mint-100); color: #167761; }
+.mc-conf.warn { background: var(--butter-100); color: #946219; }
 .mc-rm-angle { flex-shrink: 0; }
 .mc-card-actions { display: flex; gap: 7px; margin-bottom: 8px; }
 .mc-card-actions .tbtn { flex: 1; }
@@ -1916,7 +1933,8 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .org-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .org-chip.tag { color: var(--nc-accent-deep); background: var(--blush-100); }
-.org-chip.kw { color: #2E7D6B; background: var(--mint-100); }
+/* S51: the chip inks ride the --nc-status-* tokens (AA-locked, see :root) */
+.org-chip.kw { color: var(--nc-status-ok); background: var(--mint-100); }
 .chip-x {
   display: inline-flex; align-items: center; justify-content: center;
   width: 15px; height: 15px; padding: 0; flex-shrink: 0;
@@ -2004,9 +2022,9 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .dk-total b { font-size: 13px; color: var(--nc-text); font-variant-numeric: tabular-nums; }
 .dk-total.orphan { background: var(--butter-100); border-color: var(--butter-300); }
-.dk-total.orphan b { color: #9A6B00; }
+.dk-total.orphan b { color: var(--nc-status-warn); } /* S51: token inks */
 .dk-total.missing { background: #FFE3E3; border-color: #FFB3B3; }
-.dk-total.missing b { color: #C0392B; }
+.dk-total.missing b { color: var(--nc-status-fail); } /* S51: token inks */
 #dk-controls { flex-wrap: wrap; margin-bottom: 10px; }
 #dk-controls label { width: auto; margin-right: 2px; }
 .dk-filter { height: 24px; }
@@ -2034,15 +2052,15 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   color: var(--nc-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .dk-c-size { color: var(--nc-text-soft); font-variant-numeric: tabular-nums; text-align: right; }
-.dk-c-used { text-align: center; color: #2E7D6B; }
+.dk-c-used { text-align: center; color: var(--nc-status-ok); } /* S51: token ink (blush-50 row + white hover) */
 .dk-c-clips { text-align: center; color: var(--nc-text-muted); font-variant-numeric: tabular-nums; }
 .dk-c-act { display: flex; justify-content: flex-end; }
 .dk-chip {
   font-size: 9.5px; font-weight: 800; border-radius: var(--r-pill);
   padding: 2px 8px; white-space: nowrap;
 }
-.dk-chip.orphan { color: #9A6B00; background: var(--butter-100); }
-.dk-chip.missing { color: #C0392B; background: #FFE3E3; }
+.dk-chip.orphan { color: var(--nc-status-warn); background: var(--butter-100); } /* S51: token inks */
+.dk-chip.missing { color: var(--nc-status-fail); background: #FFE3E3; }
 .dk-row .mini { height: 22px; font-size: 10.5px; }
 
 /* ---- project versions modal ---- */
@@ -2324,7 +2342,11 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .mc-drift-warn {
-  font-size: 10px; font-weight: 700; color: #B7791F;
+  /* S51: the #B7791F warn ink measured 3.64 on the white .mc-drift surface -
+     darkened lightness-only to the house amber #946219 (H 35.6 locked): 5.22
+     on white, and the SAME ink clears AA on butter-100 (#mc-conf.warn) and
+     #FDF3E3 (#fm-badge.estimated) - one hue-locked amber for the family. */
+  font-size: 10px; font-weight: 700; color: #946219;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 0 0 3px 25px;
 }
@@ -2532,7 +2554,7 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1px solid transparent;
 }
 .fm-badge.timed { color: #276749; background: #E6F6EC; border-color: #B7E4C7; }
-.fm-badge.estimated { color: #B7791F; background: #FDF3E3; border-color: #F0D9AE; }
+.fm-badge.estimated { color: #946219; background: #FDF3E3; border-color: #F0D9AE; } /* S51: #B7791F measured 3.31 -> the house amber #946219 = 4.75 */
 .fm-badge.none { color: var(--nc-text-muted); background: var(--blush-50); border-color: var(--nc-border); }
 
 /* unindexed-media guidance list (the 🎙 ASR-audio hand-off hint) */

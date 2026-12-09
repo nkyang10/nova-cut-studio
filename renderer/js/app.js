@@ -4380,11 +4380,29 @@ let queuePersistTimer = null;
 
 // Pending (queued/rendering) jobs that can be restored: settings are required
 // (enqueueExports rejects settings-less specs) and snapshot jobs are skipped.
+// S51 (task-89 item 7): the restored-but-UNACTED interrupted list rides the
+// snapshot too. Before: this wrote the LIVE queue only, so a clean app close
+// (the beforeunload persist) with an unacked Interrupted list overwrote the
+// prefs file with [] - the jobs were lost on the next launch, contradicting
+// both the eq-close note ("a fresh restore still rides the next launch's
+// ui-prefs read") and the README's "after a crash or restart" promise.
+// Restore shows every file entry as Interrupted (never auto-resumed), so
+// merging the unacted list keeps it restorable until Requeue/Discard removes
+// it; the dock-close dismissal (interruptedJobs = [] BEFORE the persist) is
+// still a real dismiss. A job can never sit in both lists (Requeue splices
+// it out before enqueuing), so the merge cannot duplicate. Pre-existing since
+// S35 (da1a65b) - found by the S51 restart re-verification, NOT a phase-5
+// regression (the restore half re-verified clean post-phase-5).
 function persistableQueueJobs() {
   const out = [];
   for (const j of getExportQueue()) {
     if (!j || (j.status !== 'queued' && j.status !== 'rendering')) continue;
     if (j.project) continue; // snapshot jobs are not restorable (documented above)
+    if (!j.settings || typeof j.settings !== 'object') continue;
+    out.push({ label: j.label, path: j.path, settings: j.settings });
+  }
+  for (const j of interruptedJobs) {
+    if (!j || typeof j.path !== 'string' || !j.path) continue;
     if (!j.settings || typeof j.settings !== 'object') continue;
     out.push({ label: j.label, path: j.path, settings: j.settings });
   }
@@ -4579,8 +4597,13 @@ function wireExport() {
   $('eq-close').addEventListener('click', () => {
     clearFinishedExports();
     // S35 (task-71 item 4): closing the dock also dismisses the restored
-    // (interrupted) list - the user has seen it; a fresh restore still rides
-    // the next launch's ui-prefs read.
+    // (interrupted) list - the user has seen it. S51 correction: the dismiss
+    // is now REALLY a dismiss - the persist right after runs with the cleared
+    // list, so the dismissed jobs leave the file for good (the pre-S51 note
+    // here claimed a fresh restore would ride the next launch, but the
+    // beforeunload/dock-close persist was dropping the unacted list instead).
+    // An UNACTED list survives a clean app close (persistableQueueJobs
+    // merges interruptedJobs - S51 task-89 item 7).
     interruptedJobs = [];
     void persistQueueSnapshot();
     renderInterruptedQueue();
@@ -8242,11 +8265,17 @@ function renderProjectHealthChrome() {
 }
 
 // Chip colors: the .dk-chip color language (mint=ok via .dk-c-used's green,
-// butter=warn, red=fail - style.css tokens mirrored inline; see block header).
+// butter=warn, red=fail). S51 (task-89, the S46 follow-up ticket #1): the
+// inks used to be hardcoded here (#2E7D6B / #9A6B00 / #C0392B) and failed
+// WCAG AA on their pastel grounds (ok 4.32 on mint-100, warn 4.27 on
+// butter-100, fail 4.49 on #FFE3E3). They ride the --nc-status-* CSS tokens
+// now (darkened LIGHTNESS-only, hue-locked - the S46 stance; >=4.5 on every
+// real surface incl. the blush-50 detail rows below and white .dk-c-used).
+// The ui-wiring pin recomputes the ratios from the shipped CSS + this block.
 const HEALTH_CHIP_STYLE = {
-  ok: { color: '#2E7D6B', background: 'var(--mint-100)' },
-  warn: { color: '#9A6B00', background: 'var(--butter-100)' },
-  fail: { color: '#C0392B', background: '#FFE3E3' }
+  ok: { color: 'var(--nc-status-ok)', background: 'var(--mint-100)' },
+  warn: { color: 'var(--nc-status-warn)', background: 'var(--butter-100)' },
+  fail: { color: 'var(--nc-status-fail)', background: '#FFE3E3' }
 };
 const HEALTH_ROW_STYLE = 'display:flex;align-items:center;gap:9px;flex-wrap:wrap;'
   + 'padding:8px 11px;background:var(--blush-50);border:1.5px solid var(--nc-border);'
@@ -8340,7 +8369,7 @@ function renderProjectHealth(report, ctx) {
     for (const w of warns) {
       const line = document.createElement('div');
       line.style.fontSize = '11.5px';
-      line.style.color = '#9A6B00';
+      line.style.color = 'var(--nc-status-warn)'; // S51: token ink (the hardcoded #9A6B00 failed AA)
       line.textContent = w;
       d.list.appendChild(line);
     }

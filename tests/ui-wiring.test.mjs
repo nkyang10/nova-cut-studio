@@ -2561,3 +2561,191 @@ test('S50: the new key family resolves in both catalogs (natural zh) + help row 
   assert.match(css, /\.media-group-chip/);
   assert.match(css, /\.media-group-count/);
 });
+
+/* -------------------------------------------------------------------- S51
+   Status-chip AA pin (task-89, pays down the S46 follow-up ticket #1).
+   Audit measured the hardcoded status-chip inks UNDER AA on their pastel
+   grounds: ok #2E7D6B on mint-100 = 4.32, warn #9A6B00 on butter-100 = 4.27,
+   fail #C0392B on #FFE3E3 = 4.49 (app.js HEALTH_CHIP_STYLE + the #9A6B00
+   warning line, mirrored by the style.css .org-chip.kw / .dk-* selectors;
+   the warn ink also rode 4.26 on the blush-50 health-detail rows). S51
+   TOKENIZED + darkened LIGHTNESS-only, hue-locked (the S46 stance):
+   --nc-status-ok #2B7665 (H 166.3), --nc-status-warn #906400 (H 41.7),
+   --nc-status-fail #B9372A (H 5.6) -> 4.75 / 4.77 / 4.76 on their declared
+   grounds, and every one clears 4.5 on the blush-50 detail rows + white too.
+   The same pastel status-chip family measured under AA as well: the
+   multicam confidence chips #1FA98A/#B7791F = 2.60/3.31 and the amber warn
+   texts #B7791F = 3.64 (white .mc-drift) / 3.31 (#FDF3E3 .fm-badge.estimated)
+   - darkened to #167761 (H 166.5, the status-ok family) + #946219
+   (H 35.5-35.6): one hue-locked amber for the family clears every ground
+   (white 5.22, #FDF3E3 4.75, butter-100 4.75, blush-50 4.74). These pins
+   recompute the ratios from the shipped CSS + app.js (the S43/S46 pattern)
+   so a future color edit cannot silently regress it. */
+test('S51: contrast - status-chip inks hold WCAG AA on every real ground', () => {
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex6 = (h) => {
+    const s = h.trim();
+    const x = s.length === 4 ? '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3] : s;
+    return [parseInt(x.slice(1, 3), 16), parseInt(x.slice(3, 5), 16), parseInt(x.slice(5, 7), 16)];
+  };
+  // var() resolution through the :root token chain (S43/S46 pattern - the
+  // first definition in file order wins = the default theme)
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined in :root`);
+    return resolve(m[1]);
+  };
+  const ruleOf = (sel) => {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    return rule[1];
+  };
+  const colorOf = (sel) => {
+    const m = ruleOf(sel).match(/color:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a color`);
+    return hex6(resolve(m[1]));
+  };
+  const bgHexOf = (sel) => {
+    const m = ruleOf(sel).match(/background:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a background`);
+    return hex6(resolve(m[1]));
+  };
+  const hueOf = ([r, g, b]) => {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d) { if (mx === r) h = 60 * (((g - b) / d) % 6); else if (mx === g) h = 60 * ((b - r) / d + 2); else h = 60 * ((r - g) / d + 4); }
+    if (h < 0) h += 360;
+    return h;
+  };
+
+  // ---- 1. token level: the three status inks on their declared grounds ----
+  const MINT = bgHexOf('.org-chip.kw');           // var(--mint-100) resolved
+  const BUTTER = bgHexOf('.dk-chip.orphan');      // var(--butter-100) resolved
+  const FAILBG = bgHexOf('.dk-chip.missing');     // the literal #FFE3E3
+  const BLUSH = hex6(resolve('var(--blush-50)')); // the health-detail rows
+  const WHITE = hex6(resolve('var(--nc-surface)'));
+  const tokenPairs = [
+    ['--nc-status-ok', MINT], ['--nc-status-warn', BUTTER], ['--nc-status-fail', FAILBG]
+  ];
+  for (const [tok, bg] of tokenPairs) {
+    const r = ratio(hex6(resolve('var(' + tok + ')')), bg);
+    assert.ok(r >= 4.5, `${tok} vs its declared ground = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // every status ink also clears AA on the surfaces it RIDES beyond its chip:
+  // the blush-50 health-detail rows (warn/fail detail ink) + white (.dk-c-used)
+  for (const tok of ['--nc-status-ok', '--nc-status-warn', '--nc-status-fail']) {
+    const fg = hex6(resolve('var(' + tok + ')'));
+    assert.ok(ratio(fg, BLUSH) >= 4.5, `${tok} vs blush-50 detail rows = ${ratio(fg, BLUSH).toFixed(2)} < 4.5`);
+    assert.ok(ratio(fg, WHITE) >= 4.5, `${tok} vs white = ${ratio(fg, WHITE).toFixed(2)} < 4.5`);
+  }
+
+  // ---- 2. selector pins: the chip + row selectors ride the tokens ----
+  for (const sel of ['.org-chip.kw', '.dk-chip.orphan', '.dk-chip.missing']) {
+    const r = ratio(colorOf(sel), bgHexOf(sel));
+    assert.ok(r >= 4.5, `${sel} ink vs declared bg = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // cross-rule pairings (S46 pattern): the bold numbers live on the child
+  // rule, the pill background on the container rule
+  const dkOrphanBg = bgHexOf('.dk-total.orphan');
+  const rOrphanB = ratio(colorOf('.dk-total.orphan b'), dkOrphanBg);
+  assert.ok(rOrphanB >= 4.5, `.dk-total.orphan b vs pill bg = ${rOrphanB.toFixed(2)} < 4.5 (WCAG AA)`);
+  const dkMissingBg = bgHexOf('.dk-total.missing');
+  const rMissingB = ratio(colorOf('.dk-total.missing b'), dkMissingBg);
+  assert.ok(rMissingB >= 4.5, `.dk-total.missing b vs pill bg = ${rMissingB.toFixed(2)} < 4.5 (WCAG AA)`);
+  // .dk-c-used rides the .dk-row blush-50 default (worst variant; the white
+  // hover is covered by the token-level white check above)
+  const rUsed = ratio(colorOf('.dk-c-used'), bgHexOf('.dk-row'));
+  assert.ok(rUsed >= 4.5, `.dk-c-used ink on .dk-row = ${rUsed.toFixed(2)} < 4.5 (WCAG AA)`);
+
+  // ---- 3. app.js pins: the health chips ride the tokens, no stale inks ----
+  // HEALTH_CHIP_STYLE: each status rides its --nc-status-* token
+  assert.match(appJs, /ok: \{ color: 'var\(--nc-status-ok\)', background: 'var\(--mint-100\)' \}/);
+  assert.match(appJs, /warn: \{ color: 'var\(--nc-status-warn\)', background: 'var\(--butter-100\)' \}/);
+  assert.match(appJs, /fail: \{ color: 'var\(--nc-status-fail\)', background: '#FFE3E3' \}/);
+  // the fail ground stays the SAME literal in app.js and the CSS selectors
+  // (the pin above resolves the CSS side; this keeps the two in sync)
+  assert.equal(FAILBG[0] === 0xFF && FAILBG[1] === 0xE3 && FAILBG[2] === 0xE3, true,
+    'the .dk-chip.missing ground must stay the literal #FFE3E3 app.js mirrors');
+  // the warnings line rides the warn token too (was the hardcoded #9A6B00)
+  assert.match(appJs, /line\.style\.color = 'var\(--nc-status-warn\)';/);
+  // the health-detail ink rides HEALTH_CHIP_STYLE[status].color on the
+  // blush-50 HEALTH_ROW_STYLE row - tokenized inks clear it (check 1 above);
+  // the stale inks must not survive as LIVE values anywhere in either file
+  const staleRe = /color:\s*'#(?:2E7D6B|9A6B00|C0392B)'/i;
+  assert.ok(!staleRe.test(appJs), 'app.js must not carry a live stale status-chip ink');
+  assert.ok(!/color:\s*#(?:2E7D6B|9A6B00|C0392B|1FA98A|B7791F)/i.test(css),
+    'style.css must not carry a live pre-S51 status-chip / amber ink');
+
+  // ---- 4. the amber family: one hue-locked ink clears every ground ----
+  const amberHex = '#946219';
+  const amber = hex6(amberHex);
+  assert.equal(css.includes('color: ' + amberHex), true, 'the house amber #946219 must ship');
+  const amberSurfaces = [
+    ['white (.mc-drift)', WHITE],
+    ['#FDF3E3 (.fm-badge.estimated)', hex6('#FDF3E3')],
+    ['butter-100 (.mc-conf.warn)', BUTTER],
+    ['blush-50 (worst-case row)', BLUSH]
+  ];
+  for (const [sname, bg] of amberSurfaces) {
+    const r = ratio(amber, bg);
+    assert.ok(r >= 4.5, `house amber ${amberHex} vs ${sname} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // the selector pins: mc-conf.warn + mc-drift-warn + fm-badge.estimated
+  assert.deepEqual(colorOf('.mc-conf.warn'), amber, '.mc-conf.warn must ride the house amber');
+  assert.deepEqual(colorOf('.fm-badge.estimated'), amber, '.fm-badge.estimated must ride the house amber');
+  assert.ok(ratio(colorOf('.mc-drift-warn'), WHITE) >= 4.5, '.mc-drift-warn vs white (the .mc-drift surface) must hold AA');
+  // the ok-side confidence chip (same family as --nc-status-ok, H 166.5)
+  const mcOk = colorOf('.mc-conf.ok');
+  assert.ok(ratio(mcOk, MINT) >= 4.5, `.mc-conf.ok vs mint-100 = ${ratio(mcOk, MINT).toFixed(2)} < 4.5 (WCAG AA)`);
+
+  // ---- 5. hue-family locks (the S45/S46 stance: lightness moves, hues don't) ----
+  const hueLocks = [
+    ['--nc-status-ok', 166.3], ['--nc-status-warn', 41.7], ['--nc-status-fail', 5.6]
+  ];
+  for (const [tok, want] of hueLocks) {
+    const got = hueOf(hex6(resolve('var(' + tok + ')')));
+    assert.ok(Math.abs(got - want) <= 3, `${tok} hue drifted to ${got.toFixed(1)}deg (was ${want}) - S51 adjusted LIGHTNESS only`);
+  }
+  assert.ok(Math.abs(hueOf(mcOk) - 166.5) <= 3, '.mc-conf.ok must keep the status-ok family hue (166.5)');
+  assert.ok(Math.abs(hueOf(amber) - 35.5) <= 3, `the house amber hue drifted to ${hueOf(amber).toFixed(1)}deg (was 35.5)`);
+});
+
+/* S51 (task-89 item 7) - queue-restart re-verification found a pre-existing
+   (S35 da1a65b) persist-side gap: persistableQueueJobs wrote the LIVE queue
+   only, so a clean app close (beforeunload) with an unacted Interrupted list
+   overwrote the prefs file with [] - the jobs were lost on the next launch
+   (the restore half re-verified clean post-phase-5: the seeded list renders,
+   Requeue/Discard are the only paths back). The fix merges the unacted
+   interruptedJobs into the snapshot; the dock-close dismiss (clear THEN
+   persist) stays a real dismiss. These pins lock the merge + the dismiss
+   ordering. The full cycle was live-verified over CDP (seed -> restore ->
+   clean close -> file retains -> restart -> rows back -> requeue). */
+test('S51: queue restart - the unacted interrupted list rides the snapshot; the dock-close dismiss stays real', () => {
+  // the merge: interruptedJobs ride persistableQueueJobs (shape-checked like
+  // the live-queue entries: non-empty path + object settings)
+  const pq = appJs.match(/function persistableQueueJobs\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(pq, 'persistableQueueJobs not found');
+  assert.match(pq[1], /for \(const j of getExportQueue\(\)\) \{/, 'the live-queue half stands');
+  assert.match(pq[1], /for \(const j of interruptedJobs\) \{/, 'the S51 merge: the unacted interrupted list rides the snapshot');
+  assert.match(pq[1], /if \(!j \|\| typeof j\.path !== 'string' \|\| !j\.path\) continue;/, 'interrupted entries are shape-checked');
+  assert.match(pq[1], /if \(!j\.settings \|\| typeof j\.settings !== 'object'\) continue;/, 'settings required (the enqueueExports contract)');
+  // the dock-close dismiss: interruptedJobs = [] BEFORE the persist (a real
+  // dismiss - the cleared list is what gets written)
+  const eqClose = appJs.match(/\$\('eq-close'\)\.addEventListener\('click', \(\) => \{([\s\S]*?)\n  \}\);/);
+  assert.ok(eqClose, 'the eq-close handler not found');
+  assert.match(eqClose[1], /interruptedJobs = \[\];\s*\n\s*void persistQueueSnapshot\(\);/, 'the dock close must clear BEFORE persisting (the S51 dismiss stance)');
+  // the beforeunload persist still rides the same snapshot function
+  assert.match(appJs, /window\.addEventListener\('beforeunload', \(\) => \{ autosaveTick\(\); persistQueueSnapshot\(\); \}\);/);
+  // the S35 contract stands: only queued/rendering live jobs persist
+  assert.match(appJs, /\(j\.status !== 'queued' && j\.status !== 'rendering'\)/);
+});

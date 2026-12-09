@@ -456,6 +456,22 @@ node tools/ui-flow.mjs 9333     # montage, title card, project round-trip and a 
 node tools/ui-shot.mjs 9333     # writes screenshots of every screen to tools/shots-ui/
 ```
 
+**Sprint 51 friction audit (post-2.3 re-measure).** The S35-style audit-table
+method was re-run after phase 5: every item measured on the live app (CDP) or
+hermetically, real gaps fixed, the rest deferred with reasons. Headlines —
+cold start 614-635 ms to first timeline paint (budget 2500 ms); renderer heap
++5.4 MB on a synthetic 5000-clip project (no retention gap; the media-bin
+grouping adds ~0.1 MB); the status-chip inks tokenized + darkened to WCAG AA
+(`--nc-status-ok/warn/fail`, 4.75-4.77:1 on their grounds, hue-locked, with
+recomputing contrast pins); autosave, relink-from-recent and the export-queue
+restart all re-verified live — and one pre-existing queue gap fixed (an
+unacked *Interrupted* list now survives a clean app close instead of being
+overwritten with the empty live queue). One deferred finding: on word-timed
+(S42) transcript-heavy 1h projects the undo snapshots grew ~5x post-phase-5,
+so the 96 MB history byte cap now binds at ~20 of the promised 60 steps —
+raising the cap (or delta snapshots) is a store.js decision outside the S51
+scope; the measurement is pinned in `tests/store.test.mjs`.
+
 ## License
 
 NovaCut Studio is released under the [MIT License](LICENSE).
