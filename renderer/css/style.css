@@ -3934,3 +3934,86 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 80B (task-138): Title Layout & Positioning GUI ===== */
+/* Namespaced .tly-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B/S72-B/S73-B/S74-B/S77-B/S78-B/S79-B collision-guard convention
+   - the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-* namespaces
+   belong to the scene-cut rows + the earlier cards; the .tl-* prefix belongs
+   to the timeline toolbar). No transitions/animations/keyframes (the
+   S43/S67 motion stance - the card's motion lives in the layout preview
+   canvas + the safe-zone overlay, never in CSS). The card reuses the house
+   blocks (.card / .card-head / .beats-info / .row-split / .fld); the target
+   row, the empty note, the alignment grid, the blocks, the preview canvas,
+   the clamped note, the warn/status lines and the safe-zone overlay canvas
+   are new. Every color rides the house tokens (no hardcoded hex, the S69-B
+   token stance); the ink tiers are the S46-audited --nc-text-soft labels /
+   --nc-text-muted notes; the warn row rides --nc-status-warn; the grid's
+   selection step is the S67 --nc-accent-deep precedent. */
+.tly-target { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+.tly-target-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.tly-clip-name {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.tly-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.tly-align-block {
+  display: flex; align-items: center; gap: 10px; margin-top: 8px;
+}
+.tly-align-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.tly-align {
+  display: grid; grid-template-columns: repeat(3, 44px); gap: 3px;
+}
+.tly-align-btn {
+  width: 44px; height: 24px; padding: 0; font-size: 9px; font-weight: 700;
+  color: var(--nc-text-soft); background: var(--nc-surface);
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  cursor: pointer; line-height: 1;
+}
+/* S75 contrast audit: same selection step as the lut/looks/tt rows - the
+   state border rides --nc-accent-deep (the S67 precedent). */
+.tly-align-btn[aria-pressed="true"] {
+  border-color: var(--nc-accent-deep);
+  color: var(--nc-text);
+}
+.tly-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.tly-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.tly-canvas {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface);
+}
+.tly-clamped {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 4px;
+}
+.tly-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.tly-warn {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 8px;
+}
+.tly-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
+/* the safe-zone overlay canvas rides ON TOP of the preview canvas (the stage
+   is position:relative and shrinks to the canvas box, so inset:0 aligns the
+   overlay exactly); pointer-events:none keeps every preview interaction
+   (click-to-select, scrubbing) untouched */
+.tly-safe-overlay {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  pointer-events: none; border-radius: 14px;
+}

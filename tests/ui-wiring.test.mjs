@@ -8466,3 +8466,356 @@ test('S79-B: the caption style CSS block is token-riding, motion-free and collis
   assert.ok(!/animation\s*:/.test(stripped), 'S79-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S79-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 80B (task-138) - Title Layout & Positioning GUI: the 📐 Studio
+// card in the text cluster (directly under 🔤 Text templates), the 3x3
+// position grid + margins + safe-zone guide + wrap knobs writing through
+// normalizeTextLayout as the SINGLE path in ONE undo step on the additive
+// clip.title.layout carrier key (the S77-B title.kinetic precedent, probed
+// empirically against validate.js), the view-only safe-zone overlay canvas
+// over the preview + the frame-shape layout preview on the engine's own
+// layoutToDrawtext geometry, and the ?dev=1 hooks, on the S80-A engine
+// (textlayout.js - READ-ONLY). Same hermetic static-assert pattern as the
+// S69-B/S70-B/.../S78-B/S79-B blocks above.
+// =====================================================================
+
+test('S80-B: the title-layout card ships with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel's text cluster AFTER the 🔤 card (the
+  // documented text cluster: ✨ animation -> 🔤 templates -> 📐 layout; the
+  // S69-B/S70-B/S74-B/S77-B/S78-B card precedent)
+  assert.match(html, /<div class="card" id="tly-card">/);
+  const ttIdx = html.indexOf('id="tt-card"');
+  const tlyIdx = html.indexOf('id="tly-card"');
+  assert.ok(ttIdx > 0 && tlyIdx > ttIdx, 'the 📐 title-layout card must ride under the 🔤 text-templates card');
+  // the fixed containers live in the markup (the 3x3 grid + the safe-zone
+  // options are runtime-built in app.js - direct element refs, no dynamic
+  // ids; the S79-B cs-align precedent)
+  for (const id of ['tly-clip-name', 'tly-empty', 'tly-controls', 'tly-align',
+    'tly-mtop', 'tly-mright', 'tly-mbottom', 'tly-mleft', 'tly-safe',
+    'tly-lineheight', 'tly-letterspacing', 'tly-wordspacing', 'tly-maxchars',
+    'tly-preview', 'tly-clamped', 'tly-warn', 'tly-status', 'tly-safe-overlay']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the status + warn lines carry aria-live="polite" (the S59-B/S67 announce
+  // contract); the preview canvas repaints per layout change and deliberately
+  // carries NO aria-live (the S77-B scope-canvas stance)
+  assert.match(html, /<div id="tly-warn" class="tly-warn hidden" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="tly-status" class="tly-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="tly-preview"[^>]*aria-live/.test(html), 'the layout preview repaints per change - no aria-live');
+  // the position grid is a role="group" (the S79-B cs-align / S58-B cb-steps precedent)
+  assert.match(html, /<div id="tly-align" class="tly-align" role="group"/);
+  // the safe-zone overlay rides its OWN canvas inside #preview-stage, ON TOP
+  // of the preview canvas (view-only - it never contaminates the frame grabs)
+  assert.match(html, /<canvas id="tly-safe-overlay" class="tly-safe-overlay hidden" aria-hidden="true"><\/canvas>/);
+  const pcIdx = html.indexOf('id="preview-canvas"');
+  const soIdx = html.indexOf('id="tly-safe-overlay"');
+  assert.ok(pcIdx > 0 && soIdx > pcIdx, 'the overlay canvas rides after (on top of) the preview canvas');
+  // the S80-A engine is imported (named imports - the textlayout.js surface)
+  assert.match(appJs, /import \{\s*\n\s*TEXT_LAYOUT_H_ALIGN_IDS, TEXT_LAYOUT_V_ALIGN_IDS, TEXT_LAYOUT_SAFE_ZONE_IDS,\s*\n\s*TEXT_LAYOUT_LIMITS, TEXT_LAYOUT_DEFAULTS,\s*\n\s*normalizeTextLayout, safeZoneRect, layoutToDrawtext\s*\n\} from '\.\/textlayout\.js';/);
+  // boot wiring: wireTitleLayoutCard() rides AFTER wireCaptionStyleCard()
+  // (the card order follows) and the card paints at boot
+  assert.match(appJs, /function wireTitleLayoutCard\(\) \{/);
+  const csWire = appJs.indexOf('wireCaptionStyleCard(); // Sprint 79B');
+  const tlyWire = appJs.indexOf('wireTitleLayoutCard(); // Sprint 80B');
+  assert.ok(csWire > 0 && tlyWire > csWire, 'boot wires wireTitleLayoutCard() after wireCaptionStyleCard()');
+  assert.match(appJs, /renderTlyAll\(\); \/\/ Sprint 80B: the title-layout card's target \+ empty state \+ controls \+ status/);
+});
+
+test('S80-B: the section rides above the S78B marker and carries exactly one setClipProp call site', () => {
+  // the golden-pin constraint (documented in the section header): the S78-B
+  // "exactly one" census slices the WHOLE S78B -> S77B band (whose slice also
+  // holds the S79B section), so a one-site section may NOT ride inside that
+  // band - it rides ABOVE the S78B marker (still above the S77B marker, the
+  // same upper text-cluster band) and THIS slice pin stands in its place:
+  // the S80B marker -> the S78B marker, exactly one setClipProp call site.
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------');
+  const s78Start = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', s80Start);
+  assert.ok(s80Start > 0 && s78Start > s80Start, 'the S80B section must exist and ride ABOVE the S78B section');
+  const s77Start = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------', s78Start);
+  assert.ok(s77Start > s78Start, 'the S78B -> S77B band still stands below (the S78-B/S79-B pins)');
+  const sectionCode = appJs
+    .slice(s80Start, s78Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 1, 'the title-layout section carries exactly one setClipProp call site (the layout write)');
+  // the write rides the store's setClipProp history + change emit (the card
+  // never pushes history or emits directly - ONE gesture = ONE undo entry)
+  const pushes = sectionCode.match(/pushHistory\(\)/g) || [];
+  assert.equal(pushes.length, 0, 'the section never pushes history directly (setClipProp owns the undo step)');
+  const emits = sectionCode.match(/emit\('change'\)/g) || [];
+  assert.equal(emits.length, 0, 'the section never emits change directly (setClipProp owns the change emit)');
+  // the section header documents the placement stance (the S72-B/.../S78-B precedent)
+  assert.match(appJs.slice(s80Start, s78Start), /PLACEMENT: this section rides ABOVE the S78B section marker on purpose/);
+  // the golden bands stand untouched from THIS section's side: the S78B ->
+  // S77B band (S78-B "exactly one" + S79-B "exactly zero" censuses) gains no
+  // setClipProp lines from it
+  const bandCode = appJs
+    .slice(s78Start, s77Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((bandCode.match(/setClipProp\(/g) || []).length, 1, 'the S78B -> S77B band census stands (the S78-B pin)');
+});
+
+test('S80-B: every layout write rides normalizeTextLayout in ONE undo step (the single write path)', () => {
+  // the activation gate (the documented judgment call): a clip "has a title"
+  // when its title is ON - makeClip creates a title object on EVERY clip, so
+  // title.on is the discriminating signal; the card never creates a title
+  assert.match(appJs, /function tlyHasTitle\(clip\) \{\s*\n\s*return !!\(clip && clip\.title && typeof clip\.title === 'object' && !Array\.isArray\(clip\.title\) && clip\.title\.on === true\);\s*\n\}/);
+  // the guard shape: no clip / no active title -> the write refuses (toast,
+  // no history step)
+  assert.match(appJs, /if \(!clip \|\| !tlyHasTitle\(clip\)\) \{ toast\(t\('tly\.write\.noclip'\), 'warn'\); return null; \}/);
+  // the merge shape: patch OVER the current title.layout (absent = the
+  // engine's defaults) -> the engine's normalizer (warnings surfaced, never
+  // swallowed) -> the ONE setClipProp site commits it (the store pushes the
+  // history + emits 'change': ONE gesture = ONE undo entry)
+  assert.match(appJs, /const merged = \{ \.\.\.\(cur \|\| \{\}\), \.\.\.p \};/);
+  assert.match(appJs, /const next = normalizeTextLayout\(merged, warnings\); \/\/ the engine is the authority/);
+  assert.match(appJs, /setClipProp\(clip\.id, 'title', \{ layout: next \}\); \/\/ the ONE setClipProp site/);
+  // the warnings channel: inline warn row + toast (never silent - the
+  // csSurfaceWarnings house shape)
+  assert.match(appJs, /toast\(t\('tly\.repair\.warn', \{ message: warnings\[0\] \}\), 'warn', 6000\);/);
+  assert.match(appJs, /t\('tly\.warnline', \{ message: warnings\[0\] \}\) \+ ' \(\+' \+/);
+  // the 3x3 grid picks the h/v pair in one click (the cs-align click stance)
+  assert.match(appJs, /b\.addEventListener\('click', \(\) => tlyWriteLayout\(\{ hAlign: b\.dataset\.h, vAlign: b\.dataset\.v \}\)\);/);
+  // the margin write re-sends the FULL nested margin object (the store's
+  // title merge is top-level: a partial margin would drop the other sides)
+  assert.match(appJs, /top: cur\.margin\.top, right: cur\.margin\.right,\s*\n\s*bottom: cur\.margin\.bottom, left: cur\.margin\.left,\s*\n\s*\[side\]: n/);
+  // every knob control rides 'change' (never 'input': one gesture = one undo
+  // entry - the S30-B sub-color / S79-B cs precedent)
+  assert.match(appJs, /marginWrite\('tly-mtop', 'top'\);\s*\n\s*marginWrite\('tly-mright', 'right'\);\s*\n\s*marginWrite\('tly-mbottom', 'bottom'\);\s*\n\s*marginWrite\('tly-mleft', 'left'\);/);
+  assert.match(appJs, /numWrite\('tly-lineheight', 'lineHeight'\);\s*\n\s*numWrite\('tly-letterspacing', 'letterSpacing'\);\s*\n\s*numWrite\('tly-wordspacing', 'wordSpacing'\);\s*\n\s*numWrite\('tly-maxchars', 'maxCharsPerLine'\);/);
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------');
+  const s78Start = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', s80Start);
+  const sectionCode = appJs.slice(s80Start, s78Start);
+  assert.equal((sectionCode.match(/addEventListener\('input'/g) || []).length, 0, "the section must not ride 'input' (one gesture = one undo entry)");
+  // the empty state: no clip / title off hides the controls (the house
+  // tt-empty precedent - the card never creates a title implicitly)
+  assert.match(appJs, /if \(controls\) controls\.classList\.toggle\('hidden', !active\);/);
+});
+
+test('S80-B: title.layout rides validate.js untouched (byte-stable round-trip)', async () => {
+  // THE EMPIRICAL PROOF (the task's carrier-key gate, run against the real
+  // modules): validate.js whitelists the KNOWN title keys and errors on
+  // unknown VALUES of them, but passes UNKNOWN TOP-LEVEL KEYS inside title
+  // through untouched (the S77-B title.kinetic precedent).
+  const V = await import('../renderer/js/validate.js');
+  const TL = await import('../renderer/js/textlayout.js');
+  // the persisted shape the card writes (the engine's canonical model)
+  const RAW = {
+    hAlign: 'left', vAlign: 'top',
+    margin: { top: 96, right: 72, bottom: 48, left: 72 },
+    safeZone: 'title', lineHeight: 1.35,
+    letterSpacing: 2.5, wordSpacing: 4,
+    maxCharsPerLine: 24, boxWidth: null
+  };
+  const LAYOUT = TL.normalizeTextLayout(RAW, []);
+  const project = {
+    name: 's80b-probe', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+    media: [{ id: 'm1', path: 'C:\\probe\\a.mp4', name: 'a.mp4', kind: 'video', duration: 5 }],
+    tracks: [{
+      id: 't1', kind: 'video', visible: true, clips: [{
+        id: 'c1', mediaId: 'm1', start: 0, duration: 3, inPoint: 0, speed: 1,
+        volume: 1, opacity: 1, muted: false, fit: 'contain',
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        fadeIn: 0, fadeOut: 0, transition: null,
+        title: {
+          on: true, text: 'Hello world', x: 960, y: 540, size: 64, color: '#ffffff',
+          animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9,
+          uppercase: false, font: 'rounded',
+          kinetic: 'slideL',   // the S77-B carrier rides alongside
+          layout: RAW          // the S80-B candidate key
+        }
+      }]
+    }],
+    subtitles: [],
+    subtitleStyle: { size: 48, bottom: 60, color: '#ffffff', highlightColor: '#FF5C93', outlineColor: '#000000', outline: true, outlineWidth: 2, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, bold: false, italic: false, uppercase: false, font: 'rounded', fontFamily: '' }
+  };
+  // pass 1: the carrier passes through untouched, zero carrier warnings
+  const p1 = V.normalizeProject(structuredClone(project));
+  const w1 = Array.isArray(p1.warnings) ? p1.warnings : [];
+  assert.deepEqual(p1.tracks[0].clips[0].title.layout, LAYOUT, 'normalizeProject carries title.layout through untouched');
+  assert.equal(p1.tracks[0].clips[0].title.kinetic, 'slideL', 'the kinetic carrier rides alongside');
+  assert.equal(w1.filter((w) => /layout|kinetic/i.test(w)).length, 0, 'zero layout/kinetic warnings');
+  // pass 2: the JSON round-trip is byte-stable (save/autosave/history)
+  const j1 = JSON.stringify(p1);
+  const p2 = V.normalizeProject(JSON.parse(j1));
+  assert.equal(JSON.stringify(p2), j1, 'byte-stable round-trip');
+  assert.deepEqual(p2.tracks[0].clips[0].title.layout, LAYOUT, 'layout survives the round-trip');
+  // validateProject: clean (no error about the carrier/layout keys)
+  const v = V.validateProject(JSON.parse(j1));
+  assert.equal(v.valid, true, 'validateProject clean: ' + JSON.stringify({ errors: v.errors }).slice(0, 300));
+  // the write path's merge shape: a second gesture merges over the canonical
+  // model and keeps the untouched keys (the card's merge-over-current contract)
+  const merged = { ...LAYOUT, ...{ hAlign: 'right' } };
+  const L2 = TL.normalizeTextLayout(merged, []);
+  assert.equal(L2.hAlign, 'right', 'the merge overrides the patched key');
+  assert.equal(L2.vAlign, 'top', 'the merge keeps the untouched keys');
+  // normalizeTextLayout round-trips the persisted shape: byte-stable, 0
+  // warnings, deep-frozen (the engine's contract)
+  const warns = [];
+  const L3 = TL.normalizeTextLayout(RAW, warns);
+  assert.equal(warns.length, 0, 'the canonical shape normalizes with zero warnings');
+  const L4 = TL.normalizeTextLayout(JSON.parse(JSON.stringify(L3)), []);
+  assert.equal(JSON.stringify(L4), JSON.stringify(L3), 'normalizeTextLayout round-trip byte-stable');
+  assert.ok(Object.isFrozen(L3) && Object.isFrozen(L3.margin), 'the engine output stays deep-frozen');
+  // the safe-zone rect rides the PROJECT frame (a 1080x1920 portrait project:
+  // title-safe = 10% inset each side - not the engine's reference frame)
+  assert.deepEqual(TL.safeZoneRect({ width: 1080, height: 1920 }, 'title'), { x: 108, y: 192, w: 864, h: 1536 });
+});
+
+test('S80-B: the safe-zone overlay + the layout preview ride the engine geometry (view-only)', () => {
+  // the project frame is the live one (state.project.width/height - the
+  // engine's TEXT_LAYOUT_FRAME is only the reference every default is
+  // authored against)
+  assert.match(appJs, /function tlyProjectFrame\(\) \{\s*\n\s*const p = state\.project;/);
+  // the overlay: safeZoneRect at the PROJECT frame, sentinel-guarded repaint
+  assert.match(appJs, /const r = safeZoneRect\(\{ width: W, height: H \}, spec\); \/\/ the PROJECT frame/);
+  assert.match(appJs, /const sentinel = spec \+ '\|' \+ W \+ 'x' \+ H;/);
+  assert.match(appJs, /if \(sentinel === tlyOverlaySentinel\) return; \/\/ sentinel-guarded: repaint only on a real change/);
+  // the preview: the engine's OWN layoutToDrawtext geometry (the baked
+  // multi-line block - wrapText + estimateTextWidth inside - rides 1:1, no
+  // manual scale), sentinel-guarded, frame-synced
+  assert.match(appJs, /const res = layoutToDrawtext\(L, frame, \{ title: clip\.title, text: src\.text \}\);/);
+  assert.match(appJs, /res\.block\.lines\.forEach\(\(ln, i\) => \{/);
+  assert.match(appJs, /const sentinel = clip\.id \+ '\|' \+ JSON\.stringify\(L\) \+ '\|' \+ frame\.width \+ 'x' \+ frame\.height \+ '\|' \+ src\.text \+ '\|' \+ src\.size \+ '\|' \+ src\.color;/);
+  assert.match(appJs, /if \(sentinel === tlyPreviewSentinel\) return; \/\/ sentinel-guarded: repaint only on a real change/);
+  assert.match(appJs, /if \(cv\.width !== frame\.width \|\| cv\.height !== frame\.height\) \{/);
+  // the honesty flag: layoutToDrawtext's anchorClamped surfaces the note that
+  // the margins/safe zone moved the anchor (they win over it)
+  assert.match(appJs, /if \(note\) note\.classList\.toggle\('hidden', !res\.anchorClamped\);/);
+  // both loops start at wire time and run for the session (the ✨ card's
+  // lifecycle precedent) - repaints are sentinel-guarded, never per-frame
+  assert.match(appJs, /requestAnimationFrame\(tlyPreviewFrame\); \/\/ the card preview loop runs for the session \(sentinel-guarded\)/);
+  assert.match(appJs, /requestAnimationFrame\(tlyOverlayFrame\); \/\/ the safe-zone overlay loop runs for the session \(sentinel-guarded\)/);
+  // VIEW-ONLY stance: this sprint wires NO subtitle seam into the card (the
+  // layoutToSubtitlePosition export seam stays documented-but-unwired until
+  // the later export-wiring sprint) and the section never touches the
+  // exporter/preview modules
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------');
+  const s78Start = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', s80Start);
+  const sectionCode = appJs.slice(s80Start, s78Start).split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  assert.equal((sectionCode.match(/layoutToSubtitlePosition/g) || []).length, 0, 'the subtitle seam stays unwired this sprint');
+  assert.equal((sectionCode.match(/from '\.\/(exporter|preview)\.js'/g) || []).length, 0, 'the section never imports the exporter/preview modules');
+});
+
+test('S80-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'tly.title', 'tly.hint', 'tly.target.label', 'tly.empty',
+    'tly.align.head', 'tly.align.aria',
+    'tly.align.topLeft', 'tly.align.topCenter', 'tly.align.topRight',
+    'tly.align.middleLeft', 'tly.align.middleCenter', 'tly.align.middleRight',
+    'tly.align.bottomLeft', 'tly.align.bottomCenter', 'tly.align.bottomRight',
+    'tly.margins.head',
+    'tly.margin.top', 'tly.margin.right', 'tly.margin.bottom', 'tly.margin.left', 'tly.margin.title',
+    'tly.safe.head', 'tly.safe.head.aria', 'tly.safe.head.title',
+    'tly.safe.optNone', 'tly.safe.optAction', 'tly.safe.optTitle',
+    'tly.safe.overlay.action', 'tly.safe.overlay.title',
+    'tly.lineheight', 'tly.lineheight.title',
+    'tly.letterspacing', 'tly.letterspacing.title',
+    'tly.wordspacing', 'tly.wordspacing.title',
+    'tly.maxchars', 'tly.maxchars.title',
+    'tly.preview.head', 'tly.preview.aria', 'tly.preview.clamped', 'tly.preview.note', 'tly.preview.sample',
+    'tly.warnline', 'tly.repair.warn', 'tly.write.noclip',
+    'tly.status.noclip', 'tly.status.notitle', 'tly.status.ready',
+    'tly.halign.left', 'tly.halign.center', 'tly.halign.right',
+    'tly.valign.top', 'tly.valign.middle', 'tly.valign.bottom',
+    'help.row.textlayout', 'help.row.textlayout.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // every literal t('...') key inside the S80B section resolves in BOTH
+  // catalogs (the section-scoped extraction - the TLY_ALIGN_LABEL_KEYS /
+  // TLY_SAFE_OPTION_KEYS / TLY_H_LABEL_KEYS / TLY_V_LABEL_KEYS map literals
+  // are covered by the key list above)
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------');
+  const s78Start = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', s80Start);
+  const section = appJs.slice(s80Start, s78Start);
+  const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
+  for (const k of sectionKeys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+  }
+  assert.ok(sectionKeys.size >= 8, `expected a substantial section key set, got ${sectionKeys.size}`);
+  // the interpolation params ride BOTH catalogs
+  const paramKeys = {
+    'tly.warnline': ['{message}'],
+    'tly.repair.warn': ['{message}'],
+    'tly.status.ready': ['{clip}', '{h}', '{v}', '{safe}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  assert.equal(en['tly.title'], '📐 Title layout');
+  assert.equal(zh['tly.title'], '📐 标题排版');
+  assert.equal(zh['tly.safe.optTitle'], '字幕安全区 —— 80%');
+  assert.equal(zh['help.row.textlayout.keys'], '工作室面板 → 📐 标题排版');
+  assert.notEqual(zh['tly.hint'], en['tly.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.textlayout'].endsWith('.'), 'en.help.row.textlayout must ride the house fragment style');
+  assert.ok(!zh['help.row.textlayout'].endsWith('。'), 'zh.help.row.textlayout must ride the house fragment style');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S80-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.textlayout'\), t\('help\.row\.textlayout\.keys'\)\],/);
+  // the dev hooks expose the session + the layout write entry point for
+  // automation parity (the S80-A engine stays a pure import; the card state
+  // is the GUI's)
+  assert.match(appJs, /getTextLayoutSession: \(\) => \(\{/);
+  assert.match(appJs, /active: tlyHasTitle\(selectedClip\(\)\),/);
+  assert.match(appJs, /persisted: !!\(selectedClip\(\) && selectedClip\(\)\.title &&/);
+  assert.match(appJs, /layout: tlyCurrentLayout\(\),/);
+  assert.match(appJs, /hAligns: TEXT_LAYOUT_H_ALIGN_IDS\.slice\(\),/);
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{/);
+  assert.match(appJs, /return w === null \? \{ ok: false \} : \{ ok: true, warnings: w \};/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S80B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S80-B: the title-layout CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 80B (task-138): Title Layout & Positioning GUI =====');
+  assert.ok(start > 0, 'the S80-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-* namespaces
+  // belong to the scene-cut rows + the earlier cards + the timeline toolbar
+  // (the S47/S69-B/.../S79-B collision guards): the title-layout card rides
+  // .tly-* only
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-']) {
+    assert.ok(!stripped.includes(ns), `the S80-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S80-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives in the layout preview canvas + the safe-zone
+  // overlay, never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S80-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S80-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S80-B CSS must not introduce keyframes');
+});

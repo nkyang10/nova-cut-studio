@@ -121,6 +121,24 @@ import {
   karaokeTiming, activeKaraokeWord,
   softTrackArgs, buildBurnInConfig
 } from './subtitlestyle.js';
+// Sprint 80B (task-138): the S80-A text layout & positioning engine
+// (renderer/js/textlayout.js - READ-ONLY this sprint, commit da6e26f-era).
+// Pure ESM (its only imports are util.js normalizeColor + subtitlestyle.js):
+// normalizeTextLayout is the SINGLE layout write path (junk-tolerant,
+// deterministic, deep-frozen result, warnings channel), safeZoneRect carries
+// the SMPTE-style broadcast safe-area ratios, layoutToDrawtext bakes the
+// numeric multi-line block geometry (the S77-A determinism precedent) and
+// layoutToSubtitlePosition composes with the S79-A alignment vocabulary. The
+// layout model rides the ADDITIVE clip.title.layout carrier key (validate.js
+// whitelists the known title keys and passes unknown top-level keys through -
+// the S77-B title.kinetic carrier precedent, probed empirically this sprint).
+// NAMED imports (no collisions - every name is text-layout prefixed or
+// unique in this file).
+import {
+  TEXT_LAYOUT_H_ALIGN_IDS, TEXT_LAYOUT_V_ALIGN_IDS, TEXT_LAYOUT_SAFE_ZONE_IDS,
+  TEXT_LAYOUT_LIMITS, TEXT_LAYOUT_DEFAULTS,
+  normalizeTextLayout, safeZoneRect, layoutToDrawtext
+} from './textlayout.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -16998,6 +17016,8 @@ function openHelp() {
       [t('help.row.texttemplates'), t('help.row.texttemplates.keys')],
       // Sprint 79B (task-137): Subtitle Styling & Burn-in GUI (legacy base presets + the S79-A knobs + karaoke preview + burn-mode/format with the soft-track refusal surfaced)
       [t('help.row.captionstyle'), t('help.row.captionstyle.keys')],
+      // Sprint 80B (task-138): Title Layout & Positioning GUI (3x3 position grid + margins + broadcast safe-zone guide overlay + line height / letter & word spacing / max chars per line on the additive title.layout key)
+      [t('help.row.textlayout'), t('help.row.textlayout.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22306,6 +22326,553 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------
+// PLACEMENT: this section rides ABOVE the S78B section marker on purpose - the
+// golden slice pins bound the setClipProp census: the S77-B "exactly two" pin
+// (S77B marker -> S69B marker), the S71-B "exactly two" pin (its marker ->
+// EOF), the S78-B "exactly one" pin (the S78B marker -> the S77B marker - a
+// slice whose band ALSO holds the S79B section) and the S79-B "exactly zero"
+// pin (the same S79B -> S77B slice). THIS section carries ONE setClipProp call
+// site (the layout write - the ONE undo-step contract), so it may NOT ride
+// inside the S78B -> S77B band without breaking the S78-B census, and it may
+// not ride below the S71B marker either. The only pin-safe slot is ABOVE the
+// S78B marker (still above the S77B marker - the same upper text-cluster
+// band): the S80-B slice pin is this marker -> the S78B marker, exactly one.
+// The Studio CARD order is unaffected - the HTML carries the placement (the
+// 📐 card rides after the 🔤 text-templates card), and boot wires
+// wireTitleLayoutCard() after wireCaptionStyleCard().
+//
+// The GUI half of renderer/js/textlayout.js (the S80-A engine, READ-ONLY,
+// commit da6e26f-era): a 📐 Title layout card in the Studio panel's text
+// cluster, directly under 🔤 Text templates - the positioning surface the
+// phase-10 text tooling has been missing: the ✨ card moves a title, the 🔤
+// card styles one, THIS card decides WHERE a title's box sits and HOW its
+// lines wrap (research N47-adjacent: broadcast safe areas are table-stakes
+// for IG/YouTube producers - SMPTE-style action-safe 90% / title-safe 80%).
+//
+// THE CARRIER KEY (clip.title.layout - ADDITIVE, probed empirically this
+// sprint): validate.js whitelists the KNOWN title keys and errors on unknown
+// VALUES of them, but passes UNKNOWN TOP-LEVEL KEYS inside title through
+// untouched (the S77-B title.kinetic carrier precedent). The probe (node
+// against the real modules): normalizeProject carries a full
+// normalizeTextLayout shape through byte-identically (zero layout warnings,
+// deep-equal kept, JSON round-trip byte-stable, validateProject clean), and
+// normalizeTextLayout round-trips the persisted shape with zero warnings.
+// store.js findings: setClipProp('title', ...) sanitises ONLY size/x/y and
+// Object.assign-merges top-level keys, so { layout: next } merges onto the
+// existing title untouched; rescaleProjectElements re-scales ONLY title
+// x/y/size on a frame change (the layout is FRAME-RELATIVE by construction -
+// every position derives from the frame handed in, so a layout survives any
+// project format WITHOUT rescaling, and rescale cannot corrupt it). History
+// snapshots are whole-project JSON, so the key survives save/autosave/undo.
+// ABSENT STAYS ABSENT until the first write (legacy byte-stability). The
+// engine's deep-frozen canonical result is written as-is (nothing in the
+// store/undo path mutates a title sub-object in place; the snapshots are
+// JSON strings).
+//
+// THE SINGLE WRITE PATH: every control goes through tlyWriteLayout - merge
+// the patch OVER the current title.layout -> normalizeTextLayout (the
+// engine's junk-tolerant normalizer; its warnings array is surfaced - toast +
+// inline warn row, never swallowed) -> exactly ONE setClipProp(clip.id,
+// 'title', { layout: next }) (the store pushes the history + emits 'change',
+// so ONE gesture = ONE undo entry; every control rides 'change', never
+// 'input' - the S30-B sub-color / S79-B cs precedent). Unnormalized state is
+// NEVER written. There is NO apply button - the S79-B card is the newest
+// precedent and every knob commits live.
+//
+// THE ACTIVATION GATE (documented judgment call): the card is live for a
+// selected clip whose title is ON (title.on). makeClip creates a title object
+// on EVERY clip (validate.js repairs a missing one on load), so the title
+// OBJECT's presence is not the discriminating signal - title.on is. A title
+// that is off has nothing to position (the preview + the exporter draw
+// nothing), and switching it on is the ✨/🔤 cards' + the inspector's job:
+// this card NEVER creates a title implicitly (not even the layout key on a
+// dormant title). No clip selected OR title off -> the card shows its empty
+// state (the S78-B tt-empty house precedent).
+//
+// FLOWS
+//   - POSITION: the 3x3 grid (rows = vAlign top/middle/bottom, columns =
+//     hAlign left/center/right - the visual frame orientation, the S79-B
+//     cs-align precedent) picks the alignment pair in one click; the margins
+//     (four px inputs, the engine's 48px defaults) + the safe-zone guide
+//     selector (none / action-safe 90% / title-safe 80%) frame the box;
+//     line height, letter spacing, word spacing and maxCharsPerLine (0 = no
+//     wrap) shape the lines.
+//   - SAFE-ZONE OVERLAY (VIEW-ONLY): when the selected clip's guide is not
+//     'none', a dedicated overlay canvas inside #preview-stage paints the
+//     safeZoneRect at the PROJECT frame (TEXT_LAYOUT_FRAME is only the
+//     engine's reference - the live frame is state.project.width/height).
+//     The overlay rides its OWN canvas element: it never touches the
+//     preview-canvas pixels the frame grabs (scopesGrabFrame / saveFrame) or
+//     the exporter, and it persists nothing beyond the selector value. The
+//     pre-existing Ctrl+Shift+G guides (presets.js platform overlays) are a
+//     different registry and stay untouched.
+//   - LIVE LAYOUT PREVIEW: a small canvas rides the PROJECT frame 1:1 (the
+//     engine's layoutToDrawtext numbers ARE project px - the S77-A baked
+//     geometry, no manual scale; the CSS box scales the canvas down like the
+//     main preview) showing the safe-zone rect, the margin-shrunk content
+//     rect, the title anchor crosshair and the wrapped text lines (wrapText
+//     + estimateTextWidth inside layoutToDrawtext) - WYSIWYG-ish, UI-only.
+//     The ✨ card's canvas loop is the lifecycle precedent: the loop runs for
+//     the session but repaints ONLY on a sentinel change (clip id + layout +
+//     frame + source text), and the sentinel resets on every card re-render.
+//     layoutToDrawtext's anchorClamped flag surfaces the honest note that the
+//     margins/safe zone moved the anchor.
+//   - EXPORT SEAMS (UNTOUCHED THIS SPRINT): layoutToDrawtext (numeric
+//     drawtext x/y + per-line widths) and layoutToSubtitlePosition (the
+//     S79-A \an1..9 + margin vocabulary) are the documented seams for a later
+//     export-wiring sprint. exporter.js / preview.js stay UNTOUCHED - a clip
+//     with title.layout exports EXACTLY like the same title knobs without it.
+//
+// ESCAPE SWEEP: the card opens NO dialog/overlay (no new surface for the
+// S19-B sweep) - its controls are plain Studio-panel card controls; the
+// global Esc sweep (wireKeys) is untouched. The S19-B [data-autofocus]
+// convention applies to dialog roots only (the S78-B/S79-B card precedent: a
+// tab-panel card carries none). The card reads NO playhead state (no
+// sentinel-guarded playhead handling needed - the S79-B karaoke scrub is the
+// only playhead-adjacent precedent and this card has no scrub).
+const TLY_ALIGN_LABEL_KEYS = {
+  'top:left': 'tly.align.topLeft',
+  'top:center': 'tly.align.topCenter',
+  'top:right': 'tly.align.topRight',
+  'middle:left': 'tly.align.middleLeft',
+  'middle:center': 'tly.align.middleCenter',
+  'middle:right': 'tly.align.middleRight',
+  'bottom:left': 'tly.align.bottomLeft',
+  'bottom:center': 'tly.align.bottomCenter',
+  'bottom:right': 'tly.align.bottomRight'
+};
+// The safe-zone option labels + the overlay's canvas labels (literal keys -
+// the i18n extraction scans literal t() keys).
+const TLY_SAFE_OPTION_KEYS = { none: 'tly.safe.optNone', action: 'tly.safe.optAction', title: 'tly.safe.optTitle' };
+const TLY_H_LABEL_KEYS = { left: 'tly.halign.left', center: 'tly.halign.center', right: 'tly.halign.right' };
+const TLY_V_LABEL_KEYS = { top: 'tly.valign.top', middle: 'tly.valign.middle', bottom: 'tly.valign.bottom' };
+
+let tlyPreviewSentinel = '';   // the card preview loop's repaint guard (the S79-B sentinel stance)
+let tlyOverlaySentinel = '';   // the safe-zone overlay loop's repaint guard
+
+// The card's activation gate (the documented judgment call above): a clip
+// "has a title" when its title is ON.
+function tlyHasTitle(clip) {
+  return !!(clip && clip.title && typeof clip.title === 'object' && !Array.isArray(clip.title) && clip.title.on === true);
+}
+
+// The PROJECT frame (the live one - state.project.width/height; the engine's
+// TEXT_LAYOUT_FRAME is only the reference every default is authored against).
+function tlyProjectFrame() {
+  const p = state.project;
+  return { width: p ? Math.max(2, p.width) : 1920, height: p ? Math.max(2, p.height) : 1080 };
+}
+
+// ---------- read side (pure; never writes) ----------
+// The current layout model of the selected clip (null when the card is not
+// active). ABSENT/junk title.layout degrades to the engine's defaults; the
+// read path DROPS the warnings (the csCurrentStyle stance): validate.js
+// repairs junk on load and the WRITE path normalizes + surfaces, so a warning
+// here would mean hand-edited state.
+function tlyCurrentLayout() {
+  const clip = selectedClip();
+  if (!tlyHasTitle(clip)) return null;
+  const raw = clip.title.layout;
+  return normalizeTextLayout(raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null);
+}
+
+// The preview's text source: the selected clip's own title text/size/colour
+// (the ✨ card's ktPreviewSource shape - uppercase honoured, junk size/colour
+// degrade), the localized sample string when the title is empty.
+function tlyPreviewSource(clip) {
+  const tt = clip && clip.title;
+  if (tt && typeof tt.text === 'string' && tt.text.trim()) {
+    const sizeRaw = Number(tt.size);
+    return {
+      text: tt.uppercase ? tt.text.toUpperCase() : tt.text,
+      size: Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 64,
+      color: /^#[0-9a-fA-F]{6}$/.test(tt.color || '') ? tt.color : '#ffffff'
+    };
+  }
+  return { text: t('tly.preview.sample'), size: 64, color: '#ffffff' };
+}
+
+// ---------- write side (THE single layout path) ----------
+// THE SINGLE LAYOUT WRITE PATH (the task's contract): merge the patch OVER
+// the current title.layout, normalize through the engine (warnings surfaced -
+// toast + inline warn row, never swallowed), commit as ONE undo step through
+// the ONE setClipProp('title', ...) site (the store pushes the history +
+// emits 'change'). Unnormalized state is never written. Returns the verbatim
+// warnings channel (null = refused; the dev hook surfaces it, the UI path
+// already toasted).
+function tlyWriteLayout(patch) {
+  const clip = selectedClip();
+  if (!clip || !tlyHasTitle(clip)) { toast(t('tly.write.noclip'), 'warn'); return null; }
+  const p = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const curRaw = clip.title.layout;
+  const cur = curRaw && typeof curRaw === 'object' && !Array.isArray(curRaw) ? curRaw : null;
+  const warnings = [];
+  const merged = { ...(cur || {}), ...p };
+  const next = normalizeTextLayout(merged, warnings); // the engine is the authority
+  setClipProp(clip.id, 'title', { layout: next }); // the ONE setClipProp site - ONE undo step (the store pushes the history + emits 'change')
+  tlySurfaceWarnings(warnings);
+  renderTlyAll();
+  return warnings;
+}
+
+// The warnings channel: the inline warn row keeps the LAST warning visible
+// and the toast announces it (the csSurfaceWarnings house shape; an empty
+// channel clears the row).
+function tlySurfaceWarnings(warnings) {
+  const el = $('tly-warn');
+  if (!warnings.length) {
+    if (el) { el.textContent = ''; el.classList.add('hidden'); }
+    return;
+  }
+  if (el) {
+    el.textContent = warnings.length > 1
+      ? t('tly.warnline', { message: warnings[0] }) + ' (+' + (warnings.length - 1) + ')'
+      : t('tly.warnline', { message: warnings[0] });
+    el.classList.remove('hidden');
+  }
+  toast(t('tly.repair.warn', { message: warnings[0] }), 'warn', 6000);
+}
+
+// The margin inputs: the layout's margin is ONE nested object, so a side
+// write re-sends the full margin with the edited side replaced. Empty/junk
+// re-syncs WITHOUT a write (the engine's default stays - the cs numWrite
+// precedent); an out-of-range number rides the engine's warning channel (it
+// clamps with a warning - never swallowed).
+function tlyMarginWrite(side, raw) {
+  const text = String(raw).trim();
+  const n = Number(text);
+  if (text === '' || !Number.isFinite(n)) { renderTlyAll(); return; } // empty/junk: re-sync, no write
+  const cur = tlyCurrentLayout();
+  if (!cur) return;
+  tlyWriteLayout({
+    margin: {
+      top: cur.margin.top, right: cur.margin.right,
+      bottom: cur.margin.bottom, left: cur.margin.left,
+      [side]: n
+    }
+  });
+}
+
+// The scalar knobs: finite numbers ride the engine's normalizer (its limits
+// clamp with warnings); empty/junk re-syncs without a write.
+function tlyNumWrite(key, raw) {
+  const text = String(raw).trim();
+  const n = Number(text);
+  if (text === '' || !Number.isFinite(n)) { renderTlyAll(); return; } // empty/junk: re-sync, no write
+  tlyWriteLayout({ [key]: n });
+}
+
+// ---------- render ----------
+function tlyRenderTarget() {
+  const el = $('tly-clip-name');
+  if (!el) return;
+  const clip = selectedClip();
+  // cmClipName: the S71-B section's display-name helper (the media name; a
+  // removed media degrades to the clip id - never a throw; the S77-B/S78-B
+  // cards ride the same hoisted helper)
+  el.textContent = clip ? cmClipName(clip) : '—';
+}
+
+// The empty state: no clip selected OR the selected clip's title is off (the
+// documented activation gate) -> the controls hide and the empty line shows.
+function tlyRenderEmpty() {
+  const active = tlyHasTitle(selectedClip());
+  const empty = $('tly-empty');
+  const controls = $('tly-controls');
+  if (empty) empty.classList.toggle('hidden', active);
+  if (controls) controls.classList.toggle('hidden', !active);
+}
+
+function tlySyncControls() {
+  const L = tlyCurrentLayout();
+  if (!L) return;
+  const set = (id, prop, val) => { const el = $(id); if (el) el[prop] = val; };
+  set('tly-mtop', 'value', L.margin.top);
+  set('tly-mright', 'value', L.margin.right);
+  set('tly-mbottom', 'value', L.margin.bottom);
+  set('tly-mleft', 'value', L.margin.left);
+  set('tly-safe', 'value', L.safeZone);
+  set('tly-lineheight', 'value', L.lineHeight);
+  set('tly-letterspacing', 'value', L.letterSpacing);
+  set('tly-wordspacing', 'value', L.wordSpacing);
+  set('tly-maxchars', 'value', L.maxCharsPerLine);
+  // the 3x3 grid marks the active h/v pair (the cs-align aria-pressed stance)
+  const grid = $('tly-align');
+  if (grid) {
+    for (const b of grid.children) {
+      b.setAttribute('aria-pressed', String(b.dataset.h === L.hAlign && b.dataset.v === L.vAlign));
+    }
+  }
+}
+
+function tlyRenderStatus() {
+  const el = $('tly-status');
+  if (!el) return;
+  const clip = selectedClip();
+  if (!clip) { el.textContent = t('tly.status.noclip'); return; }
+  if (!tlyHasTitle(clip)) { el.textContent = t('tly.status.notitle'); return; }
+  const L = tlyCurrentLayout();
+  el.textContent = t('tly.status.ready', {
+    clip: cmClipName(clip),
+    h: t(TLY_H_LABEL_KEYS[L.hAlign]),
+    v: t(TLY_V_LABEL_KEYS[L.vAlign]),
+    safe: t(TLY_SAFE_OPTION_KEYS[L.safeZone])
+  });
+}
+
+// The locale switcher re-labels the runtime-built grid + safe options (the
+// wireCaptionStyleCard onLocaleChange precedent).
+function tlyRenderOptions() {
+  const grid = $('tly-align');
+  if (grid) {
+    for (const b of grid.children) {
+      b.textContent = t(TLY_ALIGN_LABEL_KEYS[b.dataset.v + ':' + b.dataset.h]);
+      b.title = b.textContent;
+      b.setAttribute('aria-label', b.textContent);
+    }
+  }
+  const safe = $('tly-safe');
+  if (safe) {
+    for (const o of safe.children) {
+      if (TLY_SAFE_OPTION_KEYS[o.value]) o.textContent = t(TLY_SAFE_OPTION_KEYS[o.value]);
+    }
+  }
+}
+
+function renderTlyAll() {
+  tlyRenderTarget();
+  tlyRenderEmpty();
+  tlySyncControls();
+  tlyRenderStatus();
+  tlyPreviewSentinel = ''; // force the preview loop's next frame to repaint
+}
+
+// ---------- live layout preview (UI-only; the exporter stays untouched) ----------
+// The canvas rides the PROJECT frame 1:1 (the preview-canvas convention - the
+// engine's layoutToDrawtext numbers ARE project px, so the paint needs NO
+// manual scale; the CSS box scales the canvas down like the main preview).
+// The loop runs for the session (the ✨ card's precedent) but repaints ONLY
+// on a sentinel change. layoutToDrawtext carries the whole geometry: the
+// safe zone, the margin-shrunk content rect, the anchored block with baked
+// per-line widths/heights (wrapText + estimateTextWidth - the S77-A
+// determinism precedent) and the anchorClamped honesty flag.
+function tlyPreviewFrame() {
+  requestAnimationFrame(tlyPreviewFrame);
+  const cv = $('tly-preview');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const clip = selectedClip();
+  if (!tlyHasTitle(clip) || !state.project) {
+    if (tlyPreviewSentinel !== '') {
+      tlyPreviewSentinel = '';
+      ctx.clearRect(0, 0, cv.width, cv.height);
+      ctx.fillStyle = '#17141C'; // the preview canvas's own backdrop (preview.js)
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      const note = $('tly-clamped');
+      if (note) note.classList.add('hidden');
+    }
+    return;
+  }
+  const L = tlyCurrentLayout();
+  const frame = tlyProjectFrame();
+  const src = tlyPreviewSource(clip);
+  if (cv.width !== frame.width || cv.height !== frame.height) {
+    cv.width = frame.width;
+    cv.height = frame.height;
+  }
+  const sentinel = clip.id + '|' + JSON.stringify(L) + '|' + frame.width + 'x' + frame.height + '|' + src.text + '|' + src.size + '|' + src.color;
+  if (sentinel === tlyPreviewSentinel) return; // sentinel-guarded: repaint only on a real change
+  tlyPreviewSentinel = sentinel;
+  const res = layoutToDrawtext(L, frame, { title: clip.title, text: src.text });
+  const W = frame.width, H = frame.height;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#17141C';
+  ctx.fillRect(0, 0, W, H);
+  // the frame edge
+  ctx.strokeStyle = 'rgba(255,255,255,.14)';
+  ctx.lineWidth = Math.max(2, Math.round(W / 480));
+  ctx.strokeRect(1, 1, W - 2, H - 2);
+  // the safe-zone rect (the guide selector's view aid - the engine's own rect)
+  if (L.safeZone !== 'none') {
+    const safe = res.safeZone;
+    ctx.save();
+    ctx.setLineDash([Math.max(8, W / 90), Math.max(6, W / 140)]);
+    ctx.strokeStyle = 'rgba(255,92,147,.85)';
+    ctx.lineWidth = Math.max(2, Math.round(W / 480));
+    ctx.strokeRect(safe.x + 1, safe.y + 1, safe.w - 2, safe.h - 2);
+    ctx.restore();
+  }
+  // the content rect (the safe zone shrunk by the margins - where the text lives)
+  const c = res.content;
+  if (c.w > 0 && c.h > 0) {
+    ctx.save();
+    ctx.setLineDash([Math.max(4, W / 240), Math.max(6, W / 160)]);
+    ctx.strokeStyle = 'rgba(255,255,255,.35)';
+    ctx.lineWidth = Math.max(1, Math.round(W / 960));
+    ctx.strokeRect(c.x, c.y, c.w, c.h);
+    ctx.restore();
+  }
+  // the title box stand-in (title.bg - the exporter's titleFilter parity:
+  // borderw padding around the baked block)
+  if (res.box.enabled) {
+    const pad = res.box.borderw;
+    ctx.save();
+    ctx.globalAlpha = res.box.opacity;
+    ctx.fillStyle = res.box.color;
+    ctx.fillRect(res.x - res.block.width / 2 - pad, res.y - res.block.height / 2 - pad,
+      res.block.width + pad * 2, res.block.height + pad * 2);
+    ctx.restore();
+  }
+  // the title anchor (the alignment reference point - title.x/y)
+  ctx.save();
+  ctx.strokeStyle = 'rgba(255,255,255,.65)';
+  ctx.lineWidth = Math.max(1, Math.round(W / 960));
+  const arm = Math.max(8, W / 120);
+  ctx.beginPath();
+  ctx.moveTo(res.anchorX - arm, res.anchorY); ctx.lineTo(res.anchorX + arm, res.anchorY);
+  ctx.moveTo(res.anchorX, res.anchorY - arm); ctx.lineTo(res.anchorX, res.anchorY + arm);
+  ctx.stroke();
+  ctx.restore();
+  // the baked multi-line block (the per-line x follows the horizontal
+  // alignment inside the block; the per-line centre Y is the engine's)
+  const family = ktPreviewFace(src.text); // the ✨ card's face pick (the same CJK/emoji resolver preview.js uses)
+  const fs = Math.max(8, Math.round(res.fontSize));
+  ctx.font = `700 ${fs}px ${family}`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const blockLeft = res.x - res.block.width / 2;
+  res.block.lines.forEach((ln, i) => {
+    if (!ln) return;
+    const w = res.block.widths[i];
+    const lx = L.hAlign === 'left' ? blockLeft + w / 2
+      : L.hAlign === 'right' ? blockLeft + res.block.width - w / 2
+      : res.x;
+    const ly = res.block.lineYs[i];
+    ctx.lineWidth = Math.max(2, fs / 16);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(0,0,0,.55)'; // the drawTextBlock outline stance
+    ctx.strokeText(ln, lx, ly);
+    ctx.fillStyle = src.color;
+    ctx.fillText(ln, lx, ly);
+  });
+  // the honesty note: the margins/safe zone moved the anchor (they win over it)
+  const note = $('tly-clamped');
+  if (note) note.classList.toggle('hidden', !res.anchorClamped);
+}
+
+// ---------- safe-zone overlay (VIEW-ONLY; rides its OWN canvas) ----------
+// When the selected clip's guide is not 'none', the overlay canvas inside
+// #preview-stage paints the engine's safeZoneRect at the PROJECT frame -
+// dashed in the house guide aesthetic (preview.js drawSafeZones' stance).
+// The overlay rides its OWN canvas element ON TOP of the preview canvas: it
+// never touches the preview-canvas pixels the frame grabs (scopesGrabFrame /
+// saveFrame / the cover-plan painter) or the exporter, and it persists
+// nothing beyond the selector value. The loop runs for the session (the ✨
+// card's precedent) but repaints ONLY on a sentinel change (spec + frame).
+function tlyOverlayFrame() {
+  requestAnimationFrame(tlyOverlayFrame);
+  const cv = $('tly-safe-overlay');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  if (!ctx) return;
+  const clip = selectedClip();
+  const p = state.project;
+  const L = tlyHasTitle(clip) && p ? tlyCurrentLayout() : null;
+  const spec = L && TEXT_LAYOUT_SAFE_ZONE_IDS.includes(L.safeZone) && L.safeZone !== 'none' ? L.safeZone : null;
+  if (!spec || !p) {
+    if (tlyOverlaySentinel !== '') {
+      tlyOverlaySentinel = '';
+      cv.classList.add('hidden');
+      ctx.clearRect(0, 0, cv.width, cv.height);
+    }
+    return;
+  }
+  const W = Math.max(2, p.width), H = Math.max(2, p.height);
+  cv.classList.remove('hidden');
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  const sentinel = spec + '|' + W + 'x' + H;
+  if (sentinel === tlyOverlaySentinel) return; // sentinel-guarded: repaint only on a real change
+  tlyOverlaySentinel = sentinel;
+  ctx.clearRect(0, 0, W, H);
+  const r = safeZoneRect({ width: W, height: H }, spec); // the PROJECT frame - not the engine's reference
+  ctx.save();
+  ctx.lineWidth = Math.max(2, Math.round(W / 480));
+  ctx.setLineDash([Math.max(8, W / 90), Math.max(6, W / 140)]);
+  ctx.strokeStyle = 'rgba(255,92,147,.85)';
+  ctx.strokeRect(r.x + 1, r.y + 1, r.w - 2, r.h - 2);
+  ctx.restore();
+  // the guide label (the localized safe-zone name, top-centre of the rect)
+  const fs = Math.max(14, Math.round(W / 55));
+  ctx.font = `700 ${fs}px 'Nunito', 'Segoe UI', sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,92,147,.95)';
+  ctx.fillText(spec === 'action' ? t('tly.safe.overlay.action') : t('tly.safe.overlay.title'), r.x + r.w / 2, r.y + fs);
+}
+
+// ---------- wiring ----------
+function wireTitleLayoutCard() {
+  // the 3x3 position grid rides the engine's id orders (rows = vAlign
+  // top/middle/bottom, columns = hAlign left/center/right - the visual frame
+  // orientation), runtime-built with the literal label keys (the i18n
+  // extraction scans literal t() keys - the S78-B TT_CAT_KEYS / S79-B
+  // CS_ALIGN_KEYS precedent)
+  const grid = $('tly-align');
+  if (grid) {
+    grid.innerHTML = '';
+    for (const v of TEXT_LAYOUT_V_ALIGN_IDS) {
+      for (const h of TEXT_LAYOUT_H_ALIGN_IDS) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tly-align-btn';
+        b.textContent = t(TLY_ALIGN_LABEL_KEYS[v + ':' + h]);
+        b.title = b.textContent;
+        b.setAttribute('aria-label', b.textContent);
+        b.dataset.h = h;
+        b.dataset.v = v;
+        b.setAttribute('aria-pressed', 'false');
+        b.addEventListener('click', () => tlyWriteLayout({ hAlign: b.dataset.h, vAlign: b.dataset.v }));
+        grid.appendChild(b);
+      }
+    }
+  }
+  // the safe-zone options ride the engine's ids (runtime-built)
+  const safe = $('tly-safe');
+  if (safe) {
+    safe.innerHTML = '';
+    for (const id of TEXT_LAYOUT_SAFE_ZONE_IDS) {
+      const o = document.createElement('option');
+      o.value = id;
+      o.textContent = t(TLY_SAFE_OPTION_KEYS[id]);
+      safe.appendChild(o);
+    }
+  }
+  // every knob rides ONE write path and 'change' (never 'input': one gesture =
+  // one undo entry - the S30-B sub-color / S79-B cs precedent)
+  const marginWrite = (id, side) => $(id).addEventListener('change', (e) => tlyMarginWrite(side, e.target.value));
+  marginWrite('tly-mtop', 'top');
+  marginWrite('tly-mright', 'right');
+  marginWrite('tly-mbottom', 'bottom');
+  marginWrite('tly-mleft', 'left');
+  safe.addEventListener('change', (e) => {
+    const id = e.target.value;
+    tlyWriteLayout({ safeZone: TEXT_LAYOUT_SAFE_ZONE_IDS.includes(id) ? id : 'none' });
+  });
+  const numWrite = (id, key) => $(id).addEventListener('change', (e) => tlyNumWrite(key, e.target.value));
+  numWrite('tly-lineheight', 'lineHeight');
+  numWrite('tly-letterspacing', 'letterSpacing');
+  numWrite('tly-wordspacing', 'wordSpacing');
+  numWrite('tly-maxchars', 'maxCharsPerLine');
+  on('selection', () => renderTlyAll()); // the target line + the empty state follow the selection
+  on('change', () => renderTlyAll());    // external writes (inspector title sliders, undo/redo) re-sync the card
+  onLocaleChange(() => { tlyRenderOptions(); renderTlyAll(); });
+  renderTlyAll();
+  requestAnimationFrame(tlyPreviewFrame); // the card preview loop runs for the session (sentinel-guarded)
+  requestAnimationFrame(tlyOverlayFrame); // the safe-zone overlay loop runs for the session (sentinel-guarded)
+}
+
 // ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------
 // PLACEMENT: this section rides ABOVE the S77B section on purpose - the
 // S77-B apply pin counts the setClipProp call sites between the S77B and
@@ -26704,6 +27271,7 @@ async function boot() {
   wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
   wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
   wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
+  wireTitleLayoutCard(); // Sprint 80B (task-138): Title layout & positioning card (Studio text cluster - 3x3 position grid + margins + safe-zone guide overlay + wrap knobs, ONE-undo-step live writes through normalizeTextLayout on the additive title.layout key)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -26787,6 +27355,7 @@ async function boot() {
   renderKtAll(); // Sprint 77B: the text-animation card's options + target + status + preview loop
   renderTextTemplateBrowser(); // Sprint 78B: the text-templates card's list + library state text
   renderCsAll(); // Sprint 79B: the caption style & burn-in card's controls + preview + burn verdict + status
+  renderTlyAll(); // Sprint 80B: the title-layout card's target + empty state + controls + status (the preview + overlay loops start in wireTitleLayoutCard)
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -27473,6 +28042,32 @@ async function boot() {
           style: csCurrentStyle(), warnings
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
+      },
+      // Sprint 80B (task-138): Title Layout & Positioning GUI - session
+      // inspection + the layout write entry point for automation parity (the
+      // S80-A engine stays a pure import; the card state is the GUI's). The
+      // hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its pin
+      // stands); tlyWriteLayout rides the S80B section's single setClipProp
+      // site (the hook line itself carries none).
+      getTextLayoutSession: () => ({
+        clipId: selectedClip() ? selectedClip().id : null,
+        active: tlyHasTitle(selectedClip()),
+        // persisted = the clip actually carries the additive title.layout key
+        // (absent stays absent until the first write - legacy byte-stability)
+        persisted: !!(selectedClip() && selectedClip().title &&
+          typeof selectedClip().title.layout === 'object' && selectedClip().title.layout !== null),
+        layout: tlyCurrentLayout(),
+        engine: {
+          hAligns: TEXT_LAYOUT_H_ALIGN_IDS.slice(),
+          vAligns: TEXT_LAYOUT_V_ALIGN_IDS.slice(),
+          safeZones: TEXT_LAYOUT_SAFE_ZONE_IDS.slice(),
+          limits: TEXT_LAYOUT_LIMITS,
+          defaults: TEXT_LAYOUT_DEFAULTS
+        }
+      }),
+      tlySetLayoutNow: (patch) => {
+        const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
+        return w === null ? { ok: false } : { ok: true, warnings: w };
       },
       ingestLoudnessMeasure
     };

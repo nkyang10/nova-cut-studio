@@ -1091,6 +1091,84 @@
           </div>
         </div>
 
+        <!-- Sprint 80B (task-138): Title Layout & Positioning GUI on top of
+             the S80-A engine (renderer/js/textlayout.js - READ-ONLY:
+             TEXT_LAYOUT_H_ALIGN_IDS / TEXT_LAYOUT_V_ALIGN_IDS /
+             TEXT_LAYOUT_SAFE_ZONE_IDS / SAFE_ZONE_RATIOS / TEXT_LAYOUT_LIMITS
+             / TEXT_LAYOUT_DEFAULTS / normalizeTextLayout / safeZoneRect /
+             wrapText / estimateTextWidth / layoutToDrawtext /
+             layoutToSubtitlePosition). SURFACE DECISION (documented): rides
+             the Studio panel's text cluster as its own 📐 card directly under
+             🔤 Text templates (the S69-B/S70-B/S74-B/S77-B/S78-B card
+             precedent) - the positioning surface the phase-10 text tooling
+             has been missing: the ✨ card moves a title, the 🔤 card styles
+             one, THIS card decides WHERE a title's box sits and HOW its lines
+             wrap. The layout model rides the ADDITIVE clip.title.layout
+             carrier key (the S77-B title.kinetic precedent - validate.js
+             passes unknown top-level title keys through untouched, probed
+             empirically this sprint); every control commits through
+             normalizeTextLayout in ONE undo step (no apply button - the
+             S79-B live-commit precedent). The 3x3 position grid + the
+             safe-zone options are runtime-built in app.js
+             (wireTitleLayoutCard - the S79-B cs-align precedent); only the
+             fixed containers live here. The safe-zone guide paints on a
+             DEDICATED overlay canvas inside #preview-stage (view-only - it
+             never touches the preview-canvas pixels the frame grabs or the
+             exporter). The status + warn lines carry aria-live="polite" (the
+             S59-B/S67 announce contract); the preview canvas repaints per
+             layout change and carries NO aria-live (the S77-B scope-canvas
+             stance). -->
+        <div class="card" id="tly-card">
+          <div class="card-head" data-i18n="tly.title">📐 Title layout</div>
+          <div class="beats-info" data-i18n="tly.hint">Position a title's box and shape its lines: the 3×3 grid picks the alignment pair (left / center / right × top / middle / bottom), margins + the safe-zone guide (action-safe 90% / title-safe 80% — the classic broadcast insets) frame it, and line height / letter spacing / word spacing / max chars per line wrap the text. The guide paints on the preview as a view-only overlay; the layout persists on the additive title.layout key (absent until your first edit — old projects round-trip byte-stably). Every knob commits live in ONE undo step, and the card only goes live for a clip with its title switched on (the ✨ / 🔤 cards and the inspector switch titles on — this card never creates one implicitly).</div>
+
+          <div class="tly-target">
+            <span class="tly-target-label" data-i18n="tly.target.label">Target clip</span>
+            <span id="tly-clip-name" class="tly-clip-name">—</span>
+          </div>
+
+          <div id="tly-empty" class="tly-empty hidden" data-i18n="tly.empty">Select a clip with its title switched on to lay it out — this card never creates a title implicitly.</div>
+
+          <div id="tly-controls">
+            <div class="tly-align-block">
+              <span class="tly-align-label" data-i18n="tly.align.head">Position</span>
+              <div id="tly-align" class="tly-align" role="group" data-i18n-aria="tly.align.aria" aria-label="Title position on the frame (3 by 3 grid: horizontal by column, vertical by row)"></div>
+            </div>
+
+            <div class="tly-block">
+              <div class="tly-block-head" data-i18n="tly.margins.head">Margins (px)</div>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="tly.margin.top">Top</span> <input type="number" id="tly-mtop" min="0" max="100000" step="1" value="48" data-i18n-title="tly.margin.title" title="Margin in pixels - the content box is the safe zone shrunk by the margins (the engine's default: 48 per side)"></label>
+                <label class="fld"><span data-i18n="tly.margin.right">Right</span> <input type="number" id="tly-mright" min="0" max="100000" step="1" value="48" data-i18n-title="tly.margin.title" title="Margin in pixels - the content box is the safe zone shrunk by the margins (the engine's default: 48 per side)"></label>
+                <label class="fld"><span data-i18n="tly.margin.bottom">Bottom</span> <input type="number" id="tly-mbottom" min="0" max="100000" step="1" value="48" data-i18n-title="tly.margin.title" title="Margin in pixels - the content box is the safe zone shrunk by the margins (the engine's default: 48 per side)"></label>
+                <label class="fld"><span data-i18n="tly.margin.left">Left</span> <input type="number" id="tly-mleft" min="0" max="100000" step="1" value="48" data-i18n-title="tly.margin.title" title="Margin in pixels - the content box is the safe zone shrunk by the margins (the engine's default: 48 per side)"></label>
+              </div>
+            </div>
+
+            <div class="row-split">
+              <label class="fld"><span data-i18n="tly.safe.head">Safe-zone guide</span>
+                <select id="tly-safe" data-i18n-aria="tly.safe.head.aria" data-i18n-title="tly.safe.head.title" aria-label="Safe-zone guide painted on the preview" title="The broadcast safe-area guide painted on the preview (a view-only overlay — it never touches the export): action-safe 90% / title-safe 80% of the frame, or off"></select>
+              </label>
+              <label class="fld"><span data-i18n="tly.lineheight">Line height</span> <input type="number" id="tly-lineheight" min="0.5" max="4" step="0.05" value="1.2" data-i18n-title="tly.lineheight.title" title="Line height as a multiplier of the font size (the engine's range: 0.5 to 4, default 1.2)"></label>
+            </div>
+            <div class="row-split">
+              <label class="fld"><span data-i18n="tly.letterspacing">Letter spacing (px)</span> <input type="number" id="tly-letterspacing" min="0" max="100" step="0.5" value="0" data-i18n-title="tly.letterspacing.title" title="Letter spacing in pixels per character (the engine's range: 0 to 100) - baked into the width estimate"></label>
+              <label class="fld"><span data-i18n="tly.wordspacing">Word spacing (px)</span> <input type="number" id="tly-wordspacing" min="0" max="200" step="0.5" value="0" data-i18n-title="tly.wordspacing.title" title="Extra word spacing in pixels per space (the engine's range: 0 to 200) - baked into the width estimate"></label>
+              <label class="fld"><span data-i18n="tly.maxchars">Max chars per line</span> <input type="number" id="tly-maxchars" min="0" max="500" step="1" value="0" data-i18n-title="tly.maxchars.title" title="Greedy word wrap at this many characters per line (the engine's cap: 500); 0 = no wrapping (hard line breaks only)"></label>
+            </div>
+
+            <div class="tly-block">
+              <div class="tly-block-head" data-i18n="tly.preview.head">Layout preview</div>
+              <canvas id="tly-preview" class="tly-canvas" width="1920" height="1080" role="img" data-i18n-aria="tly.preview.aria" aria-label="Live layout preview of the selected clip's title box on the project frame"></canvas>
+              <div id="tly-clamped" class="tly-clamped hidden" data-i18n="tly.preview.clamped">The margins / safe zone moved the text block — they win over the anchor.</div>
+              <div class="tly-note" data-i18n="tly.preview.note">The preview rides the project frame 1:1 through the engine's own layout geometry (anchor crosshair, safe-zone rect, margin-shrunk content rect, wrapped lines) — WYSIWYG-ish and UI-only; the exporter stays untouched (a documented seam for a later sprint).</div>
+            </div>
+          </div>
+
+          <div id="tly-warn" class="tly-warn hidden" aria-live="polite"></div>
+          <div id="tly-status" class="tly-status" aria-live="polite"></div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,
@@ -1557,6 +1635,16 @@
       <div id="preview-wrap">
         <div id="preview-stage">
           <canvas id="preview-canvas" width="1280" height="720"></canvas>
+          <!-- Sprint 80B (task-138): the 📐 card's safe-zone guide overlay -
+               VIEW-ONLY. It rides its OWN canvas element on top of the
+               preview canvas (the app.js tlyOverlayFrame loop paints the
+               engine's safeZoneRect at the PROJECT frame when the selected
+               clip's guide is not 'none'). A separate element is deliberate:
+               the overlay must never contaminate the preview-canvas pixels
+               the frame grabs (scopesGrabFrame / saveFrame / the cover-plan
+               painter) or the exporter, and it persists nothing beyond the
+               card's selector value. -->
+          <canvas id="tly-safe-overlay" class="tly-safe-overlay hidden" aria-hidden="true"></canvas>
           <div id="preview-empty" class="preview-empty">
             <img src="assets/mascot-wave.png" alt="">
             <div class="pe-title" data-i18n="preview.empty.title">Your stage is ready</div>
