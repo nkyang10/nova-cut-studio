@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.6.0 — the deep-audio release (sprints 61–67, phase 8)
+
+NovaCut Studio v2.6.0 gives the audio side the depth the video side already has. Every engine was empirically verified against the real bundled FFmpeg 6.1.1 — filter shapes probe-tested, presets live-rendered to their LUFS targets — and every GUI sprint keeps the exporter untouched, flowing through documented carrier-key seams.
+
+### 🔊 Sprint 61 — Per-Platform Loudness Targets
+- Platform loudness presets (YouTube/Spotify/TikTok −14, Apple Music/Podcast −16, broadcast −23 EBU R128, custom) with each platform's normalization stance; **master-to-target** one-click; a measured-loudness readout with a metering cross-check. The loudnorm arg shape is byte-parity-pinned with the existing audio-chain stage.
+
+### 🎚 Sprint 62 — Ducking Editor & Sidechain Routing
+- A real ducking editor (threshold/ratio/attack/release) + a sidechain-source picker + a live `sidechaincompress` filter preview. The engine disproved the common "sidechain + acompressor" recipe (acompressor has no sidechain input) and probe-verified the 2-input shape; the shipped default behavior is preserved byte-for-byte.
+
+### 🩹 Sprint 63 — Audio-Repair Presets
+- De-ess / de-click / de-hum / denoise presets with per-preset param controls. Empirically mapped on real FFmpeg: the deesser's inverse `m` param shipped as an intuitive `maxReductionDb`, de-hum uses high-Q EQ with harmonics (6.1.1 has no native notch), and repairs compose in a reasoned canonical order in front of the audio chain.
+
+### 🎛 Sprint 64 — Mastering Chain Presets
+- Podcast/music/voice/broadcast mastering chains (EQ → compressor → alimiter → loudness target), live-rendered to their exact LUFS targets. The limiter pins `level=false` + `latency=true` after probe-confirming the native defaults erase the ceiling and drift A/V sync.
+
+### 📊 Sprint 65 — Audio Metering
+- LUFS + peak + RMS meters over the ebur128/astats/volumedetect parse contract. Metering discipline: null never means zero, and the LUFS row is ebur128-only — never a fake LUFS from raw-dBFS kinds.
+
+### 🧹 Sprint 66 — Guided Audio Cleanup
+- A measure → suggest → apply flow: pull a measurement (meter/paste/dev-ingest), get repair suggestions with per-preset reasons quoting the measured value, override via a checklist, and apply as one undo step. The cleanup plan rides the existing repair model — no new carrier keys.
+
+### 🌏 Sprint 67 — Polish + Audit
+- Loudness-chip / repair-off-label / meter-bar contrast failures fixed to WCAG AA (hue-locked tokens), 12 zh-CN naturalness fixes, cleanup aria-live. Coverage 100% (2583 keys). Startup/memory unaffected by the six new engine modules.
+
+### Quality gate
+- `npm test`: **1733/1733** across 42 suites; `tools/export-smoke.mjs` all scenarios; `tools/perf-probe.mjs` pass (the 6 new engine modules add ~5ms first-import eval, zero import-time side effects).
+- Live-app staged CDP smoke: the five audio cards, all session hooks, and a live meter feed — **zero native dialogs fired, zero page errors**.
+
 ## v2.5.0 — the batch & automation release (sprints 53–58, phase 7)
 
 NovaCut Studio v2.5.0 turns single-project editing into fleet operations: a render queue that understands priorities and dependencies, a macro recorder for Photoshop-Actions-style replay, CSV-driven batch generation, a reusable project-template library, unattended batch rendering that never stops on a failure, and multi-step automation chains — all deterministic and local, no ML, no cloud.
