@@ -926,3 +926,91 @@ test('S35: shouldAutoProxy threshold (clip count / 4K media)', () => {
   assert.equal(S.shouldAutoProxy(null, 'abc'), false, 'junk -> false');
   assert.equal(S.shouldAutoProxy(undefined, null), false);
 });
+
+// =====================================================================
+// Sprint 40A (task-74): per-track audio chains (project.audioChains) -
+// the STORE side of the Audio Chain Builder. The engine contract lives in
+// tests/audiochain.test.mjs and the load path in tests/validate.test.mjs;
+// these tests pin the store mechanics: silent junk repair (the house split -
+// warnings live in validate.js), the no-op matrix, canonical no-op
+// comparison across param key orders, and multi-step history behaviour.
+// =====================================================================
+
+const V40 = await core('validate');
+
+test('S40-A: setTrackAudioChain repairs junk params silently (warnings live in validate.js)', () => {
+  S.newProject();
+  const t = state.project.tracks[0].id;
+  // junk gain + duplicate stage + unknown stage: the write path repairs
+  // through audiochain.normalizeChain and surfaces nothing
+  assert.equal(S.setTrackAudioChain(t, [
+    { id: 'volume', params: { gain: 'abc' } },
+    { id: 'volume', params: { gain: 3 } },
+    { id: 'definitely-not-a-stage' }
+  ]), true);
+  const chain = S.getTrackAudioChain(t);
+  assert.equal(chain.length, 1, 'duplicate + unknown stage dropped');
+  assert.equal(chain[0].id, 'volume');
+  assert.equal(chain[0].params.gain, 1, 'junk gain -> schema default');
+  // the SAME junk through the load path warns - the house split
+  const loaded = V40.normalizeProject({
+    name: 'test', width: 1920, height: 1080, fps: 30,
+    tracks: [{ id: t, kind: 'video', name: 'V', clips: [] }],
+    media: [], subtitles: [], subtitleStyle: {},
+    audioChains: { [t]: [{ id: 'volume', params: { gain: 'abc' } }] }
+  });
+  assert.ok(loaded.warnings.some(w => /Audio chain for track/.test(w) && /gain/.test(w)),
+    'the load path warns for the same junk: ' + JSON.stringify(loaded.warnings));
+});
+
+test('S40-A: setTrackAudioChain junk chain inputs normalize to a clear/no-op', () => {
+  S.newProject();
+  const t = state.project.tracks[0].id;
+  // every junk input normalizes to zero stages: with no entry there is
+  // nothing to clear -> false, no history, no mutation
+  for (const junk of [null, undefined, 42, 'volume', {}, true, [1, 2]]) {
+    assert.equal(S.setTrackAudioChain(t, junk), false, `${JSON.stringify(junk)} -> no-op`);
+  }
+  assert.deepEqual(state.project.audioChains, {});
+  assert.equal(S.undo(), false, 'no history step was pushed');
+});
+
+test('S40-A: re-writing an equivalent chain in another param key order is a no-op', () => {
+  S.newProject();
+  const t = state.project.tracks[0].id;
+  S.setTrackAudioChain(t, [{ id: 'compressor', params: { thresholdDb: -20, ratio: 4, attackMs: 10, releaseMs: 200, makeup: 3 } }]);
+  const snap = JSON.stringify(state.project);
+  const counts = countS26Events('change');
+  assert.equal(S.setTrackAudioChain(t, [
+    { id: 'compressor', params: { makeup: 3, releaseMs: 200, attackMs: 10, ratio: 4, thresholdDb: -20 } }
+  ]), false, 'normalizeChain canonicalizes param order, so this is identical');
+  assert.equal(JSON.stringify(state.project), snap, 'a no-op never mutates');
+  assert.equal(counts.change, 0, 'a no-op never emits');
+  assert.equal(S.undo(), true, 'the history stack holds exactly the ONE original write');
+});
+
+test('S40-A: chain edits stack as separate history steps and undo cleanly', () => {
+  S.newProject();
+  const t = state.project.tracks[0].id;
+  S.setTrackAudioChain(t, [{ id: 'volume', params: { gain: 1.5 } }]); // step 1
+  S.setTrackAudioChain(t, [{ id: 'volume', params: { gain: 2 } }]);   // step 2
+  S.setTrackAudioChain(t, [{ id: 'gate' }]);                          // step 3
+  assert.equal(S.getTrackAudioChain(t)[0].id, 'gate');
+  assert.equal(S.undo(), true);
+  assert.equal(S.getTrackAudioChain(t)[0].id, 'volume');
+  assert.equal(S.getTrackAudioChain(t)[0].params.gain, 2);
+  assert.equal(S.undo(), true);
+  assert.equal(S.getTrackAudioChain(t)[0].params.gain, 1.5);
+  assert.equal(S.undo(), true);
+  assert.deepEqual(state.project.audioChains, {});
+  assert.equal(S.undo(), false, 'the stack is empty');
+});
+
+test('S40-A: newProject resets the chain map (session isolation)', () => {
+  S.newProject();
+  const t = state.project.tracks[0].id;
+  S.setTrackAudioChain(t, [{ id: 'volume', params: { gain: 2 } }]);
+  S.newProject();
+  assert.deepEqual(state.project.audioChains, {}, 'a fresh project starts with the empty seeded map');
+  assert.equal(S.undo(), false, 'newProject cleared the history');
+});

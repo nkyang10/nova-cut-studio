@@ -322,3 +322,92 @@ test('S35: subtitle style colors are pass-1-idempotent (3-digit hex + names)', (
     assert.equal(JSON.stringify(s2), json, 'byte-stable second pass');
   }
 });
+
+// =====================================================================
+// Sprint 40A (task-74): project.audioChains load-path normalization -
+// the legacy byte-stability + repair contract (the multicamGroups/
+// comments/subtitleProfile precedents). The store-side mechanics live in
+// tests/store.test.mjs and the engine in tests/audiochain.test.mjs.
+// =====================================================================
+
+const acPath = nodePath.join(ROOT, 'renderer', 'js', 'audiochain.js');
+const AC = await import('file:///' + acPath.replace(/\\/g, '/'));
+
+function chainProject(extra) {
+  return project(
+    [track('vt', 'video', []), track('at', 'audio', [], { role: 'voice' })],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    extra
+  );
+}
+
+test('S40-A: absent audioChains stays absent and round-trips byte-identically', () => {
+  const p = V.normalizeProject(chainProject({}));
+  assert.equal('audioChains' in p, false, 'the load path never seeds the key');
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'byte-stable round-trip');
+  assert.equal('audioChains' in p2, false);
+});
+
+test('S40-A: explicit null drops the key; non-object values are dropped with a warning', () => {
+  for (const junk of [null, 42, 'chains', [], true]) {
+    const p = V.normalizeProject(chainProject({ audioChains: junk }));
+    assert.equal('audioChains' in p, false, `${JSON.stringify(junk)} must drop the key`);
+  }
+  const p = V.normalizeProject(chainProject({ audioChains: 'chains' }));
+  assert.ok(p.warnings.some(w => /audioChains is not an object/.test(w)),
+    'the non-object case warns: ' + JSON.stringify(p.warnings));
+});
+
+test('S40-A: present chains are repaired with track-prefixed warnings, canonically ordered, idempotent', () => {
+  const p = V.normalizeProject(chainProject({
+    audioChains: {
+      at: [{ id: 'volume', params: { gain: 2 } }],
+      vt: [{ id: 'eq', params: { trebleGainDb: 99 } }, { id: 'eq' }, { id: 'definitely-not-a-stage' }]
+    }
+  }));
+  assert.deepEqual(Object.keys(p.audioChains), ['at', 'vt'], 'canonical ascending trackId order');
+  assert.equal(p.audioChains.vt.length, 1, 'duplicate eq + unknown stage dropped');
+  assert.equal(p.audioChains.vt[0].params.trebleGainDb, 24, 'clamped to the schema max');
+  assert.ok(p.warnings.some(w => /Audio chain for track "vt": Duplicate "eq"/.test(w)), JSON.stringify(p.warnings));
+  assert.ok(p.warnings.some(w => /clamped/.test(w)));
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'byte-stable second pass');
+  assert.ok(!p2.warnings.some(w => /Audio chain/i.test(w)), 'the repair does not re-warn');
+});
+
+test('S40-A: dangling track ids, non-array chains and empty-after-normalize entries are dropped', () => {
+  const p = V.normalizeProject(chainProject({
+    audioChains: {
+      'ghost-track': [{ id: 'volume' }],
+      vt: 'not-an-array',
+      at: [{ id: 'definitely-not-a-stage' }] // normalizes to zero stages -> dropped
+    }
+  }));
+  assert.deepEqual(Object.keys(p.audioChains), [], 'all entries unusable -> the empty map is kept');
+  assert.ok(p.warnings.some(w => /ghost-track/.test(w) && /track does not exist/.test(w)), JSON.stringify(p.warnings));
+  assert.ok(p.warnings.some(w => /Audio chain for track "vt" is not an array/.test(w)));
+});
+
+test('S40-A: too many chains are trimmed to LIMITS.audioChains with a warning', () => {
+  const chains = {};
+  for (let i = 0; i < 70; i++) chains['ghost' + i] = [{ id: 'volume' }];
+  chains.vt = [{ id: 'volume' }]; // 71 entries, cap 64: vt is LAST in insertion order
+  const p = V.normalizeProject(chainProject({ audioChains: chains }));
+  assert.ok(p.warnings.some(w => /Too many audio chains \(71\); kept the first 64/.test(w)), JSON.stringify(p.warnings));
+  // the cap keeps insertion-order-first (the multicamGroups precedent): all
+  // 64 kept entries are dangling ghosts -> dropped, vt never reached processing
+  assert.deepEqual(Object.keys(p.audioChains), []);
+});
+
+test('S40-A: a preset chain loaded through normalizeProject equals what the store writes', () => {
+  const p = V.normalizeProject(chainProject({
+    audioChains: { at: AC.presetChain('podcastVoice') }
+  }));
+  assert.deepEqual(p.audioChains.at, AC.normalizeChain(AC.presetChain('podcastVoice')).chain,
+    'load-path repair === write-path repair (the house parity)');
+  assert.equal(AC.chainToFilters(p.audioChains.at), AC.chainToFilters(AC.CHAIN_PRESETS.podcastVoice),
+    'the loaded chain emits the identical filter string');
+});

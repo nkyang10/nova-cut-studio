@@ -34,6 +34,13 @@ import { normalizeMediaTags, normalizeMediaKeywords, clampMediaRating } from './
 // autocut.js imports nothing (dependency-free by contract), so this import
 // cannot create a cycle.
 import { normalizeProtectedPauseList } from './autocut.js';
+// Sprint 40A (task-74): per-track audio chains (project.audioChains) share the
+// pure chain normalizer with the store write APIs, so a chain loaded from
+// disk has exactly the shape setTrackAudioChain writes (stage whitelist,
+// param clamp/repair, one-stage-per-type dedupe, canonical key order).
+// audiochain.js imports nothing (dependency-free by contract), so this import
+// cannot create a cycle.
+import { normalizeChain } from './audiochain.js';
 
 export const MIN_TRANSITION = 0.1;
 // S35 (task-71 item 9): normalizeColor (util.js) returns the fallback VERBATIM
@@ -47,7 +54,7 @@ function normalizeColorHex(value, fallback) {
   const out = normalizeColor(value, fallback);
   return typeof out === 'string' && out.charCodeAt(0) === 35 /* # */ ? out.toLowerCase() : out;
 }
-export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins };
+export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins, audioChains: 64 }; // audioChains mirrors tracks: at most one chain per track
 // Seconds. Guards absurd values (1e308) that would otherwise poison timeline math.
 export const MAX_TIME = 1e7;
 export const MEDIA_MAX_DURATION = 86400;
@@ -876,6 +883,58 @@ export function normalizeProject(input) {
     } else if (typeof mx.voicePreset !== 'string' || !VOICE_PRESETS.includes(mx.voicePreset)) {
       warn(`Unknown voice preset "${String(mx.voicePreset).slice(0, 30)}"; using none.`);
       mx.voicePreset = null;
+    }
+  }
+
+  // ---- per-track audio chains (Sprint 40A Audio Chain Builder) ----
+  // ABSENT STAYS ABSENT (the multicamGroups/comments/subtitleProfile
+  // precedent): legacy projects never carry project.audioChains, and seeding
+  // it here would break the byte-stable round-trip - newProject seeds {} for
+  // fresh ones and the store write APIs seed on demand. An explicit null is
+  // treated as missing (deleted, the keyframes precedent); a non-object is
+  // dropped with a warning (the multicamGroups "not an array; ignored"
+  // precedent). A present object is repaired entry by entry through
+  // audiochain.js normalizeChain - the SAME stage whitelist + param
+  // clamp/repair + one-stage-per-type dedupe setTrackAudioChain applies -
+  // with entries capped at LIMITS.audioChains (the multicamGroups cap
+  // precedent - "kept the first N" on the raw insertion order) and
+  // canonicalized into ascending trackId order (the comments.sort precedent)
+  // so load-then-save is byte-stable for chain-carrying projects. Entries
+  // whose track no longer exists are dropped with a warning (the
+  // brand.mediaId dangling-ref precedent); a chain that normalizes to zero
+  // stages is dropped silently (the store never stores empty lists -
+  // clearTrackAudioChain deletes the entry instead, so "no chain" is the one
+  // canonical absent form).
+  if ('audioChains' in project) {
+    if (project.audioChains === null || project.audioChains === undefined) {
+      delete project.audioChains; // explicit null/undefined == missing
+    } else if (!isObj(project.audioChains)) {
+      warn('Project audioChains is not an object; ignored.');
+      delete project.audioChains;
+    } else {
+      const knownTrackIds = new Set(project.tracks.map(t => t.id));
+      let entries = Object.entries(project.audioChains);
+      if (entries.length > LIMITS.audioChains) {
+        warn(`Too many audio chains (${entries.length}); kept the first ${LIMITS.audioChains}.`);
+        entries = entries.slice(0, LIMITS.audioChains);
+      }
+      entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const kept = {};
+      for (const [rawId, rawChain] of entries) {
+        const trackId = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!trackId || !knownTrackIds.has(trackId)) {
+          warn(`Audio chain for track "${String(rawId).slice(0, 40)}" dropped: the track does not exist.`);
+          continue;
+        }
+        if (!Array.isArray(rawChain)) {
+          warn(`Audio chain for track "${trackId}" is not an array; ignored.`);
+          continue;
+        }
+        const { chain, warnings } = normalizeChain(rawChain);
+        for (const msg of warnings) warn(`Audio chain for track "${trackId}": ${msg}`);
+        if (chain.length) kept[trackId] = chain;
+      }
+      project.audioChains = kept;
     }
   }
 

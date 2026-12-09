@@ -34,6 +34,12 @@ import { normalizeProtectedPause, PROTECTED_PAUSE_MAX } from './autocut.js';
 // subtitles.js imports nothing (dependency-free by contract), so this import
 // cannot create a cycle.
 import { SUBTITLE_PROFILE_IDS } from './subtitles.js';
+// Sprint 40A (task-74): per-track audio chains (project.audioChains) share the
+// pure chain model + normalizer with the load path (validate.js), so a chain
+// loaded from disk is exactly what setTrackAudioChain writes. audiochain.js
+// imports nothing (dependency-free by contract), so this import cannot create
+// a cycle.
+import { normalizeChain, CHAIN_PRESETS, presetChain } from './audiochain.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -100,6 +106,12 @@ export function newProject(preset = null) {
     multicamGroups: [],
     brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
     mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+    // Sprint 40A: per-track audio chains ({trackId: chain}, audiochain.js).
+    // Seeded like the other container fields; legacy projects keep the key
+    // ABSENT until first use (validate.js never seeds it, so their round-trips
+    // stay byte-stable) - the write APIs below seed it on demand (the
+    // multicamGroups/comments precedent).
+    audioChains: {},
     beats: null,
     subtitleStyle: {
       on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
@@ -1434,6 +1446,13 @@ export function removeTrack(trackId) {
   if (track.locked && track.clips.length) return false;
   pushHistory();
   state.project.tracks = state.project.tracks.filter(t => t.id !== trackId);
+  // Sprint 40A: track-scoped audio chain state must not outlive its track.
+  // No seeding: a legacy project without the key stays byte-identical, and
+  // the entry removal rides this ONE history step.
+  const chains = state.project.audioChains;
+  if (chains && typeof chains === 'object' && !Array.isArray(chains) && Object.hasOwn(chains, trackId)) {
+    delete chains[trackId];
+  }
   sanitizeSelection();
   emit('change');
   return true;
@@ -1951,6 +1970,93 @@ export function setTrackRole(trackId, role) {
   if (!['music', 'voice', 'sfx'].includes(role)) return false;
   pushHistory();
   track.role = role;
+  emit('change');
+  return true;
+}
+
+// ---------- per-track audio chains (Sprint 40A Audio Chain Builder) ----------
+// project.audioChains: { trackId: chain } - the per-track processing chains
+// built from the audiochain.js stage registry (gate / noiseRemove / eq /
+// compressor / loudnorm / volume). Legacy byte-stability follows the
+// multicamGroups/comments/subtitleProfile precedents:
+//   - newProject seeds {} for fresh projects; legacy projects keep the key
+//     ABSENT until the first write (validate.js never seeds it, so their
+//     round-trips stay byte-stable) - getAudioChains() below seeds on demand;
+//   - getTrackAudioChain is a READ path: it never seeds, never emits, never
+//     pushes history (the getCommentsAt/removeMediaKeyword precedent);
+//   - every successful mutation is ONE history step and emits 'change';
+//   - no-ops push no history: an unknown track id, an identical chain
+//     re-write, or clearing an absent entry all return false untouched (the
+//     setSubtitleProfile/setMediaTags no-op policy);
+//   - chains are normalized through audiochain.normalizeChain on write - the
+//     SAME stage whitelist + param clamp/repair + one-stage-per-type dedupe
+//     the load path applies (house split: warnings live in validate.js, the
+//     write path repairs silently). A chain that normalizes to zero stages
+//     CLEARS the entry instead of storing an empty list (clearTrackAudioChain
+//     deletes the entry; an empty list is never stored).
+// Both track kinds accept chains: the mix treats a video track's embedded
+// audio as music, and the exporter's per-track audio path (where the S5
+// noiseRemove filter runs) covers every audio label uniformly - so a chain on
+// a video track processes its embedded audio exactly like an audio-track
+// chain (S40-B owns where the exporter splices chainToFilters in).
+function getAudioChains() {
+  const ac = state.project.audioChains;
+  if (!ac || typeof ac !== 'object' || Array.isArray(ac)) state.project.audioChains = {};
+  return state.project.audioChains;
+}
+
+// chain: an array of { id, params } stages OR a CHAIN_PRESETS id string
+// (parity with setMix's voicePreset accepting preset id strings). Returns
+// true when the entry was written or cleared (ONE history step + emit).
+export function setTrackAudioChain(trackId, chain) {
+  const track = getTrack(trackId);
+  if (!track) return false; // unknown track: reject, no history step
+  let src = chain;
+  if (typeof chain === 'string') {
+    const id = chain.trim();
+    if (!Object.hasOwn(CHAIN_PRESETS, id)) return false; // unknown preset id: reject, no history step
+    src = presetChain(id);
+  }
+  const { chain: normalized } = normalizeChain(src);
+  const ac = state.project.audioChains;
+  const has = !!ac && typeof ac === 'object' && !Array.isArray(ac) && Object.hasOwn(ac, trackId);
+  const cur = has ? ac[trackId] : null;
+  if (!normalized.length) {
+    if (!has) return false; // nothing to clear: no history, no seeding (removeComment precedent)
+    pushHistory();
+    delete ac[trackId];
+    emit('change');
+    return true;
+  }
+  // identical normalized chain: no-op, no history step (setSubtitleProfile policy).
+  // normalizeChain emits canonical key/param order, so the stored (already
+  // normalized) entry compares byte-identically; a hand-edited entry with
+  // junk key order rewrites canonical - correct, not a no-op miss.
+  if (has && JSON.stringify(cur) === JSON.stringify(normalized)) return false;
+  pushHistory();
+  getAudioChains()[trackId] = normalized; // seeds the legacy-absent map on the first real write
+  emit('change');
+  return true;
+}
+
+// Read-only query: a normalized deep copy of the track's chain, or null when
+// the track has no (usable) chain. Junk entries from hand-edited files come
+// back repaired; an entry that normalizes to zero stages reads back as null
+// (clearTrackAudioChain removes it). Never seeds, never emits.
+export function getTrackAudioChain(trackId) {
+  const ac = state.project.audioChains;
+  if (!ac || typeof ac !== 'object' || Array.isArray(ac)) return null;
+  if (!Object.hasOwn(ac, trackId)) return null;
+  const { chain } = normalizeChain(ac[trackId]);
+  return chain.length ? chain : null;
+}
+
+export function clearTrackAudioChain(trackId) {
+  const ac = state.project.audioChains;
+  if (!ac || typeof ac !== 'object' || Array.isArray(ac)) return false;
+  if (!Object.hasOwn(ac, trackId)) return false; // absent: no history, no seeding
+  pushHistory();
+  delete ac[trackId];
   emit('change');
   return true;
 }
