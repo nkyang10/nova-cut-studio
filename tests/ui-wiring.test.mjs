@@ -3250,3 +3250,145 @@ test('S55-B: ?dev=1 hooks expose the batch session for automation parity', () =>
   assert.match(dev[1], /getBatchSource: \(\) => bsSourceId,/, 'the source hook rides');
   assert.match(dev[1], /getBatchMapping: \(\) => \(\{ \.\.\.bsMapping \}\),/, 'the mapping hook rides');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 56B (task-99): Project Template Library GUI on top of the S56-A
+// engine (renderer/js/projectTemplate.js stays READ-ONLY): the Studio
+// template card, the save-as-template dialog, the new-from-template fresh
+// install, the S26-C relink hand-off, the templates.json persistence and the
+// documented merge-into-existing boundary.
+// ---------------------------------------------------------------------------
+
+test('S56-B: the template card rides the Studio panel with the full surface set', () => {
+  for (const id of ['template-card', 'template-save', 'template-state', 'template-list', 'template-empty']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  const pv = html.indexOf('id="project-view"');
+  const mc = html.indexOf('id="macro-card"');
+  const tc = html.indexOf('id="template-card"');
+  const promo = html.indexOf('data-i18n="studio.promo"');
+  assert.ok(pv > 0 && pv < mc && mc < tc && tc < promo, 'the template card rides the Studio panel (macro-card precedent)');
+  assert.match(html, /id="template-list" class="macro-list" role="list"/, 'the list announces as a list');
+  assert.match(html, /id="template-state" class="macro-state" aria-live="polite"/, 'the library state announces');
+  const stateTag = html.match(/<span id="template-state"([^>]*)>/);
+  assert.ok(stateTag && !stateTag[1].includes('data-i18n='), '#template-state is t()-at-render');
+  assert.match(css, /\.template-row \.macro-row-info \{/, 'the template rows reuse the macro-row chrome');
+  assert.match(css, /\.template-row-desc \{/, 'the row description line is styled');
+});
+
+test('S56-B: app.js imports the S56-A engine through a namespace import', () => {
+  assert.match(appJs, /import \* as projectTemplate from '\.\/projectTemplate\.js';/, 'the engine import must stand');
+  // the engine call sites: extract / apply / library strict-write + lenient-read
+  assert.match(appJs, /projectTemplate\.extractTemplate\(state\.project, \{ name, description \}\);/, 'save rides extractTemplate');
+  assert.match(appJs, /projectTemplate\.applyTemplate\(tpl\);/, 'new-from-template rides applyTemplate');
+  assert.match(appJs, /projectTemplate\.createLibrary\(\[\.\.\.templateListEntries\(\), res\.template\]\);/, 'save rides createLibrary (strict)');
+  assert.match(appJs, /projectTemplate\.serializeLibrary\(templateLibrary\);/, 'persist rides serializeLibrary (strict)');
+  assert.match(appJs, /projectTemplate\.parseLibrary\(text\);/, 'load rides parseLibrary (lenient)');
+  assert.match(appJs, /projectTemplate\.listLibrary\(templateLibrary\)/, 'the gallery list rides listLibrary');
+});
+
+test('S56-B: save-as-template - dialog + cap + unique ids + strict library write', () => {
+  // the runtime-built name/description dialog (the S31-B/S37-B precedent),
+  // adopted by the S19-B focus manager (built before wireModalFocus)
+  assert.match(appJs, /buildTemplateSaveDialog\(\); \/\/ BEFORE wireModalFocus\(\) in boot\(\) - S19-B adoption/, 'the dialog is focus-manager adopted');
+  assert.match(appJs, /nameInput\.maxLength = TEMPLATE_NAME_MAX_UI;/, 'the name input caps at the UI max');
+  assert.match(appJs, /descInput\.maxLength = TEMPLATE_DESC_MAX_UI;/, 'the description input caps at the UI max');
+  assert.match(appJs, /if \(!name\) \{ toast\(t\('template\.name\.empty'\), 'warn'\); return; \}/, 'an empty name keeps the dialog open');
+  // the cap (the MACROS_MAX precedent) + the refusal toast
+  assert.match(appJs, /const TEMPLATES_MAX = 64;/, 'the cap mirrors MACROS_MAX');
+  assert.match(appJs, /if \(templateListEntries\(\)\.length >= TEMPLATES_MAX\) \{/, 'save refuses on a full library');
+  assert.match(appJs, /toast\(t\('template\.library\.full', \{ max: TEMPLATES_MAX \}\), 'warn', 5200\);/, 'the full-library toast rides');
+  // persistent unique ids across saves (S56-B's documented job): the engine
+  // slugifies the name; a collision gets a -2/-3 suffix
+  assert.match(appJs, /while \(used\.has\(id\)\) id = `\$\{res\.template\.id\}-\$\{n\+\+\}`;/, 'id collisions are suffixed');
+  // extract refusal + the warnings toast
+  assert.match(appJs, /if \(!res\.template\) \{\s*\n\s*toast\(t\('template\.extract\.fail'\), 'bad', 6000\);/, 'extract refusal toasts');
+  assert.match(appJs, /if \(res\.warnings\.length\) toast\(t\('template\.save\.warnings', \{ n: res\.warnings\.length \}\), 'warn', 6000\);/, 'engine warnings surface');
+  // the dialog closes only on success
+  assert.match(appJs, /templateLibrary = libRes\.library;\s*\n\s*await persistTemplateLibrary\(\);\s*\n\s*closeTemplateSaveDialog\(\);/, 'success persists + closes');
+});
+
+test('S56-B: new-from-template - fresh install, refusals + the merge boundary', () => {
+  assert.match(appJs, /if \(state\.dirty && !confirm\(t\('proj\.unsaved'\)\)\) return; \/\/ the doNew precedent/, 'dirty projects confirm (doNew precedent)');
+  assert.match(appJs, /const res = projectTemplate\.applyTemplate\(tpl\);/, 'the engine validates + instantiates');
+  assert.match(appJs, /if \(!res\.ok\) \{\s*\n\s*toast\(t\('template\.apply\.fail', \{ message: res\.errors\.join\(' '\) \}\), 'bad', 9000\);/, 'a refused template toasts, nothing applies');
+  // the INSTALL DECISION: newProject() carries the store reset contract, then
+  // the state.project swap (deserialize would DROP the path:'' placeholders)
+  assert.match(appJs, /function installTemplateProject\(project, warnings\) \{\s*\n\s*newProject\(\);/, 'install resets via newProject');
+  assert.match(appJs, /state\.project = project; \/\/ already validated \+ normalized by the engine/, 'the applied project installs directly');
+  assert.match(appJs, /emit\('change'\); emit\('selection'\); emit\('playhead'\); emit\('media'\); emit\('preset'\);/, 'the deserialize-shaped emit set rides');
+  // the doNew session-cache resets
+  assert.match(appJs, /installTemplateProject\(res\.project, res\.warnings\);\s*\n[\s\S]*?clearSceneData\(\);\s*\n\s*clearWordAudioCache\(\);\s*\n\s*clearBeatGrids\(\);\s*\n\s*clearPacing\(\);\s*\n\s*acbResetSession\(\);\s*\n\s*clearAutosavePointer\(\);/, 'the doNew session resets ride');
+  // the documented boundary: no merge-into-existing (the re-id caveat)
+  assert.match(appJs, /merge-into-existing is OUT of scope \(boundary\)/, 'the merge boundary is documented');
+  assert.match(appJs, /Persistent unique template ids ACROSS saves are this GUI's job/, 'the id job is documented');
+});
+
+test('S56-B: the relink hand-off rides the S26-C batch-relink dialog (placeholder mode)', () => {
+  // the dialog grows a mode field (disk | placeholder)
+  assert.match(appJs, /lastMissing: \[\], applying: false, mode: 'disk' \};/, 'the relink dialog carries a mode');
+  // placeholder rows: path:'' media ONLY, with the clip count
+  assert.match(appJs, /if \(!m \|\| \(typeof m\.path === 'string' && m\.path\)\) continue; \/\/ placeholders ONLY \(path:''\)/, 'only empty-path media are placeholders');
+  assert.match(appJs, /rows\.push\(\{ mediaId: m\.id, name: m\.name, clipCount \}\);/, 'rows carry the disk-report shape');
+  // openRelinkBatch lists them instead of scanning the disk
+  assert.match(appJs, /const phRows = templatePlaceholderRows\(\);\s*\n\s*if \(phRows\.length\) \{\s*\n\s*d\.mode = 'placeholder';/, 'placeholder mode short-circuits the disk scan');
+  assert.match(appJs, /renderRelinkBatchList\(phRows\);/, 'the placeholder rows reuse the row renderer');
+  // apply re-lists in placeholder mode (no disk scan: no file yet)
+  assert.match(appJs, /if \(d\.mode === 'placeholder'\) \{/, 'apply branches on the mode');
+  assert.match(appJs, /renderRelinkBatchList\(templatePlaceholderRows\(\)\);/, 'apply re-lists what still needs a file');
+  // the auto hand-off after 📂 New
+  assert.match(appJs, /const ph = templatePlaceholderRows\(\)\.length;\s*\n\s*if \(ph\) \{\s*\n\s*toast\(t\('template\.relink\.prompt', \{ n: ph \}\), 'info', 6200\);\s*\n\s*void openRelinkBatch\(\);/, 'new-from-template auto-opens the wizard');
+  // the row actions: 📂 New + 🗑 delete (the house direct pattern)
+  assert.match(appJs, /mkBtn\(t\('template\.new'\), t\('template\.new\.title', \{ name: item\.name \}\), \(\) => newProjectFromTemplate\(item\.id\)\)/, 'every row carries 📂 New');
+  assert.match(appJs, /mkBtn\('🗑', t\('template\.delete\.title', \{ name: item\.name \}\), \(\) => deleteTemplateEntry\(item\.id\)\)/, 'every row carries 🗑 delete');
+  assert.match(appJs, /const \[entry\] = templateLibrary\.templates\.splice\(idx, 1\);/, 'delete is the house direct pattern');
+  assert.match(appJs, /empty\.classList\.toggle\('hidden', items\.length > 0\);/, 'the empty state toggles with the library');
+});
+
+test('S56-B: persistence - templates.json via the EXISTING userData IPC (no new IPC)', () => {
+  assert.match(appJs, /templateLibPath = ud \+ '\\\\templates\.json';/, 'the library is a dedicated userData file (the uiPrefsPath caching precedent)');
+  assert.match(appJs, /window\.api\.readProject\(await getTemplateLibraryPath\(\)\)/, 'read rides the existing readProject IPC');
+  assert.match(appJs, /window\.api\.writeProject\(await getTemplateLibraryPath\(\), res\.json\)/, 'write rides the existing writeProject IPC');
+  // the documented choice: a file, not a ui-prefs key (ui-prefs bloat note)
+  assert.match(appJs, /Why a file and NOT a ui-prefs key/, 'the persistence choice is documented');
+  // boot restore before the first render (the loadMacroLibrary precedent)
+  assert.match(appJs, /try \{ await loadTemplateLibrary\(\); \} catch \(e\) \{ \/\* library restore must never block boot \*\/ \}/, 'boot restores the library');
+  assert.match(appJs, /renderTemplateList\(\); \/\/ Sprint 56B: the template card's list \+ library state text/, 'boot paints the list');
+  // locale switch re-renders the rows (the renderMacroList pin above stays intact)
+  assert.match(appJs, /renderTemplateList\(\);\r?\n\s*\/\/ Sprint 54B \(task-97\)/, 'the locale switch re-renders the template list');
+});
+
+test('S56-B: i18n - the template keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'template.title', 'template.hint', 'template.save', 'template.save.title',
+    'template.idle', 'template.empty', 'template.row.summary',
+    'template.save.dialog.title', 'template.save.dialog.close.aria', 'template.save.dialog.close.title',
+    'template.name.label', 'template.desc.label', 'template.save.confirm', 'template.save.cancel',
+    'template.name.empty', 'template.saved', 'template.saved.status', 'template.save.warnings',
+    'template.save.fail', 'template.extract.fail', 'template.library.full',
+    'template.new', 'template.new.title', 'template.new.done', 'template.new.status',
+    'template.apply.fail', 'template.delete.title', 'template.deleted', 'template.relink.prompt',
+    'relink.batch.placeholder.intro', 'help.row.projtpl', 'help.row.projtpl.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'template\.new': '📂 新建'/);
+  assert.match(i18nJs, /'template\.row\.summary': '\{tracks\} 条轨道 · \{clips\} 个片段 · \{media\} 个占位素材'/);
+  assert.notEqual(i18nJs.match(/'template\.title': '([^']+)'/g)[1], "'template.title': '📋 Template library'");
+  // the help modal grows the template row
+  assert.match(appJs, /\[t\('help\.row\.projtpl'\), t\('help\.row\.projtpl\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Project template library \(S56-B\)/, 'the README bullet stands');
+});
+
+test('S56-B: ?dev=1 hooks expose the library GUI for automation parity', () => {
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  assert.match(dev[1], /openTemplateSaveDialog, closeTemplateSaveDialog, saveTemplateFromProject,/, 'the dialog entry points ride');
+  assert.match(dev[1], /newProjectFromTemplate, deleteTemplateEntry, TEMPLATES_MAX,/, 'the library actions + cap ride');
+  assert.match(dev[1], /getTemplateLibrary: \(\) => templateListEntries\(\)\.map\(x => \(\{ id: x\.id, name: x\.name \}\)\)/, 'the library read hook rides');
+});

@@ -64,6 +64,12 @@ import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, FIT_IDS, TRANSITION_NAM
 // addClipToTrack, ...) collide with the store's named imports above, so every
 // routed call site says macro.X explicitly.
 import * as macro from './macro.js';
+// Sprint 56B (task-99): the S56-A project-template engine (READ-ONLY this
+// sprint) - the gallery/save/new-from-template flows call extractTemplate /
+// applyTemplate / createLibrary / serializeLibrary / parseLibrary / listLibrary
+// through this namespace. Namespace import on purpose (the macro.js precedent):
+// the engine names are generic and the call sites say projectTemplate.X.
+import * as projectTemplate from './projectTemplate.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
   BRAND_PALETTES,
@@ -3439,6 +3445,9 @@ function wireLocale() {
       renderBatchNameFieldOptions(parseCsv(bsCsvText()).headers);
       bsRecompute();
     }
+    // Sprint 56B (task-99): the template card's rows + state text are
+    // t()-driven JS-built DOM too - re-render them on locale switch.
+    renderTemplateList();
     // Sprint 54B (task-97): the macro card's list rows + state text are
     // t()-driven JS-built DOM too - re-render them on locale switch.
     renderMacroList();
@@ -8189,7 +8198,10 @@ function wireDiskReport() {
 // down while the batch runs (Esc rides the wireKeys sweep via
 // closeRelinkBatch). The display name, tags and albums stay with the media
 // (the relinkMedia precedent: everything keys off the media entry).
-let relinkBatchDlg = null; // { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows, lastMissing, applying }
+// Sprint 56B (task-99): `mode` is 'disk' (the S26-C missing-file scan) or
+// 'placeholder' (a fresh "new from template" project's path:'' media rows -
+// same rows/pick/probe/relinkMediaBatch machinery, no disk scan).
+let relinkBatchDlg = null; // { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows, lastMissing, applying, mode }
 
 function relinkKindBadge(kind) {
   if (kind === 'audio') return 'AUDIO';
@@ -8270,7 +8282,7 @@ function buildRelinkBatchDialog() {
   root.appendChild(box);
   document.body.appendChild(root);
 
-  relinkBatchDlg = { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows: [], lastMissing: [], applying: false };
+  relinkBatchDlg = { root, title, closeBtn, hint, status, list, applyBtn, cancelBtn, rows: [], lastMissing: [], applying: false, mode: 'disk' };
 
   closeBtn.addEventListener('click', closeRelinkBatch);
   cancelBtn.addEventListener('click', closeRelinkBatch);
@@ -8412,6 +8424,21 @@ async function openRelinkBatch() {
   d.root.setAttribute('aria-label', t('relink.batch.title'));
   d.root.classList.remove('hidden');
   renderRelinkBatchChrome();
+  // Sprint 56B (task-99): placeholder media (path:'', the template relink
+  // marker) ride this dialog directly - a fresh "new from template" project
+  // has nothing on disk yet, so the disk scan would only report "unsaved".
+  // The placeholder rows reuse the SAME row/pick/probe/relinkMediaBatch
+  // machinery (one pick per row, ONE undo step for the whole batch).
+  const phRows = templatePlaceholderRows();
+  if (phRows.length) {
+    d.mode = 'placeholder';
+    d.hint.textContent = t('relink.batch.placeholder.intro');
+    d.status.textContent = '';
+    renderRelinkBatchList(phRows);
+    updateRelinkBatchApplyLabel();
+    return;
+  }
+  d.mode = 'disk';
   d.status.textContent = t('relink.batch.scanning');
   d.list.textContent = '';
   updateRelinkBatchApplyLabel();
@@ -8512,13 +8539,20 @@ async function applyRelinkBatch() {
   d.status.textContent = '';
   toast(t('relink.batch.done', { applied: res.applied, skipped: skippedTotal }), res.applied ? 'good' : 'info', 5200);
   setStatus(t('relink.batch.status', { applied: res.applied, skipped: skippedTotal }));
-  // fresh scan: the report (and this dialog) reflect the new paths. A failed
-  // re-scan (diskReport null) leaves the pre-apply list on screen - the disk
-  // report's own status line carries the error.
-  await runDiskScan();
   d.applying = false;
-  if (diskReport) {
-    renderRelinkBatchList(diskReport.rows.filter(r => r.sizeBytes === null && r.mediaId && getMedia(r.mediaId)));
+  if (d.mode === 'placeholder') {
+    // Sprint 56B: placeholder mode re-lists what STILL needs a file (relinked
+    // rows now carry real paths; the list empties to the "no missing" message).
+    // No disk scan: a fresh template project has no file yet.
+    renderRelinkBatchList(templatePlaceholderRows());
+  } else {
+    // fresh scan: the report (and this dialog) reflect the new paths. A failed
+    // re-scan (diskReport null) leaves the pre-apply list on screen - the disk
+    // report's own status line carries the error.
+    await runDiskScan();
+    if (diskReport) {
+      renderRelinkBatchList(diskReport.rows.filter(r => r.sizeBytes === null && r.mediaId && getMedia(r.mediaId)));
+    }
   }
   updateRelinkBatchApplyLabel();
 }
@@ -14458,6 +14492,8 @@ function openHelp() {
       [t('help.row.acb'), t('help.row.acb.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
+      // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
+      [t('help.row.projtpl'), t('help.row.projtpl.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -17199,6 +17235,428 @@ function wireMacroRecorder() {
   renderMacroCardState();
 }
 
+// ---------- 📋 Project Template Library (Sprint 56B, task-99) ----------
+// The GUI half of the S56-A project-template engine (renderer/js/projectTemplate.js,
+// READ-ONLY this sprint): a TEMPLATE is the project STRUCTURE (track layout,
+// format preset, effect defaults - mix / brand / subtitle style / chroma /
+// titles / transitions / keyframes - the intro/title sequence and the
+// media-bin organization) with every media FILE reference replaced by a
+// placeholder. Templates never carry media bytes and never carry file paths.
+//
+//  1. PLACEMENT (house decision, documented): the TEMPLATE GALLERY rides the
+//     Studio panel as a card (the S54-B macro-card / S40-B audio-chain card
+//     precedent) - a saved template must stay one click away while the user
+//     edits, which a modal would hide. 💾 Save as template (name + description
+//     dialog - the S31-B/S37-B/S54-B runtime-dialog precedent) captures the
+//     CURRENT project; every library row carries 📂 New (start a FRESH
+//     project from the template) + 🗑 delete (the house direct pattern,
+//     deleteMacroEntry: direct delete + toast, no confirm). The row preview =
+//     name + description + the track/clip/bin summary.
+//
+//  2. PERSISTENCE (documented choice): <userData>/templates.json - a dedicated
+//     file read/written through the EXISTING userData IPC (window.api.readProject
+//     / writeProject, the same pair readUiPrefs/writeUiPrefs rides), so NO new
+//     main.js/preload IPC was needed. Why a file and NOT a ui-prefs key (the
+//     macro library's choice): a template carries FULL bin metadata (the whole
+//     media inventory) and the engine's serializeLibrary/parseLibrary operate
+//     on the whole file text; ui-prefs is read-modify-WHOLE-file on every
+//     prefs write (locale, tour flag, queue, shortcuts...), so a large library
+//     there would bloat every unrelated write. Write is STRICT
+//     (serializeLibrary refuses a corrupt entry), read is LENIENT
+//     (parseLibrary skips a bad entry with a warning - one corrupt template
+//     never eats the library; an unreadable/missing file degrades to an empty
+//     library, the readUiPrefs precedent).
+//
+//  3. THE RE-ID CAVEAT (documented boundary): applyTemplate emits deterministic
+//     sequential ids (t1/c1/m1/mk1). That is safe ONLY for a FRESH project -
+//     merging a template INTO an existing project would collide with the live
+//     ids and need validate.js ensureId re-identification (the store has no
+//     public merge API). "📂 New from template" therefore ALWAYS starts a
+//     fresh project; merge-into-existing is OUT of scope (boundary).
+//     Persistent unique template ids ACROSS saves are this GUI's job (the
+//     engine header says so): the engine slugifies the name, so a collision
+//     with an existing library entry gets a -2/-3 suffix here.
+//
+//  4. INSTALL DECISION (documented): the applied project CANNOT ride
+//     deserialize() - validate.js normalizeProject DROPS media whose path is
+//     not an absolute local path, and the template's placeholder media carry
+//     path:'' ON PURPOSE (the relink marker). applyTemplate already validated
+//     + normalized everything (validateTemplate is the single gate), so the
+//     GUI installs directly: newProject() first (the store's own reset
+//     contract - history, selection, playhead, proxies, dirty, currentFile),
+//     then the state.project swap + the deserialize-shaped emit set.
+//
+//  5. RELINK HAND-OFF (documented): placeholder media ride the EXISTING S26-C
+//     batch-relink dialog - openRelinkBatch gained a placeholder mode that
+//     lists the path:'' media (same rows/pick/probe/relinkMediaBatch
+//     machinery, ONE undo step); "📂 New" auto-opens it when the template
+//     carried media.
+
+const TEMPLATES_MAX = 64;           // mirrors MACROS_MAX (the macro-card precedent)
+const TEMPLATE_NAME_MAX_UI = 120;   // mirrors macro.js MACRO_NAME_MAX (the engine caps names itself)
+const TEMPLATE_DESC_MAX_UI = 500;   // UI sanity cap (the engine accepts any trimmed string)
+
+let templateLibrary = null; // the parsed engine library { format, version, templates[] } or null (never loaded / unreadable)
+
+let templateLibPath = null;
+async function getTemplateLibraryPath() {
+  if (!templateLibPath) {
+    const ud = await window.api.userData();
+    templateLibPath = ud + '\\templates.json';
+  }
+  return templateLibPath;
+}
+
+async function loadTemplateLibrary() {
+  templateLibrary = null;
+  try {
+    const text = await window.api.readProject(await getTemplateLibraryPath());
+    const res = projectTemplate.parseLibrary(text); // LENIENT read (the engine's split)
+    if (res.ok) templateLibrary = res.library;
+    // not ok (first run / bad JSON / bad shape): stays null = empty library
+  } catch (e) {
+    templateLibrary = null; // unreadable file: the library degrades to empty
+  }
+}
+
+async function persistTemplateLibrary() {
+  if (!templateLibrary) return;
+  const res = projectTemplate.serializeLibrary(templateLibrary); // STRICT write
+  if (!res.ok) {
+    toast(t('template.save.fail', { message: res.errors.join(' ') }), 'bad', 6000);
+    return;
+  }
+  try {
+    await window.api.writeProject(await getTemplateLibraryPath(), res.json);
+  } catch (e) {
+    toast(t('template.save.fail', { message: e.message }), 'bad', 6000);
+  }
+}
+
+function templateListEntries() {
+  return templateLibrary && Array.isArray(templateLibrary.templates) ? templateLibrary.templates : [];
+}
+
+function findTemplateById(id) {
+  return templateListEntries().find(x => x && x.id === id) || null;
+}
+
+// The row preview projection: the track/clip/bin summary. The engine's
+// listLibrary gives the list projection (id/name/description/version) only -
+// the COUNTS ride the template itself (the library is in memory, no second
+// parse; listLibrary's junk tolerance already ran at parseLibrary time).
+function templateSummary(tpl) {
+  if (!tpl || typeof tpl !== 'object') return '';
+  const tracks = Array.isArray(tpl.project && tpl.project.tracks) ? tpl.project.tracks : [];
+  let clips = 0;
+  for (const tr of tracks) clips += Array.isArray(tr.clips) ? tr.clips.length : 0;
+  const media = Array.isArray(tpl.mediaBin && tpl.mediaBin.entries) ? tpl.mediaBin.entries.length : 0;
+  return t('template.row.summary', { tracks: tracks.length, clips, media });
+}
+
+function buildTemplateRow(item, tpl) {
+  const row = document.createElement('div');
+  row.className = 'macro-row template-row';
+  row.setAttribute('role', 'listitem'); // #template-list is role="list"
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const name = document.createElement('span');
+  name.className = 'macro-row-name';
+  name.textContent = item.name; // the engine's listLibrary projection (junk-tolerant)
+  if (item.description) name.title = item.description;
+  const summary = document.createElement('span');
+  summary.className = 'macro-row-meta';
+  summary.textContent = templateSummary(tpl);
+  info.append(name, summary);
+  if (item.description) {
+    const desc = document.createElement('span');
+    desc.className = 'template-row-desc';
+    desc.textContent = item.description;
+    info.appendChild(desc);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  actions.appendChild(mkBtn(t('template.new'), t('template.new.title', { name: item.name }), () => newProjectFromTemplate(item.id)));
+  actions.appendChild(mkBtn('🗑', t('template.delete.title', { name: item.name }), () => deleteTemplateEntry(item.id)));
+
+  row.append(info, actions);
+  return row;
+}
+
+function renderTemplateList() {
+  const host = $('template-list');
+  const empty = $('template-empty');
+  const stateEl = $('template-state');
+  if (!host || !empty) return;
+  // the gallery list rides the engine's listLibrary projection
+  const listRes = templateLibrary
+    ? projectTemplate.listLibrary(templateLibrary)
+    : { ok: true, items: [], warnings: [] }; // never loaded yet: empty gallery
+  const items = listRes.ok && Array.isArray(listRes.items) ? listRes.items : [];
+  const byId = new Map(templateListEntries().filter(x => x && typeof x.id === 'string').map(x => [x.id, x]));
+  host.innerHTML = '';
+  empty.classList.toggle('hidden', items.length > 0);
+  for (const item of items) host.appendChild(buildTemplateRow(item, byId.get(item.id)));
+  if (stateEl) stateEl.textContent = t('template.idle', { n: items.length });
+}
+
+// ---------- 💾 save as template (name + description dialog) ----------
+let templateSaveDlg = null; // { root, title, closeBtn, nameInput, descInput, confirmBtn, cancelBtn }
+
+function buildTemplateSaveDialog() {
+  const root = document.createElement('div');
+  root.id = 'template-save-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'template-save-title';
+  title.setAttribute('data-i18n', 'template.save.dialog.title');
+  title.textContent = t('template.save.dialog.title');
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'template-save-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  closeBtn.setAttribute('data-i18n-aria', 'template.save.dialog.close.aria');
+  closeBtn.setAttribute('data-i18n-title', 'template.save.dialog.close.title');
+  closeBtn.setAttribute('aria-label', t('template.save.dialog.close.aria'));
+  closeBtn.title = t('template.save.dialog.close.title');
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  // label.fld.wide + for= wiring: the existing .fld CSS styles the input, and
+  // the label gives it an accessible name (the rename-dialog precedent).
+  const nameLabel = document.createElement('label');
+  nameLabel.className = 'fld wide';
+  nameLabel.setAttribute('for', 'template-save-name');
+  const nameText = document.createElement('span');
+  nameText.setAttribute('data-i18n', 'template.name.label');
+  nameText.textContent = t('template.name.label');
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.id = 'template-save-name';
+  nameInput.spellcheck = false;
+  nameInput.maxLength = TEMPLATE_NAME_MAX_UI;
+  nameInput.setAttribute('data-autofocus', '');
+  nameLabel.append(nameText, nameInput);
+
+  const descLabel = document.createElement('label');
+  descLabel.className = 'fld wide';
+  descLabel.setAttribute('for', 'template-save-desc');
+  const descText = document.createElement('span');
+  descText.setAttribute('data-i18n', 'template.desc.label');
+  descText.textContent = t('template.desc.label');
+  const descInput = document.createElement('input');
+  descInput.type = 'text';
+  descInput.id = 'template-save-desc';
+  descInput.spellcheck = false;
+  descInput.maxLength = TEMPLATE_DESC_MAX_UI;
+  descLabel.append(descText, descInput);
+
+  body.append(nameLabel, descLabel);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'template-save-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-i18n', 'template.save.cancel');
+  cancelBtn.textContent = t('template.save.cancel');
+  const confirmBtn = document.createElement('button');
+  confirmBtn.id = 'template-save-confirm';
+  confirmBtn.className = 'tbtn accent big';
+  confirmBtn.type = 'button';
+  confirmBtn.setAttribute('data-i18n', 'template.save.confirm');
+  confirmBtn.textContent = t('template.save.confirm');
+  actions.append(cancelBtn, confirmBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  templateSaveDlg = { root, title, closeBtn, nameInput, descInput, confirmBtn, cancelBtn };
+
+  closeBtn.addEventListener('click', closeTemplateSaveDialog);
+  cancelBtn.addEventListener('click', closeTemplateSaveDialog);
+  confirmBtn.addEventListener('click', applyTemplateSaveDialog);
+  // The rename-dialog input precedent: keep global shortcuts - incl. Esc -
+  // out of the inputs; Enter confirms, Escape cancels. Esc from the dialog's
+  // buttons reaches the wireKeys sweep instead (which closes this dialog too).
+  const onKey = (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') { e.preventDefault(); applyTemplateSaveDialog(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeTemplateSaveDialog(); }
+  };
+  nameInput.addEventListener('keydown', onKey);
+  descInput.addEventListener('keydown', onKey);
+}
+
+function openTemplateSaveDialog() {
+  const d = templateSaveDlg;
+  if (!d) return;
+  if (templateListEntries().length >= TEMPLATES_MAX) {
+    toast(t('template.library.full', { max: TEMPLATES_MAX }), 'warn', 5200);
+    return;
+  }
+  // prefill the project name (extractTemplate falls back to it anyway)
+  d.nameInput.value = state.project && typeof state.project.name === 'string' ? state.project.name : '';
+  d.descInput.value = '';
+  d.root.classList.remove('hidden');
+  try { d.nameInput.focus({ preventScroll: true }); d.nameInput.select(); } catch (e) { /* never block on focus */ }
+}
+
+function closeTemplateSaveDialog() {
+  if (!templateSaveDlg) return;
+  templateSaveDlg.root.classList.add('hidden');
+}
+
+function applyTemplateSaveDialog() {
+  const d = templateSaveDlg;
+  if (!d) return;
+  const name = String(d.nameInput.value == null ? '' : d.nameInput.value).trim();
+  if (!name) { toast(t('template.name.empty'), 'warn'); return; } // keep the dialog open
+  const description = String(d.descInput.value == null ? '' : d.descInput.value).trim();
+  void saveTemplateFromProject(name, description);
+}
+
+async function saveTemplateFromProject(name, description) {
+  if (templateListEntries().length >= TEMPLATES_MAX) {
+    toast(t('template.library.full', { max: TEMPLATES_MAX }), 'warn', 5200);
+    return false;
+  }
+  const res = projectTemplate.extractTemplate(state.project, { name, description });
+  if (!res.template) {
+    toast(t('template.extract.fail'), 'bad', 6000);
+    return false;
+  }
+  // Persistent unique ids across saves (S56-B's documented job): the engine
+  // slugifies the name; a collision with an existing entry gets -2/-3/...
+  const used = new Set(templateListEntries().map(x => (x && typeof x.id === 'string') ? x.id : ''));
+  let id = res.template.id;
+  let n = 2;
+  while (used.has(id)) id = `${res.template.id}-${n++}`;
+  res.template.id = id; // the engine's output is a fresh object (non-mutating contract)
+  const libRes = projectTemplate.createLibrary([...templateListEntries(), res.template]); // STRICT write
+  if (!libRes.ok) {
+    toast(t('template.save.fail', { message: libRes.errors.join(' ') }), 'bad', 6000);
+    return false;
+  }
+  templateLibrary = libRes.library;
+  await persistTemplateLibrary();
+  closeTemplateSaveDialog();
+  renderTemplateList();
+  toast(t('template.saved', { name: res.template.name }), 'good', 5200);
+  setStatus(t('template.saved.status', { name: res.template.name }));
+  if (res.warnings.length) toast(t('template.save.warnings', { n: res.warnings.length }), 'warn', 6000);
+  return true;
+}
+
+function deleteTemplateEntry(id) {
+  // house pattern (deleteMacroEntry): direct delete + toast, no confirm
+  if (!templateLibrary || !Array.isArray(templateLibrary.templates)) return;
+  const idx = templateLibrary.templates.findIndex(x => x && x.id === id);
+  if (idx < 0) return;
+  const [entry] = templateLibrary.templates.splice(idx, 1);
+  void persistTemplateLibrary();
+  renderTemplateList();
+  toast(t('template.deleted', { name: entry.name }), 'info', 2200);
+}
+
+// ---------- 📂 new from template (fresh install + relink hand-off) ----------
+
+// The placeholder-media rows for the S26-C batch-relink dialog: every media
+// entry whose path is empty (the template relink marker), with its clip count
+// (the disk report's {mediaId, name, clipCount} row shape).
+function templatePlaceholderRows() {
+  const rows = [];
+  if (!state.project || !Array.isArray(state.project.media)) return rows;
+  const tracks = Array.isArray(state.project.tracks) ? state.project.tracks : [];
+  for (const m of state.project.media) {
+    if (!m || (typeof m.path === 'string' && m.path)) continue; // placeholders ONLY (path:'')
+    let clipCount = 0;
+    for (const tr of tracks) {
+      for (const c of Array.isArray(tr.clips) ? tr.clips : []) {
+        if (c.mediaId === m.id) clipCount++;
+      }
+    }
+    rows.push({ mediaId: m.id, name: m.name, clipCount });
+  }
+  return rows;
+}
+
+// INSTALL DECISION (documented above): the applied project is installed
+// directly - newProject() carries the store reset contract, then the
+// state.project swap + the deserialize-shaped emit set. deserialize() itself
+// would DROP the path:'' placeholder media (validate.js needs absolute paths).
+function installTemplateProject(project, warnings) {
+  newProject(); // history / selection / playhead / proxies / dirty / currentFile reset
+  state.project = project; // already validated + normalized by the engine (validateTemplate gate)
+  state.lastWarnings = Array.isArray(warnings) ? warnings.slice() : [];
+  emit('change'); emit('selection'); emit('playhead'); emit('media'); emit('preset');
+  if (state.lastWarnings.length) emit('warnings', state.lastWarnings);
+}
+
+function newProjectFromTemplate(id) {
+  const tpl = findTemplateById(id);
+  if (!tpl) return;
+  if (state.dirty && !confirm(t('proj.unsaved'))) return; // the doNew precedent
+  const res = projectTemplate.applyTemplate(tpl); // validates first; refuses, never half-applies
+  if (!res.ok) {
+    toast(t('template.apply.fail', { message: res.errors.join(' ') }), 'bad', 9000);
+    return;
+  }
+  installTemplateProject(res.project, res.warnings);
+  // the doNew session-cache resets (the caches are session-local to the OLD project)
+  clearSceneData();
+  clearWordAudioCache();
+  clearBeatGrids();
+  clearPacing();
+  acbResetSession();
+  clearAutosavePointer(); // a fresh project must never offer the old autosave back
+  renderMediaBin();
+  renderBrandPicker();
+  renderStudio();
+  renderSubs();
+  updateTitle();
+  refreshPreviewEmpty();
+  setStatus(t('template.new.status', { name: res.project.name }));
+  toast(t('template.new.done', { name: tpl.name }), 'good', 5200);
+  // RELINK HAND-OFF: the template's placeholder media ride the S26-C
+  // batch-relink wizard (placeholder mode lists them; ONE undo step).
+  const ph = templatePlaceholderRows().length;
+  if (ph) {
+    toast(t('template.relink.prompt', { n: ph }), 'info', 6200);
+    void openRelinkBatch();
+  }
+}
+
+function wireTemplateLibrary() {
+  buildTemplateSaveDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+  const save = $('template-save');
+  if (save) save.addEventListener('click', openTemplateSaveDialog);
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -17242,6 +17700,7 @@ async function boot() {
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
+  wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -17288,6 +17747,10 @@ async function boot() {
   // Sprint 54B (task-97): restore the macro library from ui-prefs BEFORE the
   // first card render so the list paints loaded (junk degrades to dropped).
   try { await loadMacroLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 56B (task-99): restore the template library from <userData>/templates.json
+  // BEFORE the first card render so the list paints loaded (LENIENT read: a
+  // corrupt entry is skipped; an unreadable/missing file degrades to empty).
+  try { await loadTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -17296,6 +17759,7 @@ async function boot() {
   refreshPreviewEmpty();
   updateTitle();
   renderMacroList(); // Sprint 54B: the macro card's list + idle state text
+  renderTemplateList(); // Sprint 56B: the template card's list + library state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -17461,7 +17925,13 @@ async function boot() {
       openMacroNameDialog, beginMacroRecording, stopMacroRecording,
       replayMacroLiteral, replayMacroBatch, renameMacroEntry, deleteMacroEntry,
       getMacroLibrary: () => macroLibrary.map(e => ({ id: e.id, name: e.name, ops: e.macro.ops.length, anchored: !!e.macro.anchor })),
-      getMacroRecordingAnchor: () => (macroRecordingAnchor ? { ...macroRecordingAnchor } : null)
+      getMacroRecordingAnchor: () => (macroRecordingAnchor ? { ...macroRecordingAnchor } : null),
+      // Sprint 56B (task-99): project template library GUI - the save dialog +
+      // the library actions + the library read for automation parity (the S56-A
+      // engine stays a pure import; the GUI entry points ride here).
+      openTemplateSaveDialog, closeTemplateSaveDialog, saveTemplateFromProject,
+      newProjectFromTemplate, deleteTemplateEntry, TEMPLATES_MAX,
+      getTemplateLibrary: () => templateListEntries().map(x => ({ id: x.id, name: x.name }))
     };
   }
 }

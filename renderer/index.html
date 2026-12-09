@@ -376,6 +376,25 @@
           <div id="macro-empty" class="beats-info" data-i18n="macro.empty">No macros yet — press ● Record, make your edits, then ■ Stop.</div>
         </div>
 
+        <!-- Sprint 56B (task-99): Project Template Library card - the S56-A
+             engine's gallery surface (renderer/js/projectTemplate.js, READ-ONLY
+             this sprint). SURFACE DECISION (documented): rides the Studio panel
+             as a card (the S54-B macro-card / S40-B audio-chain card precedent)
+             - a saved template must stay one click away while the user edits,
+             which a modal would hide. The rows are runtime-built; only the
+             fixed containers live here. #template-state is t()-at-render
+             (dynamic library text), so it carries NO data-i18n attribute. -->
+        <div class="card" id="template-card">
+          <div class="card-head" data-i18n="template.title">📋 Template library</div>
+          <div class="panel-hint" data-i18n="template.hint">Save the current project's structure - tracks, format, effect defaults and media-bin organization - as a template. Every media file becomes a placeholder you relink after starting fresh from a template. The library rides the app's templates.json file, never the .ncproj.</div>
+          <div class="macro-controls">
+            <button id="template-save" class="mini pill" data-i18n="template.save" data-i18n-title="template.save.title" title="Capture the current project's structure as a template (name + description dialog)">💾 Save as template</button>
+            <span id="template-state" class="macro-state" aria-live="polite"></span>
+          </div>
+          <div id="template-list" class="macro-list" role="list"></div>
+          <div id="template-empty" class="beats-info" data-i18n="template.empty">No templates yet — press 💾 Save as template to capture the current project's structure.</div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.promo">✨ Promo helpers</div>
           <div class="promo-list">
