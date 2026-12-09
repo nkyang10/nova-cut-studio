@@ -56,8 +56,8 @@
 | Sprint | Theme | Status |
 |---|---|---|
 | 93 | MCP server deepening (+ control panel) | 🟡 engine ✅ (task-155: S93-A landed 0bfbb84 — metadata plane: title+annotations on all 20 catalog tools, two-plane error taxonomy, byte-stable catalogue pin, legacy contract untouched; five tool classes DEFERRED with CLI evidence — no CLI library/macro/queue commands exist) + **S93-C sequenced post-S97-A:** a CLI library surface (library list/apply commands riding the nine engines through the existing mutateProject discipline) + the MCP tools that ride it (preset apply, macro, queue/batch to the extent the CLI can honestly expose) — the deepening's action plane |
-| 95 | Local scripting / macro API (+ scripting surface) | ⚪ planned (wave 1) |
-| 97 | Preset import / export (+ import/export UI) | ⚪ planned (wave 1) |
+| 95 | Local scripting / macro API (+ scripting surface) | 🟡 engine ✅ (task-156: scriptapi.js — mirrored op registry + typing table with drift pins, { \$row } data binding, bounded P7-parity unrolling, all-or-nothing library, safe-subset policy; 44 tests; commit 73e049d); GUI queued (S95-B) |
+| 97 | Preset import / export (+ import/export UI) | 🟡 engine ✅ (task-157: presetio.js — 9-library interchange bundle (order-independent bytes, honest manifest both ends), per-entry engine-normalizer validation, .cube export byte-identical to the LUT pack generator, symmetric no-local-paths rule; 51 tests; commit 8a0e3d4); GUI queued (S97-B) |
 | 99 | Phase-12 polish + audit (round 9) | ⚪ planned |
 | 100 | v2.10.0 release gate | ⚪ planned |
 
