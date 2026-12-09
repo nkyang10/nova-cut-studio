@@ -35,5 +35,6 @@ Each phase's themes are a **sketch, not a commitment**: every phase opens with a
 - Path-collision failures → wait 30s, retry once. No full `npm test` inside agent contracts.
 
 ## Status
-- Phase 6 (S45–52 → v2.4.0): 🟡 research round in progress.
-- Phases 7–15: ⚪ not started (roadmaps written at phase start from fresh research).
+- Phase 6 (S45–52 → v2.4.0): ✅ **SHIPPED v2.4.0** (tag 870d5eb, gate 1347/1347) — foundations & deferred debt: canvas/muted/status-chip AA, destructive overdub, cover-cap + sample-reload UX, recent projects, media-bin grouping, friction audit #2 (+ undo-cap 288MB follow-up).
+- Phase 7 (S53–60 → v2.5.0): 🟡 roadmap written (ROADMAP-S53-60.md), wave 1 dispatching — batch & automation: queue v2, macro recorder, batch-from-data, template library, unattended batch render, automation chains.
+- Phases 8–15: ⚪ not started (roadmaps written at phase start from fresh research).
