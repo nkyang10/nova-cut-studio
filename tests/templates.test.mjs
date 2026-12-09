@@ -310,3 +310,136 @@ test('overlayPhaseBoundary finds the lower-third split point, null elsewhere', (
   assert.equal(templates.overlayPhaseBoundary({ clips: [] }), null);
   assert.equal(templates.overlayPhaseBoundary({ clips: [{ mediaKind: 'overlay', start: 0, duration: 1 }] }), null, 'single phase -> null');
 });
+
+// =====================================================================
+// Sprint 34 (task-70) - the sponsor-block plan fragment. The bundle is
+// deliberately NOT a TEMPLATE_CATALOG entry (the catalog keeps its pure
+// card|overlay contract and every test above stays byte-stable); the tests
+// below pin the fragment's determinism, brand-awareness, timing split,
+// loudness mixPatch and the VOICE_PRESETS mirror.
+// =====================================================================
+const validate34 = await core('validate');
+
+test('the sponsor bundle stays outside the catalog (the catalog is byte-stable)', () => {
+  assert.deepEqual(templates.templateIds(), ['intro', 'outro', 'lowerthird', 'hook'], 'catalog ids unchanged');
+  assert.equal(templates.templateById('sponsor'), null, 'sponsor is not a catalog entry');
+  assert.equal(templates.buildTemplate('sponsor'), null);
+  assert.equal(templates.defaultTemplateOpts('sponsor'), null, 'the form pre-fill only knows catalog ids');
+  assert.equal(templates.SPONSOR_TEMPLATE.id, 'sponsor');
+  assert.equal(templates.SPONSOR_TEMPLATE.kind, 'bundle');
+  assert.equal(templates.SPONSOR_TEMPLATE.defaults, templates.SPONSOR_DEFAULTS);
+});
+
+test('buildSponsorBlock returns a deterministic card + lower-third bundle', () => {
+  // the house round-trip: the bundle's own defaults pre-filled must produce
+  // no warnings (build({}) alone warns on missing fields, like every template)
+  const full = {
+    text: templates.SPONSOR_DEFAULTS.title,
+    subtitle: templates.SPONSOR_DEFAULTS.subtitle,
+    handle: '',
+    duration: templates.SPONSOR_DEFAULTS.duration
+  };
+  const plan = templates.buildSponsorBlock(full);
+  assert.deepEqual(plan.warnings, [], 'defaults produce no warnings');
+  assert.equal(plan.clips.length, 2);
+  const [card, lt] = plan.clips;
+  // 1) the disclaimer card: the hook layout, brand defaults, half the duration
+  assert.equal(card.mediaKind, 'card');
+  assert.equal(card.cardOpts.layout, 'hook');
+  assert.equal(card.cardOpts.title, 'Paid promotion');
+  assert.equal(card.cardOpts.subtitle, 'Thanks to my sponsor for supporting this video');
+  assert.equal(card.start, 0);
+  // 2) the brand-safe lower third: one overlay over the footage that follows
+  assert.equal(lt.mediaKind, 'overlay');
+  assert.equal(lt.start, round3(card.duration));
+  assert.equal(round3(lt.start + lt.duration), plan.total);
+  assert.equal(lt.titlePatch.text, 'Sponsor', 'no handle -> the generic label');
+  // the titlePatch stays inside the store.makeClip clip.title contract
+  const baseTitle = store.makeClip({ id: 'm1', duration: 10 }, 0).title;
+  for (const k of Object.keys(baseTitle)) assert.ok(k in lt.titlePatch, `titlePatch missing key ${k}`);
+  for (const k of Object.keys(lt.titlePatch)) assert.ok(k in baseTitle, `titlePatch has unknown key ${k}`);
+  assert.ok(util.TITLE_ANIM_IDS.includes(lt.titlePatch.animation));
+  assert.ok(presets.BRAND_FONT_IDS.includes(lt.titlePatch.font));
+  // total = max(start + duration), ms-rounded (the standard plan contract)
+  const maxEnd = Math.max(...plan.clips.map(c => c.start + c.duration));
+  assert.ok(Math.abs(plan.total - maxEnd) < 1e-6);
+  // determinism + detachment
+  assert.deepStrictEqual(templates.buildSponsorBlock({ text: 'x', handle: 'nova' }), templates.buildSponsorBlock({ text: 'x', handle: 'nova' }));
+  const first = templates.buildSponsorBlock(full);
+  first.clips.push('junk'); first.warnings.push('junk'); first.mixPatch.voicePreset = 'hacked';
+  const second = templates.buildSponsorBlock(full);
+  assert.equal(second.clips.includes('junk'), false, 'plans are detached');
+  assert.equal(second.mixPatch.voicePreset, 'podcast', 'mutating one plan must not leak');
+});
+
+test('the sponsor bundle is brand-aware (palette rides card + lower third)', () => {
+  const pal = presets.paletteById('mint');
+  const plan = templates.buildSponsorBlock({ palette: 'mint', handle: 'nova' });
+  assert.equal(plan.clips[0].cardOpts.palette.id, 'mint');
+  assert.equal(plan.clips[1].titlePatch.bgColor, pal.accent, 'the lower third tints with the brand accent');
+  assert.equal(plan.clips[1].titlePatch.text, '@nova', 'the handle gains the @ prefix on the lower third');
+  // unknown palettes fall back with a warning (the house resolvePalette rule)
+  const bad = templates.buildSponsorBlock({ palette: 'no-such-palette' });
+  assert.equal(bad.clips[0].cardOpts.palette.id, presets.BRAND_PALETTES[0].id);
+  assert.ok(bad.warnings.some(w => /unknown/i.test(w)));
+  // no palette -> the lower third keeps the classic pink accent, no card palette key
+  const bare = templates.buildSponsorBlock({});
+  assert.equal(bare.clips[1].titlePatch.bgColor, '#FF8FC7');
+  assert.equal('palette' in bare.clips[0].cardOpts, false);
+});
+
+test('the sponsor bundle carries the loudness mixPatch and validates the voice preset', () => {
+  const def = templates.buildSponsorBlock({});
+  assert.deepEqual(def.mixPatch, { loudnorm: true, voicePreset: 'podcast' }, 'the default finishing patch');
+  const punchy = templates.buildSponsorBlock({ voicePreset: 'punchy' });
+  assert.deepEqual(punchy.mixPatch, { loudnorm: true, voicePreset: 'punchy' });
+  const bogus = templates.buildSponsorBlock({ voicePreset: 'kaboom' });
+  assert.deepEqual(bogus.mixPatch, { loudnorm: true, voicePreset: 'podcast' }, 'unknown presets fall back');
+  assert.ok(bogus.warnings.some(w => /unknown/i.test(w)), 'and warn');
+  // 'none' is accepted as "leave the voice preset alone"? No - the bundle
+  // always ships a finishing preset; 'none' just falls back to the default.
+  const none = templates.buildSponsorBlock({ voicePreset: 'none' });
+  assert.deepEqual(none.mixPatch, { loudnorm: true, voicePreset: 'podcast' });
+  // the mirror: SPONSOR_VOICE_PRESETS must equal validate.js VOICE_PRESETS
+  assert.deepEqual(templates.SPONSOR_VOICE_PRESETS, [...validate34.VOICE_PRESETS], 'templates.js mirrors validate.js');
+});
+
+test('the sponsor bundle clamps junk like every other template', () => {
+  const OPTS_JUNK = [
+    { duration: -5 },
+    { duration: 999 },
+    { duration: 'soon' },
+    { duration: 0.5 },                       // below the 2.4s bundle floor
+    { text: 'x'.repeat(300), subtitle: 'y'.repeat(200), handle: '@'.repeat(90) },
+    { start: -3, width: 10, height: 'abc' },
+    { text: '   ' }
+  ];
+  for (const opts of OPTS_JUNK) {
+    const plan = templates.buildSponsorBlock(opts);
+    assert.ok(Array.isArray(plan.warnings));
+    for (const w of plan.warnings) assert.equal(typeof w, 'string');
+    assert.equal(plan.clips.length, 2);
+    for (const c of plan.clips) {
+      assert.ok(c.start >= 0);
+      assert.ok(c.duration >= templates.MIN_DURATION - 1e-9 && c.duration <= templates.MAX_DURATION + 1e-9);
+    }
+    assert.ok(plan.clips[1].start >= plan.clips[0].start);
+    assert.ok(plan.total > 0);
+    assert.ok(plan.mixPatch && plan.mixPatch.loudnorm === true);
+  }
+  // the floor: a tiny duration extends to 2.4s with a warning, both halves >= 1.2s
+  const tiny = templates.buildSponsorBlock({ duration: 0.5 });
+  assert.ok(tiny.warnings.some(w => /2\.4/.test(w)), 'the bundle floor warns');
+  assert.ok(round3(tiny.total) >= 2.4 - 1e-9);
+  assert.ok(tiny.clips[0].duration >= 1.2 - 1e-9 && tiny.clips[1].duration >= 1.2 - 1e-9);
+  // absurd durations clamp to MAX like the rest of the engine
+  const huge = templates.buildSponsorBlock({ duration: 500 });
+  assert.ok(huge.warnings.some(w => /clamp/i.test(w)));
+  // text caps
+  const long = templates.buildSponsorBlock({ text: 'y'.repeat(500) });
+  assert.ok([...long.clips[0].cardOpts.title].length <= templates.MAX_TITLE_CHARS);
+  // negative start clamps to 0
+  assert.equal(templates.buildSponsorBlock({ start: -3 }).clips[0].start, 0);
+  // blank text falls back to the default headline
+  assert.equal(templates.buildSponsorBlock({ text: '   ' }).clips[0].cardOpts.title, 'Paid promotion');
+});

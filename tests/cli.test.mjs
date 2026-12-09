@@ -3067,3 +3067,315 @@ test('help documents the Sprint 29A autocut flags', () => {
     'an autocut --presets example must ride in help'
   );
 });
+
+// =====================================================================
+// Sprint 34 (task-70) - chapters + audio-for-asr. The chapters tests are
+// plain hermetic runs (the command never touches ffmpeg); the ASR tests use
+// this file's documented stub strategy: a --require preload that patches
+// child_process.spawn before cli.mjs loads + nonexistent NOVACUT_FFMPEG /
+// NOVACUT_FFPROBE binaries, so no real ffmpeg ever runs.
+// =====================================================================
+
+// Fixture: one video clip, a voice-role track with two media (one audio, one
+// video), a music track, and configurable project extras (markers, tracks...).
+const s34Project = (name, projectExtra = {}) => {
+  const p = nodePath.join(TMP, name);
+  const clipShape = (id, mediaId) => ({
+    id, mediaId, start: 0, inPoint: 0, duration: 6, speed: 1, volume: 1, opacity: 1, muted: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+  });
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 's34-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true, clips: [clipShape('clip_a', 'media_a')] },
+        { id: 'track_voice', kind: 'audio', name: 'Voice', role: 'voice', height: 48, muted: false, locked: false, visible: true,
+          clips: [clipShape('clip_v1', 'media_b'), clipShape('clip_v2', 'media_c')] },
+        { id: 'track_music', kind: 'audio', name: 'Music', role: 'music', height: 48, muted: false, locked: false, visible: true, clips: [] }
+      ],
+      media: [
+        { id: 'media_a', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 30, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null },
+        { id: 'media_b', path: `${MEDIA}/music.mp3`, name: 'music.mp3', kind: 'audio', duration: 12, width: 0, height: 0, fps: 30, hasVideo: false, hasAudio: true, thumbUrl: null },
+        { id: 'media_c', path: `${MEDIA}/clip2.mp4`, name: 'clip2.mp4', kind: 'video', duration: 20, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }
+      ],
+      subtitles: [],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', opacity: 1, animation: 'none', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null,
+      ...projectExtra
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+// ---------- chapters ----------
+test('chapters turns markers into timecoded chapters + a description skeleton (data-only)', () => {
+  const p = s34Project('s34-chapters.ncproj', {
+    markers: [
+      { id: 'm2', time: 75, label: 'the middle bit' },
+      { id: 'm1', time: 0, label: 'intro' },
+      { id: 'm3', time: 3725, label: '' }
+    ]
+  });
+  const r = run(['chapters', '--project', p]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  assert.equal(d.format, 'md');
+  // sorted, timecoded; the blank label falls back to the post-sort index
+  assert.deepEqual(d.chapters, [
+    { time: '0:00', title: 'intro' },
+    { time: '1:15', title: 'the middle bit' },
+    { time: '1:02:05', title: 'Chapter 3' }
+  ]);
+  assert.ok(d.description.includes('# s34-fixture'), 'the project name is the title');
+  assert.ok(d.description.includes('## Chapters') && d.description.includes('0:00 intro'));
+  assert.ok(d.description.includes('@your-handle') && d.description.includes('your-link-here'), 'placeholders ride');
+  assert.deepEqual(d.warnings, []);
+  assert.equal(d.out, undefined, 'data-only without --out');
+  // no 🤝 marker -> no sponsor slot
+  assert.ok(!d.description.includes('## Sponsor'));
+});
+
+test('chapters --out writes the skeleton; --format txt / --handle / --tags ride along', () => {
+  const p = s34Project('s34-chapters-out.ncproj', {
+    markers: [
+      { id: 'm1', time: 5, label: 'intro' },
+      { id: 'm2', time: 40, label: '🤝 Sponsor · @nova' }
+    ]
+  });
+  const out = nodePath.join(TMP, 's34-description.md');
+  const r = run(['chapters', '--project', p, '--out', out, '--format', 'txt', '--handle', 'novacut', '--tags', 'tips, vlog']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  assert.equal(d.format, 'txt');
+  assert.equal(d.out, nodePath.resolve(out));
+  assert.ok(fs.existsSync(out), '--out must write the file');
+  const text = fs.readFileSync(out, 'utf8');
+  assert.equal(text, d.description, 'the written file is exactly the skeleton');
+  assert.ok(!text.includes('#'), 'txt drops the markdown hashes');
+  assert.ok(text.includes('CHAPTERS'));
+  assert.ok(text.includes('- @novacut'), 'the handle replaces the placeholder');
+  assert.ok(text.includes('Tags: tips, vlog'));
+  // the 🤝 marker opens the sponsor slot AND rides the chapter list
+  assert.ok(text.includes('SPONSOR') || text.includes('Sponsor'), 'sponsor slot present');
+  assert.ok(text.includes('@nova'), 'the sponsor handle weaves into the slot');
+  assert.ok(d.chapters.some(c => c.title.includes('🤝')), 'the sponsor marker is also a chapter');
+  // an extension that does not match --format warns but still writes
+  const out2 = nodePath.join(TMP, 's34-description.txt');
+  const r2 = run(['chapters', '--project', p, '--out', out2, '--format', 'md']);
+  assert.equal(r2.code, 0);
+  assert.ok(r2.json.data.warnings.some(w => /extension/.test(w)), 'mismatched extension warns');
+});
+
+test('chapters rejects junk --format (exit 2), warns on no markers, and is read-only', () => {
+  const p = s34Project('s34-chapters-junk.ncproj', { markers: [{ id: 'm1', time: 2, label: 'x' }] });
+  const bad = run(['chapters', '--project', p, '--format', 'html']);
+  assert.equal(bad.code, 2);
+  assert.equal(bad.json.ok, false);
+  assert.match(bad.json.error, /md\|txt/);
+  assert.ok(Array.isArray(bad.json.warnings));
+  // no markers -> the chapters block warns but the skeleton still builds
+  const empty = s34Project('s34-chapters-empty.ncproj', { markers: [] });
+  const r = run(['chapters', '--project', empty]);
+  assert.equal(r.code, 0);
+  assert.deepEqual(r.json.data.chapters, []);
+  assert.ok(r.json.data.warnings.some(w => /no usable markers/.test(w)));
+  assert.ok(r.json.data.description.includes('No chapters yet'));
+  // READ-ONLY: the project file never changes
+  const before = fs.readFileSync(p, 'utf8');
+  run(['chapters', '--project', p, '--out', nodePath.join(TMP, 's34-ro.md')]);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'chapters must never write the project');
+  // missing project -> standard exit 2
+  const missing = run(['chapters', '--project', nodePath.join(TMP, 'no-such-project.ncproj')]);
+  assert.equal(missing.code, 2);
+});
+
+// ---------- audio-for-asr (hermetic stub) ----------
+const S34_STUB = nodePath.join(TMP, 's34-ffmpeg-stub.cjs');
+fs.writeFileSync(S34_STUB, [
+  "'use strict';",
+  "// S34 test stub: patches child_process.spawn before cli.mjs loads (via --require).",
+  "const cp = require('child_process');",
+  "const fs = require('fs');",
+  "const { EventEmitter } = require('events');",
+  "function stubChild(exitCode, stderrText) {",
+  "  const c = new EventEmitter();",
+  "  c.stdout = new EventEmitter();",
+  "  c.stderr = new EventEmitter();",
+  "  c.kill = () => {};",
+  "  setImmediate(() => {",
+  "    if (stderrText) c.stderr.emit('data', Buffer.from(stderrText));",
+  "    c.emit('close', exitCode);",
+  "  });",
+  "  return c;",
+  "}",
+  "cp.spawn = function (bin, argv) {",
+  "  const a = Array.isArray(argv) ? argv : [];",
+  "  // the ASR render is the only ffmpeg call audio-for-asr makes (-ar 48000)",
+  "  if (process.env.NC_TEST_ASR_FAIL === '1' && a.includes('48000')) {",
+  "    return stubChild(1, 'Error while opening input file');",
+  "  }",
+  "  // success: the last argv token is the output path (cli runFfmpeg shape)",
+  "  const outPath = a.length ? a[a.length - 1] : '';",
+  "  try { if (outPath) fs.writeFileSync(outPath, Buffer.alloc(2048, 0x77)); } catch (e) { /* the CLI reports the missing output */ }",
+  "  return stubChild(0, '');",
+  "};"
+].join('\n'));
+const runStub34 = (args, envExtra = {}) => {
+  const env = {
+    ...process.env,
+    // this file's existing stubbing pattern: binaries that do not exist. The
+    // --require hook replaces child_process.spawn, so nothing touches them.
+    NOVACUT_FFMPEG: nodePath.join(TMP, 'no-such-ffmpeg.exe'),
+    NOVACUT_FFPROBE: nodePath.join(TMP, 'no-such-ffprobe.exe'),
+    ...envExtra
+  };
+  const r = spawnSync(process.execPath, ['--require', S34_STUB, CLI, ...args], { encoding: 'utf8', maxBuffer: 1 << 26, env });
+  let json = null; try { json = JSON.parse((r.stdout || '').trim()); } catch {}
+  return { code: r.status, json, stdout: r.stdout, stderr: r.stderr };
+};
+
+test('audio-for-asr renders a single media to the exact --out path', () => {
+  const p = s34Project('s34-asr-single.ncproj');
+  const out = nodePath.join(TMP, 's34-asr-single.wav');
+  const r = runStub34(['audio-for-asr', '--project', p, '--media', 'clip1.mp4', '--out', out]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  assert.equal(d.out, out, 'a single media writes exactly to --out');
+  assert.equal(d.sampleRate, 48000);
+  assert.equal(d.channels, 1);
+  assert.equal(d.media.length, 1);
+  assert.equal(d.media[0].name, 'clip1.mp4');
+  assert.equal(d.media[0].out, out);
+  assert.deepEqual(d.warnings, []);
+  assert.ok(fs.existsSync(out), 'the stub wrote the wav');
+});
+
+test('audio-for-asr --media all selects voice-track media; several render -N wavs', () => {
+  const p = s34Project('s34-asr-all.ncproj');
+  const out = nodePath.join(TMP, 's34-asr-all.wav');
+  const r = runStub34(['audio-for-asr', '--project', p, '--media', 'all', '--out', out]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const d = r.json.data;
+  // the voice-role track carries media_b (music.mp3) + media_c (clip2.mp4);
+  // the video-track media (clip1.mp4) is NOT selected, and track order/clip
+  // order decides the -N suffixes
+  assert.ok(Array.isArray(d.out), 'several media -> one out per media');
+  assert.equal(d.out.length, 2);
+  assert.equal(d.out[0], nodePath.join(TMP, 's34-asr-all-1.wav'));
+  assert.equal(d.out[1], nodePath.join(TMP, 's34-asr-all-2.wav'));
+  assert.deepEqual(d.media.map(m => m.name), ['music.mp3', 'clip2.mp4']);
+  for (const f of d.out) assert.ok(fs.existsSync(f), `the stub wrote ${f}`);
+  // media by id works the same as by name
+  const byId = runStub34(['audio-for-asr', '--project', p, '--media', 'media_b', '--out', nodePath.join(TMP, 's34-asr-id.wav')]);
+  assert.equal(byId.code, 0, byId.json && byId.json.error);
+  assert.equal(byId.json.data.media[0].name, 'music.mp3');
+});
+
+test('audio-for-asr usage problems are standard exit-2 errors', () => {
+  const p = s34Project('s34-asr-usage.ncproj');
+  const out = nodePath.join(TMP, 's34-asr-usage.wav');
+  // missing --media / --out
+  assert.equal(runStub34(['audio-for-asr', '--project', p, '--out', out]).code, 2);
+  assert.equal(runStub34(['audio-for-asr', '--project', p, '--media', 'clip1.mp4']).code, 2);
+  // --out must be a .wav (the sfx convention)
+  const badExt = runStub34(['audio-for-asr', '--project', p, '--media', 'clip1.mp4', '--out', nodePath.join(TMP, 'x.mp3')]);
+  assert.equal(badExt.code, 2);
+  assert.match(badExt.json.error, /\.wav/);
+  // unknown media reference
+  const unknown = runStub34(['audio-for-asr', '--project', p, '--media', 'nope.mp4', '--out', out]);
+  assert.equal(unknown.code, 2);
+  assert.match(unknown.json.error, /media not found/);
+  // --media all with no voice-track media
+  const noVoice = s34Project('s34-asr-novoice.ncproj', {
+    tracks: [
+      { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true, clips: [] },
+      { id: 'track_music', kind: 'audio', name: 'Music', role: 'music', height: 48, muted: false, locked: false, visible: true, clips: [] }
+    ]
+  });
+  const nv = runStub34(['audio-for-asr', '--project', noVoice, '--media', 'all', '--out', out]);
+  assert.equal(nv.code, 2);
+  assert.match(nv.json.error, /no voice-track media/);
+  // selected media with no audio stream at all
+  const imgOnly = s34Project('s34-asr-image.ncproj', {
+    media: [
+      { id: 'media_img', path: `${MEDIA}/still.png`, name: 'still.png', kind: 'image', duration: 5, width: 1920, height: 1080, fps: 30, hasVideo: false, hasAudio: false, thumbUrl: null }
+    ],
+    tracks: [
+      { id: 'track_voice', kind: 'audio', name: 'Voice', role: 'voice', height: 48, muted: false, locked: false, visible: true,
+        clips: [{ id: 'clip_i', mediaId: 'media_img', start: 0, inPoint: 0, duration: 5, speed: 1, volume: 1, opacity: 1, muted: false,
+          transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+          title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null }] }
+    ]
+  });
+  const io = runStub34(['audio-for-asr', '--project', imgOnly, '--media', 'all', '--out', out]);
+  assert.equal(io.code, 2);
+  assert.match(io.json.error, /no audio/);
+  // media file missing on disk is a usage error, not an ffmpeg failure
+  const ghost = s34Project('s34-asr-ghost.ncproj', {
+    media: [
+      { id: 'media_ghost', path: nodePath.join(TMP, 'ghost-file.mp4'), name: 'ghost.mp4', kind: 'video', duration: 10, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }
+    ]
+  });
+  const gh = runStub34(['audio-for-asr', '--project', ghost, '--media', 'ghost.mp4', '--out', out]);
+  assert.equal(gh.code, 2);
+  assert.match(gh.json.error, /not found on disk/);
+  // missing project
+  assert.equal(runStub34(['audio-for-asr', '--project', nodePath.join(TMP, 'nope.ncproj'), '--media', 'all', '--out', out]).code, 2);
+});
+
+test('audio-for-asr skips silent/image media with a warning; ffmpeg failure is exit 3', () => {
+  // voice track = one image (skipped with a warning) + one real audio media
+  const mixed = s34Project('s34-asr-mixed.ncproj', {
+    media: [
+      { id: 'media_img', path: `${MEDIA}/still.png`, name: 'still.png', kind: 'image', duration: 5, width: 1920, height: 1080, fps: 30, hasVideo: false, hasAudio: false, thumbUrl: null },
+      { id: 'media_b', path: `${MEDIA}/music.mp3`, name: 'music.mp3', kind: 'audio', duration: 12, width: 0, height: 0, fps: 30, hasVideo: false, hasAudio: true, thumbUrl: null }
+    ],
+    tracks: [
+      { id: 'track_voice', kind: 'audio', name: 'Voice', role: 'voice', height: 48, muted: false, locked: false, visible: true,
+        clips: [
+          { id: 'clip_i', mediaId: 'media_img', start: 0, inPoint: 0, duration: 5, speed: 1, volume: 1, opacity: 1, muted: false,
+            transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+            title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null },
+          { id: 'clip_v1', mediaId: 'media_b', start: 5, inPoint: 0, duration: 6, speed: 1, volume: 1, opacity: 1, muted: false,
+            transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+            title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null }
+        ] }
+    ]
+  });
+  const out = nodePath.join(TMP, 's34-asr-mixed.wav');
+  const r = runStub34(['audio-for-asr', '--project', mixed, '--media', 'all', '--out', out]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.out, out, 'one usable media -> the exact --out path');
+  assert.ok(r.json.data.warnings.some(w => /still\.png/.test(w) && /skipped/.test(w)), 'the image is skipped with a warning');
+  // ffmpeg failure: the standard exit-3 shape with the stderr tail
+  const p = s34Project('s34-asr-fail.ncproj');
+  const fail = runStub34(
+    ['audio-for-asr', '--project', p, '--media', 'clip1.mp4', '--out', nodePath.join(TMP, 's34-asr-fail.wav')],
+    { NC_TEST_ASR_FAIL: '1' }
+  );
+  assert.equal(fail.code, 3, `ffmpeg failure must exit 3, got ${fail.code}: ${fail.stdout}`);
+  assert.equal(fail.json.ok, false);
+  assert.equal(fail.json.command, 'audio-for-asr');
+  assert.match(fail.json.error, /ffmpeg ASR audio export failed/);
+  assert.ok(Array.isArray(fail.json.warnings));
+});
+
+test('help documents the Sprint 34 commands', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  assert.ok(r.json.data.commands.includes('chapters'), 'help lists chapters');
+  assert.ok(r.json.data.commands.includes('audio-for-asr'), 'help lists audio-for-asr');
+  const notes = (r.json.data.notes || []).join('\n');
+  assert.match(notes, /chapters --project P/);
+  assert.match(notes, /audio-for-asr --project P/);
+  assert.ok(
+    (r.json.data.examples || []).some(e => /audio-for-asr/.test(e)),
+    'an audio-for-asr example must ride in help'
+  );
+});

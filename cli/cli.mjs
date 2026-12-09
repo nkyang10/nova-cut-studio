@@ -155,6 +155,15 @@ try {
   coversLib = await import(pathToFileURL(CORE + 'covers.js').href);
 } catch { /* optional module */ }
 
+// Upload-metadata engine (renderer/js/uploadmeta.js, Sprint 34). Loaded
+// optionally like the engines above: `chapters` then reports "uploadmeta
+// module unavailable" (exit 2) instead of taking down every other command at
+// startup. Pure + deterministic (no imports at all).
+let uploadmetaLib = null;
+try {
+  uploadmetaLib = await import(pathToFileURL(CORE + 'uploadmeta.js').href);
+} catch { /* optional module */ }
+
 // Media & Project Organization engine (renderer/js/mediaorg.js, Sprint 18A;
 // recipe surface added in Sprint 25). Loaded optionally like the engines
 // above: the recipe broll-suggest step then reports "media-organization module
@@ -206,7 +215,7 @@ const COMMANDS = [
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'transcript-import', 'transcript-clean', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
-  'sfx', 'tts', 'shorts', 'recipe', 'covers'
+  'sfx', 'tts', 'shorts', 'recipe', 'covers', 'chapters', 'audio-for-asr'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -638,7 +647,10 @@ function cmdHelp() {
       'node cli/cli.mjs recipe --check my-pack.ncrecipe',
       'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run',
       'node cli/cli.mjs covers --template bold-banner --size youtube --headline "10 Tips Tonight" --palette candy',
-      'node cli/cli.mjs covers --headline "10 Tips Tonight" --variants 3'
+      'node cli/cli.mjs covers --headline "10 Tips Tonight" --variants 3',
+      'node cli/cli.mjs chapters --project project.ncproj --format md',
+      'node cli/cli.mjs chapters --project project.ncproj --out description.md --handle mychannel --tags "tips,beauty"',
+      'node cli/cli.mjs audio-for-asr --project project.ncproj --media all --out asr.wav'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
@@ -658,7 +670,9 @@ function cmdHelp() {
       'shorts Sprint 24A (Repurposing Pipeline): --materialize applies each planned short to the project as its own new video track (GUI semantics mirrored: track named after the suggested title, clips contiguous from 0, speed/volume/opacity/muted/transform copied from the source clip, duration clamped to the remaining media source, missing media skips the sub-range with a warning); each materialized clip gets its 9:16 reframe fit from the pipeline plan - blur by default when the project aspect differs from the 1080x1920 target, cover crops, --fit blur|cover overrides. Saves unless --no-save; --dry-run previews the counts (materialized.applied=false) without writing. --export-queue emits per-short export job specs into data.jobs ({order,targetName,score,start,end,duration,suggestedTitle,captionStyle,clips:[{clipId,start,duration,inPoint,fit,transform?}],exportSpec:{targetName,width,height,fps,codec:"auto"},warnings}) - actual queue execution is GUI-side (the export queue owns rendering; the CLI never renders jobs). data shape: { shorts, summary, materialized?, jobs?, warnings }.',
       'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
       'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip. Sprint 25 added four engine ops: filler-clean (the transcript-clean command: filler/pause cuts planned from the caption transcript; args fillers/min-pause/pad), shorts-materialize (shorts --materialize: apply the planned shorts as 9:16 reframe tracks; args count/target-sec/min-sec/max-sec/fit), cover-generate (the covers command: the cover plan rides in the STEP RESULT - covers are deliverables, not project state, and nothing is written; args template/size/headline/subtext/number/palette/variant/before/after/caption/variants) and broll-suggest (mediaorg suggestBroll: read-only rated B-roll candidates from the media library; args rating-min/limit/kinds/exclude-media-ids).',
-      'covers plans cover/thumbnail layouts with the Cover Studio engine (renderer/js/covers.js): pure + deterministic, no --project needed and nothing is ever written (covers are deliverables, not project state). --template bold-banner|face-circle|arrow-callout|split-compare|big-number and --size youtube|shorts|igSquare|igPortrait are strict (exit 2 on typos); --headline/--subtext/--caption/--before/--after/--number are text the engine caps/repairs with warnings; --palette takes a brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {from,to,accent,ink} JSON object; --variant N is the single-plan A/B index (odd -> mirrored layout); --variants N (1..5) emits the deterministic A/B variant set instead. data { mode, plan, fileName, warnings } or { mode:"variants", count, variants:[{name,fileName,plan}], warnings }.'
+      'covers plans cover/thumbnail layouts with the Cover Studio engine (renderer/js/covers.js): pure + deterministic, no --project needed and nothing is ever written (covers are deliverables, not project state). --template bold-banner|face-circle|arrow-callout|split-compare|big-number and --size youtube|shorts|igSquare|igPortrait are strict (exit 2 on typos); --headline/--subtext/--caption/--before/--after/--number are text the engine caps/repairs with warnings; --palette takes a brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {from,to,accent,ink} JSON object; --variant N is the single-plan A/B index (odd -> mirrored layout); --variants N (1..5) emits the deterministic A/B variant set instead. data { mode, plan, fileName, warnings } or { mode:"variants", count, variants:[{name,fileName,plan}], warnings }.',
+      'chapters --project P [--format md|txt] [--out F] [--handle H] [--tags "a,b"] turns the project markers into upload chapters (renderer/js/uploadmeta.js: sorted, mm:ss / hh:mm:ss timecodes, blank labels become "Chapter N", junk markers skipped) and builds the upload description skeleton (title, chapters block, handle/link placeholders, optional Tags line, and the sponsor-disclaimer slot when a 🤝 sponsor marker exists). READ-ONLY - the project file is never written. data { chapters: [{time, title}], description, warnings, format, out? }: --out writes the description text to the file, otherwise the command is data-only; --format other than md|txt is a usage error (exit 2).',
+      'audio-for-asr --project P --media <nameOrId|all> --out W.wav exports the speech audio as a 48 kHz mono WAV (pcm_s16le) for an EXTERNAL local ASR (whisper etc.) - no model is bundled, the wav is the hand-off. --media all selects every media referenced by clips on voice-role tracks; --out is required and must be a .wav (sfx convention); several usable media render one wav each ("<out stem>-N.wav", N = 1-based among the rendered media), a single media writes exactly to --out. data { out (string | string[]), media: [{id, name, out}], sampleRate, channels, warnings }. Exit 2 on usage problems (missing flags, unknown media, no audio stream, missing file on disk), 3 on ffmpeg failure.'
     ]
   };
 }
@@ -3763,6 +3777,139 @@ async function cmdCovers(args, command) {
   };
 }
 
+// ---------- chapters & description (Sprint 34, task-70) ----------
+// READ-ONLY command: the project file is never written (no mutateProject).
+// The chapters block comes from the project markers (uploadmeta.js
+// chaptersFromProject: sorted, mm:ss / hh:mm:ss timecodes, junk markers
+// skipped) and the text from descriptionSkeleton (title + chapters block +
+// handle/link placeholders + tags line + the 🤝 sponsor-disclaimer slot).
+// --out writes the description text (mkdir + write); without --out the
+// command is data-only.
+function requireUploadmeta() {
+  if (!uploadmetaLib || typeof uploadmetaLib.chaptersFromProject !== 'function'
+    || typeof uploadmetaLib.descriptionSkeleton !== 'function') {
+    throw new CliError('uploadmeta module unavailable (renderer/js/uploadmeta.js)');
+  }
+  return uploadmetaLib;
+}
+
+async function cmdChapters(args, command) {
+  requireUploadmeta();
+  loadProject(args, command);
+  const project = store.state.project;
+  const formatRaw = args.format === undefined || args.format === true
+    ? 'md'
+    : String(args.format).trim().toLowerCase();
+  if (formatRaw !== 'md' && formatRaw !== 'txt') {
+    throw new CliError(`--format must be md|txt (got ${args.format === true ? '' : String(args.format)})`);
+  }
+  const chapters = uploadmetaLib.chaptersFromProject(project);
+  const opts = { format: formatRaw, chapters: true };
+  if (args.handle !== undefined && args.handle !== true) opts.handle = String(args.handle);
+  if (args.tags !== undefined && args.tags !== true) opts.tags = String(args.tags);
+  const description = uploadmetaLib.descriptionSkeleton(project, opts);
+  const warnings = [];
+  if (!chapters.length) {
+    warnings.push('no usable markers - the chapters block is empty (add markers with `marker --add <sec> --label <text>`)');
+  }
+  const data = { chapters, description, warnings, format: formatRaw };
+  if (args.out !== undefined && args.out !== true) {
+    const outPath = String(args.out);
+    const ext = extOf(outPath);
+    if (ext && ext !== '.' + formatRaw) {
+      warnings.push(`--out extension "${ext}" does not match --format ${formatRaw}`);
+    }
+    try {
+      const abs = nodePath.resolve(outPath);
+      fs.mkdirSync(nodePath.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, description, 'utf8');
+      data.out = abs;
+    } catch (e) {
+      throw new CliError(`failed to write ${outPath}: ${e.message}`);
+    }
+  }
+  return data;
+}
+
+// ---------- audio-for-asr (Sprint 34, task-70) ----------
+// Exports the project's speech audio as a 48 kHz mono WAV for an EXTERNAL
+// local ASR (whisper etc.) - the NO-model-bundled stance: the wav is the
+// hand-off, transcription stays on the creator's own tooling. sfx-command
+// pattern: --out is REQUIRED and must be a .wav; ffmpeg renders with
+// pcm_s16le; a failed run is reported, never hidden.
+// --media <nameOrId|all>: one media, or every media referenced by clips on
+// voice-role tracks (track.role === 'voice', the voiceover convention).
+// Several usable media -> one wav per media: the out path with "-N" inserted
+// before the extension (N = 1-based index among the rendered media); a single
+// media writes exactly to --out. Exit 2 on usage problems (missing flags,
+// unknown media, no audio anywhere, missing file on disk); exit 3 on ffmpeg
+// failure (house codes).
+const ASR_SAMPLE_RATE = 48000;
+
+async function cmdAudioForAsr(args, command) {
+  loadProject(args, command);
+  const project = store.state.project;
+  const mediaRef = need(args, 'media', command);
+  const outPath = need(args, 'out', command);
+  if (extOf(outPath) !== '.wav') {
+    throw new CliError(`--out must be a .wav path for audio-for-asr (got ${outPath})`);
+  }
+  let selected = [];
+  if (String(mediaRef).trim().toLowerCase() === 'all') {
+    const seen = new Set();
+    for (const track of project.tracks || []) {
+      if (!track || track.role !== 'voice') continue;
+      for (const clip of track.clips || []) {
+        const m = (project.media || []).find(x => x && x.id === clip.mediaId);
+        if (m && !seen.has(m.id)) { seen.add(m.id); selected.push(m); }
+      }
+    }
+    if (!selected.length) {
+      throw new CliError('no voice-track media found; pass --media <nameOrId> or move clips onto a voice-role track');
+    }
+  } else {
+    selected = [resolveMedia(mediaRef, command)];
+  }
+  const warnings = [];
+  const usable = [];
+  for (const m of selected) {
+    const hasAudio = m.kind === 'audio' || (m.kind === 'video' && m.hasAudio !== false);
+    if (!hasAudio) warnings.push(`${m.name || m.id}: no audio stream - skipped`);
+    else usable.push(m);
+  }
+  if (!usable.length) {
+    throw new CliError('the selected media has no audio; pick media with an audio stream');
+  }
+  const outStem = outPath.slice(0, outPath.length - extOf(outPath).length);
+  const outExt = extOf(outPath);
+  fs.mkdirSync(nodePath.dirname(nodePath.resolve(outPath)), { recursive: true });
+  const results = [];
+  for (let i = 0; i < usable.length; i++) {
+    const m = usable[i];
+    if (!fs.existsSync(m.path)) {
+      throw new CliError(`media file not found on disk: ${m.path}`);
+    }
+    const target = usable.length === 1 ? outPath : `${outStem}-${i + 1}${outExt}`;
+    const argv = ['-i', m.path, '-vn', '-ac', '1', '-ar', String(ASR_SAMPLE_RATE), '-c:a', 'pcm_s16le', target];
+    const { code, stderr } = await runFfmpeg(argv, Number(m.duration) || 0, command);
+    if (code !== 0) {
+      const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
+      throw new CliError(`ffmpeg ASR audio export failed on ${m.name || m.id} (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+    }
+    if (!fs.existsSync(target)) {
+      throw new CliError(`ffmpeg exited 0 but produced no output at ${target}`, 3);
+    }
+    results.push({ id: m.id, name: m.name, out: target });
+  }
+  return {
+    out: results.length === 1 ? results[0].out : results.map(r => r.out),
+    media: results,
+    sampleRate: ASR_SAMPLE_RATE,
+    channels: 1,
+    warnings
+  };
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -3800,6 +3947,8 @@ async function run(command, args) {
     case 'shorts': return cmdShorts(args, command);
     case 'recipe': return cmdRecipe(args, command);
     case 'covers': return cmdCovers(args, command);
+    case 'chapters': return cmdChapters(args, command);
+    case 'audio-for-asr': return cmdAudioForAsr(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

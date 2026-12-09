@@ -124,7 +124,11 @@
           <button id="btn-subs-punchy" class="mini pill" data-i18n="subs.punchy" data-i18n-title="subs.punchy.title" title="Break cues into short punchy phrases (≤5 words)">✂ Punchy</button>
           <button id="btn-subs-autotime" class="mini pill" data-i18n="subs.autotime" data-i18n-title="subs.autotime.title" title="Estimate word timings from the audio under every cue (voiceover track first)">⏱ Time all cues</button>
           <button id="btn-subs-wordimport" class="mini pill" data-i18n="subs.wordimport" data-i18n-title="subs.wordimport.title" title="Import whisper-style word timings (.json) and align them onto the cues in order">⬆ Word timings</button>
+          <!-- Sprint 34 (task-70): ASR audio hand-off - 48 kHz mono wav for a local ASR (whisper etc.), then ⬆ Word timings imports the result -->
+          <button id="btn-subs-asr" class="mini pill" data-i18n="subs.asr" data-i18n-title="subs.asr.title" title="Export a 48 kHz mono wav of the speech audio for your local ASR (e.g. whisper), then import the result via ⬆ Word timings">🎙 ASR audio</button>
           <button id="btn-subs-export" class="mini pill" data-i18n="subs.export" data-i18n-title="subs.export.title" title="Download all cues as .srt or .vtt">⬇ Export</button>
+          <!-- Sprint 34 (task-70): upload metadata - markers become chapters; downloads the description skeleton -->
+          <button id="btn-subs-chapters" class="mini pill" data-i18n="subs.chapters" data-i18n-title="subs.chapters.title" title="Download the upload chapters + description skeleton built from your markers (markdown)">📄 Chapters</button>
           <select id="sub-export-fmt" class="toolbar-select" data-i18n-aria="subs.exportfmt.aria" data-i18n-title="subs.exportfmt.title" aria-label="Caption export format" title="Export format">
             <option value="srt">SRT</option>
             <option value="vtt">VTT</option>

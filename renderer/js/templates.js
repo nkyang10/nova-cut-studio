@@ -267,6 +267,119 @@ export const TEMPLATE_CATALOG = [
   }
 ];
 
+// ---------- Sponsor block (Sprint 34, task-70) ----------
+// The sponsor block is a template-plan FRAGMENT, not a TEMPLATE_CATALOG entry:
+// it bundles three deterministic pieces into one plan the GUI glue applies at
+// the playhead in a single action:
+//   1. a DISCLAIMER CARD (the 'hook' card layout - bold centred disclosure +
+//      accent bar - reused from cards.js so no new drawCard layout is needed),
+//   2. a BRAND-SAFE LOWER THIRD (one overlay clip in the brand palette accent,
+//      showing the sponsor @handle when given), and
+//   3. a LOUDNESS/VOICE mix patch { loudnorm: true, voicePreset } carried on
+//      plan.mixPatch. The loudness mechanism is the EXISTING project mix
+//      (validate.js MIX_DEFAULTS: mix.loudnorm + mix.voicePreset; the exporter
+//      runs loudnorm=I=-14:TP=-1.5:LRA=11 on the final mix and the fixed
+//      VOICE_PRESET_FILTERS chain on the combined voice signal). There is no
+//      clip-level loudness in the engine, so the GUI applies plan.mixPatch
+//      through store.setMix() - documented in the app.js glue.
+// SPONSOR_VOICE_PRESETS mirrors VOICE_PRESETS in validate.js (templates.js
+// stays pure: its only import remains presets.js); tests pin the mirror.
+export const SPONSOR_VOICE_PRESETS = ['podcast', 'punchy', 'asmr'];
+export const SPONSOR_DEFAULTS = {
+  title: 'Paid promotion',
+  subtitle: 'Thanks to my sponsor for supporting this video',
+  handle: '',
+  duration: 5,
+  voicePreset: 'podcast'
+};
+// Pseudo-template descriptor for the GUI list (kind 'bundle' = card + overlay
+// + mix patch). Deliberately NOT part of TEMPLATE_CATALOG: the catalog keeps
+// its pure card|overlay plan contract and every existing catalog test stays
+// byte-stable.
+export const SPONSOR_TEMPLATE = {
+  id: 'sponsor',
+  name: 'Sponsor block',
+  description: 'One-click paid-promotion segment: disclaimer card + brand-safe lower third + loud voice preset.',
+  kind: 'bundle',
+  defaults: SPONSOR_DEFAULTS
+};
+
+/**
+ * buildSponsorBlock(opts) - deterministic sponsor-block plan fragment.
+ * opts: { text?, subtitle?, handle?, duration?, start?, width, height,
+ * palette?|brand?, voicePreset? }. Returns the standard plan shape
+ * { clips, total, warnings } PLUS plan.mixPatch = { loudnorm: true,
+ * voicePreset }. Timeline layout: the disclaimer card occupies
+ * [start, start + duration/2); the lower-third overlay covers the following
+ * half. Total duration floors at 2.4s so both halves stay readable.
+ * build() stays pure: same opts -> deep-equal plan.
+ */
+export function buildSponsorBlock(opts = {}) {
+  const warnings = [];
+  const start = planStart(opts);
+  let duration = clampDuration(opts.duration, SPONSOR_DEFAULTS.duration, 'sponsor', warnings);
+  if (duration < 2.4) {
+    warnings.push('sponsor: duration extended to 2.4s so the disclaimer card and the lower third stay readable');
+    duration = 2.4;
+  }
+  duration = round3(duration);
+  const cardDur = round3(duration / 2);
+  const ltDur = round3(duration - cardDur);
+  const width = dim(opts.width, DEFAULT_WIDTH, 'sponsor', warnings);
+  const height = dim(opts.height, DEFAULT_HEIGHT, 'sponsor', warnings);
+  const palette = resolvePalette(opts.palette != null ? opts.palette : opts.brand, 'sponsor', warnings);
+  // 1) disclaimer card: the hook layout (bold centred text + accent bar)
+  const cardOpts = {
+    layout: 'hook',
+    title: textOr(opts.text, MAX_TITLE_CHARS, 'sponsor title', warnings, SPONSOR_DEFAULTS.title),
+    subtitle: opts.subtitle != null && String(opts.subtitle).trim()
+      ? capText(opts.subtitle, MAX_SUBTITLE_CHARS, 'sponsor subtitle', warnings)
+      : SPONSOR_DEFAULTS.subtitle,
+    width,
+    height,
+    confetti: 'low'
+  };
+  if (palette) cardOpts.palette = palette;
+  const clips = [{ mediaKind: 'card', cardOpts, start, duration: cardDur, transition: null }];
+  // 2) brand-safe lower third over the footage that follows the card. Single
+  // phase (slideup) on purpose: the sponsor handle is one short line and the
+  // glue does not need to split the underlying clip twice. Same patch shape
+  // as the lower third (clip.title contract of store.makeClip), accent-tinted
+  // with the brand palette so it is on-brand wherever the kit points.
+  const handle = opts.handle != null && String(opts.handle).trim()
+    ? capText(opts.handle, MAX_HANDLE_CHARS, 'sponsor handle', warnings)
+    : '';
+  const name = handle ? `@${handle}` : 'Sponsor';
+  const x = Math.round(width * 0.34);
+  const y = Math.round(height * 0.78);
+  const size = Math.round(Math.min(96, Math.max(24, width * 0.034)));
+  clips.push({
+    mediaKind: 'overlay',
+    titlePatch: {
+      on: true, text: name, x, y, size,
+      color: '#ffffff',
+      animation: 'slideup',
+      bg: true,
+      bgColor: palette ? palette.accent : '#FF8FC7',
+      bgOpacity: 0.85,
+      uppercase: false,
+      font: 'rounded'
+    },
+    start: round3(start + cardDur),
+    duration: ltDur
+  });
+  // 3) loudness/voice finishing patch (project mix mechanism - see above).
+  let voicePreset = SPONSOR_DEFAULTS.voicePreset;
+  if (opts.voicePreset != null && String(opts.voicePreset).trim() && String(opts.voicePreset).trim().toLowerCase() !== 'none') {
+    const v = String(opts.voicePreset).trim().toLowerCase();
+    if (SPONSOR_VOICE_PRESETS.includes(v)) voicePreset = v;
+    else warnings.push(`sponsor: voice preset "${v.slice(0, 30)}" is unknown - using "${SPONSOR_DEFAULTS.voicePreset}"`);
+  }
+  const plan = makePlan(clips, warnings);
+  plan.mixPatch = { loudnorm: true, voicePreset };
+  return plan;
+}
+
 export function templateIds() {
   return TEMPLATE_CATALOG.map(t => t.id);
 }

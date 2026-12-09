@@ -1355,6 +1355,40 @@ handle('sfx:generate', async (_e, payload) => {
   return { outPath: outResolved, seconds: spec.duration };
 });
 
+// ---------- ASR audio export (Sprint 34, task-70) ----------
+// The GUI's 🎙 Prepare audio for ASR button: renders one media's audio to a
+// 48 kHz mono WAV (pcm_s16le) for an EXTERNAL local ASR (whisper etc.) - no
+// model is bundled, the wav is the hand-off. Same confinement as sfx:generate:
+// the output may only land inside the app userData tree and must be a .wav.
+// The source must be an absolute local media path (the media:silences /
+// media:scenes policy) - the renderer passes media.path straight through.
+handle('media:exportAudio', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const src = typeof p.src === 'string' ? p.src.trim() : '';
+  if (!src || !path.isAbsolute(src)) {
+    throw new Error('media:exportAudio requires an absolute local media path');
+  }
+  if (!fs.existsSync(src)) {
+    throw new Error('media:exportAudio: source file not found: ' + src.slice(-200));
+  }
+  const outPath = typeof p.outPath === 'string' ? p.outPath.trim() : '';
+  if (!outPath) throw new Error('media:exportAudio requires an output path');
+  const userData = path.resolve(app.getPath('userData'));
+  const outResolved = path.resolve(outPath);
+  if (!isInsideDir(userData, outResolved)) {
+    throw new Error('ASR audio output must live inside the app userData directory');
+  }
+  if (path.extname(outResolved).toLowerCase() !== '.wav') {
+    throw new Error('ASR audio output must be a .wav file');
+  }
+  fs.mkdirSync(path.dirname(outResolved), { recursive: true });
+  const args = ['-hide_banner', '-nostats', '-y', '-i', src,
+    '-vn', '-ac', '1', '-ar', '48000', '-c:a', 'pcm_s16le', outResolved];
+  const { code, stderr } = await runProcess(ffmpegPath, args);
+  if (code !== 0) throw new Error('ASR audio export failed: ' + String(stderr).slice(-400));
+  return { outPath: outResolved };
+});
+
 // ---------- Voice Kit TTS (Sprint 12A): offline Windows SAPI voiceover ----------
 // Two IPC channels back the voiceover feature; both shell out to Windows
 // PowerShell (System.Speech is a Windows-only .NET Framework assembly; there

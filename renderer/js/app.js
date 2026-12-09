@@ -121,8 +121,15 @@ import {
 import { drawCard, cardFileName } from './cards.js';
 import {
   TEMPLATE_CATALOG, templateById, buildTemplate,
-  defaultTemplateOpts, overlayPhaseBoundary
+  defaultTemplateOpts, overlayPhaseBoundary,
+  // Sprint 34 (task-70): the sponsor-block plan fragment (card + brand-safe
+  // lower third + mix patch) and its pseudo-template descriptor for the
+  // Templates modal list.
+  SPONSOR_TEMPLATE, buildSponsorBlock, SPONSOR_DEFAULTS
 } from './templates.js';
+// Sprint 34 (task-70): upload metadata - markers become chapters and the
+// Captions tab can download the description skeleton. Pure ESM (no imports).
+import { chaptersFromProject, descriptionSkeleton, SPONSOR_MARKER_PREFIX } from './uploadmeta.js';
 import { listSfx } from './sfx.js';
 import { TTS_MAX_CHARS, sanitizeTtsText, clampRate, clampPitch } from './tts.js';
 import { KEYFRAME_PROPS, addKeyframe, resolveTransform } from './keyframes.js';
@@ -1330,7 +1337,9 @@ async function importWordTimings() {
   }
   const parsed = parseWordTimings(text);
   if (!parsed) {
-    toast(t('subs.wordimport.badfile'), 'bad', 5600);
+    // Sprint 34 (task-70): actionable guidance - the whisper-JSON shapes the
+    // parser accepts, plus the 🎙 ASR audio hand-off that produces the file.
+    toast(t('subs.wordimport.badfile') + ' ' + t('subs.wordimport.badfile.hint'), 'bad', 8000);
     return;
   }
   const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
@@ -1357,7 +1366,9 @@ async function importWordTimings() {
     if (words) patches.push({ cue: g.cue, words });
   }
   if (!patches.length) {
-    toast(t('subs.wordimport.nomatch'), 'warn', 4600);
+    // zero aligned words: the file parsed but matched nothing - say what to
+    // check instead of leaving the creator guessing (Sprint 34, task-70).
+    toast(t('subs.wordimport.nomatch') + ' ' + t('subs.wordimport.nomatch.hint'), 'warn', 8000);
     return;
   }
   pushHistory(); // ONE undo step for the whole import
@@ -1399,6 +1410,66 @@ function exportCaptions() {
   setStatus(t('subs.export.status', { name }));
 }
 
+// Sprint 34 (task-70): 🎙 Prepare audio for ASR. The NO-model-bundled
+// stance: NovaCut never transcribes - it hands the creator a clean 48 kHz
+// mono wav of the project's speech audio (the same findSpeechClip priority
+// the ⏱ auto-time flow uses: voice-role tracks first) and the toast carries
+// the next step: run the local ASR (e.g. whisper) on the file, then import
+// the result via ⬆ Word timings. The wav lands in userData/asr (the
+// sfx/tts confinement rule) through the media:exportAudio IPC and is NOT
+// imported into the project - it is a hand-off file, not timeline media.
+async function prepareAsrAudio() {
+  if (!window.api || typeof window.api.exportAudio !== 'function') {
+    toast(t('subs.asr.unavailable'), 'warn', 4600);
+    return;
+  }
+  const found = findSpeechClip(0, Math.max(timelineDuration(), 1));
+  if (!found) { toast(t('subs.asr.noaudio'), 'warn', 5200); return; }
+  const media = found.media;
+  setStatus(t('subs.asr.status'));
+  try {
+    const ud = await window.api.userData();
+    if (!ud) throw new Error('the app data folder is unavailable');
+    // stable name per source media: re-exporting overwrites (-y in main.js)
+    const safe = (String(media.name || 'audio').replace(/[\\/:*?"<>|]+/g, '-').replace(/\.[^.]+$/, '').trim().slice(0, 60)) || 'audio';
+    const outPath = ud + '\\asr\\' + 'asr-' + safe + '.wav';
+    const res = await window.api.exportAudio(media.path, outPath);
+    const savedName = res && res.outPath ? String(res.outPath).split(/[\\/]/).pop() : outPath.split(/[\\/]/).pop();
+    toast(t('subs.asr.saved', { name: savedName }), 'good', 4600);
+    // the documented next step stays on screen long enough to act on
+    toast(t('subs.asr.next'), 'info', 10000);
+    setStatus(t('subs.asr.done'));
+    // convenience: show the file in its folder (never fatal)
+    if (res && res.outPath && window.api.reveal) {
+      try { await window.api.reveal(res.outPath); } catch (e) { /* convenience only */ }
+    }
+  } catch (e) {
+    toast(t('subs.asr.fail', { message: e.message }), 'bad', 6000);
+    setStatus(t('subs.asr.failstatus'));
+  }
+}
+
+// Sprint 34 (task-70): 📄 Chapters & description - the upload-metadata
+// shortcut for the weekly grind. The markers already on the timeline become
+// the chapter list (uploadmeta.js chaptersFromProject: sorted, mm:ss /
+// hh:mm:ss) and the description skeleton (descriptionSkeleton: title +
+// chapters block + handle/link placeholders + tags slot + the 🤝 sponsor
+// disclaimer when a sponsor block was inserted) downloads through the house
+// text path (util.js download(), the same route as ⬇ Export). Markdown by
+// default; the CLI mirrors the surface with `chapters --format md|txt`.
+function exportChaptersDescription() {
+  const project = state.project;
+  const chapters = chaptersFromProject(project);
+  const description = descriptionSkeleton(project, { chapters: true, format: 'md' });
+  const name = (project.name || 'upload').replace(/[\\/:*?"<>|]+/g, '-') + '.md';
+  download(name, description);
+  toast(chapters.length === 1
+    ? t('subs.chapters.done.one', { n: chapters.length })
+    : t('subs.chapters.done.many', { n: chapters.length }), 'good');
+  if (!chapters.length) toast(t('subs.chapters.none'), 'warn', 5200);
+  setStatus(t('subs.chapters.status', { name }));
+}
+
 function wireSubsUI() {
   $('tab-media').addEventListener('click', () => switchTab('media'));
   $('tab-subs').addEventListener('click', () => switchTab('subs'));
@@ -1414,6 +1485,9 @@ function wireSubsUI() {
   $('btn-subs-autotime').addEventListener('click', () => { timeAllCues(); });
   $('btn-subs-wordimport').addEventListener('click', () => { importWordTimings(); });
   $('btn-subs-export').addEventListener('click', exportCaptions);
+  // Sprint 34 (task-70): ASR audio hand-off + chapters/description export
+  $('btn-subs-asr').addEventListener('click', () => { prepareAsrAudio(); });
+  $('btn-subs-chapters').addEventListener('click', () => { exportChaptersDescription(); });
   $('sub-on').addEventListener('change', e => setSubtitleStyle({ on: e.target.checked }));
   $('sub-bg').addEventListener('change', e => setSubtitleStyle({ bg: e.target.checked }));
   $('sub-outline').addEventListener('change', e => setSubtitleStyle({ outline: e.target.checked }));
@@ -9991,6 +10065,9 @@ let tplPaletteId = BRAND_PALETTES[0].id;
 let tplPreviewTimer = null;
 
 function tplCurrent() {
+  // Sprint 34: the sponsor block is a pseudo-template (SPONSOR_TEMPLATE) -
+  // same list/form machinery, but its plan is a bundle fragment.
+  if (tplId === 'sponsor') return SPONSOR_TEMPLATE;
   return templateById(tplId) || TEMPLATE_CATALOG[0];
 }
 
@@ -10006,9 +10083,11 @@ function tplOpts() {
     height: dims.height,
     palette: tplPaletteId
   };
-  // outro turns the handle field into its @chip; every other template uses
+  // outro turns the handle field into its @chip; the sponsor block (S34) uses
+  // it as the sponsor @handle on the lower third; every other template uses
   // the subtitle field (lower third reads it as the "role").
   if (t.id === 'outro') opts.handle = $('tpl-handle').value;
+  else if (t.id === 'sponsor') { opts.handle = $('tpl-handle').value; opts.subtitle = $('tpl-subtitle').value; }
   else opts.subtitle = $('tpl-subtitle').value;
   return opts;
 }
@@ -10041,6 +10120,32 @@ function renderTplList() {
     });
     host.appendChild(b);
   }
+  // Sprint 34 (task-70): the sponsor block rides the same list as a bundle
+  // item (disclaimer card + brand-safe lower third + loudness preset). It is
+  // deliberately NOT a TEMPLATE_CATALOG entry - the catalog keeps its pure
+  // card|overlay plan contract - so the item is appended here.
+  const sp = document.createElement('button');
+  sp.type = 'button';
+  sp.className = 'tpl-item' + (tplId === 'sponsor' ? ' active' : '');
+  const spHead = document.createElement('span');
+  spHead.className = 'tpl-item-head';
+  const spName = document.createElement('b');
+  spName.textContent = dataLabel('template', 'sponsor', 'name', SPONSOR_TEMPLATE.name);
+  const spKind = document.createElement('span');
+  spKind.className = 'tpl-kind';
+  spKind.textContent = t('templates.kind.bundle');
+  spHead.append(spName, spKind);
+  const spDesc = document.createElement('span');
+  spDesc.className = 'tpl-item-desc';
+  spDesc.textContent = dataLabel('template', 'sponsor', 'description', SPONSOR_TEMPLATE.description);
+  sp.append(spHead, spDesc);
+  sp.addEventListener('click', () => {
+    if (tplId === 'sponsor') return;
+    tplId = 'sponsor';
+    applyTplDefaults();
+    renderTplList();
+  });
+  host.appendChild(sp);
 }
 
 function renderTplPalettes() {
@@ -10073,15 +10178,23 @@ function renderTplPalettes() {
 // Refill the form from the selected template's defaults and refresh preview.
 function applyTplDefaults() {
   const tpl = tplCurrent();
-  const o = defaultTemplateOpts(tpl.id) || { text: '', subtitle: '', handle: '', duration: 3 };
+  // Sprint 34: the sponsor block's defaults live in SPONSOR_DEFAULTS (the
+  // bundle is not a catalog entry, so defaultTemplateOpts does not know it).
+  const o = tpl.id === 'sponsor'
+    ? { text: SPONSOR_DEFAULTS.title, subtitle: SPONSOR_DEFAULTS.subtitle, handle: '', duration: SPONSOR_DEFAULTS.duration }
+    : (defaultTemplateOpts(tpl.id) || { text: '', subtitle: '', handle: '', duration: 3 });
   $('tpl-title').value = o.text;
   $('tpl-subtitle').value = o.subtitle;
   $('tpl-handle').value = o.handle;
   $('tpl-duration').value = String(o.duration);
   $('tpl-duration-val').textContent = `${Number(o.duration).toFixed(1)}s`;
-  $('tpl-subtitle-label').textContent = tpl.id === 'lowerthird' ? t('templates.role') : t('templates.subtitle');
+  $('tpl-subtitle-label').textContent =
+    tpl.id === 'lowerthird' ? t('templates.role')
+      : tpl.id === 'sponsor' ? t('templates.sponsor.disclaimer')
+        : t('templates.subtitle');
   $('tpl-subtitle-row').classList.toggle('hidden', tpl.id === 'hook');
-  $('tpl-handle-row').classList.toggle('hidden', tpl.id !== 'outro');
+  // the handle field is the outro @chip and the sponsor-block @handle (S34)
+  $('tpl-handle-row').classList.toggle('hidden', tpl.id !== 'outro' && tpl.id !== 'sponsor');
   renderTplPreview();
 }
 
@@ -10117,8 +10230,9 @@ function renderTplPreview() {
   const cv = $('tpl-preview');
   const box = $('tpl-overlay-preview');
   if (!cv || !box) return;
-  if (t.kind === 'card' && plan.clips.length) {
-    // real card render, same mechanism as the title-card preview
+  if ((t.kind === 'card' || t.kind === 'bundle') && plan.clips.length) {
+    // real card render, same mechanism as the title-card preview (the sponsor
+    // bundle's first clip is its disclaimer card - S34)
     box.classList.add('hidden');
     cv.classList.remove('hidden');
     const p = state.project;
@@ -10203,6 +10317,9 @@ function applyOverlayPlan(plan, clip) {
 
 async function insertTemplate() {
   const tpl = tplCurrent();
+  // Sprint 34 (task-70): the sponsor bundle has its own apply flow (card +
+  // lower third + mix patch + 🤝 marker) - see insertSponsorBlock below.
+  if (tpl.id === 'sponsor') { insertSponsorBlock(); return; }
   const plan = buildTemplate(tpl.id, tplOpts());
   renderTplWarnings(plan);
   if (!plan || !plan.clips.length) { toast(t('templates.noplan'), 'bad'); return; }
@@ -10239,8 +10356,103 @@ async function insertTemplate() {
   $('templates-modal').classList.add('hidden');
 }
 
+// Sprint 34 (task-70): one-click sponsor block at the playhead. The plan
+// fragment (templates.js buildSponsorBlock) carries three pieces and the glue
+// applies each with the EXISTING machinery:
+//   - the disclaimer card rides the title-card pipeline (drawCard ->
+//     saveCard -> importMedia -> insertCard, exactly the card-template path),
+//   - the brand-safe lower third patches clip.title of the footage that
+//     follows the card: splitClipAt splits the underlying clip at the overlay
+//     window's boundaries (start when the reconcile fade-overlap leaves the
+//     footage starting under the card; end to trim the tail) and the middle
+//     clip takes the titlePatch (the documented store.applyMontage patch
+//     shape - the two-phase lower-third precedent),
+//   - plan.mixPatch ({loudnorm: true, voicePreset}) rides store.setMix - the
+//     PROJECT mix IS the loudness mechanism (validate.js MIX_DEFAULTS /
+//     VOICE_PRESETS; exporter.js runs loudnorm=I=-14:TP=-1.5:LRA=11 on the
+//     final mix + VOICE_PRESET_FILTERS on the combined voice at export). The
+//     engine has no clip-level loudness, so the sponsor block configures the
+//     project mix and toasts what it changed - documented here on purpose.
+// A 🤝 marker at the playhead records the block for the upload-metadata
+// convention (uploadmeta.js SPONSOR_MARKER_PREFIX): the chapters export and
+// the description skeleton's sponsor-disclaimer slot both key off it.
+async function insertSponsorBlock() {
+  const plan = buildSponsorBlock(tplOpts());
+  renderTplWarnings(plan);
+  if (!plan || !plan.clips.length) { toast(t('templates.noplan'), 'bad'); return; }
+  const cardPlan = plan.clips.find(c => c.mediaKind === 'card');
+  const overlayPlan = plan.clips.find(c => c.mediaKind === 'overlay');
+  const at = state.playhead;
+  try {
+    const dataUrl = drawCard(cardPlan.cardOpts);
+    const p = await window.api.saveCard(dataUrl, cardFileName(cardPlan.cardOpts.title));
+    const [media] = await importMedia([p]);
+    renderMediaBin();
+    if (!media) throw new Error('could not import the card');
+    const clip = insertCard(media.id, at, cardPlan.duration, { fadeIn: 0.25, fadeOut: 0.25 });
+    if (!clip) toast(t('card.binofallback'), 'warn', 4200);
+    // brand-safe lower third over the footage that follows the card
+    let ltApplied = false;
+    if (overlayPlan && clip) {
+      const ltStart = at + cardPlan.duration;
+      const ltEnd = ltStart + overlayPlan.duration;
+      const track = state.project.tracks.find(tr => tr.kind === 'video' && !tr.locked);
+      let target = track ? getClipAt(track, ltStart + 0.05) : null;
+      if (target && target.id === clip.id) target = null; // nothing after the card
+      if (target) {
+        // reconcileClips may leave the footage starting UNDER the card (the
+        // fade-overlap branch): split at the overlay window's start so the
+        // lower third only owns its own slot - the two-phase lower-third
+        // precedent (splitClipAt + clip.title patch).
+        if (target.start < ltStart - 0.05) {
+          const second = splitClipAt(target, ltStart);
+          if (second) {
+            const t2 = findClipTrack(second.id);
+            target = t2 ? getClipAt(t2, ltStart + 0.05) : null;
+          }
+        }
+        if (target && target.id !== clip.id) {
+          const end = clipEnd(target);
+          // trim the tail past the overlay window so the lower third does not
+          // outlive its slot on the clip
+          if (ltEnd < end - 0.05) splitClipAt(target, ltEnd);
+          const t3 = findClipTrack(target.id);
+          const mid = t3 ? t3.clips.find(c => c.id !== clip.id && c.start >= ltStart - 0.05 && c.start < ltEnd) : null;
+          if (mid) {
+            pushHistory();
+            Object.assign(mid.title, overlayPlan.titlePatch);
+            emit('change');
+            ltApplied = true;
+          }
+        }
+      }
+      if (!ltApplied) toast(t('sponsor.nofootage'), 'warn', 5200);
+    }
+    // loudness + voice finishing: the project mix mechanism (see above)
+    if (plan.mixPatch) {
+      setMix(plan.mixPatch);
+      // static key map: the i18n extraction scan reads every quoted key in
+      // this file, so the preset label keys stay literal object values
+      const presetKey = { podcast: 'studio.voicepreset.podcast', punchy: 'studio.voicepreset.punchy', asmr: 'studio.voicepreset.asmr' }[plan.mixPatch.voicePreset];
+      const presetLabel = presetKey ? t(presetKey) : '';
+      toast(t('sponsor.mix', { preset: presetLabel }), 'info', 5600);
+    }
+    // 🤝 marker: records the block for the upload-metadata convention
+    const handleRaw = String(tplOpts().handle || '').trim();
+    addMarker(at, `${SPONSOR_MARKER_PREFIX} Sponsor${handleRaw ? ' · @' + handleRaw : ''}`);
+    toast(t('sponsor.inserted', { tc: fmtTC(at, state.project.fps) }), 'good');
+    setStatus(t('sponsor.status', { tc: fmtTC(at, state.project.fps) }));
+    refreshPreviewEmpty();
+    $('templates-modal').classList.add('hidden');
+  } catch (e) {
+    toast(t('card.createfail', { message: e.message }), 'bad', 5000);
+  }
+}
+
 function openTemplates() {
-  if (!templateById(tplId)) tplId = TEMPLATE_CATALOG[0].id;
+  // Sprint 34: 'sponsor' is a valid selection even though it is not a
+  // TEMPLATE_CATALOG id - keep it instead of resetting to the first template.
+  if (tplId !== 'sponsor' && !templateById(tplId)) tplId = TEMPLATE_CATALOG[0].id;
   renderTplList();
   renderTplPalettes();
   applyTplDefaults();
@@ -10361,6 +10573,11 @@ function openHelp() {
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
       [t('help.row.wordtiming'), t('help.row.wordtiming.keys')],
+      // Sprint 34 (task-70): sponsor block (Templates dialog) + upload
+      // metadata & ASR audio hand-off (Captions tab)
+      [t('help.row.sponsor'), t('help.row.sponsor.keys')],
+      [t('help.row.chapters'), t('help.row.chapters.keys')],
+      [t('help.row.asr'), t('help.row.asr.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -11304,7 +11521,13 @@ async function boot() {
       // Sprint 33B (task-67): podcast multicam auto-switch - the two card
       // actions + session inspection (last ⚡ plan snapshot, drift panel state)
       autoSwitchPlan, correctGroupDrift, applyDriftOffsets,
-      getMcAutoPlan: () => mcLastAutoPlan, getMcDriftResults: () => mcDriftResults
+      getMcAutoPlan: () => mcLastAutoPlan, getMcDriftResults: () => mcDriftResults,
+      // Sprint 34 (task-70): sponsor block + upload metadata + ASR helper -
+      // the plan fragment, the two Captions-tab actions and the pure metadata
+      // helpers (automation parity with the CLI `chapters` / `audio-for-asr`)
+      buildSponsorBlock, insertSponsorBlock,
+      prepareAsrAudio, exportChaptersDescription,
+      chaptersFromProject, descriptionSkeleton
     };
   }
 }

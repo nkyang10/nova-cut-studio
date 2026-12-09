@@ -1813,7 +1813,46 @@ export const CATALOGS = {
     'data.pack.weeklyBundle.name': 'Weekly bundle',
     'data.pack.weeklyBundle.notes': '4K master + 1080p master + 9:16 vertical + SRT subs: the standard weekly deliverable set.',
     'data.pack.socialPack.name': 'Social pack',
-    'data.pack.socialPack.notes': '9:16 vertical with burned-in subs: the quick Shorts/Reels drop.'
+    'data.pack.socialPack.notes': '9:16 vertical with burned-in subs: the quick Shorts/Reels drop.',
+
+    // ----- Sprint 34 (task-70): sponsor block + upload metadata + ASR helper -----
+    // sponsor block (Templates modal bundle item + insert toasts)
+    'templates.kind.bundle': 'bundle',
+    'templates.sponsor.disclaimer': 'Disclaimer text',
+    'data.template.sponsor.name': 'Sponsor block',
+    'data.template.sponsor.description': 'One-click paid-promotion segment: disclaimer card + brand-safe lower third + loud voice preset.',
+    'sponsor.inserted': 'Sponsor block inserted at {tc} 🤝',
+    'sponsor.status': 'Sponsor block at {tc}',
+    'sponsor.nofootage': 'No footage after the playhead — the disclaimer card was inserted, but the lower third was skipped',
+    'sponsor.mix': 'Loudness finishing set on the project mix: loudnorm (−14 LUFS) + {preset} voice preset — applied on export',
+    // upload metadata (Captions tab 📄 Chapters)
+    'subs.chapters': '📄 Chapters',
+    'subs.chapters.title': 'Download the upload chapters + description skeleton built from your markers (markdown)',
+    'subs.chapters.done.one': 'Chapters + description downloaded ({n} chapter)',
+    'subs.chapters.done.many': 'Chapters + description downloaded ({n} chapters)',
+    'subs.chapters.none': 'No markers yet — the skeleton has an empty chapters block (add markers to build chapters)',
+    'subs.chapters.status': 'Chapters + description downloaded: {name}',
+    // ASR audio hand-off (Captions tab 🎙 ASR audio)
+    'subs.asr': '🎙 ASR audio',
+    'subs.asr.title': 'Export a 48 kHz mono wav of the speech audio for your local ASR (e.g. whisper), then import the result via ⬆ Word timings',
+    'subs.asr.unavailable': 'The ASR audio export is unavailable in this build',
+    'subs.asr.noaudio': 'No speech audio found — add footage or a voice track first',
+    'subs.asr.status': 'Preparing ASR audio…',
+    'subs.asr.saved': '🎙 ASR wav saved: {name}',
+    'subs.asr.next': 'Next: run your local ASR (e.g. whisper) on this file, then import the result via ⬆ Word timings',
+    'subs.asr.done': 'ASR audio ready',
+    'subs.asr.fail': 'ASR audio export failed: {message}',
+    'subs.asr.failstatus': 'ASR audio export failed',
+    // whisper-import validation guidance (extends the existing error toasts)
+    'subs.wordimport.badfile.hint': 'Prepare the wav with 🎙 ASR audio first if you have not run your ASR yet.',
+    'subs.wordimport.nomatch.hint': 'Check the file was generated from this video\'s audio — and that the cues match what is spoken.',
+    // help rows
+    'help.row.sponsor': '🤝 Sponsor block — disclaimer card + brand-safe lower third + loud voice preset in one click',
+    'help.row.sponsor.keys': '🤝 Templates dialog → Sponsor block',
+    'help.row.chapters': '📄 Chapters & description — markers become upload chapters; one click downloads the skeleton',
+    'help.row.chapters.keys': '📄 Captions tab',
+    'help.row.asr': '🎙 ASR audio — export a 48 kHz mono wav for your local speech-to-text (whisper etc.); no model is bundled',
+    'help.row.asr.keys': '🎙 Captions tab'
   },
 
   'zh-CN': {
@@ -3583,7 +3622,46 @@ export const CATALOGS = {
     'data.pack.weeklyBundle.name': '每周全家桶',
     'data.pack.weeklyBundle.notes': '4K 母版 + 1080p 母版 + 9:16 竖版 + SRT 字幕：标准每周发布组合。',
     'data.pack.socialPack.name': '社交快发',
-    'data.pack.socialPack.notes': '9:16 竖版 + 烧录字幕：Shorts/Reels 快速发布组合。'
+    'data.pack.socialPack.notes': '9:16 竖版 + 烧录字幕：Shorts/Reels 快速发布组合。',
+
+    // ----- Sprint 34 (task-70)：赞助商区块 + 上传元数据 + ASR 音频助手 -----
+    // 赞助商区块（模板对话框组合项 + 插入提示）
+    'templates.kind.bundle': '组合块',
+    'templates.sponsor.disclaimer': '免责声明文案',
+    'data.template.sponsor.name': '赞助商区块',
+    'data.template.sponsor.description': '一键付费推广片段：免责声明卡片 + 品牌安全字幕条 + 响度人声预设。',
+    'sponsor.inserted': '已在 {tc} 插入赞助商区块 🤝',
+    'sponsor.status': '赞助商区块位于 {tc}',
+    'sponsor.nofootage': '播放头后面没有素材 — 已插入免责声明卡片，但跳过了字幕条',
+    'sponsor.mix': '已在项目混音中设置响度处理：响度标准化（−14 LUFS）+ {preset} 人声预设 — 导出时生效',
+    // 上传元数据（字幕面板 📄 章节）
+    'subs.chapters': '📄 章节',
+    'subs.chapters.title': '下载由标记生成的上传章节 + 简介骨架（Markdown）',
+    'subs.chapters.done.one': '已下载章节 + 简介（{n} 个章节）',
+    'subs.chapters.done.many': '已下载章节 + 简介（{n} 个章节）',
+    'subs.chapters.none': '还没有标记 — 简介骨架的章节块为空（添加标记即可生成章节）',
+    'subs.chapters.status': '已下载章节 + 简介：{name}',
+    // ASR 音频交接（字幕面板 🎙 ASR 音频）
+    'subs.asr': '🎙 ASR 音频',
+    'subs.asr.title': '导出 48 kHz 单声道 wav 人声音频，供本地语音识别（如 whisper）使用，再用 ⬆ 词级时间 导入结果',
+    'subs.asr.unavailable': '当前版本无法导出 ASR 音频',
+    'subs.asr.noaudio': '未找到人声音频 — 请先添加素材或人声轨道',
+    'subs.asr.status': '正在准备 ASR 音频…',
+    'subs.asr.saved': '🎙 ASR wav 已导出：{name}',
+    'subs.asr.next': '下一步：用本地语音识别（如 whisper）处理该文件，再通过 ⬆ 词级时间 导入结果',
+    'subs.asr.done': 'ASR 音频已就绪',
+    'subs.asr.fail': 'ASR 音频导出失败：{message}',
+    'subs.asr.failstatus': 'ASR 音频导出失败',
+    // whisper 导入校验指引（扩展现有错误提示）
+    'subs.wordimport.badfile.hint': '如果还没跑过语音识别，可先用 🎙 ASR 音频 导出 wav。',
+    'subs.wordimport.nomatch.hint': '请确认该文件是由本视频的音频生成的 — 并且字幕文案与实际口播一致。',
+    // 帮助行
+    'help.row.sponsor': '🤝 赞助商区块 — 一键插入免责声明卡片 + 品牌安全字幕条 + 响度人声预设',
+    'help.row.sponsor.keys': '🤝 模板对话框 → 赞助商区块',
+    'help.row.chapters': '📄 章节与简介 — 标记自动生成上传章节，一键下载简介骨架',
+    'help.row.chapters.keys': '📄 字幕面板',
+    'help.row.asr': '🎙 ASR 音频 — 导出 48 kHz 单声道 wav，供本地语音识别（如 whisper）使用；不内置任何模型',
+    'help.row.asr.keys': '🎙 字幕面板'
   }
 };
 

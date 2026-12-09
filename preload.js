@@ -68,6 +68,10 @@ contextBridge.exposeInMainWorld('api', {
   // Sprint 15B (GPU & Performance): encoder catalog for the export dialog
   encoders: () => ipcRenderer.invoke('media:encoders'),
   sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
+  // Sprint 34 (task-70): ASR helper - render one media's audio to a 48 kHz
+  // mono wav inside userData for an external local ASR (whisper etc.).
+  // CONTRACT (main.js): exportAudio(src, outPath) -> { outPath } (absolute).
+  exportAudio: (src, outPath) => ipcRenderer.invoke('media:exportAudio', { src, outPath }),
   // Sprint 12A (Voice Kit): offline Windows SAPI voiceover (engine half)
   ttsVoices: () => ipcRenderer.invoke('tts:voices'),
   ttsSpeak: (payload) => ipcRenderer.invoke('tts:speak', payload),
