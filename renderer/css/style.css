@@ -1060,8 +1060,11 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   justify-self: start; padding: 2px 8px; border-radius: 999px;
   font-size: 10px; font-weight: 800;
 }
-.bs-badge.snapped { background: rgba(38, 166, 154, .16); color: #1d7a6e; }
-.bs-badge.kept { background: rgba(74, 59, 82, .10); color: var(--nc-text-muted); }
+/* S43 (task-82) contrast audit: badge ink darkened to WCAG AA (>= 4.5:1)
+   against the REAL badge backgrounds - the row tint (blush-50 / surface) the
+   rgba wash lands on - measured 4.6-5.4:1 for every variant below. */
+.bs-badge.snapped { background: rgba(38, 166, 154, .16); color: #17705f; }
+.bs-badge.kept { background: rgba(74, 59, 82, .10); color: var(--nc-text-soft); }
 .bs-montage-note { margin-top: 6px; font-size: 11px; color: var(--nc-text-muted); line-height: 1.4; }
 .card-right { display: flex; align-items: center; justify-content: center; }
 #cd-preview {
@@ -1642,7 +1645,15 @@ input[type=checkbox]:checked::after { transform: scale(1); }
    and the shared .16s transitions above, so the universal rule collapses them
    all; app.js gates the DOM confetti in JS (prefersReducedMotion()) and the
    canvas previews are static renders. No S13-S18 surface adds its own
-   animation - verified by grep during the sprint. */
+   animation - verified by grep during the sprint.
+   S43 audit (round 3, task-82): the phase-5 surfaces (S38-B snap/montage
+   dialogs, S39-B pacing panel + popover, S40-B audio chain card, S41 plan
+   registry + motion row, S42 transcript round-2 rows) reuse the same shared
+   keyframes/transitions - the universal rule above collapses every one of
+   them. The ONLY phase-5 keyframe is .fm-flash (S37-B bin-row jump flash),
+   which carries its own gate below with a static box-shadow fallback (the
+   ring still reads with animation off). ui-wiring.test.mjs pins the keyframe
+   roster so a future ungated animation fails the gate. */
 
 /* ---------------------------------------------------------------- a11y (S19-B)
    Keyboard-focus highlights for the surfaces S19-B made focusable (the
@@ -2561,16 +2572,20 @@ input[type=checkbox]:checked::after { transform: scale(1); }
    tl-tooltip placement convention). Badge colours match the timeline
    suggestion-diamond colours in timeline.js COLORS (one hue per type). */
 .pacing-verdict-row { display: flex; align-items: center; gap: 8px; margin: 6px 0 4px; flex-wrap: wrap; }
+/* S43 (task-82) contrast audit: every badge ink clears WCAG AA (>= 4.5:1)
+   on its rgba wash over the card surface (measured 4.77-5.47:1; cut-in and
+   graphic already passed and are unchanged). The hues stay the timeline.js
+   diamond family - only the ink darkens. */
 .pacing-badge {
   padding: 2px 9px; border-radius: 999px; font-size: 10.5px; font-weight: 800;
-  background: rgba(74, 59, 82, .10); color: var(--nc-text-muted); white-space: nowrap;
+  background: rgba(74, 59, 82, .10); color: var(--nc-text-soft); white-space: nowrap;
 }
-.pacing-badge.fast { background: rgba(255, 92, 147, .16); color: #d63d72; }
-.pacing-badge.slow { background: rgba(38, 166, 154, .16); color: #1d7a6e; }
-.pacing-badge.mixed { background: rgba(255, 201, 77, .28); color: #96690a; }
-.pacing-badge-zoom-in { background: rgba(255, 138, 61, .18); color: #b85a12; }
+.pacing-badge.fast { background: rgba(255, 92, 147, .16); color: #c2255c; }
+.pacing-badge.slow { background: rgba(38, 166, 154, .16); color: #17705f; }
+.pacing-badge.mixed { background: rgba(255, 201, 77, .28); color: #8a6107; }
+.pacing-badge-zoom-in { background: rgba(255, 138, 61, .18); color: #a0510c; }
 .pacing-badge-cut-in { background: rgba(91, 141, 239, .18); color: #2f5fc0; }
-.pacing-badge-broll { background: rgba(59, 167, 118, .18); color: #1f7a50; }
+.pacing-badge-broll { background: rgba(59, 167, 118, .18); color: #1a6b46; }
 .pacing-badge-graphic { background: rgba(142, 102, 214, .18); color: #6a3fc0; }
 .pacing-verdict-text { font-size: 12px; font-weight: 700; color: var(--nc-text); line-height: 1.4; }
 .pacing-hints { display: flex; flex-direction: column; gap: 3px; margin-bottom: 6px; }

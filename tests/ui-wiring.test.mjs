@@ -1790,3 +1790,176 @@ test('S42: the new key family resolves in both catalogs (natural zh, not transli
   // ?dev=1 automation parity: the round-2 entry points are exposed
   assert.match(appJs, /trEstimateAllTimings, trReplaceWithVoice, trRunSearch,/);
 });
+
+// =====================================================================
+// Sprint 43 (task-82) - i18n + A11y ROUND 3: the pre-gate polish pass over
+// ALL phase-5 surfaces (S37-B find-moment, S38-B beat lane + snap/montage
+// dialogs, S39-B pacing panel + popovers, S40-B audio chain card, S41 cover
+// plans + motion row, S42 bulk progress + voice replace + transcript search).
+// Same hermetic static-assert pattern: read the shipped files, pin the
+// contracts. Nothing launches Electron.
+// =====================================================================
+
+test('S43: the Esc sweep + the S19-B focus manager cover every phase-5 modal', () => {
+  // wireKeys' Esc close-sweep must hide all three phase-5 modals AND close the
+  // runtime-built pacing popover (the task-45 rename-dialog precedent)
+  assert.match(appJs, /\$\('find-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 37B/);
+  assert.match(appJs, /\$\('bs-snap-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/);
+  assert.match(appJs, /\$\('bs-montage-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/);
+  assert.match(appJs, /if \(pacingPopover\) closePacingPopover\(\);/, 'the sweep closes the runtime-built popover');
+  // the MutationObserver focus manager adopts every .modal/.overlay root - the
+  // phase-5 dialogs ship with that class, so open/close focus flow + the Tab
+  // trap ride it unchanged
+  assert.match(appJs, /const MODAL_ROOT_SELECTOR = '\.modal, \.overlay, #tour';/);
+  for (const id of ['find-modal', 'bs-snap-modal', 'bs-montage-modal']) {
+    assert.match(html, new RegExp('<div id="' + id + '" class="modal hidden" role="dialog" aria-modal="true"'),
+      `#${id} must be a .modal hidden root with dialog semantics for the focus manager`);
+  }
+  // the find-moment query input is the explicit autofocus target (the S19-B
+  // pattern); the snap/montage dialogs fall through to their first control
+  assert.match(html, /id="fm-query" data-autofocus/);
+});
+
+test('S43: find-moment result rows are keyboard-operable (Tab + Enter/Space)', () => {
+  // the hit rows are focusable listitems with a documented Enter/Space jump
+  // (the media-bin row precedent: nested controls own their keys, the global
+  // Space shortcut must not double-fire)
+  assert.match(appJs, /row\.setAttribute\('role', 'listitem'\);\s*\n\s*row\.tabIndex = 0;/);
+  assert.match(appJs, /if \(e\.key === 'Enter' \|\| e\.key === ' '\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); jump\(\); \}/);
+  assert.match(appJs, /add\.addEventListener\('click', \(e\) => \{ e\.stopPropagation\(\); fmAddHitMedia\(hit\.mediaId\); \}\)/);
+  // the results list carries list semantics + the query label
+  assert.match(html, /id="fm-results" class="fm-results" role="list" aria-labelledby="lbl-fm-query"/);
+});
+
+test('S43: the pacing popover has a keyboard entry (focus lands inside on open)', () => {
+  const m = appJs.match(/function openPacingPopover\(s, clientX, clientY\) \{([\s\S]*?)\n\}/);
+  assert.ok(m, 'openPacingPopover body not found');
+  assert.match(m[1], /root\.setAttribute\('role', 'dialog'\);/);
+  assert.match(m[1], /close\.focus\(\{ preventScroll: true \}\)/,
+    'the popover must move focus inside on open (Tab starts within it; Esc rides the wireKeys sweep)');
+  // the keyboard-only route stays the DOM suggestion list (canvas diamonds are
+  // paint-only) - every row carries real Jump + Apply buttons
+  assert.match(appJs, /jump\.addEventListener\('click', \(\) => \{\s*\n\s*setPlayhead\(Math\.max\(0, Number\(s\.time\)\)\);\s*\n\s*closePacingPopover\(\);\s*\n\s*\}\);/);
+});
+
+test('S43: the audio chain builder names every schema-driven control', () => {
+  // the visible param label is a bare span (layout), so the enum select and
+  // the range/number pair carry the accessible name themselves
+  assert.match(appJs, /const paramName = labEl\.textContent;/);
+  assert.match(appJs, /sel\.setAttribute\('aria-label', paramName\);/);
+  assert.match(appJs, /range\.setAttribute\('aria-label', paramName\);/);
+  assert.match(appJs, /num\.setAttribute\('aria-label', paramName\);/);
+  // the icon-only reorder/remove buttons keep the S8 aria-label convention
+  assert.match(appJs, /b\.setAttribute\('aria-label', label\); \/\/ icon-only: a11y name \(S8 convention\)/);
+});
+
+test('S43: canvas-painted beat/pacing aids keep DOM equivalents for every action', () => {
+  // the beat lane + suggestion diamonds are canvas paint (timeline.js is
+  // paint-only by contract) - every ACTIONABLE part has a DOM control
+  for (const id of ['btn-snapbeats', 'chk-beats', 'btn-bs-montage', 'chk-pacing', 'btn-pacing-analyse', 'btn-findmoment']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html (the DOM route to the canvas aid)`);
+  }
+  // the pacing suggestion LIST is the readable/operable surface next to the
+  // ruler diamonds, and the transcript flow is Tab-reachable with a name
+  assert.match(html, /id="pacing-suggestions" class="pacing-suggestions" role="list"/);
+  assert.match(html, /id="tr-flow" class="tr-flow" tabindex="0"/);
+  assert.match(html, /id="tr-bulk-progress" class="tr-bulk hidden" role="status"/);
+});
+
+test('S43: contrast - every phase-5 badge ink holds WCAG AA on its real background', () => {
+  // S43 measured every text-adjacent phase-5 color against its ACTUAL
+  // background (the rgba wash over the card surface / snap-row tint) and
+  // darkened the inks that fell under 4.5:1. This pin recomputes the ratio
+  // from the shipped CSS so a future color edit cannot silently regress it.
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const blend = (fg, alpha, bg) => fg.map((c, i) => Math.round(c * alpha + bg[i] * (1 - alpha)));
+  // var() resolution through the :root token chain (kept badge rides soft ink)
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined in :root`);
+    return resolve(m[1]);
+  };
+  const WHITE = hex('#FFFFFF');
+  const BLUSH = hex('#FFF0F7'); // the odd snap rows ride blush-50 (the worst case)
+  // each pair rides its REAL background: the snap badges sit on the blush/surface
+  // zebra rows; the pacing badges sit on the white Studio card
+  const pairs = [
+    { sel: '.bs-badge.snapped', surfaces: [WHITE, BLUSH] },
+    { sel: '.bs-badge.kept', surfaces: [WHITE, BLUSH] },
+    { sel: '.pacing-badge.fast', surfaces: [WHITE] },
+    { sel: '.pacing-badge.slow', surfaces: [WHITE] },
+    { sel: '.pacing-badge.mixed', surfaces: [WHITE] },
+    { sel: '.pacing-badge-zoom-in', surfaces: [WHITE] },
+    { sel: '.pacing-badge-cut-in', surfaces: [WHITE] },
+    { sel: '.pacing-badge-broll', surfaces: [WHITE] },
+    { sel: '.pacing-badge-graphic', surfaces: [WHITE] }
+  ];
+  for (const { sel, surfaces } of pairs) {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    const bgM = rule[1].match(/background:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*\.(\d+)\)/);
+    assert.ok(bgM, `${sel} must declare an rgba wash`);
+    const fgM = rule[1].match(/color:\s*([^;]+);/);
+    assert.ok(fgM, `${sel} must declare a color`);
+    const fg = hex(resolve(fgM[1].startsWith('#') ? fgM[1] : fgM[1]));
+    const alpha = parseInt(bgM[4], 10) / 100;
+    for (const surface of surfaces) {
+      const eff = blend([+bgM[1], +bgM[2], +bgM[3]], alpha, surface);
+      const r = ratio(fg, eff);
+      assert.ok(r >= 4.5, `${sel} ink vs wash-on-${surface === WHITE ? 'surface' : 'blush'} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+    }
+  }
+});
+
+test('S43: reduced motion - the universal collapse stands, fm-flash keeps its gated fallback, no new keyframes slip in', () => {
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*, \*::before, \*::after \{[\s\S]*?animation-duration: \.01ms !important;/,
+    'the universal reduced-motion collapse must survive the phase-5 additions');
+  // the ONLY phase-5 keyframe carries its own gate + a static ring fallback
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{ \.fm-flash \{ animation: none; box-shadow: 0 0 0 2px var\(--nc-accent\); \} \}/);
+  // the keyframe roster: any NEW @keyframes name outside the allowed set must
+  // be reviewed against the gate (the S19-B audit comment documents the stance)
+  const allowed = new Set(['floaty', 'recpulse', 'fadeIn', 'popIn', 'toastIn', 'toastOut', 'confettiFall', 'sc-pulse', 'fm-flash-anim']);
+  const names = [...css.matchAll(/@keyframes\s+([\w-]+)\s*\{/g)].map(m => m[1]);
+  const unknown = names.filter(n => !allowed.has(n));
+  assert.deepEqual(unknown, [], 'new keyframes must be reviewed against the reduced-motion gate');
+});
+
+test('S43: zh-CN naturalness - house quote style, no sprint tokens, product Chinese', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  // house quote style: interpolated names ride 「」 - never ASCII straight
+  // quotes (the S43 pass normalized find.pcm.fail / bs.lane.decodefail /
+  // pacing.medfail / find.query.ph)
+  const SQ = String.fromCharCode(34);
+  const sqOffenders = Object.entries(zh).filter(([, v]) => v.includes(SQ)).map(([k]) => k);
+  assert.deepEqual(sqOffenders, [], 'zh-CN values must use 「」 (or “”), never ASCII straight quotes');
+  // no internal sprint tokens leak into user-facing copy (the S43 pass
+  // de-S9'd pacing.apply.zoomin and de-Round-2'd help.row.transcript2)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const leaks = [];
+  for (const [k, v] of Object.entries(I18N.CATALOGS.en)) if (tokenRe.test(v)) leaks.push('en:' + k);
+  for (const [k, v] of Object.entries(zh)) if (tokenRe.test(v)) leaks.push('zh:' + k);
+  assert.deepEqual(leaks, [], 'internal sprint tokens in user-facing strings');
+  // the naturalness fixes themselves (en + zh pairs)
+  assert.equal(zh['find.query.ph'], '说过的话…（例如「发布日」）');
+  assert.equal(zh['find.pcm.fail'], '「{name}」音频解码失败 — 估算词时间改为均匀分布');
+  assert.equal(zh['help.row.transcript2'], '文字稿工具 — 批量估算时间、字幕搜索、配音替换');
+  assert.equal(I18N.CATALOGS.en['help.row.transcript2'], 'Transcript tools — bulk timing, cue search, voice replace');
+  assert.equal(zh['pacing.apply.zoomin'], '在停留段上施加推近（关键帧运动）');
+  assert.equal(I18N.CATALOGS.en['pacing.apply.zoomin'], 'Punch-in across the hold (keyframe motion)');
+  assert.ok(zh['shorts.motion.needplan'].includes('素材'), 'house term: 素材 for media, not 媒体');
+  assert.ok(zh['tr.toast.replace.overlay'].startsWith('覆盖式替换，而非破坏性剪辑：'));
+  assert.ok(zh['tr.toast.bulk.nofit'].includes('字幕下方未找到音频'));
+  // coverage headroom check: the audit drove nothing below the bar - the
+  // S19-A baseline pin (pct === 100) in i18n.test.mjs still holds
+  assert.equal(I18N.coverageReport().pct, 100);
+});

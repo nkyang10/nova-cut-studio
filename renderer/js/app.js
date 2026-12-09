@@ -5028,6 +5028,11 @@ function openPacingPopover(s, clientX, clientY) {
   root.style.left = Math.min(clientX + 12, window.innerWidth - w - 8) + 'px';
   root.style.top = Math.min(clientY + 14, window.innerHeight - h - 8) + 'px';
   pacingPopover = root;
+  // S43 (task-82) keyboard flow: the popover opens on a canvas click (pointer
+  // modality, so the focus move is quiet) - land on the close button so Tab
+  // starts INSIDE the popover and Esc (the wireKeys sweep) closes it from
+  // anywhere. The suggestion list rows remain the keyboard-only route.
+  try { close.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
 }
 
 function closePacingPopover() {
@@ -5336,9 +5341,14 @@ function acbBuildParamControl(stage, pkey, spec) {
   labEl.className = 'acb-param-label';
   labEl.textContent = spec.unit ? `${label} (${spec.unit})` : label;
   wrap.appendChild(labEl);
+  // S43 (task-82) a11y: the visible label is a bare span (layout), so the
+  // controls themselves carry the accessible name - otherwise the enum select
+  // and the range/number pair announce as unnamed controls.
+  const paramName = labEl.textContent;
   if (spec.type === 'enum') {
     const sel = document.createElement('select');
     sel.dataset.pkey = pkey;
+    sel.setAttribute('aria-label', paramName);
     for (const v of spec.enum) {
       const o = document.createElement('option');
       o.value = v;
@@ -5356,6 +5366,7 @@ function acbBuildParamControl(stage, pkey, spec) {
   const range = document.createElement('input');
   range.type = 'range';
   range.dataset.pkey = pkey;
+  range.setAttribute('aria-label', paramName);
   range.min = String(spec.min);
   range.max = String(spec.max);
   range.step = String(step);
@@ -5363,6 +5374,7 @@ function acbBuildParamControl(stage, pkey, spec) {
   const num = document.createElement('input');
   num.type = 'number';
   num.dataset.pkey = pkey;
+  num.setAttribute('aria-label', paramName);
   num.min = String(spec.min);
   num.max = String(spec.max);
   num.step = String(step);
