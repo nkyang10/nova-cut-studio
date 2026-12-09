@@ -764,6 +764,73 @@ function drawClip(clip, track, ty, sl) {
     ctx.restore();
   }
 
+  // Beat-grid lane (Sprint 38B, task-77): music clips carry the detected
+  // beat grid - ticks along the clip's bottom edge + a bpm/confidence chip.
+  // The grid itself is filled lazily by app.js (the S33-B getWordAudio PCM
+  // path -> beat.js beatGrid) into state.beatGrids (mediaId -> grid), a
+  // session-only cache that follows the state.autoCut.byMedia precedent and
+  // is cleared on project change. The source->timeline conversion is the
+  // SAME one the stripes/scene-ticks above use: t = clip.start +
+  // (src - inPoint) / speed. COLORS.beat is the existing global beat-grid
+  // colour, so the lane reads as the same language as the ruler beat grid.
+  // (LOD: the ticks ride the stripes gate - per-beat strokes scale with the
+  // analysed-music count and are the first thing to go in a flat view; the
+  // chip rides detail.badge like the multicam angle badge, and only on clips
+  // wide enough to carry it.)
+  const bsGrid = state.beatGrids && media && media.kind === 'audio'
+    ? state.beatGrids[clip.mediaId] : null;
+  if (bsGrid && Array.isArray(bsGrid.beats) && bsGrid.beats.length) {
+    if (detail.stripes) {
+      ctx.save();
+      roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+      ctx.clip();
+      ctx.strokeStyle = COLORS.beat;
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 1.5;
+      const bsSpeed = clip.speed || 1;
+      const bsIn = clip.inPoint || 0;
+      const bsEnd = clip.start + clip.duration;
+      let lastTickX = -Infinity;
+      for (const bRaw of bsGrid.beats) {
+        const b = Number(bRaw);
+        if (!Number.isFinite(b)) continue;
+        const t = clip.start + (b - bsIn) / bsSpeed;
+        if (t <= clip.start + 0.005 || t >= bsEnd - 0.005) continue; // at the very edge
+        const tx = timeToX(t);
+        if (tx - lastTickX < 3) continue; // density guard: sub-3px ticks merge anyway
+        lastTickX = tx;
+        ctx.beginPath();
+        ctx.moveTo(tx + 0.5, y + h - 9);
+        ctx.lineTo(tx + 0.5, y + h - 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (detail.badge && w >= 72) {
+      ctx.save();
+      roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+      ctx.clip();
+      const bsConf = Math.round((Number(bsGrid.confidence) || 0) * 100);
+      // numbers + symbols only - no i18n strings inside the canvas paint
+      const bsLabel = Number(bsGrid.bpm) > 0
+        ? `${Math.round(Number(bsGrid.bpm))} BPM · ${bsConf}%`
+        : `${bsConf}%`; // no stable tempo: confidence alone
+      ctx.font = "800 9.5px Nunito, 'Segoe UI', sans-serif";
+      const bsTw = ctx.measureText(bsLabel).width;
+      const bsChipW = bsTw + 10;
+      const bsChipX = x + w - bsChipW - 5;
+      const bsChipY = y + 4;
+      ctx.fillStyle = 'rgba(74,59,82,.78)'; // clipText ink: readable over the waveform
+      roundRect(bsChipX, bsChipY, bsChipW, 14, 7);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(bsLabel, bsChipX + 5, bsChipY + 7.5);
+      ctx.textBaseline = 'alphabetic';
+      ctx.restore();
+    }
+  }
+
   // Scene cuts (S3): subtle vertical ticks where this clip changes shots, so the
   // creator sees the scene map without opening the dialog. Source scene times are
   // converted with the clip's inPoint/speed exactly like the Auto Cut stripes.

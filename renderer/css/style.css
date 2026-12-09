@@ -1035,6 +1035,34 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .mg-item:hover { border-color: var(--blush-300); background: var(--nc-surface); }
 .mg-item img { width: 44px; height: 30px; object-fit: cover; border-radius: 6px; border: 1px solid var(--nc-border); }
 .mg-item .mg-kind { margin-left: auto; font-size: 10px; color: var(--nc-text-muted); }
+
+/* beat-sync GUI (Sprint 38B, task-77): snap-cuts preview list + montage notes */
+.bs-snap-head, .bs-snap-row {
+  display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 9px;
+  align-items: center; padding: 5px 9px; font-size: 12px;
+}
+.bs-snap-head {
+  font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--nc-text-muted);
+}
+.bs-snap-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 260px; overflow-y: auto; padding-right: 4px; margin-bottom: 10px;
+}
+.bs-snap-row {
+  background: var(--blush-50); border: 1.5px solid transparent;
+  border-radius: var(--r-sm); font-weight: 700;
+}
+.bs-snap-row:nth-child(even) { background: var(--nc-surface); }
+.bs-snap-tc { font-variant-numeric: tabular-nums; }
+.bs-snap-delta { font-variant-numeric: tabular-nums; color: var(--nc-text-soft); }
+.bs-badge {
+  justify-self: start; padding: 2px 8px; border-radius: 999px;
+  font-size: 10px; font-weight: 800;
+}
+.bs-badge.snapped { background: rgba(38, 166, 154, .16); color: #1d7a6e; }
+.bs-badge.kept { background: rgba(74, 59, 82, .10); color: var(--nc-text-muted); }
+.bs-montage-note { margin-top: 6px; font-size: 11px; color: var(--nc-text-muted); line-height: 1.4; }
 .card-right { display: flex; align-items: center; justify-content: center; }
 #cd-preview {
   max-width: 100%; max-height: 380px;

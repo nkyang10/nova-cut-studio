@@ -429,3 +429,101 @@ export function snapTimesToBeats(times, grid, opts = {}) {
   }
   return out;
 }
+
+// =====================================================================
+// S38-B (task-77) - Beat-synced cutting GUI: pure session helpers.
+// Extracted from the GUI (renderer/js/app.js) so the snap-preview row
+// math and the montage beat-coverage math are unit-tested hermetically
+// (tests/beatsync.test.mjs) without a DOM. Same contract family as
+// beatGrid/snapTimesToBeats above: pure, deterministic, junk-tolerant
+// (never throws), inputs never mutated.
+// =====================================================================
+
+/**
+ * Snap preview rows for clip boundaries (the 🥁 Snap cuts to beats dialog).
+ *
+ * Each clip contributes ONE boundary: its start (the cut point). Times are
+ * fed through snapTimesToBeats, so the rows carry the engine's exact
+ * semantics (maxSnapSec radius, ties -> earlier beat, ms-rounded deltas).
+ *
+ * @param {Array<{id:string, start:number}>} clips  any order; entries
+ *        without a string id or a finite start are dropped
+ * @param {{beats:number[]}|number[]} grid  beatGrid() result OR a bare array
+ * @param {object} [opts]  snapTimesToBeats opts ({maxSnapSec})
+ * @returns {Array<{clipId:string, time:number, newTime:number, snapped:boolean, deltaSec:number}>}
+ *          sorted by the ORIGINAL start (the preview list order);
+ *          newTime = time + deltaSec (the time the clip would move to).
+ *          Empty input -> [].
+ */
+export function snapClipBoundaries(clips, grid, opts = {}) {
+  const valid = [];
+  for (const cRaw of Array.isArray(clips) ? clips : []) {
+    if (!cRaw || typeof cRaw !== 'object') continue;
+    if (typeof cRaw.id !== 'string' || !cRaw.id) continue;
+    const start = Number(cRaw.start);
+    if (!Number.isFinite(start)) continue;
+    valid.push({ id: cRaw.id, start });
+  }
+  valid.sort((a, b) => a.start - b.start);
+  const snapped = snapTimesToBeats(valid.map(c => c.start), grid, opts);
+  return valid.map((c, i) => {
+    const s = snapped[i] || { time: c.start, snapped: false, deltaSec: 0 };
+    return {
+      clipId: c.id,
+      time: c.start,
+      newTime: bgR3(c.start + s.deltaSec),
+      snapped: !!s.snapped,
+      deltaSec: s.deltaSec
+    };
+  });
+}
+
+/**
+ * Beat coverage of a montage plan (the ⚡ Auto-montage to beat preview).
+ *
+ * A plan's CUT of clip k is its visible end: start + duration minus the
+ * outgoing transition overlap (the exact quantity montageToBeats lands on
+ * beats - see tests/beatsync.test.mjs section 5). A cut counts as "on a
+ * beat" when some beat lies within toleranceSec. The last clip carries no
+ * transition, so its raw end is used as the cut.
+ *
+ * @param {{clips?:Array}} plan  planMontage/montageToBeats output
+ * @param {{beats:number[]}|number[]} beats  grid result OR bare array
+ * @param {object} [opts]
+ * @param {number} [opts.toleranceSec=0.01]  match radius (clamped 0..1)
+ * @returns {{cuts:number, onBeat:number, beatCount:number, coverage:number}}
+ *          coverage = onBeat / cuts rounded to 3 decimals (0 when there are
+ *          no cuts). Junk plans/beats degrade to zeros, never throw.
+ */
+export function beatCoverage(plan, beats, opts = {}) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  let tol = Number(o.toleranceSec);
+  if (!Number.isFinite(tol) || tol < 0) tol = 0.01;
+  tol = Math.min(1, tol);
+
+  const rawBeats = Array.isArray(beats) ? beats
+    : (beats && typeof beats === 'object' && Array.isArray(beats.beats)) ? beats.beats : [];
+  const beatList = [];
+  for (const b of rawBeats) {
+    const x = Number(b);
+    if (Number.isFinite(x)) beatList.push(x);
+  }
+  beatList.sort((a, b) => a - b);
+
+  const clips = (plan && typeof plan === 'object' && Array.isArray(plan.clips)) ? plan.clips : [];
+  let cuts = 0;
+  let onBeat = 0;
+  for (const c of clips) {
+    if (!c || typeof c !== 'object') continue;
+    const start = Number(c.start);
+    const dur = Number(c.duration);
+    if (!Number.isFinite(start) || !Number.isFinite(dur)) continue;
+    const tr = (c.transition && typeof c.transition === 'object') ? Number(c.transition.duration) : NaN;
+    // cut = visible end; the overlap only subtracts for a real transition
+    const cut = Number.isFinite(tr) && tr > 0 ? start + dur - tr : start + dur;
+    cuts++;
+    if (beatList.length && beatList.some(b => Math.abs(b - cut) <= tol + 1e-9)) onBeat++;
+  }
+  const coverage = cuts > 0 ? Math.round((onBeat / cuts) * 1000) / 1000 : 0;
+  return { cuts, onBeat, beatCount: beatList.length, coverage };
+}

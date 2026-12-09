@@ -354,3 +354,91 @@ test('runtime sanity: 60s synthetic beat grid + montage stay fast (measured)', (
   assert.ok(plan.shots > 0 && plan.shots <= 500, 'shot cap respected');
   assert.ok(msPlan < 2000, `montageToBeats runtime ${msPlan.toFixed(1)}ms within budget`);
 });
+// =====================================================================
+// 12. S38-B (task-77) - GUI session helpers (pure): snapClipBoundaries
+// (the 🥁 snap-preview row math) + beatCoverage (the ⚡ montage-preview
+// beat-coverage math). Same hermetic style: inline fixtures, no DOM.
+// =====================================================================
+
+const { snapClipBoundaries, beatCoverage } = B;
+
+test('snapClipBoundaries: one row per clip boundary, sorted by original start', () => {
+  const clips = [
+    { id: 'c2', start: 2.1 },
+    { id: 'c0', start: 0.05 },
+    { id: 'c1', start: 1.1 }
+  ];
+  const rows = snapClipBoundaries(clips, { beats: [0, 1, 2, 3] }, { maxSnapSec: 0.25 });
+  assert.deepEqual(rows.map(r => r.clipId), ['c0', 'c1', 'c2'], 'rows follow start order');
+  assert.deepEqual(rows[0], { clipId: 'c0', time: 0.05, newTime: 0, snapped: true, deltaSec: -0.05 });
+  assert.deepEqual(rows[1], { clipId: 'c1', time: 1.1, newTime: 1, snapped: true, deltaSec: -0.1 });
+  assert.deepEqual(rows[2], { clipId: 'c2', time: 2.1, newTime: 2, snapped: true, deltaSec: -0.1 });
+  // newTime = time + deltaSec for every row
+  for (const r of rows) {
+    assert.equal(r.newTime, Math.round((r.time + r.deltaSec) * 1000) / 1000);
+  }
+});
+
+test('snapClipBoundaries: beyond maxSnapSec -> kept row; junk clips dropped', () => {
+  const rows = snapClipBoundaries(
+    [{ id: 'a', start: 1.5 }, { id: 'b', start: 2.6 }, null, { id: '', start: 1 }, { start: 1 }, { id: 'c', start: 'x' }],
+    { beats: [0, 1, 2, 3] }, { maxSnapSec: 0.25 }
+  );
+  // only a + b survive (string id + finite start); 1.5 is 0.5 from the
+  // nearest beat -> kept; 2.6 is 0.4/0.6 away -> kept
+  assert.deepEqual(rows, [
+    { clipId: 'a', time: 1.5, newTime: 1.5, snapped: false, deltaSec: 0 },
+    { clipId: 'b', time: 2.6, newTime: 2.6, snapped: false, deltaSec: 0 }
+  ]);
+  assert.deepEqual(snapClipBoundaries([], { beats: [1] }), [], 'empty input');
+  assert.deepEqual(snapClipBoundaries(null, null), [], 'junk input');
+});
+
+test('snapClipBoundaries: bare-array grid + the maxSnapSec radius boundary', () => {
+  const rows = snapClipBoundaries([{ id: 'a', start: 1.25 }], [1, 2], { maxSnapSec: 0.25 });
+  // 1.25 is exactly 0.25 from beat 1 (and 0.75 from 2) -> snaps (<= radius)
+  assert.deepEqual(rows[0], { clipId: 'a', time: 1.25, newTime: 1, snapped: true, deltaSec: -0.25 });
+});
+
+test('beatCoverage: a montageToBeats plan scores full coverage', () => {
+  const beats = [0.5, 1, 1.5, 2, 2.5, 3];
+  const plan = M.montageToBeats({
+    beatTimes: beats, clipCount: 2, clipDurationSec: 0.5,
+    opts: { mediaIds: ['a', 'b'], transitionDuration: 0.2 }
+  });
+  // 6 clips: cuts of clips 0..4 land ON beats[0..4] (section 5 contract),
+  // the transition-less last clip ends on beat 3 -> every cut is on a beat
+  assert.deepEqual(beatCoverage(plan, beats), { cuts: 6, onBeat: 6, beatCount: 6, coverage: 1 });
+});
+
+test('beatCoverage: broken plan / missing beats degrade, tolerance is exact', () => {
+  const plan = { clips: [
+    { start: 0, duration: 1, transition: { type: 'fade', duration: 0.2 } }, // cut 0.8
+    { start: 1, duration: 1, transition: null }                              // cut 2 (no overlap)
+  ] };
+  const cov = beatCoverage(plan, [0, 0.5, 1.5, 2.5]);
+  // cut 0.8 is 0.2/0.3 from its nearest beats, cut 2 is 0.5 away -> none on
+  assert.deepEqual(cov, { cuts: 2, onBeat: 0, beatCount: 4, coverage: 0 });
+  // a cut exactly on a beat counts
+  const cov2 = beatCoverage({ clips: [{ start: 0, duration: 1.2, transition: { duration: 0.2 } }] }, [1]);
+  assert.equal(cov2.onBeat, 1, 'cut 1.0 lands on beat 1');
+  // junk degrades to zeros, never throws
+  assert.deepEqual(beatCoverage(null, null), { cuts: 0, onBeat: 0, beatCount: 0, coverage: 0 });
+  assert.deepEqual(beatCoverage({ clips: 'x' }, [1, 2]), { cuts: 0, onBeat: 0, beatCount: 2, coverage: 0 });
+  // the default tolerance (0.01s) is exact: 11ms away is off, 20ms radius on
+  assert.equal(beatCoverage({ clips: [{ start: 0, duration: 1.011, transition: null }] }, [1]).onBeat, 0);
+  assert.equal(beatCoverage({ clips: [{ start: 0, duration: 1.011, transition: null }] }, [1], { toleranceSec: 0.02 }).onBeat, 1);
+});
+
+test('purity: S38-B helpers do not mutate their inputs', () => {
+  const clips = Object.freeze([
+    Object.freeze({ id: 'a', start: 1.1 }),
+    Object.freeze({ id: 'b', start: 2.6 })
+  ]);
+  snapClipBoundaries(clips, Object.freeze([0, 1, 2]));
+  assert.equal(clips[0].start, 1.1, 'clip starts untouched');
+  const plan = { clips: [{ start: 0, duration: 1, transition: { duration: 0.2 } }] };
+  const planCopy = JSON.parse(JSON.stringify(plan));
+  beatCoverage(plan, [0.5, 1]);
+  assert.deepEqual(plan, planCopy, 'plan untouched');
+});

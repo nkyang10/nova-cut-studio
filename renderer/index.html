@@ -253,6 +253,8 @@
           <div class="row-split">
             <button id="btn-beats" class="mini pill" data-i18n="studio.beats.analyse">Analyse beats</button>
             <button id="btn-beat-grid" class="mini pill" data-i18n="studio.beats.grid">Beat grid</button>
+            <!-- Sprint 38B (task-77): auto-montage whose cuts land on the music beats -->
+            <button id="btn-bs-montage" class="mini pill" data-i18n="studio.beats.bsmontage" data-i18n-title="studio.beats.bsmontage.title" title="Plan a montage whose cuts land on the music beats">⚡ Auto-montage to beat</button>
           </div>
         </div>
 
@@ -413,6 +415,8 @@
       <div class="tb-spacer"></div>
       <button id="btn-marker" class="mini pill" data-i18n="timeline.marker" data-i18n-title="timeline.marker.title" title="Add a marker at the playhead (Ctrl+Alt+M)">📍 Marker</button>
       <button id="btn-close-gap" class="mini pill" data-i18n="timeline.closegap" data-i18n-title="timeline.closegap.title" title="Close the nearest gap on this track">⇤ Close gap</button>
+      <!-- Sprint 38B (task-77): snap the selected clips' cut points onto the music beat grid (preview + one undo step) -->
+      <button id="btn-snapbeats" class="mini pill" data-i18n="timeline.snapbeats" data-i18n-title="timeline.snapbeats.title" title="Move the selected clips' cut points onto the nearest music beats">🥁 Snap to beats</button>
       <label class="chk"><input type="checkbox" id="chk-beats"> <span data-i18n="timeline.beatgrid">Beat grid</span></label>
       <button id="tl-fit" class="mini pill" data-i18n="timeline.fit" data-i18n-title="timeline.fit.title" title="Zoom to fit (Ctrl+0)">Fit</button>
       <button id="tl-zoom-out" class="mini" data-i18n-aria="timeline.zoomout.aria" data-i18n-title="timeline.zoomout.title" aria-label="Zoom timeline out" title="Zoom out">－</button>
@@ -684,6 +688,61 @@
     <div class="modal-actions">
       <button id="mg-cancel" class="tbtn" data-i18n="montage.cancel">Cancel</button>
       <button id="mg-go" class="tbtn accent big" data-i18n="montage.build">Build montage</button>
+    </div>
+  </div>
+</div>
+
+<!-- beat-sync: snap-cuts preview (Sprint 38B, task-77). The preview list is
+     JS-built (DOM nodes + textContent only); the header row is static
+     markup. Rows: cut timecode, signed delta, snapped/kept badge. -->
+<div id="bs-snap-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="bs.snap.aria" aria-label="Snap cuts to beats">
+  <div class="modal-box">
+    <div class="modal-title"><span data-i18n="bs.snap.title">🥁 Snap cuts to beats</span> <button id="bs-snap-close" class="mini close" data-i18n-aria="bs.snap.close.aria" data-i18n-title="bs.snap.close.title" aria-label="Close snap dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <p class="mg-hint" data-i18n="bs.snap.hint">Every selected clip start moves to the nearest detected beat within 0.25s. Snapped clips may overlap or gap — that is the beat-locked cut. Applies as one undo step.</p>
+      <div class="bs-snap-head"><span data-i18n="bs.snap.head.cut">Cut point</span><span data-i18n="bs.snap.head.move">Move</span><span data-i18n="bs.snap.head.status">Status</span></div>
+      <div id="bs-snap-list" class="bs-snap-list" role="list"></div>
+      <div id="bs-snap-summary" class="export-summary"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="bs-snap-cancel" class="tbtn" data-i18n="montage.cancel">Cancel</button>
+      <button id="bs-snap-apply" class="tbtn accent big" data-i18n="bs.snap.apply">Snap cuts</button>
+    </div>
+  </div>
+</div>
+
+<!-- beat-sync: auto-montage to beat (Sprint 38B, task-77). Mirrors the S7
+     montage dialog layout: clip pool on the left, music + live preview on
+     the right. The plan rides montageToBeats (cuts land ON beats) and
+     materializes through the applyMontage applier, like buildMontage. -->
+<div id="bs-montage-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="bs.montage.aria" aria-label="Auto-montage to beat">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="bs.montage.title">⚡ Auto-montage to beat</span> <button id="bs-mg-close" class="mini close" data-i18n-aria="bs.montage.close.aria" data-i18n-title="bs.montage.close.title" aria-label="Close auto-montage dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body montage-body">
+      <div class="montage-left">
+        <div class="export-targets-head" data-i18n="bs.montage.pool">Clip pool</div>
+        <div class="mini-toolbar">
+          <button id="bs-all" class="mini pill" data-i18n="montage.all">All</button>
+          <button id="bs-none" class="mini pill" data-i18n="montage.none">None</button>
+        </div>
+        <div id="bs-clip-list" class="mg-list"></div>
+      </div>
+      <div class="montage-right">
+        <div class="export-targets-head" data-i18n="montage.how">How it should cut</div>
+        <div class="prop-row"><label id="lbl-bs-music" for="bs-music" data-i18n="bs.montage.music">Music track</label>
+          <select id="bs-music"></select>
+        </div>
+        <div class="prop-row"><label id="lbl-bs-shot" for="bs-shot" data-i18n="bs.montage.shot">Target shot length</label>
+          <input type="range" id="bs-shot" min="0.5" max="6" step="0.1" value="2">
+          <span id="bs-shot-val" class="unit">2.0s</span>
+        </div>
+        <div class="prop-row"><label id="lbl-bs-addmusic" for="bs-addmusic" data-i18n="montage.addmusic">Add music</label><input type="checkbox" id="bs-addmusic" checked></div>
+        <div id="bs-summary" class="export-summary"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="bs-mg-cancel" class="tbtn" data-i18n="montage.cancel">Cancel</button>
+      <button id="bs-go" class="tbtn accent big" data-i18n="bs.montage.build">Build beat montage</button>
     </div>
   </div>
 </div>

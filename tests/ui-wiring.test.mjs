@@ -1179,3 +1179,107 @@ test('S37-B: the find.* key family resolves in both catalogs + the dev hooks exi
   // the help row is in the creator group
   assert.match(appJs, /\[t\('help\.row\.findmoment'\), t\('help\.row\.findmoment\.keys'\)\],/, 'the help row exists');
 });
+
+// =====================================================================
+// Sprint 38B (task-77): beat-synced cutting GUI wiring pins.
+//  - the beat-grid lane: timeline.js paint reads state.beatGrids behind
+//    the S29 stripes LOD gate (+ the badge gate for the bpm/confidence
+//    chip); app.js fills the cache through the S33-B getWordAudio PCM
+//    path -> beat.js beatGrid, fire-and-forget, cleared on project change
+//  - the 🥁 snap flow: pure snapClipBoundaries preview rows + ONE history
+//    step via the store's setClipProp 'start' (the clip-move API)
+//  - the ⚡ auto-montage flow: montageToBeats plan + beatCoverage preview
+//    + the S7 applyMontage applier path (buildMontage shape)
+//  - the bs.* + help key family resolves in BOTH catalogs + ?dev=1 hooks
+// =====================================================================
+
+test('S38-B: beat-grid lane - ids + timeline paint gates + app.js cache flow', () => {
+  for (const id of [
+    'btn-snapbeats', 'btn-bs-montage', 'bs-snap-modal', 'bs-snap-close',
+    'bs-snap-cancel', 'bs-snap-apply', 'bs-snap-list', 'bs-snap-summary',
+    'bs-montage-modal', 'bs-mg-close', 'bs-mg-cancel', 'bs-music',
+    'bs-all', 'bs-none', 'bs-clip-list', 'bs-shot', 'bs-shot-val',
+    'bs-addmusic', 'bs-summary', 'bs-go'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the lane paint reads the session cache and rides the documented LOD gates
+  assert.match(timelineJs, /const bsGrid = state\.beatGrids && media && media\.kind === 'audio'/, 'the lane reads state.beatGrids for audio clips only');
+  assert.match(timelineJs, /if \(detail\.stripes\) \{\r?\n[\s\S]*?bsGrid\.beats/, 'the beat ticks ride the S29 stripes LOD gate');
+  assert.match(timelineJs, /if \(detail\.badge && w >= 72\)/, 'the bpm/confidence chip rides the badge gate');
+  assert.match(timelineJs, /clip\.start \+ \(b - bsIn\) \/ bsSpeed/, 'the source->timeline conversion matches the stripes');
+  // app.js: the cache is filled through the S33-B PCM path + beatGrid, once per media
+  assert.match(appJs, /if \(!state\.beatGrids\) state\.beatGrids = \{\};/, 'the session cache initializes on state (autoCut precedent)');
+  assert.match(appJs, /const rec = await getWordAudio\(media\); \/\/ cached per mediaId/, 'the lane decodes through getWordAudio');
+  assert.match(appJs, /state\.beatGrids\[mediaId\] = beatGrid\(rec\.samples, rec\.sampleRate\);/, 'beatGrid analyses the decoded PCM');
+  assert.match(appJs, /bsTried\.add\(mediaId\); \/\/ a failed decode is never retried/, 'a failed decode is tried once per media');
+  assert.match(appJs, /clearBeatGrids\(\); \/\/ Sprint 38B: the beat-grid lane cache is session-local too/, 'project open clears the cache');
+  assert.match(appJs, /clearBeatGrids\(\); \/\/ Sprint 38B: a new project has no beat grids yet/, 'new project clears the cache');
+  assert.match(appJs, /on\('media', \(\) => \{ renderMediaBin\(\); renderBrandPicker\(\); bsScheduleLaneScan\(\); \}\)/, 'the lane scan kicks off on media events');
+});
+
+test('S38-B: snap flow - pure preview rows + ONE history step via setClipProp start', () => {
+  assert.match(appJs, /import \{ detectBeats, snapClipBoundaries, beatCoverage \} from '\.\/beat\.js';/, 'the pure helpers are imported');
+  assert.match(appJs, /const rows = snapClipBoundaries\(clips, \{ beats \}\); \/\/ pure helper \(beat\.js\)/, 'the preview rides the pure helper');
+  assert.match(appJs, /function renderSnapPreview\(rows\)/, 'the preview renders rows');
+  assert.match(appJs, /badge\.textContent = t\(r\.snapped \? 'bs\.snap\.badge\.snapped' : 'bs\.snap\.badge\.kept'\)/, 'rows carry the snapped/kept badge');
+  // apply: ONE pushHistory + setClipProp 'start' commit=false + one emit
+  assert.match(appJs, /pushHistory\(\);\r?\n  let moved = 0;\r?\n  for \(const r of movable\) \{\r?\n    if \(setClipProp\(r\.clipId, 'start', r\.newTime, false\)\) moved\+\+;\r?\n  \}\r?\n  emit\('change'\);/, 'the batch is ONE history step via the clip-move API');
+  assert.match(appJs, /\$\('bs-snap-modal'\)\.classList\.remove\('hidden'\);/, 'the confirm dialog opens with the preview');
+  // the grid source: timeline-time beats collected from the lane cache
+  assert.match(appJs, /function bsCollectTimelineBeats\(\)/, 'the snap grid collector exists');
+  assert.match(appJs, /start \+ \(Number\(b\) - inPoint\) \/ speed/, 'the collector maps source beats through the clip');
+});
+
+test('S38-B: auto-montage flow - montageToBeats plan + coverage preview + applyMontage', () => {
+  assert.match(appJs, /import \{ planMontage, shotLengthForBpm, montageToBeats \} from '\.\/montage\.js';/, 'the S38-A planner is imported');
+  assert.match(appJs, /return montageToBeats\(\{\r?\n    beatTimes: grid\.beats,/, 'the plan rides montageToBeats');
+  assert.match(appJs, /const cov = beatCoverage\(plan, grid\.beats\); \/\/ pure helper \(beat\.js\)/, 'the preview scores beat coverage');
+  assert.match(appJs, /const created = applyMontage\(track\.id, plan\);/, 'materialization is the S7 applier');
+  assert.match(appJs, /const track = addTrack\('video'\);\r?\n  track\.name = 'Beat montage';/, 'the plan lands on a fresh video track (buildMontage shape)');
+  assert.match(appJs, /\$\('bs-montage-modal'\)\.classList\.remove\('hidden'\);/, 'the montage dialog opens');
+  assert.match(appJs, /updateBeatMontagePreview\(\); \/\/ the open dialog's preview fills in/, 'a late grid re-renders the open preview');
+});
+
+test('S38-B: bs.* + help key family resolves in both catalogs + dev hooks + help rows', () => {
+  const keys = [
+    'timeline.snapbeats', 'timeline.snapbeats.title',
+    'studio.beats.bsmontage', 'studio.beats.bsmontage.title',
+    'bs.snap.aria', 'bs.snap.title', 'bs.snap.close.aria', 'bs.snap.close.title',
+    'bs.snap.hint', 'bs.snap.head.cut', 'bs.snap.head.move', 'bs.snap.head.status',
+    'bs.snap.badge.snapped', 'bs.snap.badge.kept', 'bs.snap.summary', 'bs.snap.apply',
+    'bs.snap.nogrid', 'bs.snap.noclip', 'bs.snap.nothing', 'bs.snap.done',
+    'bs.snap.status', 'bs.lane.decodefail',
+    'bs.montage.aria', 'bs.montage.title', 'bs.montage.close.aria',
+    'bs.montage.close.title', 'bs.montage.pool', 'bs.montage.music',
+    'bs.montage.shot', 'bs.montage.build', 'bs.montage.needmusic',
+    'bs.montage.analysing', 'bs.montage.nobeats', 'bs.montage.coverage',
+    'bs.montage.bpmhint', 'bs.montage.done', 'bs.montage.status',
+    'help.row.snapbeats', 'help.row.snapbeats.keys',
+    'help.row.bsmontage', 'help.row.bsmontage.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S38-B keys missing from the catalogs');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['timeline.snapbeats'], '🥁 对齐节拍剪辑');
+  assert.equal(I18N.CATALOGS['zh-CN']['bs.snap.badge.snapped'], '已对齐');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['bs.snap.summary'], '{n} of {total} cut points move onto beats');
+  // ?dev=1 automation hooks
+  assert.match(appJs, /openSnapPreview, openBeatMontage,/, 'the dev hooks expose the dialog openers');
+  assert.match(appJs, /getBeatGrids: \(\) => state\.beatGrids,/, 'the dev hooks expose the lane cache');
+  assert.match(appJs, /getSnapPreview: \(\) => bsSnapRows,/, 'the dev hooks expose the last snap preview');
+  assert.match(appJs, /getBeatMontagePlan: \(\) => bsMontagePlan,/, 'the dev hooks expose the last montage plan');
+  // the help rows are in the creator group
+  assert.match(appJs, /\[t\('help\.row\.snapbeats'\), t\('help\.row\.snapbeats\.keys'\)\],/, 'the snap help row exists');
+  assert.match(appJs, /\[t\('help\.row\.bsmontage'\), t\('help\.row\.bsmontage\.keys'\)\],/, 'the montage help row exists');
+  // boot wires the section + the Esc sweep closes both dialogs
+  assert.match(appJs, /wireBeatSync\(\); {4}\/\/ Sprint 38B/, 'boot() wires the beat-sync section');
+  assert.match(appJs, /\$\('bs-snap-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/, 'the Esc sweep closes the snap dialog');
+  assert.match(appJs, /\$\('bs-montage-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 38B/, 'the Esc sweep closes the montage dialog');
+});

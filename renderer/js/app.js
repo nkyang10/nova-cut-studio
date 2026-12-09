@@ -50,8 +50,11 @@ import {
   BRAND_PALETTES,
   presetIdFor, aspectLabel, getPreset, captionStyle, paletteById
 } from './presets.js';
-import { detectBeats } from './beat.js';
-import { planMontage, shotLengthForBpm } from './montage.js';
+// Sprint 38B (task-77): snapClipBoundaries + beatCoverage are the pure GUI
+// helpers extracted into beat.js; montageToBeats is the S38-A planner the
+// ⚡ Auto-montage to beat dialog rides.
+import { detectBeats, snapClipBoundaries, beatCoverage } from './beat.js';
+import { planMontage, shotLengthForBpm, montageToBeats } from './montage.js';
 // Sprint 29B (task-64): the S29-A review engine (reviewAutoCutPlan + the pure
 // acceptAll/rejectAll/toggleItem verdict helpers) + the sensitivity presets.
 import {
@@ -2187,6 +2190,7 @@ async function openProjectPath(p) {
     deserialize(json);
     clearSceneData(); // the scene cache is session-local to the old project's media
     clearWordAudioCache(); // decoded audio for word timing is session-local too
+    clearBeatGrids(); // Sprint 38B: the beat-grid lane cache is session-local too
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2213,6 +2217,7 @@ function doNew(preset = null) {
   newProject(preset);
   clearSceneData(); // a new project has no analyzed media yet
   clearWordAudioCache(); // a new project has no decoded audio yet
+  clearBeatGrids(); // Sprint 38B: a new project has no beat grids yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -4114,6 +4119,446 @@ function buildMontage() {
   refreshPreviewEmpty();
   toast(t('montage.done', { shots: plan.shots, dur: fmtDur(plan.total) }), 'good', 4200);
   setStatus(t('montage.status'));
+}
+
+// ---------- Sprint 38B (task-77): beat-synced cutting GUI ----------
+// The GUI surface on top of the S38-A engine (beat.js beatGrid +
+// snapTimesToBeats, montage.js montageToBeats). Phase-5 research signal N24
+// (Canva Beat Sync / vidio.ai): productized beat-synced cutting for
+// montages and social energy. Three surfaces:
+//
+//   1. BEAT-GRID LANE on music clips: every audio clip on the timeline is
+//      decoded through the S33-B getWordAudio PCM path (/__media/ fetch ->
+//      decodeAudioData -> mono mixdown, wordAudioCache, cleared on project
+//      change) and analysed with beat.js beatGrid; the result is cached per
+//      mediaId in state.beatGrids (session-only, the state.autoCut.byMedia
+//      precedent, cleared by clearBeatGrids on project change) and
+//      timeline.js drawClip paints the ticks + bpm/confidence chip from it.
+//      Fire-and-forget like the S37-B lazy PCM pass: a decode that fails is
+//      never retried (bsTried, the fmPcmTried precedent) and the first paint
+//      simply has no lane yet.
+//   2. 🥁 SNAP CUTS TO BEATS (timeline toolbar): snapClipBoundaries (the
+//      pure beat.js helper over snapTimesToBeats) turns the selected clips'
+//      cut points (their starts) into a PREVIEW list (time, deltaSec,
+//      snapped/kept) in a confirm dialog; applying moves the clips through
+//      the store's setClipProp 'start' - the clip-move API the timeline drag
+//      and the Properties Start field ride - with commit=false (it clamps +
+//      reconciles per clip, emits only on commit), wrapped in ONE
+//      pushHistory + one emit('change'): the house bulk pattern (the
+//      relinkMediaBatch precedent).
+//   3. ⚡ AUTO-MONTAGE TO BEAT (Studio · Beat sync): pick a music track +
+//      clip pool -> montageToBeats plan -> live preview (shot count,
+//      duration, beat coverage via the pure beat.js beatCoverage helper,
+//      planner warnings) -> materialize through the S7 applier:
+//      addTrack('video') + applyMontage(track.id, plan) - ONE history step
+//      inside the applier, exactly like buildMontage - plus the optional
+//      music bed underneath (same code path as buildMontage).
+//
+// GRID SOURCE DECISION (documented): the snap action snaps onto the
+// TIMELINE-time beats collected from the lane cache (bsCollectTimelineBeats:
+// every audio clip's source beats mapped through the clip, merged + sorted +
+// ms-deduped) - the grid you see on the lane is the grid you snap to. The
+// auto-montage uses the SELECTED music track's SOURCE-time grid:
+// montageToBeats lays the plan out from startAt=0 and the music bed is
+// placed at 0, so source beats are timeline beats there.
+//
+// mediaId -> { beats, bpm, confidence, warnings } (beatGrid output).
+// Session-only; cleared on project change (clearBeatGrids). Timeline.js
+// drawClip reads it with a guard, so an unpainted first frame is safe.
+if (!state.beatGrids) state.beatGrids = {};
+const bsTried = new Set(); // media ids whose decode was already attempted (never retried)
+let bsScanTimer = null;    // debounce handle for the lazy lane scan
+let bsSnapRows = null;     // last snap preview {rows, beatCount} (dev hook)
+let bsMontagePlan = null;  // last auto-montage plan (dev hook)
+let bsMontageSelection = new Set(); // clip-pool media ids (montage dialog)
+let bsMontageMusicId = '';          // selected music media id (montage dialog)
+
+function clearBeatGrids() {
+  state.beatGrids = {};
+  bsTried.clear();
+}
+
+// Decode + analyse ONE media through the S33-B path, fire-and-forget safe.
+// Resolves when the grid is cached (or the attempt failed / was already
+// tried). A failed decode warns once per media and is never retried; the
+// open montage dialog (if any) re-renders when a grid lands.
+async function bsEnsureGrid(mediaId) {
+  if (!mediaId || state.beatGrids[mediaId] || bsTried.has(mediaId)) return;
+  const media = getMedia(mediaId);
+  if (!media) return;
+  try {
+    const rec = await getWordAudio(media); // cached per mediaId; throws on fetch/decode failure
+    if (rec) {
+      state.beatGrids[mediaId] = beatGrid(rec.samples, rec.sampleRate);
+      emit('change'); // the lane + chips appear on repaint
+      if ($('bs-montage-modal') && !$('bs-montage-modal').classList.contains('hidden')) {
+        updateBeatMontagePreview(); // the open dialog's preview fills in
+      }
+    }
+  } catch (e) {
+    bsTried.add(mediaId); // a failed decode is never retried (fmPcmTried precedent)
+    toast(t('bs.lane.decodefail', { name: media.name }), 'warn', 4600);
+  }
+}
+
+// Lazy lane scan: every audio clip media on the timeline without a grid yet
+// gets one, once per media per session. Debounced + fire-and-forget (the
+// S37-B fmLoadPcmFor precedent: the first paint renders without the lane,
+// the scan lands and the repaint shows it).
+function bsScheduleLaneScan() {
+  if (bsScanTimer) return;
+  bsScanTimer = setTimeout(() => {
+    bsScanTimer = null;
+    void bsScanBeatLanes();
+  }, 300);
+}
+
+async function bsScanBeatLanes() {
+  const seen = new Set();
+  for (const track of state.project.tracks || []) {
+    for (const clip of track.clips || []) {
+      const media = getMedia(clip.mediaId);
+      if (!media || media.kind !== 'audio' || seen.has(media.id)) continue;
+      seen.add(media.id);
+      if (state.beatGrids[media.id] || bsTried.has(media.id)) continue;
+      await bsEnsureGrid(media.id); // sequential: decodes are heavy, keep it gentle
+    }
+  }
+}
+
+// Timeline-time beat list from the lane cache (the documented grid source
+// for the snap action): every audio clip contributes its media's source
+// beats mapped through the clip (start + (src - inPoint) / speed), merged,
+// sorted and ms-deduped.
+function bsCollectTimelineBeats() {
+  const out = [];
+  const seen = new Set();
+  for (const track of state.project.tracks || []) {
+    for (const clip of track.clips || []) {
+      const media = getMedia(clip.mediaId);
+      if (!media || media.kind !== 'audio') continue;
+      const grid = state.beatGrids[media.id];
+      if (!grid || !Array.isArray(grid.beats) || !grid.beats.length) continue;
+      const sp = Number(clip.speed);
+      const speed = Number.isFinite(sp) && sp > 0 ? sp : 1;
+      const inPoint = Number.isFinite(Number(clip.inPoint)) ? Number(clip.inPoint) : 0;
+      const start = Number(clip.start);
+      if (!Number.isFinite(start)) continue;
+      for (const b of grid.beats) {
+        const t = start + (Number(b) - inPoint) / speed;
+        if (!Number.isFinite(t)) continue;
+        const key = Math.round(t * 1000);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(Math.round(t * 1000) / 1000);
+      }
+    }
+  }
+  out.sort((a, b) => a - b);
+  return out;
+}
+
+// ---------- 🥁 Snap cuts to beats ----------
+// mm:ss.ss for the preview rows (seconds with hundredths; the delta column
+// carries the sign, so no hours prefix gymnastics - fmTC stays for the
+// timecode surfaces).
+function bsTC(sec) {
+  let s = Number(sec);
+  if (!Number.isFinite(s) || s < 0) s = 0;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const rest = (s % 60).toFixed(2);
+  return (h > 0 ? h + ':' : '') + String(m).padStart(2, '0') + ':' + rest.padStart(5, '0');
+}
+
+function openSnapPreview() {
+  const beats = bsCollectTimelineBeats();
+  if (beats.length < 2) { toast(t('bs.snap.nogrid'), 'warn', 4200); return; }
+  // the selection when there is one, otherwise every clip on the timeline
+  // (the task's range fallback - the preview lists everything, so nothing
+  // is applied without the confirm)
+  const sel = state.selection;
+  const clips = [];
+  for (const track of state.project.tracks || []) {
+    if (track.locked) continue;
+    for (const clip of track.clips || []) {
+      if (sel && sel.size && !sel.has(clip.id)) continue;
+      clips.push(clip);
+    }
+  }
+  if (!clips.length) { toast(t('bs.snap.noclip'), 'warn'); return; }
+  const rows = snapClipBoundaries(clips, { beats }); // pure helper (beat.js)
+  bsSnapRows = { rows, beatCount: beats.length };
+  renderSnapPreview(rows);
+  $('bs-snap-modal').classList.remove('hidden');
+}
+
+// Preview rows: DOM nodes + textContent only (project names never become
+// markup - the house rule). One row per clip boundary, in start order.
+function renderSnapPreview(rows) {
+  const host = $('bs-snap-list');
+  const summary = $('bs-snap-summary');
+  if (!host) return;
+  host.innerHTML = '';
+  const moving = rows.filter(r => r.snapped);
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'bs-snap-row';
+    row.setAttribute('role', 'listitem');
+    const tc = document.createElement('span');
+    tc.className = 'bs-snap-tc';
+    tc.textContent = bsTC(r.time);
+    const delta = document.createElement('span');
+    delta.className = 'bs-snap-delta';
+    delta.textContent = r.snapped
+      ? (r.deltaSec > 0 ? '+' : '') + r.deltaSec.toFixed(3) + 's'
+      : '—';
+    const badge = document.createElement('span');
+    badge.className = 'bs-badge ' + (r.snapped ? 'snapped' : 'kept');
+    badge.textContent = t(r.snapped ? 'bs.snap.badge.snapped' : 'bs.snap.badge.kept');
+    row.append(tc, delta, badge);
+    host.appendChild(row);
+  }
+  if (summary) {
+    summary.textContent = '';
+    summary.appendChild(document.createTextNode(
+      t('bs.snap.summary', { n: moving.length, total: rows.length })));
+  }
+}
+
+// Apply the previewed snaps: ONE history step for the whole batch (the
+// house bulk pattern - the relinkMediaBatch precedent). pushHistory once,
+// then setClipProp 'start' (the clip-move API the timeline drag + the
+// Properties Start field ride) with commit=false - it clamps + reconciles
+// per clip - and ONE emit('change') at the end.
+function applySnapPreview() {
+  $('bs-snap-modal').classList.add('hidden');
+  const rows = bsSnapRows ? bsSnapRows.rows.filter(r => r.snapped) : [];
+  bsSnapRows = null;
+  if (!rows.length) { toast(t('bs.snap.nothing'), 'info'); return; }
+  const movable = rows.filter(r => {
+    const track = findClipTrack(r.clipId);
+    return track && !track.locked;
+  });
+  if (!movable.length) { toast(t('bs.snap.noclip'), 'warn'); return; }
+  pushHistory();
+  let moved = 0;
+  for (const r of movable) {
+    if (setClipProp(r.clipId, 'start', r.newTime, false)) moved++;
+  }
+  emit('change');
+  if (!moved) { toast(t('bs.snap.noclip'), 'warn'); return; }
+  toast(t('bs.snap.done', { n: moved }), 'good', 3200);
+  setStatus(t('bs.snap.status'));
+}
+
+// ---------- ⚡ Auto-montage to beat ----------
+function openBeatMontage() {
+  const music = (state.project.media || []).filter(m => m.kind === 'audio');
+  const pool = (state.project.media || []).filter(m => m.kind !== 'audio');
+  if (!music.length) { toast(t('bs.montage.needmusic'), 'warn'); return; }
+  if (!pool.length) { toast(t('montage.needclip'), 'warn'); return; }
+  bsMontageSelection = new Set(pool.map(m => m.id));
+  const first = music.find(m => m.id === state.beatSource) || music[0];
+  bsMontageMusicId = first ? first.id : '';
+  renderBeatMontageLists();
+  updateBeatMontagePreview();
+  $('bs-montage-modal').classList.remove('hidden');
+  // the selected music may not be on the timeline yet - make sure its grid
+  // lands so the preview fills in (fire-and-forget; bsEnsureGrid re-renders
+  // the open dialog when the grid arrives)
+  void bsEnsureGrid(bsMontageMusicId);
+}
+
+// Music select + clip-pool checkbox list (the S7 renderMontageList pattern:
+// thumbnails via withToken, names via textContent, kind/duration tail).
+function renderBeatMontageLists() {
+  const sel = $('bs-music');
+  if (sel) {
+    sel.innerHTML = '';
+    for (const m of (state.project.media || []).filter(x => x.kind === 'audio')) {
+      const o = document.createElement('option');
+      o.value = m.id;
+      o.textContent = m.name;
+      sel.appendChild(o);
+    }
+    sel.value = bsMontageMusicId;
+  }
+  const host = $('bs-clip-list');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const m of (state.project.media || []).filter(x => x.kind !== 'audio')) {
+    const row = document.createElement('label');
+    row.className = 'mg-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = bsMontageSelection.has(m.id);
+    cb.addEventListener('change', () => {
+      if (cb.checked) bsMontageSelection.add(m.id);
+      else bsMontageSelection.delete(m.id);
+      updateBeatMontagePreview();
+    });
+    if (m.thumbUrl) {
+      const img = document.createElement('img');
+      img.src = withToken(m.thumbUrl);
+      img.alt = '';
+      row.appendChild(img);
+    }
+    const name = document.createElement('span');
+    name.textContent = m.name;
+    const kind = document.createElement('span');
+    kind.className = 'mg-kind';
+    kind.textContent = m.kind === 'image' ? t('montage.kind.photo') : fmtDur(m.duration);
+    row.append(cb, name, kind);
+    host.appendChild(row);
+  }
+}
+
+function bsMontageGrid() {
+  const g = state.beatGrids[bsMontageMusicId];
+  return g && Array.isArray(g.beats) ? g : null;
+}
+
+// The live plan from the current dialog state, or null when the inputs
+// cannot produce one (no pool, no grid, < 2 beats).
+function bsMontagePlanNow() {
+  const grid = bsMontageGrid();
+  if (!grid || grid.beats.length < 2) return null;
+  const ids = Array.from(bsMontageSelection);
+  if (!ids.length) return null;
+  const shot = parseFloat($('bs-shot').value) || 2;
+  return montageToBeats({
+    beatTimes: grid.beats,
+    clipCount: ids.length,
+    clipDurationSec: shot,
+    opts: { mediaIds: ids, transition: 'fade', transitionDuration: 0.35 }
+  });
+}
+
+// Live preview: shot count · duration · beat coverage · bpm hint · planner
+// warnings. DOM nodes + textContent only; the engine's warning strings ride
+// verbatim behind a ⚠ prefix (they carry numbers, never markup).
+function updateBeatMontagePreview() {
+  const summary = $('bs-summary');
+  const shotVal = $('bs-shot-val');
+  if (shotVal) shotVal.textContent = (parseFloat($('bs-shot').value) || 2).toFixed(1) + 's';
+  if (!summary) return;
+  summary.textContent = '';
+  const appendBit = (node) => {
+    if (summary.childNodes.length) summary.appendChild(document.createTextNode(' · '));
+    summary.appendChild(node);
+  };
+  const boldBit = (text) => {
+    const b = document.createElement('b');
+    b.textContent = text;
+    return b;
+  };
+  if (!bsMontageSelection.size) {
+    summary.textContent = t('montage.needclip');
+    return;
+  }
+  const grid = bsMontageGrid();
+  if (!grid) {
+    summary.textContent = t('bs.montage.analysing');
+    return;
+  }
+  if (grid.beats.length < 2) {
+    summary.textContent = t('bs.montage.nobeats');
+    return;
+  }
+  const plan = bsMontagePlanNow();
+  if (!plan || !plan.clips.length) {
+    summary.textContent = t('montage.planfail');
+    return;
+  }
+  const cov = beatCoverage(plan, grid.beats); // pure helper (beat.js)
+  appendBit(boldBit(plan.shots === 1
+    ? t('montage.summary.shots.one', { n: plan.shots })
+    : t('montage.summary.shots.many', { n: plan.shots })));
+  appendBit(boldBit(t('montage.summary.length', { dur: fmtDur(plan.total) })));
+  appendBit(document.createTextNode(t('bs.montage.coverage', {
+    on: cov.onBeat, total: cov.cuts, pct: Math.round(cov.coverage * 100)
+  })));
+  if (grid.bpm > 0) {
+    appendBit(document.createTextNode(t('bs.montage.bpmhint', {
+      bpm: grid.bpm, shot: shotLengthForBpm(grid.bpm, 2)
+    })));
+  }
+  for (const w of plan.warnings || []) {
+    const line = document.createElement('div');
+    line.className = 'bs-montage-note';
+    line.textContent = '⚠ ' + w;
+    summary.appendChild(line);
+  }
+}
+
+// Materialize: the S7 applier path (buildMontage's shape) - a fresh video
+// track + applyMontage (ONE history step inside the applier; the plan clips
+// are exactly the {mediaId, start, inPoint, duration, transition} objects
+// it consumes), then the optional music bed underneath, unchanged from
+// buildMontage.
+function buildBeatMontage() {
+  const plan = bsMontagePlanNow();
+  if (!plan || !plan.clips.length) { toast(t('montage.planfail'), 'warn'); return; }
+  bsMontagePlan = plan; // dev hook
+  const track = addTrack('video');
+  track.name = 'Beat montage';
+  emit('change');
+  const created = applyMontage(track.id, plan);
+  if (!created) { toast(t('montage.addfail'), 'bad'); return; }
+  const music = getMedia(bsMontageMusicId);
+  if (music && $('bs-addmusic') && $('bs-addmusic').checked) {
+    let audioTrack = state.project.tracks.find(tr => tr.kind === 'audio' && (tr.role || 'music') === 'music' && !tr.locked);
+    if (!audioTrack) audioTrack = addTrack('audio');
+    const existing = audioTrack.clips.find(c => c.mediaId === music.id && c.start < 0.05);
+    if (!existing) {
+      const clip = addClipToTrack(audioTrack.id, music.id, 0);
+      if (clip) {
+        clip.duration = Math.min(music.duration, Math.max(plan.total, 2));
+        reconcileTrack(audioTrack);
+        emit('change');
+      }
+    }
+    if (!state.project.mix.ducking && state.project.tracks.some(tr => tr.kind === 'audio' && tr.role === 'voice')) {
+      setMix({ ducking: true });
+    }
+  }
+  $('bs-montage-modal').classList.add('hidden');
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(t('bs.montage.done', { shots: plan.shots, dur: fmtDur(plan.total) }), 'good', 4200);
+  setStatus(t('bs.montage.status'));
+}
+
+function wireBeatSync() {
+  // 🥁 Snap cuts to beats (timeline toolbar + preview dialog)
+  $('btn-snapbeats').addEventListener('click', openSnapPreview);
+  $('bs-snap-close').addEventListener('click', () => $('bs-snap-modal').classList.add('hidden'));
+  $('bs-snap-cancel').addEventListener('click', () => $('bs-snap-modal').classList.add('hidden'));
+  $('bs-snap-apply').addEventListener('click', applySnapPreview);
+  // ⚡ Auto-montage to beat (Studio · Beat sync + dialog)
+  $('btn-bs-montage').addEventListener('click', openBeatMontage);
+  $('bs-mg-close').addEventListener('click', () => $('bs-montage-modal').classList.add('hidden'));
+  $('bs-mg-cancel').addEventListener('click', () => $('bs-montage-modal').classList.add('hidden'));
+  $('bs-music').addEventListener('change', e => {
+    bsMontageMusicId = e.target.value;
+    updateBeatMontagePreview();
+    void bsEnsureGrid(bsMontageMusicId); // fire-and-forget; the preview re-renders on arrival
+  });
+  $('bs-all').addEventListener('click', () => {
+    bsMontageSelection = new Set((state.project.media || []).filter(m => m.kind !== 'audio').map(m => m.id));
+    renderBeatMontageLists();
+    updateBeatMontagePreview();
+  });
+  $('bs-none').addEventListener('click', () => {
+    bsMontageSelection = new Set();
+    renderBeatMontageLists();
+    updateBeatMontagePreview();
+  });
+  $('bs-shot').addEventListener('input', updateBeatMontagePreview);
+  $('bs-go').addEventListener('click', buildBeatMontage);
+  // the lane scan kicks off with the first project state
+  bsScheduleLaneScan();
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -11398,6 +11843,9 @@ function openHelp() {
       [t('help.row.asr'), t('help.row.asr.keys')],
       // Sprint 37B: spoken-word footage search (Find moment dialog)
       [t('help.row.findmoment'), t('help.row.findmoment.keys')],
+      // Sprint 38B: beat-synced cutting GUI (snap-to-beats + auto-montage to beat)
+      [t('help.row.snapbeats'), t('help.row.snapbeats.keys')],
+      [t('help.row.bsmontage'), t('help.row.bsmontage.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -12208,6 +12656,8 @@ function wireKeys() {
       $('shorts-modal').classList.add('hidden');
       $('publishpack-modal').classList.add('hidden'); // Sprint 31B
       $('find-modal').classList.add('hidden'); // Sprint 37B
+      $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
+      $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
       $('sfx-modal').classList.add('hidden');
@@ -12541,6 +12991,7 @@ async function boot() {
   wireShorts();
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
+  wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wireCard();
   wireTemplates();
   wireSfx();
@@ -12577,8 +13028,8 @@ async function boot() {
   refreshPreviewEmpty();
   updateTitle();
 
-  on('media', () => { renderMediaBin(); renderBrandPicker(); });
-  on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); });
+  on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
+  on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); }); // Sprint 38B: ... and re-scans after edits
   on('selection', () => refreshPreviewEmpty());
   on('preset', () => { updateFormatChip(); renderStudio(); });
   on('beats', () => { renderBeatsInfo(); renderStudio(); });
@@ -12652,6 +13103,12 @@ async function boot() {
       openFindMoment, closeFindMoment,
       getFindMomentResults: () => fmLastResults,
       getFindMomentIndex: () => fmLastIndex,
+      // Sprint 38B (task-77): beat-sync GUI - open the two dialogs + session
+      // inspection (beat-grid lane cache, last snap preview, last montage plan)
+      openSnapPreview, openBeatMontage,
+      getBeatGrids: () => state.beatGrids,
+      getSnapPreview: () => bsSnapRows,
+      getBeatMontagePlan: () => bsMontagePlan,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,
