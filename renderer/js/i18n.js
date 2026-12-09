@@ -1186,6 +1186,12 @@ export const CATALOGS = {
     'export.encoder.probefail': 'Encoder probe failed ({error}) - exporting with x264.',
     'export.note.hw': '{name} is {speed} faster than x264 medium; the x264 slowest preset still wins some quality cases - A/B before delivery.',
     'export.note.sw': '{name} is {speed} than x264 medium on CPU - pick it for file size / quality per bit, not speed.',
+    // Sprint 26-A follow-up (task-57): i18n-aware dropdown labels for the
+    // S26-A families - the HW_DISPLAY/SW_DISPLAY literals stay raw
+    // (pre-existing backlog); the new strings get catalog keys instead.
+    'export.encoder.hw.hevc-amf': 'AMD AMF HEVC (GPU)',
+    'export.encoder.hw.av1-amf': 'AMD AMF AV1 (GPU)',
+    'export.encoder.sw.libaom': 'AV1 (libaom) - CPU',
     'queue.status.one': 'Export queued — keep editing while it renders',
     'queue.status.many': 'Queued {n} exports — keep editing, they render in the background',
     'queue.toast.one': 'Export queued 📦 — keep editing while it renders',
@@ -2698,6 +2704,11 @@ export const CATALOGS = {
     'export.encoder.probefail': '编码器探测失败（{error}）— 将以 x264 导出。',
     'export.note.hw': '{name} 比 x264 medium 快 {speed}；x264 最慢预设仍会赢下部分画质场景 — 交付前请 A/B 对比。',
     'export.note.sw': '{name} 在 CPU 上比 x264 medium {speed} — 按每比特的文件体积 / 画质选择，而非速度。',
+    // Sprint 26-A 后续（task-57）：S26-A 系列的 i18n 感知下拉标签 —
+    // HW_DISPLAY/SW_DISPLAY 字面量保持原样（既有待办清单），新字符串改用键。
+    'export.encoder.hw.hevc-amf': 'AMD AMF HEVC（GPU）',
+    'export.encoder.hw.av1-amf': 'AMD AMF AV1（GPU）',
+    'export.encoder.sw.libaom': 'AV1（libaom）- CPU',
     'queue.status.one': '导出已加入队列 — 渲染时你可以继续编辑',
     'queue.status.many': '已加入 {n} 个导出任务 — 继续编辑，它们在后台渲染',
     'queue.toast.one': '导出已加入队列 📦 — 渲染时你可以继续编辑',

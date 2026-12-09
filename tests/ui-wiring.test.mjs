@@ -527,3 +527,56 @@ test('S20-A: CHANGELOG carries the v2.0.0 launch entry covering the phase-2 arc'
   assert.match(entry, /telemetry/i, 'the no-telemetry stance must be visible');
   assert.match(entry, /sample project/i, 'the sample-project action must be mentioned');
 });
+
+// =====================================================================
+// Sprint 26-A follow-up (task-57) - export dialog encoder exposure:
+// libaom-av1 joins EXPORTABLE_ENCODERS + the S26-A ladder/note/label
+// mirror gaps close. Same hermetic static-assert pattern as the blocks
+// above; nothing here launches Electron.
+// =====================================================================
+
+test('task-57: libaom-av1 + the S26-A families are wired into the export dialog', () => {
+  // EXPORTABLE_ENCODERS membership (mirrors encoders.js KNOWN_ENCODERS -
+  // libaom-av1 was the last member the dialog was missing; the AMF HEVC/AV1
+  // variants ride HW_PREFERENCE_ALL).
+  assert.match(appJs, /const EXPORTABLE_ENCODERS = new Set\(\['libx264', \.\.\.HW_PREFERENCE_ALL, 'libx265', 'libsvtav1', 'libaom-av1'\]\);/);
+  // ladder mirror sync (kept in sync: exporter.js/cli.mjs S26-A additions):
+  // libaom-av1 runs the -cpu-used ladder fastest-first ('8'..'0'), the AMF
+  // HEVC/AV1 variants reuse the speed/balanced/quality enum.
+  assert.match(appJs, /'libaom-av1': \['8', '7', '6', '5', '4', '3', '2', '1', '0'\]/);
+  assert.match(appJs, /hevc_amf: \['speed', 'balanced', 'quality'\]/);
+  assert.match(appJs, /av1_amf: \['speed', 'balanced', 'quality'\]/);
+  // defaults: medium bucket per family (encoders.js AOM_CPU_USED/AMF_QUALITY)
+  assert.match(appJs, /hevc_amf: 'balanced', av1_amf: 'balanced', 'libaom-av1': '3'/);
+  // honest speed notes: software AV1 on CPU is "much slower" like libsvtav1;
+  // the AMF HEVC/AV1 variants ride the ~2-3x hardware tier.
+  assert.match(appJs, /libx265: 'slower', libsvtav1: 'much slower', 'libaom-av1': 'much slower'/);
+  assert.match(appJs, /hevc_amf: '~2-3x', av1_amf: '~2-3x'/);
+  // the dropdown routes the new families through the i18n-aware label keys
+  // (the raw HW_DISPLAY/SW_DISPLAY composition stays for the pre-S15-D ids).
+  assert.match(appJs, /ENCODER_LABEL_KEYS\[id\] \? t\(ENCODER_LABEL_KEYS\[id\]\) : `\$\{HW_DISPLAY\[id\] \|\| id\} \(GPU\)`/);
+  assert.match(appJs, /ENCODER_LABEL_KEYS\[id\] \? t\(ENCODER_LABEL_KEYS\[id\]\) : `\$\{SW_DISPLAY\[id\] \|\| id\} - CPU`/);
+});
+
+test('task-57: the encoder label keys resolve in both catalogs', () => {
+  // every value in the ENCODER_LABEL_KEYS map is pinned here AND must
+  // resolve in en AND zh-CN (both catalogs are the source of truth).
+  const map = appJs.match(/const ENCODER_LABEL_KEYS = \{([\s\S]*?)\};/);
+  assert.ok(map, 'ENCODER_LABEL_KEYS missing from app.js');
+  const used = new Set();
+  for (const m of map[1].matchAll(/:\s*'([^']+)'/g)) used.add(m[1]);
+  assert.deepEqual([...used].sort(), [
+    'export.encoder.hw.av1-amf', 'export.encoder.hw.hevc-amf', 'export.encoder.sw.libaom'
+  ].sort(), 'ENCODER_LABEL_KEYS drifted from the documented task-57 key set');
+  const missing = [];
+  for (const k of used) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'task-57 encoder label keys missing from the catalogs');
+  // natural zh-CN punctuation, not transliteration
+  assert.equal(I18N.CATALOGS.en['export.encoder.sw.libaom'], 'AV1 (libaom) - CPU');
+  assert.equal(I18N.CATALOGS['zh-CN']['export.encoder.sw.libaom'], 'AV1（libaom）- CPU');
+});

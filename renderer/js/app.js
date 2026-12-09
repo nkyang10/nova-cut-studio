@@ -2583,7 +2583,16 @@ const ENCODER_PRESET_LADDERS = {
   hevc_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   av1_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
   hevc_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
-  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow']
+  av1_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  // Sprint 26-A follow-up (task-57): the ladder additions S26-A made to
+  // exporter.js/cli.mjs but this mirror missed - AMF HEVC/AV1 reuse the
+  // speed/balanced/quality enum (their -quality option accepts the same
+  // names), libaom-av1 is the -cpu-used ladder written fastest-first
+  // ('8'..'0' - libaom direction: higher -cpu-used = faster), same pattern
+  // as libsvtav1.
+  hevc_amf: ['speed', 'balanced', 'quality'],
+  av1_amf: ['speed', 'balanced', 'quality'],
+  'libaom-av1': ['8', '7', '6', '5', '4', '3', '2', '1', '0']
 };
 // <<< encoder preset ladders <<<
 // Medium-bucket default per family (encoders.js NVENC_PRESET/QSV_PRESET/
@@ -2594,7 +2603,12 @@ const ENCODER_PRESET_LADDERS = {
 const ENCODER_PRESET_DEFAULTS = {
   h264_nvenc: 'p5', h264_qsv: 'medium', h264_amf: 'balanced', libx264: 'medium',
   libx265: 'medium', libsvtav1: '8', hevc_nvenc: 'p5', av1_nvenc: 'p5',
-  hevc_qsv: 'medium', av1_qsv: 'medium'
+  hevc_qsv: 'medium', av1_qsv: 'medium',
+  // Sprint 26-A follow-up (task-57): medium-bucket defaults like every family
+  // (encoders.js AMF_QUALITY medium 'balanced'; AOM_CPU_USED medium '3').
+  // libaom's FFmpeg library default is cpu-used '1' (the high bucket) - the
+  // dialog follows the medium bucket exactly like libsvtav1's '8'.
+  hevc_amf: 'balanced', av1_amf: 'balanced', 'libaom-av1': '3'
 };
 // Display names + parity-note speeds. The speeds mirror cli/cli.mjs
 // ENCODER_SPEEDUP_ESTIMATE (S15 ranking notes: NVENC ~2-4x faster than x264,
@@ -2616,25 +2630,53 @@ const HW_DISPLAY = {
   hevc_nvenc: 'NVENC HEVC',
   av1_nvenc: 'NVENC AV1',
   hevc_qsv: 'Intel Quick Sync HEVC',
-  av1_qsv: 'Intel Quick Sync AV1'
+  av1_qsv: 'Intel Quick Sync AV1',
+  // Sprint 26-A follow-up (task-57): the AMF HEVC/AV1 variants surface via
+  // HW_PREFERENCE_ALL but this map had no entry - the dropdown/summary fell
+  // back to the raw ffmpeg id. Raw literals like the rest of this map
+  // (pre-existing i18n backlog; the dropdown option labels for these
+  // families route through ENCODER_LABEL_KEYS below instead).
+  hevc_amf: 'AMD AMF HEVC',
+  av1_amf: 'AMD AMF AV1'
 };
 // Sprint 15D software display names (dropdown, summary line, parity note).
-const SW_DISPLAY = { libx264: 'x264', libx265: 'HEVC (x265)', libsvtav1: 'AV1 (SVT)' };
+// Sprint 26-A follow-up (task-57): libaom-av1 joins - the map entry feeds the
+// parity note + summary like its siblings; the dropdown option label routes
+// through ENCODER_LABEL_KEYS (i18n-aware).
+const SW_DISPLAY = { libx264: 'x264', libx265: 'HEVC (x265)', libsvtav1: 'AV1 (SVT)', 'libaom-av1': 'AV1 (libaom)' };
 const encoderDisplayName = (name) => HW_DISPLAY[name] || SW_DISPLAY[name] || name;
+// Sprint 26-A follow-up (task-57): i18n-aware FULL dropdown labels for the
+// families added after S15-D. The HW_DISPLAY/SW_DISPLAY literals stay raw
+// (pre-existing backlog - the S19-A/S26-B extraction did not cover the
+// encoder display maps); every NEW user-visible label string gets a catalog
+// key instead, so zh-CN can use natural punctuation. The keys hold the whole
+// option label; the raw paths below compose the " (GPU)" / " - CPU" suffixes.
+const ENCODER_LABEL_KEYS = {
+  hevc_amf: 'export.encoder.hw.hevc-amf',
+  av1_amf: 'export.encoder.hw.av1-amf',
+  'libaom-av1': 'export.encoder.sw.libaom'
+};
 const HW_SPEED_NOTE = {
   h264_nvenc: '~2-4x', h264_amf: '~2-3x', h264_qsv: '~2-3x', h264_vaapi: '~2x', h264_videotoolbox: '~2x',
   // Sprint 15D: HW HEVC/AV1 ~2-3x like their H.264 siblings.
   hevc_nvenc: '~2-3x', av1_nvenc: '~2-3x', hevc_qsv: '~2-3x', av1_qsv: '~2-3x',
+  // Sprint 26-A follow-up (task-57): the AMF HEVC/AV1 variants join the
+  // ~2-3x tier (same vendor wrapper family as h264_amf's ~2-3x).
+  hevc_amf: '~2-3x', av1_amf: '~2-3x',
   // Software families: honest "slower than x264" notes (never a speedup).
-  libx265: 'slower', libsvtav1: 'much slower'
+  // Sprint 26-A follow-up: libaom-av1 is software AV1 on CPU - "much slower"
+  // tier like libsvtav1 (no benchmark on file yet, cli.mjs reports 1).
+  libx265: 'slower', libsvtav1: 'much slower', 'libaom-av1': 'much slower'
 };
 // The encoder ids the export pipeline can build argv for: mirrors
 // encoders.js KNOWN_ENCODERS (that set is not exported). Sprint 15D
 // follow-up B: libx265/libsvtav1 + the hardware HEVC/AV1 variants join. HW
 // runtime-fallback membership (failed hw encoder retries libx264) is
 // exporter.js's job and already uses HW_PREFERENCE_ALL - app.js only lists
-// ids here, it never decides fallback.
-const EXPORTABLE_ENCODERS = new Set(['libx264', ...HW_PREFERENCE_ALL, 'libx265', 'libsvtav1']);
+// ids here, it never decides fallback. Sprint 26-A follow-up (task-57):
+// libaom-av1 (libaom software AV1) joins - the last KNOWN_ENCODERS member
+// the dialog was missing (the AMF HEVC/AV1 variants ride HW_PREFERENCE_ALL).
+const EXPORTABLE_ENCODERS = new Set(['libx264', ...HW_PREFERENCE_ALL, 'libx265', 'libsvtav1', 'libaom-av1']);
 
 let encoderCatalogPromise = null; // in-flight/loaded probe promise (never null after first open)
 let encoderList = null;           // resolved [{ id, name, type, vendors }] | null
@@ -2700,16 +2742,19 @@ function populateEncoderSelect() {
   for (const e of list) {
     const id = e && e.id;
     if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'hw') continue;
-    add(id, `${HW_DISPLAY[id] || id} (GPU)`);
+    // Sprint 26-A follow-up (task-57): the S26-A families carry i18n-aware
+    // label keys; the pre-S15-D ids keep the raw display-map composition.
+    add(id, ENCODER_LABEL_KEYS[id] ? t(ENCODER_LABEL_KEYS[id]) : `${HW_DISPLAY[id] || id} (GPU)`);
   }
   // Sprint 15D: software families. x264 first as the compatibility anchor,
   // then the other cataloged software encoders in probe order (libx265,
-  // libsvtav1 - present only when the build compiled them in).
+  // libsvtav1 - present only when the build compiled them in; Sprint 26-A
+  // follow-up adds libaom-av1 to the same whitelist).
   add('libx264', t('export.encoder.x264'));
   for (const e of list) {
     const id = e && e.id;
     if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'sw') continue;
-    add(id, `${SW_DISPLAY[id] || id} - CPU`);
+    add(id, ENCODER_LABEL_KEYS[id] ? t(ENCODER_LABEL_KEYS[id]) : `${SW_DISPLAY[id] || id} - CPU`);
   }
   if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
 }
