@@ -2609,3 +2609,61 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .pacing-pop-actions .mini.pill.accent {
   background: var(--nc-accent); border-color: var(--nc-accent-deep); color: #fff;
 }
+
+/* ===== Sprint 40B (task-79): Audio Chain Builder GUI ===== */
+/* Studio card: track + preset selectors, the runtime-built stage rows
+   (bypass toggle + reorder/remove + schema-driven param controls), the
+   monospace copyable filter-string preview and the save/clear action row.
+   Bypassed stages dim (the params keep pointer-events off - the SKIP
+   semantics are documented in audiochain.js). */
+.acb-stages { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 6px; }
+.acb-stage {
+  background: var(--blush-50); border: 1.5px solid transparent;
+  border-radius: var(--r-sm); padding: 6px 8px;
+}
+.acb-stage.bypassed { opacity: .62; }
+.acb-stage.bypassed .acb-stage-params { pointer-events: none; opacity: .5; }
+.acb-stage-head { display: flex; align-items: center; gap: 6px; }
+.acb-bypass { font-size: 11px; color: var(--nc-text-muted); white-space: nowrap; }
+.acb-stage-name { font-size: 12px; font-weight: 800; color: var(--nc-text); }
+.acb-stage-head .mini { padding: 1px 6px; font-size: 10.5px; }
+.acb-del { color: var(--nc-danger); }
+.acb-stage-params {
+  display: flex; flex-direction: column; gap: 4px;
+  margin-top: 5px; padding-top: 5px; border-top: 1px dashed var(--nc-border);
+}
+.acb-param { display: flex; align-items: center; gap: 6px; }
+.acb-param-label {
+  flex: 0 0 118px; font-size: 11px; color: var(--nc-text-muted); line-height: 1.3;
+}
+.acb-param input[type=range] { flex: 1 1 auto; min-width: 60px; accent-color: var(--nc-accent); }
+.acb-param input[type=number] {
+  flex: 0 0 64px; width: 64px; font-size: 11px; padding: 2px 4px;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface); color: var(--nc-text);
+}
+.acb-param select { font-size: 11px; }
+.acb-param .chk { font-size: 11px; }
+.acb-preview-head { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.acb-preview-label {
+  font-size: 10.5px; font-weight: 800; text-transform: uppercase;
+  letter-spacing: .4px; color: var(--nc-text-muted);
+}
+.acb-preview {
+  display: block; margin: 4px 0 8px; padding: 6px 8px;
+  font-family: Consolas, 'Cascadia Mono', monospace; font-size: 10.5px;
+  line-height: 1.5; word-break: break-all; user-select: text; cursor: text;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); color: var(--nc-text-soft);
+  max-height: 96px; overflow-y: auto;
+}
+.acb-preview-empty { color: var(--nc-text-muted); font-style: italic; }
+.acb-actions { display: flex; align-items: center; gap: 6px; }
+.acb-dirty {
+  font-size: 10.5px; font-weight: 800; color: #96690a;
+  background: rgba(255, 201, 77, .28); padding: 2px 8px; border-radius: 999px;
+  white-space: nowrap;
+}
+.acb-actions .mini.pill.accent {
+  background: var(--nc-accent); border-color: var(--nc-accent-deep); color: #fff;
+}

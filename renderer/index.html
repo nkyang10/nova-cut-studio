@@ -247,6 +247,50 @@
           <div id="mix-preset-hint" class="mix-hint"></div>
         </div>
 
+        <!-- Sprint 40B (task-79): Audio Chain Builder card - the per-track
+             processing-chain editor on top of the S40-A engine (audiochain.js).
+             SURFACE DECISION (documented): the timeline track headers are
+             canvas-owned by timeline.js (paint-only, outside this sprint's
+             write scope), so the builder rides the Studio panel with a track
+             selector - the S38-B beat-sync / S39-B pacing card precedent.
+             Stage rows + param controls are runtime-built (event delegation
+             on #acb-stages); only the fixed containers live here. -->
+        <div class="card" id="acb-card">
+          <div class="card-head" data-i18n="acb.title">🎛 Audio chain</div>
+          <div class="beats-info" data-i18n="acb.hint">Per-track processing chains — noise gate, noise removal, EQ, compressor, loudness normalize and volume in ONE signal path (the pro podcast chain). Bypass skips a stage; Save commits ONE undo step.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="acb.track">Track</span>
+              <select id="acb-track" data-i18n-title="acb.track.title" title="The track whose processing chain you are editing"></select>
+            </label>
+            <label class="fld"><span data-i18n="acb.preset">Preset</span>
+              <select id="acb-preset" data-i18n-title="acb.preset.title" title="Fill the editor with a preset chain — it becomes editable; nothing is saved until you press Save">
+                <option value="" selected data-i18n="acb.preset.pick">Apply a preset…</option>
+              </select>
+            </label>
+          </div>
+          <div id="acb-stages" class="acb-stages" role="list" aria-live="polite"></div>
+          <!-- t()-at-render (renderAcbStages): the message is dynamic (no
+               stages vs no tracks), so it must NOT ride the data-i18n walker -->
+          <div id="acb-empty" class="beats-info hidden">No stages yet — add one, or apply a preset above.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="acb.add.stage">Stage</span>
+              <select id="acb-add-type" data-i18n-title="acb.add.type.title" title="The stage type to append — one stage per type"></select>
+            </label>
+            <button id="acb-add" class="mini pill" data-i18n="acb.add" data-i18n-title="acb.add.title" title="Append the selected stage type to the chain">＋ Add</button>
+          </div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="acb.preview">FFmpeg filter preview</span>
+            <button id="acb-copy" class="mini" data-i18n="acb.copy" data-i18n-aria="acb.copy.aria" data-i18n-title="acb.copy.title" title="Copy the filter string to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="acb-preview" class="acb-preview"></code>
+          <div class="acb-actions">
+            <span id="acb-dirty" class="acb-dirty hidden" data-i18n="acb.dirty">unsaved</span>
+            <span class="tb-spacer"></span>
+            <button id="acb-clear" class="mini pill" data-i18n="acb.clear" data-i18n-title="acb.clear.title" title="Delete this track's saved chain (ONE undo step)">Clear</button>
+            <button id="acb-save" class="mini pill accent" data-i18n="acb.save" data-i18n-title="acb.save.title" title="Save the chain for this track (ONE undo step)">💾 Save</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
           <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>

@@ -18,7 +18,8 @@ import {
   relinkMediaBatch, MEDIA_KIND_EXTS, // Sprint 26C (task-58): batch relink wizard
   getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
   ensureProxy, shouldAutoProxy, // Sprint 35 (task-71 item 7): auto-proxy pass
-  addProtectedPause, removeProtectedPause, protectedPausesFor // Sprint 29B (task-64): Auto Cut Review Flow
+  addProtectedPause, removeProtectedPause, protectedPausesFor, // Sprint 29B (task-64): Auto Cut Review Flow
+  setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
 // cuesToSrtProfiled (the plain generator stays golden-pinned in subtitles.js
@@ -60,6 +61,15 @@ import { detectBeats, snapClipBoundaries, beatCoverage } from './beat.js';
 // resolveSuggestionTarget - the clip/hold a suggestion points at). Pure ESM
 // (zero dependencies), so the same module serves the renderer and the tests.
 import { PACING_DEFAULTS, analysePacing, pacingSilenceTargets, resolveSuggestionTarget } from './pacing.js';
+// Sprint 40B (task-79): the S40-A audio chain engine (commit 744994b) + the
+// pure GUI session helpers appended to it in S40-B (acbEffectiveChain - the
+// bypass-SKIP editor view; acbParamStep - schema-derived slider steps;
+// acbDirtyJson - the canonical unsaved-changes comparison). audiochain.js is
+// dependency-free by contract, so the same module serves renderer and tests.
+import {
+  CHAIN_STAGES, CHAIN_STAGE_IDS, CHAIN_PRESET_IDS, presetChain, chainToFilters,
+  acbEffectiveChain, acbParamStep, acbDirtyJson
+} from './audiochain.js';
 import { planMontage, shotLengthForBpm, montageToBeats } from './montage.js';
 // Sprint 29B (task-64): the S29-A review engine (reviewAutoCutPlan + the pure
 // acceptAll/rejectAll/toggleItem verdict helpers) + the sensitivity presets.
@@ -2198,6 +2208,7 @@ async function openProjectPath(p) {
     clearWordAudioCache(); // decoded audio for word timing is session-local too
     clearBeatGrids(); // Sprint 38B: the beat-grid lane cache is session-local too
     clearPacing(); // Sprint 39B: the pacing session is session-local to the old project
+    acbResetSession(); // Sprint 40B: the chain-builder session is session-local too
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2226,6 +2237,7 @@ function doNew(preset = null) {
   clearWordAudioCache(); // a new project has no decoded audio yet
   clearBeatGrids(); // Sprint 38B: a new project has no beat grids yet
   clearPacing(); // Sprint 39B: a new project has no pacing session yet
+  acbResetSession(); // Sprint 40B: a new project has no chain-builder session yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -5094,6 +5106,518 @@ function wirePacing() {
     if (pacingPopover && !pacingPopover.contains(e.target)) closePacingPopover();
   });
   renderPacingPanel(); // the empty state rides the data-i18n defaults until analysis
+}
+
+// ---------- audio chain builder (Sprint 40B, task-79) ----------
+// The Studio-panel 🎛 Audio chain card: the per-track processing-chain editor
+// on top of the S40-A engine (audiochain.js). DESIGN DECISIONS (documented):
+//   - SURFACE: the timeline track headers are canvas-owned by timeline.js
+//     (paint-only, outside this sprint's write scope), so the builder rides
+//     the Studio panel with a TRACK SELECTOR - the S38-B beat-sync / S39-B
+//     pacing card precedent. Both track kinds accept chains (store.js: the
+//     mix treats a video track's embedded audio as music, and the exporter's
+//     per-track audio path covers every audio label uniformly), so the
+//     selector lists every track.
+//   - STATE: session-local (the acbTrackId + acbStages pair below), never
+//     project state until Save. Editing never pushes history; Save/Clear are
+//     the store APIs - ONE history step each - and the editor reloads from
+//     the store afterwards so what the user sees is what will export
+//     (clamping/dedupe applied by normalizeChain on the write path).
+//   - BYPASS: editor-only, SKIP semantics - see the audiochain.js S40-B
+//     header. Bypassed stages stay in the list (settings intact), drop out
+//     of the preview AND of the saved chain; the preview always shows
+//     exactly what the exporter would run on a save right now.
+//   - DIRTY: acbDirtyJson (canonical normalizeChain over the effective
+//     chain) vs the stored chain - the indicator can never disagree with
+//     the store's no-op policy, and Save stays disabled while clean.
+//   - ONE STAGE PER TYPE: the engine's first-wins dedupe policy is enforced
+//     up front in the GUI - stage types already in the chain are disabled
+//     in the add select (the store would drop a duplicate anyway).
+//   - PRESET SELECT: an ACTION control (fills the editor; resets to the
+//     placeholder after applying) - not persisted state; the editor is the
+//     source of truth, the four CHAIN_PRESETS are starters. The existing
+//     Sound-card voice presets are untouched (separate surface).
+let acbTrackId = null; // the track the editor is editing (session-local)
+let acbStages = [];    // editor state: [{ id, params, bypass }] (session-local)
+
+// Localized labels for the engine's data records (the S26-B dataLabel-style
+// literal-key map precedent - audiochain.js stays i18n-free by contract, so
+// the catalog keys resolve HERE at render time; a miss falls back to the
+// record's own English field, never the key string).
+const ACB_STAGE_NAME_KEYS = {
+  gate: 'acb.stage.gate',
+  noiseRemove: 'acb.stage.noiseRemove',
+  eq: 'acb.stage.eq',
+  compressor: 'acb.stage.compressor',
+  loudnorm: 'acb.stage.loudnorm',
+  volume: 'acb.stage.volume'
+};
+const ACB_PRESET_NAME_KEYS = {
+  podcastVoice: 'acb.preset.podcastVoice',
+  punchy: 'acb.preset.punchy',
+  asmr: 'acb.preset.asmr',
+  broadcast: 'acb.preset.broadcast'
+};
+const ACB_PARAM_LABEL_KEYS = {
+  thresholdDb: 'acb.param.thresholdDb', ratio: 'acb.param.ratio',
+  attackMs: 'acb.param.attackMs', releaseMs: 'acb.param.releaseMs',
+  makeup: 'acb.param.makeup', detection: 'acb.param.detection',
+  noiseFloorDb: 'acb.param.noiseFloorDb', reductionDb: 'acb.param.reductionDb',
+  trackNoise: 'acb.param.trackNoise', bassGainDb: 'acb.param.bassGainDb',
+  bassFreqHz: 'acb.param.bassFreqHz', trebleGainDb: 'acb.param.trebleGainDb',
+  trebleFreqHz: 'acb.param.trebleFreqHz', targetLufs: 'acb.param.targetLufs',
+  truePeakDb: 'acb.param.truePeakDb', lra: 'acb.param.lra',
+  linear: 'acb.param.linear', gain: 'acb.param.gain'
+};
+const ACB_ENUM_VALUE_KEYS = { rms: 'acb.enum.rms', peak: 'acb.enum.peak' };
+
+const acbStageName = (id) => (ACB_STAGE_NAME_KEYS[id] ? t(ACB_STAGE_NAME_KEYS[id]) : (CHAIN_STAGES[id] ? CHAIN_STAGES[id].name : id));
+const acbPresetName = (id) => (ACB_PRESET_NAME_KEYS[id] ? t(ACB_PRESET_NAME_KEYS[id]) : id);
+const acbTrackName = (id) => (getTrack(id) || {}).name || id;
+
+// ---- session state helpers ----
+function acbDefaultTrackId() {
+  const tracks = (state.project && state.project.tracks) || [];
+  const audio = tracks.find(tr => tr.kind === 'audio'); // an audio track first
+  return (audio || tracks[0] || { id: null }).id;
+}
+function acbLoadStages(trackId) {
+  const saved = trackId ? getTrackAudioChain(trackId) : null; // normalized copy or null
+  acbStages = (saved || []).map(s => ({ id: s.id, params: { ...s.params }, bypass: false }));
+}
+function acbHasSaved() {
+  return !!acbTrackId && !!getTrackAudioChain(acbTrackId);
+}
+function acbIsDirty() {
+  if (!acbTrackId) return false;
+  return acbDirtyJson(acbStages) !== acbDirtyJson(getTrackAudioChain(acbTrackId));
+}
+
+// ---- rendering ----
+function renderAcbTrackOptions() {
+  const sel = $('acb-track');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const tracks = (state.project && state.project.tracks) || [];
+  if (!tracks.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = t('acb.track.none');
+    sel.appendChild(o);
+    return;
+  }
+  for (const tr of tracks) {
+    const o = document.createElement('option');
+    o.value = tr.id;
+    const icon = tr.kind === 'audio' ? '🎧' : '🎬'; // timeline.js chip parity
+    const saved = getTrackAudioChain(tr.id) ? ' · ' + t('acb.track.haschain') : '';
+    o.textContent = `${icon} ${tr.name}${saved}`;
+    sel.appendChild(o);
+  }
+  sel.value = acbTrackId && tracks.some(tr => tr.id === acbTrackId) ? acbTrackId : (tracks[0] || { id: '' }).id;
+}
+function renderAcbPresetOptions() {
+  const sel = $('acb-preset');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '';
+  const ph = document.createElement('option');
+  ph.value = '';
+  ph.textContent = t('acb.preset.pick');
+  sel.appendChild(ph);
+  for (const id of CHAIN_PRESET_IDS) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = acbPresetName(id);
+    sel.appendChild(o);
+  }
+  sel.value = CHAIN_PRESET_IDS.includes(cur) ? cur : '';
+}
+function renderAcbAddTypes() {
+  const sel = $('acb-add-type');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const id of CHAIN_STAGE_IDS) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = acbStageName(id);
+    sel.appendChild(o);
+  }
+  acbRefreshAddTypes();
+}
+// One stage per type (the engine's dedupe policy): types already in the
+// chain are disabled in the add select.
+function acbRefreshAddTypes() {
+  const sel = $('acb-add-type');
+  if (!sel) return;
+  const inChain = new Set(acbStages.map(s => s.id));
+  for (const o of sel.options) o.disabled = inChain.has(o.value);
+}
+
+function acbMiniBtn(act, disabled, label, glyph, extraClass) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'mini' + (extraClass ? ' ' + extraClass : '');
+  b.dataset.act = act;
+  b.disabled = !!disabled;
+  b.textContent = glyph;
+  b.setAttribute('aria-label', label); // icon-only: a11y name (S8 convention)
+  b.title = label;
+  return b;
+}
+
+function acbBuildParamControl(stage, pkey, spec) {
+  const wrap = document.createElement('div');
+  wrap.className = 'acb-param';
+  const label = ACB_PARAM_LABEL_KEYS[pkey] ? t(ACB_PARAM_LABEL_KEYS[pkey]) : pkey;
+  if (spec.type === 'boolean') {
+    const lab = document.createElement('label');
+    lab.className = 'chk';
+    const inp = document.createElement('input');
+    inp.type = 'checkbox';
+    inp.dataset.pkey = pkey;
+    inp.checked = stage.params[pkey] === true;
+    const txt = document.createElement('span');
+    txt.textContent = label;
+    lab.append(inp, txt);
+    wrap.appendChild(lab);
+    return wrap;
+  }
+  const labEl = document.createElement('span');
+  labEl.className = 'acb-param-label';
+  labEl.textContent = spec.unit ? `${label} (${spec.unit})` : label;
+  wrap.appendChild(labEl);
+  if (spec.type === 'enum') {
+    const sel = document.createElement('select');
+    sel.dataset.pkey = pkey;
+    for (const v of spec.enum) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = ACB_ENUM_VALUE_KEYS[v] ? t(ACB_ENUM_VALUE_KEYS[v]) : v;
+      sel.appendChild(o);
+    }
+    sel.value = stage.params[pkey];
+    wrap.appendChild(sel);
+    return wrap;
+  }
+  // number: range slider + number input, schema range + derived step
+  // (acbParamStep - the S40-B pure helper; every preset value representable)
+  const step = acbParamStep(spec);
+  const value = Number.isFinite(Number(stage.params[pkey])) ? Number(stage.params[pkey]) : spec.default;
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.dataset.pkey = pkey;
+  range.min = String(spec.min);
+  range.max = String(spec.max);
+  range.step = String(step);
+  range.value = String(clamp(value, spec.min, spec.max));
+  const num = document.createElement('input');
+  num.type = 'number';
+  num.dataset.pkey = pkey;
+  num.min = String(spec.min);
+  num.max = String(spec.max);
+  num.step = String(step);
+  num.value = String(value);
+  wrap.append(range, num);
+  return wrap;
+}
+
+function acbBuildStageRow(stage, i) {
+  const row = document.createElement('div');
+  row.className = 'acb-stage' + (stage.bypass ? ' bypassed' : '');
+  row.dataset.idx = String(i);
+  row.setAttribute('role', 'listitem');
+  const schema = CHAIN_STAGES[stage.id];
+  // ---- head: bypass toggle + name + reorder/remove ----
+  const head = document.createElement('div');
+  head.className = 'acb-stage-head';
+  const byp = document.createElement('label');
+  byp.className = 'chk acb-bypass';
+  const bypInput = document.createElement('input');
+  bypInput.type = 'checkbox';
+  bypInput.dataset.act = 'bypass';
+  bypInput.checked = !!stage.bypass;
+  bypInput.setAttribute('aria-label', t('acb.bypass'));
+  bypInput.title = t('acb.bypass.hint'); // skip semantics, documented
+  const bypText = document.createElement('span');
+  bypText.textContent = t('acb.bypass');
+  byp.append(bypInput, bypText);
+  const name = document.createElement('span');
+  name.className = 'acb-stage-name';
+  name.textContent = acbStageName(stage.id);
+  head.append(byp, name);
+  const spacer = document.createElement('span');
+  spacer.className = 'tb-spacer';
+  head.appendChild(spacer);
+  head.appendChild(acbMiniBtn('up', i === 0, t('acb.up'), '↑'));
+  head.appendChild(acbMiniBtn('down', i === acbStages.length - 1, t('acb.down'), '↓'));
+  head.appendChild(acbMiniBtn('remove', false, t('acb.remove'), '✕', 'acb-del'));
+  row.appendChild(head);
+  // ---- params: schema-driven controls ----
+  const params = document.createElement('div');
+  params.className = 'acb-stage-params';
+  for (const [pkey, spec] of Object.entries(schema.params)) {
+    params.appendChild(acbBuildParamControl(stage, pkey, spec));
+  }
+  row.appendChild(params);
+  return row;
+}
+
+function renderAcbStages() {
+  const host = $('acb-stages');
+  if (!host) return;
+  host.innerHTML = '';
+  const empty = $('acb-empty');
+  if (empty) {
+    // t()-at-render (no data-i18n on the element: the message is dynamic)
+    empty.textContent = acbTrackId ? t('acb.empty.stages') : t('acb.track.none');
+    empty.classList.toggle('hidden', !!acbTrackId && acbStages.length > 0);
+  }
+  acbStages.forEach((stage, i) => host.appendChild(acbBuildStageRow(stage, i)));
+  acbRefreshAddTypes();
+  updateAcbLive();
+}
+
+// The live filter-string preview + the Save/Clear button states.
+function updateAcbPreview() {
+  const el = $('acb-preview');
+  if (!el) return;
+  const filters = acbTrackId ? chainToFilters(acbEffectiveChain(acbStages)) : '';
+  el.textContent = filters || t('acb.preview.empty');
+  el.classList.toggle('acb-preview-empty', !filters);
+}
+function updateAcbButtons() {
+  const noTrack = !acbTrackId;
+  const dirty = acbIsDirty();
+  const dirtyEl = $('acb-dirty');
+  if (dirtyEl) dirtyEl.classList.toggle('hidden', !dirty);
+  const saveBtn = $('acb-save');
+  if (saveBtn) saveBtn.disabled = noTrack || !dirty;
+  const clearBtn = $('acb-clear');
+  if (clearBtn) clearBtn.disabled = noTrack || !acbHasSaved();
+  const addBtn = $('acb-add');
+  if (addBtn) addBtn.disabled = noTrack;
+  // the two selectors are inert without a track (the option list says why)
+  const trackSel = $('acb-track');
+  if (trackSel) trackSel.disabled = noTrack;
+  const presetSel = $('acb-preset');
+  if (presetSel) presetSel.disabled = noTrack;
+}
+function updateAcbLive() {
+  updateAcbPreview();
+  updateAcbButtons();
+}
+
+function renderAcbAll() {
+  renderAcbTrackOptions();
+  renderAcbPresetOptions();
+  renderAcbAddTypes();
+  renderAcbStages();
+}
+
+// ---- actions ----
+// Project lifecycle: the session is local to the old project (the clearPacing
+// precedent in openProjectPath/doNew).
+function acbResetSession() {
+  acbTrackId = null;
+  acbStages = [];
+  acbTrackId = acbDefaultTrackId();
+  acbLoadStages(acbTrackId);
+  renderAcbAll();
+}
+
+// Every store change: the selector refreshes (names/kinds/chain badges), the
+// selection falls back when its track vanished, and the editor follows the
+// store ONLY while it holds no unsaved edits (the dirty indicator re-baselines
+// against the new stored chain - undo after a save surfaces as "unsaved"
+// until re-saved; the S38-B session-cache precedent). Registered as its own
+// 'change' subscriber (the bus stacks listeners) so the pinned S38-B/S39-B
+// on('change') line stays untouched.
+function acbOnStoreChange() {
+  if (acbTrackId && !getTrack(acbTrackId)) acbTrackId = null; // removed under us
+  if (!acbTrackId) acbTrackId = acbDefaultTrackId();
+  renderAcbTrackOptions();
+  if (!acbIsDirty()) acbLoadStages(acbTrackId);
+  renderAcbStages();
+}
+
+function acbApplyPreset(id) {
+  const sel = $('acb-preset');
+  const chain = presetChain(id); // fresh mutable deep copy, or null
+  if (!chain || !acbTrackId) {
+    if (sel) sel.value = ''; // action control: never stick on an applied value
+    if (chain) toast(t('acb.track.none'), 'warn'); // a real preset, but no track to edit
+    return;
+  }
+  acbStages = chain.map(s => ({ id: s.id, params: { ...s.params }, bypass: false }));
+  if (sel) sel.value = ''; // action control: reset after applying
+  renderAcbStages();
+  toast(t('acb.applied', { p: acbPresetName(id) }), 'info', 3200);
+}
+
+function acbAddStage() {
+  if (!acbTrackId) return;
+  const sel = $('acb-add-type');
+  const id = sel ? sel.value : '';
+  if (!CHAIN_STAGE_IDS.includes(id)) return;
+  if (acbStages.some(s => s.id === id)) {
+    // unreachable while the option is disabled - defence in depth
+    toast(t('acb.nodup', { stage: acbStageName(id) }), 'warn');
+    return;
+  }
+  acbStages.push({ id, params: { ...CHAIN_STAGES[id].defaults }, bypass: false });
+  renderAcbStages();
+}
+
+// Save: ONE history step via the store API. The store is the source of
+// truth after the write (clamping/dedupe applied by normalizeChain), so the
+// editor reloads from it. An empty effective chain CLEARS the entry (the
+// store never stores empty lists - the documented policy).
+function acbSaveChain() {
+  if (!acbTrackId) return;
+  const effective = acbEffectiveChain(acbStages);
+  const ok = setTrackAudioChain(acbTrackId, effective);
+  acbLoadStages(acbTrackId); // reflect the store (repairs + bypass exclusions)
+  renderAcbStages();
+  if (!ok) { toast(t('acb.noop'), 'info'); return; }
+  toast(effective.length
+    ? t('acb.saved', { track: acbTrackName(acbTrackId) })
+    : t('acb.saved.empty', { track: acbTrackName(acbTrackId) }), 'good');
+}
+
+// Clear: ONE history step via the store API (absent entry -> false, no step).
+function acbClearChain() {
+  if (!acbTrackId) return;
+  if (!clearTrackAudioChain(acbTrackId)) { toast(t('acb.noop'), 'info'); return; }
+  acbStages = [];
+  renderAcbStages();
+  toast(t('acb.cleared', { track: acbTrackName(acbTrackId) }), 'good');
+}
+
+// Copy: the preview is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C.
+async function acbCopyPreview() {
+  const el = $('acb-preview');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text || text === t('acb.preview.empty')) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2000);
+  } catch (e) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast(t('acb.copy.select'), 'info', 3200);
+    } catch (e2) {
+      toast(t('acb.copy.fail'), 'warn');
+    }
+  }
+}
+
+// ---- delegated stage-row events (runtime-built rows: the container
+// delegation means no element-id lookups - the ui-wiring id contract stays
+// clean because every id app.js queries exists in index.html) ----
+function acbOnStageEvent(e) {
+  const row = e.target.closest ? e.target.closest('.acb-stage') : null;
+  if (!row) return;
+  const idx = Number(row.dataset.idx);
+  const stage = acbStages[idx];
+  if (!stage) return;
+  const act = e.target.dataset ? e.target.dataset.act : undefined;
+  if (e.type === 'click') {
+    if (act === 'up' && idx > 0) {
+      [acbStages[idx - 1], acbStages[idx]] = [acbStages[idx], acbStages[idx - 1]];
+      renderAcbStages();
+    } else if (act === 'down' && idx < acbStages.length - 1) {
+      [acbStages[idx + 1], acbStages[idx]] = [acbStages[idx], acbStages[idx + 1]];
+      renderAcbStages();
+    } else if (act === 'remove') {
+      acbStages.splice(idx, 1);
+      renderAcbStages();
+    }
+    return;
+  }
+  if (act === 'bypass') {
+    if (e.type === 'change') {
+      // SKIP semantics (audiochain.js S40-B header): the stage drops out of
+      // the preview AND the saved chain; the row keeps its settings.
+      stage.bypass = e.target.checked;
+      row.classList.toggle('bypassed', stage.bypass);
+      updateAcbLive();
+    }
+    return;
+  }
+  const pkey = e.target.dataset ? e.target.dataset.pkey : undefined;
+  if (!pkey) return;
+  const spec = CHAIN_STAGES[stage.id] ? CHAIN_STAGES[stage.id].params[pkey] : null;
+  if (!spec) return;
+  if (spec.type === 'boolean') {
+    if (e.type === 'change') { stage.params[pkey] = e.target.checked; updateAcbLive(); }
+    return;
+  }
+  if (spec.type === 'enum') {
+    if (e.type === 'change' && spec.enum.includes(e.target.value)) {
+      stage.params[pkey] = e.target.value;
+      updateAcbLive();
+    }
+    return;
+  }
+  // number params: 'input' syncs the sibling control WITHOUT a re-render
+  // (keeps focus/selection while typing); 'change' clamps into the schema
+  // range in place. Raw out-of-range values never corrupt anything - the
+  // preview + dirty comparison repair through normalizeChain, and the store
+  // clamps on save.
+  if (e.type === 'input') {
+    const v = parseFloat(e.target.value);
+    if (!Number.isFinite(v)) return;
+    stage.params[pkey] = v;
+    const sibSel = e.target.type === 'range'
+      ? `input[type=number][data-pkey="${pkey}"]`
+      : `input[type=range][data-pkey="${pkey}"]`;
+    const sib = row.querySelector(sibSel);
+    if (sib) sib.value = String(clamp(v, spec.min, spec.max));
+    updateAcbLive();
+    return;
+  }
+  if (e.type === 'change') {
+    const v = parseFloat(e.target.value);
+    if (!Number.isFinite(v)) return;
+    const c = clamp(v, spec.min, spec.max);
+    stage.params[pkey] = c;
+    for (const el of row.querySelectorAll(`[data-pkey="${pkey}"]`)) el.value = String(c);
+    updateAcbLive();
+  }
+}
+
+function wireAudioChainBuilder() {
+  if (!$('acb-card')) return; // the card ships with the Studio panel; guard
+  // the default track is resolved BEFORE the selector renders, so the select
+  // shows the track the editor actually loaded (audio track first)
+  if (!acbTrackId) acbTrackId = acbDefaultTrackId();
+  acbLoadStages(acbTrackId);
+  renderAcbAll();
+  $('acb-track').addEventListener('change', e => {
+    acbTrackId = e.target.value || null;
+    acbLoadStages(acbTrackId);
+    renderAcbStages();
+  });
+  $('acb-preset').addEventListener('change', e => { acbApplyPreset(e.target.value); });
+  $('acb-add').addEventListener('click', acbAddStage);
+  $('acb-save').addEventListener('click', acbSaveChain);
+  $('acb-clear').addEventListener('click', acbClearChain);
+  $('acb-copy').addEventListener('click', () => { void acbCopyPreview(); });
+  const stages = $('acb-stages');
+  stages.addEventListener('click', acbOnStageEvent);
+  stages.addEventListener('change', acbOnStageEvent);
+  stages.addEventListener('input', acbOnStageEvent);
+  // the session follows the project lifecycle (openProjectPath/doNew reset
+  // it via acbResetSession) + every store change + locale switches
+  on('change', acbOnStoreChange); // Sprint 40B: the bus stacks subscribers
+  onLocaleChange(() => { renderAcbAll(); }); // Sprint 40B: t()-driven DOM
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -12383,6 +12907,8 @@ function openHelp() {
       [t('help.row.bsmontage'), t('help.row.bsmontage.keys')],
       // Sprint 39B: Retention & Pacing Toolkit GUI (density histogram + holds + suggestions)
       [t('help.row.pacing'), t('help.row.pacing.keys')],
+      // Sprint 40B: Audio Chain Builder GUI (per-track processing chains)
+      [t('help.row.acb'), t('help.row.acb.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -13532,6 +14058,7 @@ async function boot() {
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
+  wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -13654,6 +14181,11 @@ async function boot() {
       runPacingAnalysis,
       getPacingSession: () => state.pacing,
       pacingApplySuggestion,
+      // Sprint 40B (task-79): audio chain builder - session inspection (the
+      // editor track + stages) + the preset/save entry points for parity
+      getAudioChainSession: () => ({ trackId: acbTrackId, stages: acbStages }),
+      acbApplyPreset,
+      acbSaveChain,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,

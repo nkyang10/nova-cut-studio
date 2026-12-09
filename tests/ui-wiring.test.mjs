@@ -1397,3 +1397,125 @@ test('S39-B: pacing key family resolves in both catalogs + help rows', () => {
   // the help row is in the creator group
   assert.match(appJs, /\[t\('help\.row\.pacing'\), t\('help\.row\.pacing\.keys'\)\],/, 'the pacing help row exists');
 });
+
+// =====================================================================
+// Sprint 40B (task-79): Audio Chain Builder GUI wiring pins.
+//  - the 🎛 Audio chain Studio card ids exist (the stage rows are
+//    runtime-built under the container delegation - no extra ids)
+//  - app.js: the engine + pure-helper imports; the store save/clear APIs
+//    (ONE history step each); the bypass-SKIP preview; the canonical dirty
+//    comparison; the one-stage-per-type GUI enforcement; the session
+//    lifecycle (open/new reset, the builder's OWN 'change' subscriber so the
+//    pinned S38-B/S39-B on('change') line stays untouched, locale
+//    re-render); ?dev=1 hooks; the help row; boot wire
+//  - exporter.js: the chainToFilters import + the per-track splice (after
+//    the S5 denoise, before ducking) + the legacy-absent reader
+//  - the acb.* + help key family resolves in BOTH catalogs
+// =====================================================================
+
+test('S40-B: chain-builder surface - ids + runtime-delegation contract', () => {
+  for (const id of [
+    'acb-card', 'acb-track', 'acb-preset', 'acb-stages', 'acb-empty',
+    'acb-add-type', 'acb-add', 'acb-copy', 'acb-preview', 'acb-dirty',
+    'acb-clear', 'acb-save'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the empty-state message is dynamic (no stages vs no tracks) - it must
+  // NOT ride the data-i18n walker
+  const emptyTag = html.match(/<div id="acb-empty"[^>]*>/)[0];
+  assert.ok(!emptyTag.includes('data-i18n='), '#acb-empty is t()-at-render');
+  // stage rows are built at runtime under the container delegation
+  assert.match(appJs, /acbStages\.forEach\(\(stage, i\) => host\.appendChild\(acbBuildStageRow\(stage, i\)\)\);/, 'stage rows ride the container');
+  assert.match(appJs, /stages\.addEventListener\('click', acbOnStageEvent\);/, 'click delegation');
+  assert.match(appJs, /stages\.addEventListener\('change', acbOnStageEvent\);/, 'change delegation');
+  assert.match(appJs, /stages\.addEventListener\('input', acbOnStageEvent\);/, 'input delegation');
+});
+
+test('S40-B: builder state flow - store APIs, bypass-SKIP preview, dirty comparison', () => {
+  // the engine + S40-B pure-helper import
+  assert.match(appJs, /CHAIN_STAGES, CHAIN_STAGE_IDS, CHAIN_PRESET_IDS, presetChain, chainToFilters,\s+acbEffectiveChain, acbParamStep, acbDirtyJson\s+\} from '\.\/audiochain\.js';/,
+    'the engine + pure helpers are imported');
+  // save/clear ride the store APIs (ONE history step each - they exist)
+  assert.match(appJs, /setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain/, 'the store chain APIs are imported');
+  assert.match(appJs, /const ok = setTrackAudioChain\(acbTrackId, effective\);/, 'save = ONE store call');
+  assert.match(appJs, /if \(!clearTrackAudioChain\(acbTrackId\)\)/, 'clear = ONE store call');
+  // the preview is the effective chain through the engine emitter
+  assert.match(appJs, /const filters = acbTrackId \? chainToFilters\(acbEffectiveChain\(acbStages\)\) : '';/,
+    'the preview maps bypass -> skip through the engine');
+  // the dirty indicator compares canonical JSON (store no-op parity)
+  assert.match(appJs, /return acbDirtyJson\(acbStages\) !== acbDirtyJson\(getTrackAudioChain\(acbTrackId\)\);/,
+    'the dirty comparison is canonical');
+  // one stage per type is enforced up front (the engine's dedupe policy)
+  assert.match(appJs, /for \(const o of sel\.options\) o\.disabled = inChain\.has\(o\.value\);/,
+    'duplicate stage types are disabled in the add select');
+});
+
+test('S40-B: session lifecycle + dev hooks + help row + boot wire', () => {
+  assert.match(appJs, /acbResetSession\(\); \/\/ Sprint 40B: the chain-builder session is session-local too/, 'project open resets the session');
+  assert.match(appJs, /acbResetSession\(\); \/\/ Sprint 40B: a new project has no chain-builder session yet/, 'new project resets the session');
+  assert.match(appJs, /on\('change', acbOnStoreChange\); \/\/ Sprint 40B: the bus stacks subscribers/,
+    'the builder owns its change subscriber (the pinned S38-B/S39-B line stays untouched)');
+  assert.match(appJs, /onLocaleChange\(\(\) => \{ renderAcbAll\(\); \}\); \/\/ Sprint 40B: t\(\)-driven DOM/,
+    'the locale switch re-renders the card');
+  // ?dev=1 automation hooks
+  assert.match(appJs, /getAudioChainSession: \(\) => \(\{ trackId: acbTrackId, stages: acbStages \}\),/,
+    'the dev hooks expose the session');
+  assert.match(appJs, /acbApplyPreset,\s+acbSaveChain,/, 'the dev hooks expose the preset/save entry points');
+  // the help row is in the creator group
+  assert.match(appJs, /\[t\('help\.row\.acb'\), t\('help\.row\.acb\.keys'\)\],/, 'the chain-builder help row exists');
+  // boot wires the section
+  assert.match(appJs, /wireAudioChainBuilder\(\); \/\/ Sprint 40B/, 'boot() wires the chain builder');
+  // the bypass semantics are documented in BOTH modules (SKIP, not pass-through)
+  assert.match(appJs, /SKIP semantics/, 'the app-side bypass docs exist');
+  assert.match(read('renderer/js/audiochain.js'), /SKIP, not pass-through/, 'the engine-side bypass docs exist');
+});
+
+test('S40-B: exporter splice - import + the per-track integration point', () => {
+  const exporterJs = read('renderer/js/exporter.js');
+  assert.match(exporterJs, /import \{ chainToFilters \} from '\.\/audiochain\.js';/, 'the engine emitter is imported');
+  assert.match(exporterJs, /function trackChainFilters\(project, track\) \{/, 'the legacy-absent reader exists');
+  assert.match(exporterJs, /const trackChain = trackChainFilters\(project, track\);/, 'the splice reads the track chain');
+  assert.match(exporterJs, /const chainLabel = `ach\$\{audioTrackOut\.length\}`;/, 'the chain label follows the nr convention');
+  assert.match(exporterJs, /chains\.push\(`\[\$\{cur\}\]\$\{trackChain\}\[\$\{chainLabel\}\]`\);/, 'the splice description shape');
+});
+
+test('S40-B: acb key family resolves in both catalogs + natural zh-CN', () => {
+  const keys = [
+    'acb.title', 'acb.hint', 'acb.track', 'acb.track.title', 'acb.track.none',
+    'acb.track.haschain', 'acb.preset', 'acb.preset.title', 'acb.preset.pick',
+    'acb.preset.podcastVoice', 'acb.preset.punchy', 'acb.preset.asmr',
+    'acb.preset.broadcast', 'acb.applied', 'acb.add', 'acb.add.title',
+    'acb.add.stage', 'acb.add.type.title', 'acb.nodup', 'acb.empty.stages',
+    'acb.bypass', 'acb.bypass.hint', 'acb.up', 'acb.down', 'acb.remove',
+    'acb.stage.gate', 'acb.stage.noiseRemove', 'acb.stage.eq',
+    'acb.stage.compressor', 'acb.stage.loudnorm', 'acb.stage.volume',
+    'acb.param.thresholdDb', 'acb.param.ratio', 'acb.param.attackMs',
+    'acb.param.releaseMs', 'acb.param.makeup', 'acb.param.detection',
+    'acb.param.noiseFloorDb', 'acb.param.reductionDb', 'acb.param.trackNoise',
+    'acb.param.bassGainDb', 'acb.param.bassFreqHz', 'acb.param.trebleGainDb',
+    'acb.param.trebleFreqHz', 'acb.param.targetLufs', 'acb.param.truePeakDb',
+    'acb.param.lra', 'acb.param.linear', 'acb.param.gain',
+    'acb.enum.rms', 'acb.enum.peak', 'acb.preview', 'acb.preview.empty',
+    'acb.copy', 'acb.copy.aria', 'acb.copy.title', 'acb.copied',
+    'acb.copy.select', 'acb.copy.fail', 'acb.dirty', 'acb.save',
+    'acb.save.title', 'acb.saved', 'acb.saved.empty', 'acb.clear',
+    'acb.clear.title', 'acb.cleared', 'acb.noop',
+    'help.row.acb', 'help.row.acb.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S40-B keys missing from the catalogs');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['acb.title'], '🎛 音频链路');
+  assert.equal(I18N.CATALOGS['zh-CN']['acb.bypass'], '旁通');
+  assert.equal(I18N.CATALOGS['zh-CN']['acb.stage.compressor'], '压缩器');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['acb.save'], '💾 Save');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['help.row.acb'],
+    'Audio chain builder — per-track processing chains: stages, presets, bypass and a live FFmpeg filter preview');
+});

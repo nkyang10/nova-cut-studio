@@ -370,3 +370,74 @@ export function presetChain(id) {
   if (typeof id !== 'string' || !Object.hasOwn(CHAIN_PRESETS, id)) return null;
   return JSON.parse(JSON.stringify(CHAIN_PRESETS[id]));
 }
+
+// ---- Sprint 40B (task-79): pure GUI session helpers ------------------------
+// The Studio-panel 🎛 Audio chain card keeps its editor state on top of the
+// model above: an ordered list of { id, params, bypass } stages. These three
+// helpers are the PURE half of that editor (no DOM, no store) - appended here
+// per the beat.js/pacing.js S38-B/S39-B precedent, and still dependency-free
+// by contract (they use only the locals above).
+//
+// BYPASS SEMANTICS (documented decision): bypass is an EDITOR-only concept.
+// The chain model has no bypass field - normalizeChain's canonical output is
+// { id, params } only, so a persisted bypass flag would be silently dropped
+// by the store write path (house split: the write path repairs silently).
+// The mapping to chainToFilters is therefore SKIP, not pass-through:
+// acbEffectiveChain drops bypassed stages entirely, so the live filter
+// preview always shows exactly what the exporter would run if the editor
+// were saved right now. Un-bypassing restores the stage with its settings
+// intact (the editor keeps them); saving while a stage is bypassed EXCLUDES
+// it - and saving an all-bypassed (or empty) editor writes zero stages,
+// which the store policy turns into a CLEAR (setTrackAudioChain never stores
+// empty lists; clearTrackAudioChain deletes the entry).
+//
+// acbEffectiveChain(stages) -> the chain the editor would export/save right
+// now: bypassed stages skipped, unknown-id and non-object junk dropped,
+// canonical { id, params } order preserved. Value repair/clamping is
+// normalizeChain's job (the store + chainToFilters apply it) - this helper
+// only decides WHICH stages ride, and copies the params so the editor's own
+// objects never alias the returned chain.
+export function acbEffectiveChain(stages) {
+  if (!Array.isArray(stages)) return [];
+  const out = [];
+  for (const s of stages) {
+    if (!isObj(s)) continue;
+    const id = typeof s.id === 'string' ? s.id.trim() : '';
+    if (!Object.hasOwn(CHAIN_STAGES, id)) continue; // unknown ids never ride
+    if (s.bypass === true) continue; // SKIP semantics (see BYPASS SEMANTICS)
+    out.push({ id, params: isObj(s.params) ? { ...s.params } : {} });
+  }
+  return out;
+}
+
+// acbParamStep(spec) -> the slider/number-input step for a numeric param
+// schema entry, DERIVED from the schema alone (no per-param table to drift):
+//   - any bound or the default is fractional -> 0.1 (attackMs/releaseMs 0.1
+//     floors, truePeakDb's -1.5 default);
+//   - integer bounds with span <= 4 -> 0.05 (the volume gain 0..4 band: the
+//     punchy preset's 1.25 stays representable);
+//   - integer bounds with span <= 60 -> 0.5 (the shelf-gain / threshold /
+//     ratio / LUFS bands: preset values -1.5, +2.5, -18, -14, -24, -20 all
+//     stay representable);
+//   - anything wider -> 1 (ms and Hz corner ranges).
+// Every current CHAIN_PRESETS param value is representable under this rule
+// (pinned in tests/audiochain.test.mjs). Non-number specs return undefined -
+// the GUI renders booleans/enums with their own controls anyway.
+export function acbParamStep(spec) {
+  if (!isObj(spec) || spec.type !== 'number') return undefined;
+  const { min, max, default: d } = spec;
+  if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(d)) return 0.1;
+  const span = max - min;
+  if (span <= 4) return 0.05;
+  if (span <= 60) return 0.5;
+  return 1;
+}
+
+// acbDirtyJson(stages) -> the canonical JSON the GUI's unsaved-changes
+// indicator compares against the stored chain: normalizeChain over
+// acbEffectiveChain, so clamping / dedupe / junk repair match EXACTLY what a
+// save would write - the dirty flag can never disagree with the store's
+// no-op policy (setTrackAudioChain compares the same normalized JSON).
+export function acbDirtyJson(stages) {
+  return JSON.stringify(normalizeChain(acbEffectiveChain(stages)).chain);
+}

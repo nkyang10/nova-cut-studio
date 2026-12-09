@@ -556,3 +556,218 @@ test('S40-A: store-written chains survive a load/save round-trip byte-identicall
   assert.deepEqual(S.getTrackAudioChain(t), A.presetChain('broadcast'));
   assert.deepEqual(S.getTrackAudioChain(t2), A.presetChain('asmr'));
 });
+
+// =====================================================================
+// 8. Sprint 40B (task-79): the pure GUI session helpers appended to
+// audiochain.js in S40-B (acbEffectiveChain / acbParamStep / acbDirtyJson -
+// the bypass-SKIP semantics documented in the module header) + the
+// exporter.js audio-path splice they feed. Hermetic: the same no-ffmpeg
+// contract as the rest of this file (the graph strings are parsed, never
+// rendered). The fixture imports ride a dynamic import so this block stays
+// a pure append.
+// =====================================================================
+
+const { clip, project, settings } = await import('./helpers.mjs');
+
+// A graph builder mirroring exporter.test.mjs's (local copy - append-only).
+function acbGraph(p) {
+  const r = E.buildExportArgs(p, settings(), 'out.mp4', { warnings: [] });
+  return { ...r, graph: r.filterScript || (r.args[r.args.indexOf('-filter_complex') + 1] || '') };
+}
+// A filter output label may feed at most one downstream filter (the S5 ducking
+// lesson - local copy of exporter.test.mjs's guard).
+function acbNoDoubleConsumed(graphScript) {
+  const consumed = new Map();
+  for (const desc of graphScript.split(';')) {
+    let rest = desc.trim();
+    let m;
+    while ((m = /^\[([^\]]+)\]/.exec(rest))) {
+      consumed.set(m[1], (consumed.get(m[1]) || 0) + 1);
+      rest = rest.slice(m[0].length);
+    }
+  }
+  const dupes = [...consumed].filter(([, n]) => n > 1).map(([l]) => l);
+  assert.deepEqual(dupes, [], `filter labels consumed more than once: ${dupes.join(', ')}`);
+}
+
+// ---- 8a. acbEffectiveChain: the bypass-SKIP editor view ----
+
+test('S40-B: acbEffectiveChain drops bypassed stages and junk, keeps order', () => {
+  const stages = [
+    { id: 'eq', params: { bassGainDb: -2 }, bypass: true },      // bypassed: skipped
+    { id: 'compressor', params: { thresholdDb: -18 } },           // no bypass key == active
+    { id: 'volume', params: { gain: 1.25 }, bypass: false },
+    { id: 'bogus-stage' },                                         // unknown id: never rides
+    null,                                                           // junk
+    { id: 'loudnorm', params: 'junk', bypass: true }                // bypassed + junk params
+  ];
+  const eff = A.acbEffectiveChain(stages);
+  assert.deepEqual(eff.map(s => s.id), ['compressor', 'volume'], 'bypass + junk dropped, chain order kept');
+  assert.deepEqual(eff[0].params, { thresholdDb: -18 });
+  // the editor's objects never alias the returned chain
+  eff[1].params.gain = 99;
+  assert.equal(stages[2].params.gain, 1.25, 'the editor state is untouched');
+  assert.deepEqual(A.acbEffectiveChain(null), []);
+  assert.deepEqual(A.acbEffectiveChain('junk'), []);
+  assert.deepEqual(A.acbEffectiveChain([]), []);
+});
+
+test('S40-B: the effective chain is exactly what chainToFilters emits (SKIP mapping)', () => {
+  const stages = [
+    { id: 'eq', params: { trebleGainDb: 2.5 } },
+    { id: 'compressor', params: { thresholdDb: -18 }, bypass: true }, // skipped
+    { id: 'volume', params: { gain: 1.25 } }
+  ];
+  const viaEditor = A.chainToFilters(A.acbEffectiveChain(stages));
+  assert.equal(viaEditor, A.chainToFilters([stages[0], stages[2]]),
+    'the bypassed stage is SKIPPED, not passed through');
+  assert.ok(viaEditor.includes('treble=g=2.5'), 'the active stages ride');
+  assert.ok(viaEditor.includes('volume=1.25'));
+  assert.ok(!viaEditor.includes('acompressor'), 'the bypassed stage emits nothing');
+});
+
+// ---- 8b. acbParamStep: the schema-derived slider steps ----
+
+test('S40-B: acbParamStep derives the documented step rules', () => {
+  const P = A.CHAIN_STAGES;
+  assert.equal(A.acbParamStep(P.gate.params.attackMs), 0.1, 'fractional bound');
+  assert.equal(A.acbParamStep(P.loudnorm.params.truePeakDb), 0.1, 'fractional default');
+  assert.equal(A.acbParamStep(P.volume.params.gain), 0.05, 'integer span <= 4');
+  assert.equal(A.acbParamStep(P.eq.params.bassGainDb), 0.5, 'integer span <= 60');
+  assert.equal(A.acbParamStep(P.gate.params.thresholdDb), 0.5);
+  assert.equal(A.acbParamStep(P.compressor.params.ratio), 0.5);
+  assert.equal(A.acbParamStep(P.loudnorm.params.targetLufs), 0.5);
+  assert.equal(A.acbParamStep(P.gate.params.releaseMs), 1, 'wide span');
+  assert.equal(A.acbParamStep(P.eq.params.bassFreqHz), 1);
+  assert.equal(A.acbParamStep(P.eq.params.trebleFreqHz), 1);
+  assert.equal(A.acbParamStep(P.noiseRemove.params.trackNoise), undefined, 'boolean');
+  assert.equal(A.acbParamStep(P.gate.params.detection), undefined, 'enum');
+  assert.equal(A.acbParamStep(null), undefined);
+});
+
+test('S40-B: every CHAIN_PRESETS numeric value is on the acbParamStep grid', () => {
+  // the preset values must stay representable by the generated controls -
+  // the editor can never load a value its own sliders cannot show
+  for (const [presetId, chain] of Object.entries(A.CHAIN_PRESETS)) {
+    for (const stage of chain) {
+      const schema = A.CHAIN_STAGES[stage.id];
+      assert.ok(schema, `${presetId}/${stage.id}: known stage`);
+      for (const [key, value] of Object.entries(stage.params || {})) {
+        const spec = schema.params[key];
+        if (!spec || spec.type !== 'number' || typeof value !== 'number') continue;
+        const step = A.acbParamStep(spec);
+        assert.ok(value >= spec.min && value <= spec.max, `${presetId}/${stage.id}/${key} in range`);
+        const steps = (value - spec.min) / step;
+        assert.ok(Math.abs(steps - Math.round(steps)) < 1e-9,
+          `${presetId}/${stage.id}/${key}=${value} is on the ${step} step grid from ${spec.min}`);
+      }
+    }
+  }
+});
+
+// ---- 8c. acbDirtyJson: the canonical unsaved-changes comparison ----
+
+test('S40-B: acbDirtyJson is canonical and store-parity', () => {
+  const a = [{ id: 'volume', params: { gain: 1.5 } }];
+  // junk key order + a numeric string + a stage-level junk key: the same
+  // logical chain the store would write
+  const b = [{ params: { gain: '1.5' }, id: 'volume', junk: true }];
+  assert.equal(A.acbDirtyJson(a), A.acbDirtyJson(b), 'canonical across junk/key order');
+  assert.equal(A.acbDirtyJson(a), JSON.stringify(A.normalizeChain(a).chain),
+    'the store no-op comparison sees the same JSON');
+  // bypassed stages drop out of the comparison (SKIP semantics)
+  assert.equal(A.acbDirtyJson([{ id: 'volume', params: { gain: 1.5 }, bypass: true }]), '[]');
+  assert.equal(A.acbDirtyJson(null), '[]', 'no chain == the empty canonical chain');
+  assert.equal(A.acbDirtyJson(A.acbEffectiveChain(a)), A.acbDirtyJson(a), 'effective == editor when nothing is bypassed');
+});
+
+// ---- 8d. the exporter splice (exporter.js audio path, S40-B) ----
+
+function acbAudioKit(extra = {}) {
+  return project(
+    [
+      track('mus', 'audio', [clip('mu', 'm3', 0, 3)]),
+      track('voi', 'audio', [clip('v', 'm3', 0, 2)], { role: 'voice' })
+    ],
+    [media('m3', 'music.mp3', 'audio', 10)],
+    extra
+  );
+}
+
+test('S40-B: exporter splice - a chained track rides the graph, consumed once', () => {
+  const chain = A.presetChain('podcastVoice');
+  const g = acbGraph(acbAudioKit({ audioChains: { voi: chain } })).graph;
+  // the voi track assembles to aendvoi (clip 0..2 under a 3s timeline), then
+  // the chain splices onto it - the exact engine string, label per the nr convention
+  assert.ok(g.includes(`[aendvoi]${A.chainToFilters(chain)}[ach1]`),
+    'the chain splices after track assembly with the ach label');
+  acbNoDoubleConsumed(g);
+});
+
+test('S40-B: exporter splice order - denoise first, chain second, ducking hears the processed voice', () => {
+  // voice chain + ducking: the sidechain must hear the PROCESSED voice
+  const p = project(
+    [
+      track('vt', 'video', [clip('a', 'm1', 0, 3)]),
+      track('voi', 'audio', [clip('v', 'm3', 0.5, 2)], { role: 'voice' })
+    ],
+    [media('m1', 'clip1.mp4', 'video', 10), media('m3', 'music.mp3', 'audio', 10)],
+    { audioChains: { voi: A.presetChain('broadcast') }, mix: { ducking: true, loudnorm: false } }
+  );
+  const g = acbGraph(p).graph;
+  const iAch = g.indexOf('[ach');
+  const iSc = g.indexOf('sidechaincompress');
+  assert.ok(iAch >= 0, 'the chain spliced');
+  assert.ok(iSc > iAch, 'the ducking sidechain runs AFTER the per-track chain');
+  acbNoDoubleConsumed(g);
+  // S5 noiseRemove + a chain on the SAME track: afftdn first, the chain on
+  // the denoised label (the documented order vs the per-track denoiser)
+  const p2 = project(
+    [track('voi', 'audio', [clip('v', 'm3', 0, 2)], { role: 'voice' })],
+    [media('m3', 'music.mp3', 'audio', 10)],
+    { audioChains: { voi: [{ id: 'eq' }] }, mix: { noiseRemove: true, ducking: false, loudnorm: false } }
+  );
+  const g2 = acbGraph(p2).graph;
+  const iNr = g2.indexOf('afftdn=');
+  assert.ok(iNr >= 0, 'the S5 denoiser ran');
+  assert.ok(g2.includes('[nr0]bass='), 'the chain input is the denoised label');
+  assert.ok(g2.indexOf('[nr0]bass=') > iNr, 'denoise first, chain second');
+  acbNoDoubleConsumed(g2);
+});
+
+test('S40-B: exporter splice - legacy projects stay byte-identical; unusable entries emit nothing', () => {
+  const a = E.buildExportArgs(acbAudioKit(), settings(), 'out.mp4', { warnings: [] });
+  const b = E.buildExportArgs(acbAudioKit({ audioChains: {} }), settings(), 'out.mp4', { warnings: [] });
+  assert.deepEqual(a.args, b.args, 'an empty map changes nothing');
+  assert.equal(a.filterScript, b.filterScript);
+  assert.ok(!/\bach\d/.test(a.filterScript), 'the legacy graph carries no chain label');
+  // an unknown track id + an all-junk chain: silence, byte-identical
+  const c = E.buildExportArgs(
+    acbAudioKit({ audioChains: { ghost: [{ id: 'volume' }], mus: [{ id: 'bogus' }] } }),
+    settings(), 'out.mp4', { warnings: [] });
+  assert.equal(c.filterScript, a.filterScript, 'unusable entries emit nothing');
+});
+
+test('S40-B: exporter splice - junk chains repair silently; video tracks ride too', () => {
+  // hand-edited junk: duplicate + unknown stage + a string param - the write
+  // path's repair contract applies (first-wins dedupe, schema default), so
+  // nothing invalid can reach the graph
+  const p = project(
+    [track('mus', 'audio', [clip('mu', 'm3', 0, 3)])],
+    [media('m3', 'music.mp3', 'audio', 10)],
+    { audioChains: { mus: [{ id: 'volume', params: { gain: 'abc' } }, { id: 'volume' }, { id: 'bogus' }] } }
+  );
+  const r = E.buildExportArgs(p, settings(), 'out.mp4', { warnings: [] });
+  assert.ok(r.filterScript.includes('[ac0]volume=1[ach0]'),
+    'repaired to the schema default, deduped first-wins');
+  assert.ok(!r.filterScript.includes('bogus'));
+  // a video track's embedded audio chains exactly like an audio track
+  // (the store.js contract the splice honours)
+  const p2 = project(
+    [track('vt', 'video', [clip('a', 'm1', 0, 3)])],
+    [media('m1', 'clip1.mp4', 'video', 10)],
+    { audioChains: { vt: [{ id: 'volume', params: { gain: 0.5 } }] } }
+  );
+  const r2 = E.buildExportArgs(p2, settings(), 'out.mp4', { warnings: [] });
+  assert.ok(r2.filterScript.includes('volume=0.5'), 'the video track chain rides its embedded audio');
+});

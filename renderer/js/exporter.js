@@ -12,6 +12,12 @@ import {
   wrapSubRunsCjk, breakCjkLine, isCjkChar, profileById, profileMaxLineChars
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
+// Sprint 40B (task-79): the S40-A audio chain engine (commit 744994b) emits
+// the per-track filter strings the 🎛 Audio chain card edits. audiochain.js
+// is dependency-free by contract (it imports nothing), so this import cannot
+// create a cycle; chainToFilters normalizes internally, so a hand-edited
+// junk entry can never leak an invalid option into the graph.
+import { chainToFilters } from './audiochain.js';
 // Sprint 19A (task-43): the CJK caption family for the ASS burn-in path (the
 // drawtext side routes through util.js fontFor, which already maps CJK text
 // to the Microsoft YaHei font file). presets.js is pure data - no cycle.
@@ -791,6 +797,20 @@ export const VOICE_PRESET_FILTERS = {
   asmr: 'lowpass=f=12000,acompressor=threshold=-24dB:ratio=2:attack=20:release=300:makeup=2'
 };
 
+// Sprint 40B (task-79): the per-track chain reader for the graph builder.
+// project.audioChains is { trackId: chain } (validate.js-normalized on load;
+// the GUI writes it through the store APIs). Junk shapes (non-object map,
+// absent key) read as '' - the splice emits nothing and the graph stays
+// byte-identical for projects that never touched chains (legacy key-absent
+// contract). A present-but-unusable chain normalizes to zero stages and
+// chainToFilters returns '' - same silent no-op.
+function trackChainFilters(project, track) {
+  const ac = project.audioChains;
+  if (!ac || typeof ac !== 'object' || Array.isArray(ac)) return '';
+  if (!Object.hasOwn(ac, track.id)) return '';
+  return chainToFilters(ac[track.id]);
+}
+
 // ---------- encoder selection (Sprint 15B, task-32; Sprint 15D, task-38) ----------
 // settings.encoder / settings.encoderPreset ride in the job settings (CLI
 // export flags and the GUI export dialog both populate them). The argv segment
@@ -1308,6 +1328,24 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       const nrLabel = `nr${audioTrackOut.length}`;
       chains.push(`[${cur}]${NOISE_REMOVE_FILTER}[${nrLabel}]`);
       cur = nrLabel;
+    }
+    // Sprint 40B (task-79): per-track AUDIO CHAIN splice - the documented
+    // integration point (store.js audioChains header: "S40-B owns where the
+    // exporter splices chainToFilters in"). ORDER vs the rest of the graph:
+    // after the clip assembly/padding and the S5 per-track denoise, BEFORE
+    // role bucketing - so the chain sees the full-track signal exactly like
+    // the denoiser does, the ducking sidechain hears the processed signal,
+    // and the final-mix loudnorm still runs last on the summed mix. Covers
+    // audio AND video tracks uniformly (a video track's embedded audio is
+    // treated as music at the mix, per the store.js contract). A track
+    // without a usable chain emits NOTHING (legacy byte-stability, the same
+    // contract as noiseRemove); chainToFilters normalizes, so junk entries
+    // are repaired here exactly like everywhere else.
+    const trackChain = trackChainFilters(project, track);
+    if (trackChain) {
+      const chainLabel = `ach${audioTrackOut.length}`;
+      chains.push(`[${cur}]${trackChain}[${chainLabel}]`);
+      cur = chainLabel;
     }
     audioTrackOut.push({ track, label: cur });
   }
