@@ -660,13 +660,47 @@ export function splitClipAt(clip, t) {
   const colorB = colorCopy(clip.color);
   if (colorA) a.color = colorA;
   if (colorB) b.color = colorB;
-  // keyframes (Sprint 9): detached so the halves never share one array. Both
-  // halves keep the list as-is - times stay clip-relative, so the second half
-  // replays the animation from the split point. Remapping times across a
-  // split boundary is deliberately out of scope for now.
+  // keyframes (Sprint 9; time remap fixed by task-24): times are CLIP-RELATIVE,
+  // so copying the list verbatim into both halves left the right half's keys
+  // anchored to the ORIGINAL start - they no longer sat at their original
+  // timeline positions. Remap at the boundary instead (splitLocal = the cut's
+  // offset inside the clip; note this is timeline-relative, NOT the speed-
+  // adjusted source offset `local` above - key t lives on the clip's playback
+  // timeline, the same base the exporter's setpts-reset filter chain sees):
+  //   - keys with t <  splitLocal stay on the left half, times unchanged;
+  //   - keys with t >= splitLocal move to the right half shifted by
+  //     -splitLocal. BOUNDARY CHOICE (documented): a key exactly at the split
+  //     point goes to the RIGHT half at t=0 - the right half owns the split
+  //     instant, so its first key reproduces the value the animation had at
+  //     the cut. (Leaving it on the left would make the right half clamp to
+  //     its NEXT key's value from t=0 on, jumping away from the cut value.)
+  //   - EMPTY-LIST CHOICE (documented): a half whose keys all moved keeps an
+  //     explicit [] instead of deleting the field - validate.js keeps explicit
+  //     empty lists ("An explicit empty list is kept as []") and
+  //     setClipProp('keyframes', []) clears to [], so [] is the established
+  //     static shape, and hasKeyframes([]) is false either way. A clip that
+  //     never had the field never grows one (byte-identical static path).
+  //   - every entry is copied ({...k}), so the halves never share array or
+  //     entry identity. Partitioning a t-sorted list keeps both halves sorted.
+  // NOTE: an interpolation segment straddling the boundary keeps its two
+  // endpoint keys on either side, but each half clamps beyond its own last/
+  // first key - the segment's interior is not reproduced across the cut. That
+  // is inherent to the per-clip keyframe contract (the same limitation
+  // applyAutoCutPlan documents for generated fragments).
   if (Array.isArray(clip.keyframes)) {
-    a.keyframes = clip.keyframes.map(k => ({ ...k }));
-    b.keyframes = clip.keyframes.map(k => ({ ...k }));
+    const splitLocal = t - clip.start;
+    const left = [];
+    const right = [];
+    for (const k of clip.keyframes) {
+      const kt = Number(k && k.t);
+      if (k && Number.isFinite(kt) && kt >= splitLocal) {
+        right.push({ ...k, t: kt - splitLocal });
+      } else {
+        left.push({ ...k });
+      }
+    }
+    a.keyframes = left;
+    b.keyframes = right;
   }
   a.duration = t - clip.start;
   a.transition = null;
@@ -750,8 +784,12 @@ export function duplicateClip(clipId) {
   // color (Sprint 10): detached like chroma/transform/title.
   const copyColor = colorCopy(clip.color);
   if (copyColor) copy.color = copyColor;
-  // keyframes (Sprint 9): detach like transform/title - the copy animates its
-  // own list from its own start.
+  // keyframes (Sprint 9; audited by task-24 - verified correct, no change
+  // needed): the copy keeps the FULL unshifted list, which is right because
+  // times are clip-relative and the duplicate animates from its own start.
+  // Keyframe entries are flat {t, prop, value, ease} objects, so the {...k}
+  // spread deep-copies them: the two clips never share array or entry
+  // identity and neither path's mutations can reach the other.
   if (Array.isArray(clip.keyframes)) copy.keyframes = clip.keyframes.map(k => ({ ...k }));
   track.clips.push(copy);
   reconcileTrack(track);
@@ -837,6 +875,13 @@ export function removeMedia(mediaId) {
 
 export function mergeSelected() {
   // merge two adjacent clips of the same media, same speed and a contiguous source range
+  // KEYFRAMES AUDIT (task-24): no aliasing / un-offset issue here - the merged
+  // clip keeps `first`'s list untouched and `first.start` does not move, so
+  // clip-relative times stay valid; `second` is deleted, never copied. NOTE:
+  // the pre-existing behaviour of DROPPING `second`'s keyframes on merge is
+  // data loss rather than an offset bug, and stitching them onto `first`
+  // (shifted by first.duration, with its own boundary/ease decisions) is out
+  // of this task's scope - flagged for a future sprint.
   if (state.selection.size !== 2) return false;
   const ids = [...state.selection];
   const a = getClip(ids[0]), b = getClip(ids[1]);

@@ -495,14 +495,21 @@ test('makeClip never seeds keyframes', () => {
 });
 
 test('splitClipAt detaches keyframes between the halves', () => {
-  seedStore([clip('A', 'm1', 0, 5, { keyframes: [kf(1, 'x', 10)] })]);
-  const a = S.getClip('A');
-  const b = S.splitClipAt(a, 2);
+  // task-24 updated this case: key times are now REMAPPED at the split, so
+  // the halves no longer hold identical lists. The key at t=1 stays on the
+  // left (split at 2); the right half gets the shifted t=3 key. NOTE: the
+  // split replaces the source clip with two NEW halves (the left keeps the
+  // original id), so re-fetch the left half from the track after splitting.
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: [kf(1, 'x', 10), kf(3, 'x', 30)] })]);
+  const b = S.splitClipAt(S.getClip('A'), 2);
   assert.ok(b);
+  const a = S.getClip('A');
   assert.notEqual(a.keyframes, b.keyframes);
-  assert.deepEqual(a.keyframes, b.keyframes);
+  assert.deepEqual(a.keyframes.map(k => k.t), [1]);
+  assert.deepEqual(b.keyframes.map(k => [k.t, k.value]), [[1, 30]]);
+  assert.notEqual(a.keyframes[0], b.keyframes[0]);
   a.keyframes[0].value = 99; // mutating one half cannot touch the other
-  assert.equal(b.keyframes[0].value, 10);
+  assert.equal(b.keyframes[0].value, 30);
 });
 
 test('duplicateClip detaches keyframes', () => {
@@ -743,4 +750,142 @@ test('MOTION_PRESETS: table shape, every builder spans [0, duration] cleanly', (
   assert.deepEqual(propsOf('kenburns'), ['scale']); // centred punch-in: scale only
   assert.deepEqual(propsOf('drift'), ['x', 'y']);
   assert.deepEqual(propsOf('spinin'), ['rotation', 'scale']);
+});
+
+// ---------------------------------------------------------------------------
+// task-24: splitClipAt remaps clip-relative keyframe times across the split
+// (the right half's keys were anchored to the ORIGINAL start). Documented
+// decisions, mirrored in store.js: a key exactly at the split point moves to
+// the RIGHT half at t=0; a half whose keys all moved keeps an explicit [];
+// a keyframe-free clip never grows the field.
+// ---------------------------------------------------------------------------
+
+test('splitClipAt remaps keys at/after the split point onto the right half', () => {
+  seedStore([clip('A', 'm1', 0, 5, {
+    keyframes: [kf(0.5, 'x', 5), kf(1.0, 'x', 10), kf(1.5, 'x', 15)]
+  })]);
+  const b = S.splitClipAt(S.getClip('A'), 1.0); // clip-relative split point = 1.0
+  assert.ok(b);
+  const a = S.getClip('A'); // left half keeps the original id
+  // keys before the boundary stay on the left, unchanged
+  assert.deepEqual(a.keyframes, [kf(0.5, 'x', 5)]);
+  // the boundary key moves right at t=0; later keys shift by -splitPoint
+  assert.deepEqual(b.keyframes, [kf(0, 'x', 10), kf(0.5, 'x', 15)]);
+  // halves never share the array or the entries
+  assert.notEqual(a.keyframes, b.keyframes);
+  assert.notEqual(a.keyframes[0], b.keyframes[0]);
+});
+
+test('splitClipAt: every key keeps its original timeline position', () => {
+  // non-zero start AND speed 2: key t is clip-relative TIMELINE seconds, so
+  // the clip-relative split point is (splitAt - start), not the source offset.
+  seedStore([clip('A', 'm1', 2, 5, {
+    speed: 2,
+    keyframes: [kf(0.5, 'scale', 1), kf(1.25, 'scale', 1.2), kf(2, 'scale', 1.5)]
+  })]);
+  const splitAt = 3.0; // clip-relative split point = 1.0 (source offset = 2.0)
+  const b = S.splitClipAt(S.getClip('A'), splitAt);
+  assert.ok(b);
+  const a = S.getClip('A'); // left half keeps the original id and start
+  assert.equal(b.start, splitAt);
+  assert.deepEqual(a.keyframes.map(k => k.t), [0.5]);        // 0.5 < 1.0 stays left
+  assert.deepEqual(b.keyframes.map(k => k.t), [0.25, 1]);    // 1.25-1, 2-1 shifted
+  // THE invariant: original timeline T = start + keyT survives the split
+  const timelineOf = (clipObj, k) => clipObj.start + k.t;
+  assert.deepEqual(a.keyframes.map(k => timelineOf(a, k)), [2.5]);
+  assert.deepEqual(b.keyframes.map(k => timelineOf(b, k)), [3.25, 4]);
+  // 2+0.5 = 2.5 | 3+0.25 = 3.25 = 2+1.25 | 3+1 = 4 = 2+2
+});
+
+test('splitClipAt: half mutations never cross the boundary', () => {
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: [kf(0.5, 'x', 5), kf(1.5, 'x', 15)] })]);
+  const b = S.splitClipAt(S.getClip('A'), 1.0);
+  assert.ok(b);
+  const a = S.getClip('A');
+  a.keyframes[0].value = 99;
+  assert.equal(b.keyframes[0].value, 15); // the left mutation cannot touch the right
+  b.keyframes.push(kf(2, 'y', 1));
+  assert.equal(a.keyframes.length, 1);    // the right cannot grow the left's list
+});
+
+test('duplicateClip deep-copies keyframes: mutations never cross the two clips', () => {
+  seedStore([clip('A', 'm1', 0, 5, {
+    keyframes: [kf(1, 'x', 10), kf(2, 'scale', 1.2, 'ease')]
+  })]);
+  const orig = S.getClip('A');
+  const copy = S.duplicateClip('A');
+  assert.ok(copy);
+  // the duplicate keeps the FULL unshifted list (times are clip-relative)
+  assert.deepEqual(copy.keyframes, orig.keyframes);
+  // array AND entry identity are detached
+  assert.notEqual(copy.keyframes, orig.keyframes);
+  assert.notEqual(copy.keyframes[0], orig.keyframes[0]);
+  assert.notEqual(copy.keyframes[1], orig.keyframes[1]);
+  // mutate the copy: the original is untouched
+  copy.keyframes[0].value = 99;
+  copy.keyframes.push(kf(3, 'y', 1));
+  assert.equal(orig.keyframes.length, 2);
+  assert.equal(orig.keyframes[0].value, 10);
+  // mutate the original: the copy is untouched
+  orig.keyframes[1].value = 5;
+  assert.equal(copy.keyframes[1].value, 1.2);
+  assert.equal(copy.keyframes[1].ease, 'ease');
+});
+
+test('splitClipAt on a keyframe-free clip stays byte-identical (no field appears)', () => {
+  seedStore([clip('A', 'm1', 0, 5)]);
+  const b = S.splitClipAt(S.getClip('A'), 2);
+  assert.ok(b);
+  const a = S.getClip('A');
+  assert.ok(!('keyframes' in a), 'left half must not grow a keyframes field');
+  assert.ok(!('keyframes' in b), 'right half must not grow a keyframes field');
+  assert.ok(!S.serialize().includes('keyframes'), 'serialized project carries none');
+});
+
+test('splitClipAt: empty-list halves keep [] (validate.js keeps explicit empties)', () => {
+  // all keys before the boundary -> the right half keeps an explicit []
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: [kf(0.5, 'x', 1)] })]);
+  const b = S.splitClipAt(S.getClip('A'), 2);
+  assert.ok(b);
+  assert.deepEqual(b.keyframes, []);
+  // all keys at/after the boundary -> the left half keeps an explicit []
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: [kf(3, 'x', 1)] })]);
+  const b2 = S.splitClipAt(S.getClip('A'), 2);
+  assert.ok(b2);
+  const a2 = S.getClip('A');
+  assert.deepEqual(a2.keyframes, []);
+  assert.deepEqual(b2.keyframes, [kf(1, 'x', 1)]);
+  // an explicit [] source stays [] on both halves (never deleted, never grown)
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: [] })]);
+  const b3 = S.splitClipAt(S.getClip('A'), 2);
+  assert.ok(b3);
+  const a3 = S.getClip('A');
+  assert.deepEqual(a3.keyframes, []);
+  assert.deepEqual(b3.keyframes, []);
+});
+
+test('undo/redo restores the split with remapped keyframes in one step', () => {
+  const kfs = [kf(0.5, 'x', 5), kf(1, 'x', 10), kf(1.5, 'x', 15)];
+  seedStore([clip('A', 'm1', 0, 5, { keyframes: kfs })]);
+  const b = S.splitClipAt(S.getClip('A'), 1.0);
+  assert.ok(b);
+  assert.equal(S.state.project.tracks[0].clips.length, 2);
+  // ONE undo reverts the whole split (splitClipAt pushes a single history entry)
+  assert.equal(S.undo(), true);
+  const clips = S.state.project.tracks[0].clips;
+  assert.equal(clips.length, 1);
+  assert.deepEqual(clips[0].keyframes, kfs);
+  assert.equal(clips[0].duration, 5);
+  // redo restores the remapped split exactly
+  assert.equal(S.redo(), true);
+  const after = S.state.project.tracks[0].clips;
+  assert.equal(after.length, 2);
+  const left = after.find(c => c.id === 'A');
+  const right = after.find(c => c.id === b.id);
+  assert.ok(left && right);
+  assert.deepEqual(left.keyframes, [kf(0.5, 'x', 5)]);
+  assert.deepEqual(right.keyframes, [kf(0, 'x', 10), kf(0.5, 'x', 15)]);
+  // and a second undo still walks back one step at a time
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.tracks[0].clips.length, 1);
 });
