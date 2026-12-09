@@ -8819,3 +8819,375 @@ test('S80-B: the title-layout CSS block is token-riding, motion-free and collisi
   assert.ok(!/animation\s*:/.test(stripped), 'S80-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S80-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 81B (task-139) - Text Effects GUI: the ✦ Studio card in the text
+// cluster (directly under 📐 Title layout), the four effect slots (shadow /
+// gradient fill / stroke / background shape) writing through
+// normalizeTextEffects as the SINGLE path in ONE undo step on the additive
+// clip.title.effects carrier key (the S77-B title.kinetic / S80-B
+// title.layout precedent, re-proved empirically against validate.js), the
+// honest DOM preview (labeled CSS approximations - the main canvas stays
+// untouched), the kinetic caveat + the ?dev=1 hooks, on the S81-A engine
+// (texteffects.js - READ-ONLY). Same hermetic static-assert pattern as the
+// S69-B/.../S80-B blocks above.
+// =====================================================================
+
+test('S81-B: the text-effects card ships with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel's text cluster AFTER the 📐 card (the
+  // documented text cluster: ✨ animation -> 🔤 templates -> 📐 layout ->
+  // ✦ effects; the S69-B/.../S80-B card precedent)
+  assert.match(html, /<div class="card" id="txe-card">/);
+  const tlyIdx = html.indexOf('id="tly-card"');
+  const txeIdx = html.indexOf('id="txe-card"');
+  assert.ok(tlyIdx > 0 && txeIdx > tlyIdx, 'the ✦ text-effects card must ride under the 📐 title-layout card');
+  // the fixed containers live in the markup (direct element refs, no dynamic
+  // ids; the S80-B tly precedent)
+  for (const id of ['txe-clip-name', 'txe-empty', 'txe-kinetic-note', 'txe-controls',
+    'txe-sh-on', 'txe-sh-x', 'txe-sh-y', 'txe-sh-color', 'txe-sh-opacity',
+    'txe-gr-on', 'txe-gr-from', 'txe-gr-to', 'txe-gr-angle',
+    'txe-st-on', 'txe-st-width', 'txe-st-color', 'txe-st-opacity',
+    'txe-bg-on', 'txe-bg-color', 'txe-bg-opacity', 'txe-bg-radius',
+    'txe-stage', 'txe-bg', 'txe-sample', 'txe-warn', 'txe-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the status + warn lines carry aria-live="polite" (the S59-B/S67 announce
+  // contract); the preview stage repaints per model change and deliberately
+  // carries NO aria-live (the S77-B scope-canvas stance)
+  assert.match(html, /<div id="txe-warn" class="txe-warn hidden" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="txe-status" class="txe-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="txe-stage"[^>]*aria-live/.test(html), 'the preview stage repaints per change - no aria-live');
+  // the preview stage is role=img (the S69-B scope-canvas stance)
+  assert.match(html, /<div id="txe-stage" class="txe-stage" role="img"/);
+  // the S81-A engine is imported (named imports - the texteffects.js surface)
+  assert.match(appJs, /import \{\s*\n\s*TEXT_EFFECT_IDS, TEXT_EFFECT_DEFAULTS, normalizeTextEffects\s*\n\} from '\.\/texteffects\.js';/);
+  // boot wiring: wireTextEffectsCard() rides AFTER wireTitleLayoutCard()
+  // (the card order follows) and the card paints at boot
+  assert.match(appJs, /function wireTextEffectsCard\(\) \{/);
+  const tlyWire = appJs.indexOf('wireTitleLayoutCard(); // Sprint 80B');
+  const txeWire = appJs.indexOf('wireTextEffectsCard(); // Sprint 81B');
+  assert.ok(tlyWire > 0 && txeWire > tlyWire, 'boot wires wireTextEffectsCard() after wireTitleLayoutCard()');
+  assert.match(appJs, /renderTxeAll\(\); \/\/ Sprint 81B: the text-effects card's target/);
+});
+
+test('S81-B: the section rides above the S80B marker and carries exactly one setClipProp call site', () => {
+  // the golden-pin constraint (documented in the section header): the S80-B
+  // "exactly one" census slices the S80B marker -> S78B marker band, so a
+  // one-site section may NOT ride below the S80B marker - it rides ABOVE the
+  // S80B marker and THIS slice pin stands in its place: the S81B marker ->
+  // the S80B marker, exactly one setClipProp call site. Every decorated
+  // marker string must occur exactly once (the census pins key off indexOf).
+  const s81Marker = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const s80Marker = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const s81Count = appJs.split(s81Marker).length - 1;
+  const s80Count = appJs.split(s80Marker).length - 1;
+  assert.equal(s81Count, 1, 'the S81B marker must occur exactly once');
+  assert.equal(s80Count, 1, 'the S80B marker must occur exactly once');
+  const s81Start = appJs.indexOf(s81Marker);
+  const s80Start = appJs.indexOf(s80Marker, s81Start);
+  assert.ok(s81Start > 0 && s80Start > s81Start, 'the S81B section must exist and ride ABOVE the S80B section');
+  const s78Start = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', s80Start);
+  assert.ok(s78Start > s80Start, 'the S80B -> S78B band still stands below (the S80-B pin)');
+  const sectionCode = appJs
+    .slice(s81Start, s80Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 1, 'the text-effects section carries exactly one setClipProp call site (the effects write)');
+  // the write rides the store's setClipProp history + change emit (the card
+  // never pushes history or emits directly - ONE gesture = ONE undo entry)
+  const pushes = sectionCode.match(/pushHistory\(\)/g) || [];
+  assert.equal(pushes.length, 0, 'the section never pushes history directly (setClipProp owns the undo step)');
+  const emits = sectionCode.match(/emit\('change'\)/g) || [];
+  assert.equal(emits.length, 0, 'the section never emits change directly (setClipProp owns the change emit)');
+  // the section header documents the placement stance (the S72-B/.../S80-B precedent)
+  assert.match(appJs.slice(s81Start, s80Start), /PLACEMENT: this section rides ABOVE the S80B section marker on purpose/);
+  // the golden bands stand untouched from THIS section's side: the S80B ->
+  // S78B band (the S80-B "exactly one" census) gains no setClipProp lines
+  // from it (the S81B section rides ABOVE the S80B marker)
+  const bandCode = appJs
+    .slice(s80Start, s78Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((bandCode.match(/setClipProp\(/g) || []).length, 1, 'the S80B -> S78B band census stands (the S80-B pin)');
+});
+
+test('S81-B: every effects write rides normalizeTextEffects in ONE undo step (the single write path)', () => {
+  // the activation gate (the tly-card judgment call, mirrored): a clip
+  // "has a title" when its title is ON - the card never creates one
+  assert.match(appJs, /function txeHasTitle\(clip\) \{\s*\n\s*return !!\(clip && clip\.title && typeof clip\.title === 'object' && !Array\.isArray\(clip\.title\) && clip\.title\.on === true\);\s*\n\}/);
+  // the guard shape: no clip / no active title -> the write refuses (toast,
+  // no history step)
+  assert.match(appJs, /if \(!clip \|\| !txeHasTitle\(clip\)\) \{ toast\(t\('txe\.write\.noclip'\), 'warn'\); return null; \}/);
+  // THE ENGINE QUIRK the write path honors (S81-A pinned, do not
+  // re-litigate): an off slot persists as the boolean `false` - an object
+  // slot is always ON, so the normalized off shape would flip back on
+  assert.match(appJs, /out\[id\] = rec && rec\.on \? \{ \.\.\.rec \} : false;/);
+  // the merge shape: slot patch OVER the current serialized model -> the
+  // engine's normalizer (warnings surfaced, never swallowed) -> the ONE
+  // setClipProp site commits the serialized model (the store pushes the
+  // history + emits 'change': ONE gesture = ONE undo entry)
+  assert.match(appJs, /const merged = \{ \.\.\.txeSerialize\(cur\), \.\.\.p \};/);
+  assert.match(appJs, /const model = normalizeTextEffects\(\{ effects: merged \}, warnings\); \/\/ the engine is the authority/);
+  assert.match(appJs, /setClipProp\(clip\.id, 'title', \{ effects: txeSerialize\(model\) \}\); \/\/ the ONE setClipProp site/);
+  // the warnings channel: inline warn row + toast (never silent - the
+  // tlySurfaceWarnings house shape)
+  assert.match(appJs, /toast\(t\('txe\.repair\.warn', \{ message: warnings\[0\] \}\), 'warn', 6000\);/);
+  assert.match(appJs, /t\('txe\.warnline', \{ message: warnings\[0\] \}\) \+ ' \(\+' \+/);
+  // every knob control rides 'change' (never 'input': one gesture = one
+  // undo entry - the S30-B sub-color / S79-B cs / S80-B tly precedent)
+  const s81Start = appJs.indexOf('// ---------- Sprint 81B (task-139): Text Effects GUI ----------');
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------', s81Start);
+  const sectionCode = appJs.slice(s81Start, s80Start);
+  assert.equal((sectionCode.match(/addEventListener\('input'/g) || []).length, 0, "the section must not ride 'input' (one gesture = one undo entry)");
+  assert.match(appJs, /toggle\('txe-sh-on', 'shadow'\);\s*\n\s*toggle\('txe-gr-on', 'gradient'\);\s*\n\s*toggle\('txe-st-on', 'stroke'\);\s*\n\s*toggle\('txe-bg-on', 'background'\);/);
+  // the empty state: no clip / title off hides the controls (the house
+  // tt-empty precedent - the card never creates a title implicitly)
+  assert.match(appJs, /if \(controls\) controls\.classList\.toggle\('hidden', !active\);/);
+});
+
+test('S81-B: title.effects rides validate.js untouched (byte-stable round-trip)', async () => {
+  // THE EMPIRICAL PROOF (the task's carrier-key gate, run against the real
+  // modules): validate.js whitelists the KNOWN title keys and errors on
+  // unknown VALUES of them, but passes UNKNOWN TOP-LEVEL KEYS inside title
+  // through untouched (the S77-B title.kinetic / S80-B title.layout
+  // precedent - re-proved for `effects` this sprint).
+  const V = await import('../renderer/js/validate.js');
+  const TE = await import('../renderer/js/texteffects.js');
+  // the persisted shape the card writes (canonical: ON slots as full
+  // objects, OFF slots as the boolean false - the engine quirk)
+  const MODEL = TE.normalizeTextEffects({
+    effects: {
+      shadow: { on: true, x: 6, y: 6, color: '#000000', opacity: 0.6 },
+      gradient: false,
+      stroke: { on: true, width: 3, color: '#FFD400', opacity: 0.8 },
+      background: false
+    }
+  }, []);
+  const PERSISTED = {};
+  for (const id of TE.TEXT_EFFECT_IDS) PERSISTED[id] = MODEL[id].on ? { ...MODEL[id] } : false;
+  const project = {
+    name: 's81b-probe', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+    media: [{ id: 'm1', path: 'C:\\probe\\a.mp4', name: 'a.mp4', kind: 'video', duration: 5 }],
+    tracks: [{
+      id: 't1', kind: 'video', visible: true, clips: [{
+        id: 'c1', mediaId: 'm1', start: 0, duration: 3, inPoint: 0, speed: 1,
+        volume: 1, opacity: 1, muted: false, fit: 'contain',
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        fadeIn: 0, fadeOut: 0, transition: null,
+        title: {
+          on: true, text: 'Hello world', x: 960, y: 540, size: 64, color: '#ffffff',
+          animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9,
+          uppercase: false, font: 'rounded',
+          kinetic: 'slideleft',   // the S77-B carrier rides alongside
+          layout: { hAlign: 'center', vAlign: 'middle', margin: { top: 48, right: 48, bottom: 48, left: 48 }, safeZone: 'none', lineHeight: 1.2, letterSpacing: 0, wordSpacing: 0, maxCharsPerLine: 0 }, // the S80-B carrier rides alongside
+          effects: PERSISTED      // the S81-B candidate key
+        }
+      }]
+    }],
+    subtitles: [],
+    subtitleStyle: { size: 48, bottom: 60, color: '#ffffff', highlightColor: '#FF5C93', outlineColor: '#000000', outline: true, outlineWidth: 2, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, bold: false, italic: false, uppercase: false, font: 'rounded', fontFamily: '' }
+  };
+  // pass 1: the carrier passes through untouched, zero carrier warnings
+  const p1 = V.normalizeProject(structuredClone(project));
+  const w1 = Array.isArray(p1.warnings) ? p1.warnings : [];
+  assert.deepEqual(p1.tracks[0].clips[0].title.effects, PERSISTED, 'normalizeProject carries title.effects through untouched');
+  assert.equal(p1.tracks[0].clips[0].title.kinetic, 'slideleft', 'the kinetic carrier rides alongside');
+  assert.equal(w1.filter((w) => /effects|kinetic|layout/i.test(w)).length, 0, 'zero effects/kinetic/layout warnings');
+  // pass 2: the JSON round-trip is byte-stable (save/autosave/history)
+  const j1 = JSON.stringify(p1);
+  const p2 = V.normalizeProject(JSON.parse(j1));
+  assert.equal(JSON.stringify(p2), j1, 'byte-stable round-trip');
+  assert.deepEqual(p2.tracks[0].clips[0].title.effects, PERSISTED, 'effects survive the round-trip');
+  // validateProject: clean (no error about the carrier/effects keys)
+  const v = V.validateProject(JSON.parse(j1));
+  assert.equal(v.valid, true, 'validateProject clean: ' + JSON.stringify({ errors: v.errors }).slice(0, 300));
+  // absent stays absent: a project WITHOUT the key never grows one
+  const noKey = structuredClone(project);
+  delete noKey.tracks[0].clips[0].title.effects;
+  const p3 = V.normalizeProject(noKey);
+  assert.equal('effects' in p3.tracks[0].clips[0].title, false, 'absent stays absent');
+  // the write path's merge shape: a second gesture switches the patched slot
+  // off and keeps the untouched slots (the card's merge-over-current contract)
+  const merged = { ...PERSISTED, ...{ shadow: false } };
+  const M2 = TE.normalizeTextEffects({ effects: merged }, []);
+  assert.equal(M2.shadow.on, false, 'the merge switches the patched slot off');
+  assert.equal(M2.stroke.on, true, 'the merge keeps the untouched slots');
+  // the canonical shape round-trips the persisted model with zero warnings
+  // (the round-trip rides PERSISTED - the serialized shape - NOT the
+  // normalized model: the model's off slots are { on: false, ... } objects,
+  // which the engine quirk reads as ON; the serialized false slots are the
+  // round-trip-safe form)
+  const warns = [];
+  const M3 = TE.normalizeTextEffects({ effects: PERSISTED }, warns);
+  assert.equal(warns.length, 0, 'the canonical shape normalizes with zero warnings');
+  const M4 = TE.normalizeTextEffects({ effects: JSON.parse(JSON.stringify(PERSISTED)) }, []);
+  assert.equal(JSON.stringify(M4), JSON.stringify(M3), 'normalizeTextEffects round-trip byte-stable');
+  // THE ENGINE QUIRK, pinned here as the card honors it: an object slot is
+  // always ON - { on: false, ... } would flip back on, so the off shape is
+  // the boolean false
+  const QUIRK = TE.normalizeTextEffects({ effects: { shadow: { on: false, x: 9 } } }, []);
+  assert.equal(QUIRK.shadow.on, true, 'the S81-A quirk: an object slot is always ON');
+  const OFF = TE.normalizeTextEffects({ effects: { shadow: false } }, []);
+  assert.equal(OFF.shadow.on, false, 'the boolean false is the off shape');
+  // junk degrades to off WITH a warning (the task's junk directive)
+  const junkWarns = [];
+  const JUNK = TE.normalizeTextEffects({ effects: { shadow: 42 } }, junkWarns);
+  assert.equal(JUNK.shadow.on, false, 'a junk slot degrades to off');
+  assert.ok(junkWarns.some((w) => /shadow/.test(w)), 'a junk slot degrades WITH a warning');
+});
+
+test('S81-B: the DOM preview rides the honest CSS approximations (the main canvas stays untouched)', () => {
+  // the gradient stand-in: background-clip:text (the export path is the
+  // gradients+alphamerge+overlay composite - the preview never claims
+  // pixel-parity). The CSS gradient angle runs +90 from the engine's
+  // (0 = left->right / 90 = top->bottom).
+  assert.match(appJs, /sample\.style\.backgroundImage = `linear-gradient\(\$\{\(gr\.angle \+ 90\) % 360\}deg, \$\{gr\.from\}, \$\{gr\.to\}\)`;/);
+  assert.match(appJs, /sample\.style\.webkitBackgroundClip = 'text';/);
+  // the shadow: the hard-offset copy (no blur - the drawtext truth)
+  assert.match(appJs, /`\$\{sh\.x\}px \$\{sh\.y\}px 0 \$\{txeCssColor\(sh\.color, sh\.opacity\)\}`/);
+  // the stroke: the -webkit-text-stroke outline stand-in
+  assert.match(appJs, /sample\.style\.webkitTextStroke = st\.on && st\.width > 0 \? `\$\{st\.width\}px \$\{txeCssColor\(st\.color, st\.opacity\)\}` : '';/);
+  // the rounded background: the CSS radius stand-in + the exporter's pad
+  // formula (max(4, round(size*0.35)))
+  assert.match(appJs, /const pad = Math\.max\(4, Math\.round\(fs \* 0\.35\)\);/);
+  assert.match(appJs, /bg\.style\.borderRadius = `\$\{Math\.max\(0, Math\.round\(bgm\.radius\)\)\}px`;/);
+  // the preview paints inside renderTxeAll (no canvas rAF loop - the ✨/📐
+  // loop lifecycle is a canvas concern) and the section never touches the
+  // preview/exporter modules
+  const s81Start = appJs.indexOf('// ---------- Sprint 81B (task-139): Text Effects GUI ----------');
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------', s81Start);
+  const sectionCode = appJs.slice(s81Start, s80Start).split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  assert.equal((sectionCode.match(/requestAnimationFrame/g) || []).length, 0, 'the DOM preview needs no canvas loop');
+  assert.equal((sectionCode.match(/from '\.\/(exporter|preview)\.js'/g) || []).length, 0, 'the section never imports the exporter/preview modules');
+  // the kinetic caveat rides the live selection (the exporter's gate, mirrored)
+  assert.match(appJs, /const TXE_KINETIC_NEW_IDS = new Set\(\s*\n\s*KINETIC_ANIMATIONS\.filter\(a => !KINETIC_LEGACY_IDS\.includes\(a\.id\)\)\.map\(a => a\.id\)\s*\n\);/);
+  assert.match(appJs, /el\.classList\.toggle\('hidden', !\(kin && TXE_KINETIC_NEW_IDS\.has\(kin\)\)\);/);
+});
+
+test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'txe.title', 'txe.hint', 'txe.target.label', 'txe.empty', 'txe.kinetic.note',
+    'txe.shadow.head', 'txe.shadow.on', 'txe.shadow.on.title',
+    'txe.shadow.x', 'txe.shadow.x.title', 'txe.shadow.y', 'txe.shadow.y.title',
+    'txe.shadow.color', 'txe.shadow.color.title', 'txe.shadow.opacity', 'txe.shadow.opacity.title',
+    'txe.gradient.head', 'txe.gradient.on', 'txe.gradient.on.title',
+    'txe.gradient.from', 'txe.gradient.from.title', 'txe.gradient.to', 'txe.gradient.to.title',
+    'txe.gradient.angle', 'txe.gradient.angle.title',
+    'txe.stroke.head', 'txe.stroke.on', 'txe.stroke.on.title',
+    'txe.stroke.width', 'txe.stroke.width.title', 'txe.stroke.color', 'txe.stroke.color.title',
+    'txe.stroke.opacity', 'txe.stroke.opacity.title',
+    'txe.background.head', 'txe.background.on', 'txe.background.on.title',
+    'txe.background.color', 'txe.background.color.title', 'txe.background.opacity', 'txe.background.opacity.title',
+    'txe.background.radius', 'txe.background.radius.title',
+    'txe.preview.head', 'txe.preview.aria', 'txe.preview.note', 'txe.preview.sample',
+    'txe.state.on', 'txe.state.off',
+    'txe.warnline', 'txe.repair.warn', 'txe.write.noclip',
+    'txe.status.noclip', 'txe.status.notitle', 'txe.status.ready',
+    'help.row.texteffects', 'help.row.texteffects.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // every literal t('...') key inside the S81B section resolves in BOTH
+  // catalogs (the section-scoped extraction)
+  const s81Start = appJs.indexOf('// ---------- Sprint 81B (task-139): Text Effects GUI ----------');
+  const s80Start = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------', s81Start);
+  const section = appJs.slice(s81Start, s80Start);
+  const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
+  for (const k of sectionKeys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+  }
+  assert.ok(sectionKeys.size >= 8, `expected a substantial section key set, got ${sectionKeys.size}`);
+  // the interpolation params ride BOTH catalogs
+  const paramKeys = {
+    'txe.warnline': ['{message}'],
+    'txe.repair.warn': ['{message}'],
+    'txe.status.ready': ['{clip}', '{shadow}', '{stroke}', '{gradient}', '{background}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  assert.equal(en['txe.title'], '✦ Text effects');
+  assert.equal(zh['txe.title'], '✦ 文字特效');
+  assert.equal(zh['txe.state.on'], '开');
+  assert.equal(zh['help.row.texteffects.keys'], '工作室面板 → ✦ 文字特效');
+  assert.notEqual(zh['txe.hint'], en['txe.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.texteffects'].endsWith('.'), 'en.help.row.texteffects must ride the house fragment style');
+  assert.ok(!zh['help.row.texteffects'].endsWith('。'), 'zh.help.row.texteffects must ride the house fragment style');
+  // THE GRADIENT-HONESTY GATE (the task's): both catalogs carry the
+  // approximation stance - the CSS stand-in + the composite export path +
+  // the no-pixel-parity denial
+  for (const cat of [en, zh]) {
+    assert.ok(cat['txe.preview.note'].includes('background-clip'), 'the preview note must name the gradient stand-in');
+    assert.ok(cat['txe.preview.note'].includes('alphamerge'), 'the preview note must name the export composite path');
+  }
+  assert.ok(en['txe.preview.note'].includes('not a pixel mirror'), 'en honesty denial');
+  assert.ok(zh['txe.preview.note'].includes('并非像素级镜像'), 'zh honesty denial');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S81-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.texteffects'\), t\('help\.row\.texteffects\.keys'\)\],/);
+  // the dev hooks expose the session + the effects write entry point for
+  // automation parity (the S81-A engine stays a pure import; the card state
+  // is the GUI's)
+  assert.match(appJs, /getEffectsSession: \(\) => \(\{/);
+  assert.match(appJs, /active: txeHasTitle\(selectedClip\(\)\),/);
+  assert.match(appJs, /persisted: !!\(selectedClip\(\) && selectedClip\(\)\.title &&/);
+  assert.match(appJs, /effects: txeCurrentEffects\(\),/);
+  assert.match(appJs, /ids: TEXT_EFFECT_IDS\.slice\(\),/);
+  assert.match(appJs, /txeSetEffectsNow: \(patch\) => \{/);
+  // the S81B hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way -
+  // its last-key pin stands)
+  const m = appJs.match(/txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.ok(m, 'the S81B hooks ride above ingestLoudnessMeasure (its last-key pin stands)');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S81-B: the text-effects CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 81B (task-139): Text Effects GUI =====');
+  assert.ok(start > 0, 'the S81-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-/.tly-*
+  // namespaces belong to the scene-cut rows + the earlier cards + the
+  // timeline toolbar (the S47/S69-B/.../S80-B collision guards): the
+  // text-effects card rides .txe-* only (the .te-*/.txe-* census was zero
+  // before this block)
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-']) {
+    assert.ok(!stripped.includes(ns), `the S81-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S81-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives in the DOM preview's inline style repaints,
+  // never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S81-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S81-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S81-B CSS must not introduce keyframes');
+});

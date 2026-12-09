@@ -441,3 +441,238 @@ test('a Latin project graph is identical with and without a profile', opts, () =
   assert.equal(a.graph, b.graph, 'Latin caption text (and thus the graph) is profile-independent');
   assert.deepEqual(a.args, b.args);
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 81B (task-139): ADDITIVE text-effects title wiring. The carrier
+// gate: a clip WITHOUT clip.title.effects (or one that normalizes to no
+// active slot) builds a BYTE-IDENTICAL title filter/command (the S77-B
+// legacy-byte-identity style); active slots ride the engine's generators -
+// effectToDrawtext().parts onto the drawtext options, the rounded background
+// as its own ass= stage (the engine's \p1 drawing via the tbg: textfile),
+// the gradient fill as the gradients+alphamerge+overlay composite (extra
+// lavfi inputs + the engine's fragments, idx-suffixed labels). Command-shape
+// assertions on synthetic projects - fast, no real ffmpeg here (the empirical
+// renders live in the sprint's .tmp harness against the bundled 6.1.1).
+// ---------------------------------------------------------------------------
+
+const S81_TITLE = { on: true, text: 'NovaCut FX', x: 160, y: 90, size: 64, color: '#ffffff', animation: 'none' };
+const s81Project = (titleExtra = {}) => project(
+  [track('vt', 'video', [clip('c', 'm1', 0, 3, { title: { ...S81_TITLE, ...titleExtra } })])],
+  [M1]
+);
+const s81Graph = (titleExtra = {}, textFiles = { 't:c': 'C:\\tmp\\t_c.txt', 'tbg:c': 'C:\\tmp\\tbg_c.txt' }) => {
+  const r = E.buildExportArgs(s81Project(titleExtra), settings(), 'out.mp4', { textFiles, warnings: [] });
+  return { ...r, graph: r.filterScript || (r.args[r.args.indexOf('-filter_complex') + 1] || '') };
+};
+// the title drawtext's option string (fixtures carry no subtitles -> exactly
+// one drawtext per non-gradient case; the gradient case has the mask mirror)
+const titleDrawtext = (g) => { const m = g.graph.match(/drawtext=[^;]*/); return m ? m[0] : ''; };
+
+test('S81-B: a title WITHOUT the effects carrier builds byte-identically (the legacy gate)', opts, () => {
+  const legacy = s81Graph();
+  // the pre-S81-B title drawtext shape stands (baseline border intact)
+  assert.match(titleDrawtext(legacy), /borderw=2:bordercolor=black@0\.45/);
+  assert.ok(!/shadowx|alphamerge|gradients=|ass='/.test(legacy.graph), 'no effect stage may leak into a carrier-less graph');
+  assert.equal((legacy.graph.match(/drawtext=/g) || []).length, 1, 'exactly the title drawtext');
+  assert.equal(legacy.warnings.length, 0, 'a carrier-less title is silent');
+  // an EXPLICIT all-off carrier (the canonical false slots) is ALSO
+  // byte-identical - the user toggling every slot off changes nothing
+  const alloff = s81Graph({ effects: { shadow: false, gradient: false, stroke: false, background: false } });
+  assert.deepEqual(alloff.args, legacy.args, 'the all-off carrier must not change the args');
+  assert.equal(alloff.graph, legacy.graph, 'the all-off carrier must not change the graph');
+  assert.equal(alloff.warnings.length, 0, 'the all-off carrier is silent');
+  // absent stays absent until the first write (the carrier-gate contract)
+  assert.ok(!s81Project().tracks[0].clips[0].title.effects, 'the fixture never grows an effects key');
+});
+
+test('S81-B: junk carriers degrade to off WITH warnings, never to a broken filter', opts, () => {
+  // a non-object carrier: off + warning + byte-identical graph
+  const junk = s81Graph({ effects: 'yes' });
+  assert.ok(junk.warnings.some((w) => /title\.effects/.test(w) && /off/.test(w)), 'the junk carrier warns: ' + JSON.stringify(junk.warnings));
+  const legacy = s81Graph();
+  assert.equal(junk.graph, legacy.graph, 'the junk carrier must not change the graph');
+  assert.ok(!/shadowx|alphamerge|gradients=/.test(junk.graph), 'no effect stage may leak from a junk carrier');
+  // a junk SLOT value: off + warning (the engine's slot channel) + byte-identical
+  const junkSlot = s81Graph({ effects: { shadow: 42 } });
+  assert.ok(junkSlot.warnings.some((w) => /shadow/.test(w)), 'the junk slot warns: ' + JSON.stringify(junkSlot.warnings));
+  assert.equal(junkSlot.graph, legacy.graph, 'the junk slot must not change the graph');
+  // an invisible slot (shadow on with x=0 y=0) warns + emits nothing
+  const invisible = s81Graph({ effects: { shadow: { on: true, x: 0, y: 0 } } });
+  assert.ok(invisible.warnings.some((w) => /invisible/.test(w)), 'the invisible shadow warns');
+  assert.equal(invisible.graph, legacy.graph, 'an invisible slot must not change the graph');
+});
+
+test('S81-B: shadow + stroke + rectangular box ride the drawtext options (the engine fragments, later-wins)', opts, () => {
+  const g = s81Graph({
+    effects: {
+      shadow: { on: true, x: 6, y: -4, color: '#ffffff', opacity: 0.6 },
+      stroke: { on: true, width: 5, color: '#FFD400', opacity: 1 },
+      background: { on: true, color: '#FF0000', opacity: 0.8, radius: 0 }
+    }
+  });
+  const dt = titleDrawtext(g);
+  // shadow: the exact 6.1.1-probed option shapes (the engine's drawtextColor)
+  assert.match(dt, /shadowx=6/, 'shadowx');
+  assert.match(dt, /shadowy=-4/, 'shadowy');
+  assert.match(dt, /shadowcolor=#ffffff@0\.6/, 'shadowcolor carries the @opacity suffix');
+  // stroke: the user's borderw/bordercolor REPLACE the baseline - drawtext
+  // parses options in order, so the effect fragments must ride AFTER the
+  // hardcoded baseline (the engine never emits a "remove" - additions only).
+  // The engine's colorField normalises colours to lowercase #rrggbb.
+  assert.match(dt, /borderw=2:bordercolor=black@0\.45/, 'the baseline border stays');
+  assert.ok(dt.indexOf('borderw=5') > dt.indexOf('borderw=2'), 'the stroke borderw rides after the baseline (later-wins)');
+  assert.match(dt, /bordercolor=#ffd400/, 'the stroke bordercolor');
+  // rectangular box: the exporter's pad formula max(4, round(size*0.35)) = 22 at size 64
+  assert.match(dt, /box=1/, 'box');
+  assert.match(dt, /boxcolor=#ff0000@0\.8/, 'boxcolor carries the @opacity suffix');
+  assert.match(dt, /boxborderw=22/, 'boxborderw rides the pad formula');
+  // the fragment order is the engine's (shadow -> stroke -> box)
+  assert.ok(dt.indexOf('shadowx=6') < dt.indexOf('borderw=5'), 'shadow before stroke');
+  assert.ok(dt.indexOf('borderw=5') < dt.indexOf('box=1'), 'stroke before box');
+  assert.equal((g.graph.match(/drawtext=/g) || []).length, 1, 'the drawtext slots stay inside the ONE title drawtext');
+  assertNoDoubleConsumedLabel(g.graph);
+  // a stroke-only slot: the baseline border is overridden, nothing else rides
+  const strokeOnly = s81Graph({ effects: { stroke: { on: true, width: 3, color: '#00ff00', opacity: 0.5 } } });
+  const dt2 = titleDrawtext(strokeOnly);
+  assert.match(dt2, /borderw=3:bordercolor=#00ff00@0\.5/, 'the stroke options');
+  assert.ok(!/shadowx|box=1/.test(dt2), 'untouched slots emit nothing');
+});
+
+test('S81-B: the rounded background detours through its own ass= stage (the tbg: textfile channel)', opts, () => {
+  const p = s81Project({ effects: { background: { on: true, color: '#00C040', opacity: 0.9, radius: 12 } } });
+  // collectTexts emits the ass document through the temp-file channel (the
+  // ass:cues precedent): the \p1 drawing, the verified tag block, the path
+  // OUTSIDE the braces (libass 0.17.0-63 drops the event otherwise)
+  const texts = E.collectTexts(p);
+  const tbg = texts.find((t) => t.id === 'tbg:c');
+  assert.ok(tbg, 'the tbg: textfile entry must exist');
+  assert.match(tbg.text, /\\p1\\an7\\pos\(0,0\)/, 'the verified anchor shape');
+  assert.match(tbg.text, /\\1c&H[0-9A-F]{8}&/, 'the fill colour tag');
+  assert.match(tbg.text, /\\alpha&H[0-9A-F]{2}&/, 'the opacity rides the separate \\alpha tag');
+  const m = tbg.text.match(/\}(m [^}]*)/);
+  assert.ok(m, 'the path text rides OUTSIDE the override braces');
+  assert.match(m[1], /^m -?\d+ -?\d+ l /, 'the path is a mov + line sequence (the box may extend past the frame edge)');
+  assert.match(tbg.text, /PlayResX: 1920/, 'the document rides the PROJECT frame (the ass:cues precedent)');
+  // the graph wires the ass= stage BELOW the text drawtext, then the title
+  const g = s81Graph({ effects: { background: { on: true, color: '#00C040', opacity: 0.9, radius: 12 } } });
+  assert.match(g.graph, /ass='C\\:\/tmp\/tbg_c\.txt'/, 'the ass= stage consumes the tbg: file');
+  assert.ok(g.graph.indexOf('ass=') < g.graph.indexOf('drawtext='), 'the rounded background rides BELOW the text');
+  assert.match(titleDrawtext(g), /fontcolor=#ffffff/, 'the text itself still draws (no box option - the ass pass owns the shape)');
+  assert.ok(!/box=1/.test(titleDrawtext(g)), 'the drawtext box is rectangular - it must NOT ride for radius > 0');
+  assertNoDoubleConsumedLabel(g.graph);
+  // a missing tbg: file degrades with a warning, never silently
+  const noFile = E.buildExportArgs(s81Project({ effects: { background: { on: true, color: '#00C040', opacity: 0.9, radius: 12 } } }), settings(), 'out.mp4', { textFiles: { 't:c': 'C:\\tmp\\t_c.txt' }, warnings: [] });
+  const noFileGraph = noFile.filterScript || noFile.args[noFile.args.indexOf('-filter_complex') + 1];
+  assert.ok(!/ass='/.test(noFileGraph), 'no ass stage without the file');
+  assert.ok(noFile.warnings.some((w) => /rounded-background ASS document unavailable/.test(w)), 'the missing file warns');
+  // the radius-0 box keeps the drawtext path (no ass stage)
+  const rect = s81Graph({ effects: { background: { on: true, color: '#FF0000', opacity: 0.8, radius: 0 } } });
+  assert.ok(!/ass='/.test(rect.graph), 'radius 0 is the rectangular drawtext box');
+});
+
+test('S81-B: the gradient fill rides the gradients+alphamerge+overlay composite (the engine fragments)', opts, () => {
+  const g = s81Graph({ effects: { gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 } } });
+  // the extra lavfi inputs: the engine's gradients source + the black mask base
+  const gradientsInputs = (g.args.join(' ').match(/gradients=/g) || []).length;
+  assert.equal(gradientsInputs, 1, 'exactly one gradients source input');
+  assert.match(g.args.join(' '), /gradients=s=640x360:r=30:c0=#ff0000:c1=#0000ff:nb_colors=2:[^ ]*speed=0\.00001:seed=1:type=linear/, 'the static+deterministic source shape');
+  assert.ok(/color=c=black:s=640x360:r=30/.test(g.args.join(' ')), 'the mask base rides a frame-sized black color input');
+  // the engine's fragments: format=rgb24 / format=gray / alphamerge / overlay
+  assert.match(g.graph, /\[\d+:v\]format=rgb24\[tgrad\d+\]/, 'the gradients source output');
+  assert.match(g.graph, /drawtext=[^;]*fontcolor=white[^;]*\[tmraw\d+\]/, 'the white mask mirror');
+  assert.match(g.graph, /\[tgrad\d+\]\[tmask\d+\]alphamerge\[tgt\d+\]/, 'alphamerge (luma -> alpha)');
+  assert.match(g.graph, /\[tgt\d+\]\]?\[tout\d+\]|overlay=0:0:format=auto\[tout\d+\]/, 'the composite overlays onto the base');
+  assert.match(g.graph, /overlay=0:0:format=auto\[tout\d+\]/, 'the overlay output label');
+  // the mirror carries the title's geometry + the animation alpha (the
+  // SHARED anchor parts - it can never drift from the title)
+  const mirror = (g.graph.match(/drawtext=[^;]*/) || [''])[0];
+  assert.match(mirror, /x=160-text_w\/2/, 'the mirror x base');
+  assert.match(mirror, /y=90-text_h\/2/, 'the mirror y base');
+  assert.match(mirror, /fontsize=64/, 'the mirror fontsize');
+  // the plain title drawtext is REPLACED by the composite (one drawtext =
+  // the mask mirror; the title's own colour never draws)
+  assert.equal((g.graph.match(/drawtext=/g) || []).length, 1, 'exactly the mask mirror draws');
+  assert.ok(!/fontcolor=#ffffff/.test(g.graph), 'the plain title fill is replaced');
+  assertNoDoubleConsumedLabel(g.graph);
+  // the animation alpha mirrors too (fade in): the alpha expression rides
+  const faded = s81Graph({ animation: 'fade', effects: { gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 } } });
+  const fm = (faded.graph.match(/drawtext=[^;]*/) || [''])[0];
+  assert.match(fm, /alpha='min\(1,min\(max\(0,t/, 'the mirror carries the animation alpha');
+  // TWO gradient titles in one project: the idx-suffixed labels cannot collide
+  const two = project(
+    [track('vt', 'video', [
+      clip('a', 'm1', 0, 1.5, { title: { ...S81_TITLE, effects: { gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 } } } }),
+      clip('b', 'm1', 1.5, 1.5, { title: { ...S81_TITLE, effects: { gradient: { on: true, from: '#00FF00', to: '#FFFF00', angle: 90 } } } })
+    ])],
+    [M1]
+  );
+  const r2 = E.buildExportArgs(two, settings(), 'out.mp4', { textFiles: { 't:a': 'C:\\tmp\\a.txt', 't:b': 'C:\\tmp\\b.txt' }, warnings: [] });
+  const g2 = r2.filterScript || r2.args[r2.args.indexOf('-filter_complex') + 1];
+  assert.equal((g2.match(/alphamerge/g) || []).length, 2, 'two composites');
+  assertNoDoubleConsumedLabel(g2);
+});
+
+test('S81-B: the gradient composition boundaries warn, never drop silently', opts, () => {
+  // shadow/stroke/box slots do not ride the composite (it mirrors the
+  // title geometry only) - the drop warns
+  const g = s81Graph({ effects: {
+    gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 },
+    shadow: { on: true, x: 4, y: 4, color: '#000000', opacity: 0.6 },
+    stroke: { on: true, width: 3, color: '#00ff00', opacity: 1 }
+  } });
+  assert.ok(g.warnings.some((w) => /gradient fill replaces the title drawtext/.test(w) && /do not render alongside/.test(w)), 'the slot drop warns: ' + JSON.stringify(g.warnings));
+  assert.ok(!/shadowx/.test(g.graph), 'the shadow options must NOT leak into the graph');
+  // the legacy title.bg box disappears with the replaced drawtext - warns
+  const bg = s81Graph({ bg: true, effects: { gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 } } });
+  assert.ok(bg.warnings.some((w) => /legacy title background box/.test(w)), 'the legacy box drop warns: ' + JSON.stringify(bg.warnings));
+  assert.ok(!/box=1/.test(bg.graph), 'the legacy box must not ride the composite');
+  // the gradient + rounded background compose (the ass pass runs BELOW the
+  // composite - both stages, no drop)
+  const both = s81Graph({ effects: {
+    gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 },
+    background: { on: true, color: '#00C040', opacity: 0.9, radius: 12 }
+  } });
+  assert.match(both.graph, /ass='C\\:\/tmp\/tbg_c\.txt'/, 'the ass stage rides');
+  assert.match(both.graph, /alphamerge/, 'the composite rides');
+  assert.ok(both.graph.indexOf('ass=') < both.graph.indexOf('alphamerge'), 'the background is BELOW the composite');
+  assertNoDoubleConsumedLabel(both.graph);
+});
+
+test('S81-B: a kinetic title owns the drawtext path - the effects carrier warns + stays untouched', opts, () => {
+  // the kinetic gate (documented judgment call): the carrier rides
+  // untouched, the slots do NOT render, the warnings channel carries it
+  const g = s81Graph({ kinetic: 'slideleft', effects: { shadow: { on: true, x: 6, y: 6, color: '#ffffff', opacity: 1 }, gradient: { on: true, from: '#FF0000', to: '#0000FF', angle: 0 } } });
+  assert.ok(g.warnings.some((w) => /kinetic title active/.test(w) && /do not render alongside/.test(w)), 'the kinetic gate warns: ' + JSON.stringify(g.warnings));
+  assert.ok(!/shadowx|alphamerge|gradients=/.test(g.graph), 'no effect stage may leak into a kinetic title');
+  // the kinetic path itself is intact: the graph with the effects carrier
+  // equals the graph WITHOUT it (the S77-B wiring untouched - the carrier
+  // changes nothing at render)
+  const kineticOnly = s81Graph({ kinetic: 'slideleft' });
+  assert.equal(g.graph, kineticOnly.graph, 'the effects carrier must not change the kinetic graph');
+  assertNoDoubleConsumedLabel(g.graph);
+  // an all-off carrier on a kinetic title is silent (nothing active to drop)
+  const quiet = s81Graph({ kinetic: 'slideleft', effects: { shadow: false, gradient: false, stroke: false, background: false } });
+  assert.equal(quiet.warnings.length, 0, 'an all-off kinetic carrier is silent');
+  // the carrier survives untouched (validate rides it; the exporter never
+  // strips it - the composition is a later sprint)
+  const p = s81Project({ kinetic: 'slideleft', effects: { shadow: { on: true, x: 6, y: 6, color: '#ffffff', opacity: 1 } } });
+  assert.ok(p.tracks[0].clips[0].title.effects, 'the carrier rides untouched in the model');
+});
+
+test('S81-B: the keyframe stages compose with the effects split (the split emission)', opts, () => {
+  // a keyframed clip + a rounded background: the split emission keeps the
+  // keyframe overlay stages and still wires the ass stage + the title
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 3, {
+      keyframes: [{ prop: 'x', t: 0, value: 0 }, { prop: 'x', t: 3, value: 40 }],
+      title: { ...S81_TITLE, effects: { background: { on: true, color: '#00C040', opacity: 0.9, radius: 12 }, shadow: { on: true, x: 6, y: 6, color: '#ffffff', opacity: 1 } } }
+    })])],
+    [M1]
+  );
+  const r = E.buildExportArgs(p, settings(), 'out.mp4', { textFiles: { 't:c': 'C:\\tmp\\t_c.txt', 'tbg:c': 'C:\\tmp\\tbg_c.txt' }, warnings: [] });
+  const g = r.filterScript || r.args[r.args.indexOf('-filter_complex') + 1];
+  assert.match(g, /kfp0/, 'the keyframe head stage stands');
+  assert.match(g, /ass='C\\:\/tmp\/tbg_c\.txt'/, 'the ass stage rides the keyframed clip');
+  assert.match(g, /shadowx=6/, 'the drawtext slots ride');
+  assertNoDoubleConsumedLabel(g);
+});

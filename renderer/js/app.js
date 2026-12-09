@@ -139,6 +139,20 @@ import {
   TEXT_LAYOUT_LIMITS, TEXT_LAYOUT_DEFAULTS,
   normalizeTextLayout, safeZoneRect, layoutToDrawtext
 } from './textlayout.js';
+// Sprint 81B (task-139): the S81-A text effects engine (renderer/js/
+// texteffects.js - READ-ONLY this sprint, commit 7189435). Pure ESM (its
+// only imports are util.js + subtitlestyle.js): normalizeTextEffects is the
+// SINGLE effects write path (junk-tolerant, deterministic, warnings
+// channel), TEXT_EFFECT_DEFAULTS / TEXT_EFFECT_IDS carry the model, and the
+// effectTo* generators are the exporter's wiring (S81-B half B - the card
+// itself only rides the normalizer + the model). THE ENGINE QUIRK THE CARD
+// MUST HONOR (S81-A pinned, do not re-litigate): a slot OBJECT is always
+// ON - an off slot persists as the boolean `false`, never as { on: false,
+// ... }. NAMED imports (no collisions - every name is text-effect prefixed
+// or unique in this file).
+import {
+  TEXT_EFFECT_IDS, TEXT_EFFECT_DEFAULTS, normalizeTextEffects
+} from './texteffects.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -17018,6 +17032,8 @@ function openHelp() {
       [t('help.row.captionstyle'), t('help.row.captionstyle.keys')],
       // Sprint 80B (task-138): Title Layout & Positioning GUI (3x3 position grid + margins + broadcast safe-zone guide overlay + line height / letter & word spacing / max chars per line on the additive title.layout key)
       [t('help.row.textlayout'), t('help.row.textlayout.keys')],
+      // Sprint 81B (task-139): Text Effects GUI (shadow / gradient fill / stroke / rounded background slots over a live sample + ONE-undo-step live writes on the additive title.effects key)
+      [t('help.row.texteffects'), t('help.row.texteffects.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22326,6 +22342,456 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 81B (task-139): Text Effects GUI ----------
+// PLACEMENT: this section rides ABOVE the S80B section marker on purpose -
+// the golden slice pins bound the setClipProp census: the S80-B "exactly
+// one" pin is the S80B marker -> the S78B marker slice (which ALSO holds
+// the S79B section), and this section carries ONE setClipProp call site
+// (the effects write - the ONE undo-step contract), so it may NOT ride
+// below the S80B marker (that would push the S80-B census to two) and may
+// not ride below the S71B marker either. The only pin-safe slot is ABOVE
+// the S80B marker: the S81-B slice pin is this marker -> the S80B marker,
+// exactly one. The Studio CARD order is unaffected - the HTML carries the
+// placement (the ✦ card rides after the 📐 layout card), and boot wires
+// wireTextEffectsCard() after wireTitleLayoutCard().
+//
+// ICON DECISION (documented): ✦ - the text cluster's glyphs are taken
+// (✨ animation / 🔤 templates / 📐 layout / 🎨 caption style); ✦ is the
+// free sparkle-adjacent glyph and reads "effects" without colliding.
+//
+// The GUI half of renderer/js/texteffects.js (the S81-A engine, READ-ONLY,
+// commit 7189435): a ✦ Text effects card in the Studio panel's text
+// cluster, directly under 📐 Title layout - the surface the phase-10 text
+// tooling has been missing: the ✨ card animates a title, the 🔤 card
+// styles one, the 📐 card places one, THIS card dresses one. Four slots
+// (shadow / gradient fill / stroke / background shape) over a live sample
+// of the clip's own title, riding the ADDITIVE clip.title.effects carrier
+// key (validate.js proven three times now - title.kinetic S77-B,
+// title.layout S80-B, title.effects re-proved empirically this sprint with
+// a node probe against normalizeProject: junk-free + byte-stable
+// round-trip). store.js findings: setClipProp('title', ...) sanitises ONLY
+// size/x/y and Object.assign-merges top-level keys, so { effects: next }
+// merges onto the existing title untouched; the carrier carries NO frame
+// geometry of its own (every export-time number derives from title
+// x/y/size, which rescaleProjectElements already re-scales), so a format
+// change cannot corrupt it. History snapshots are whole-project JSON, so
+// the key survives save/autosave/undo. ABSENT STAYS ABSENT until the first
+// write (legacy byte-stability).
+//
+// THE ENGINE QUIRK THE CARD HONORS (S81-A pinned, do not re-litigate): a
+// slot OBJECT is always ON - slot() reads the on-ness per slot (true -> on,
+// false/null -> off, object -> on + merge). An off slot therefore persists
+// as the boolean `false`, NEVER as { on: false, ... } - txeSerialize owns
+// that canonical shape (and the consequence: editing a knob of an off slot
+// switches the slot on - there is no off-with-values shape).
+//
+// THE SINGLE WRITE PATH: every control goes through txeWriteEffects -
+// merge the patch OVER the current normalized model -> normalizeTextEffects
+// (the engine's junk-tolerant normalizer; its warnings array is surfaced -
+// toast + inline warn row, never swallowed) -> txeSerialize -> exactly ONE
+// setClipProp(clip.id, 'title', { effects: next }) (the store pushes the
+// history + emits 'change', so ONE gesture = ONE undo entry; every control
+// rides 'change', never 'input' - the S30-B sub-color / S79-B cs / S80-B
+// tly precedent). Unnormalized state is NEVER written. There is NO apply
+// button - every knob commits live (the S79-B/S80-B newest precedent).
+//
+// THE ACTIVATION GATE (the tly-card judgment call, mirrored): the card is
+// live for a selected clip whose title is ON (title.on). A title that is
+// off has nothing to dress (the exporter draws nothing), and switching it
+// on is the ✨/🔤 cards' + the inspector's job: this card NEVER creates a
+// title implicitly (not even the effects key on a dormant title). No clip
+// selected OR title off -> the card shows its empty state (the S78-B
+// tt-empty house precedent).
+//
+// THE KINETIC BOUNDARY (documented judgment call, mirrored from exporter
+// half B): a kinetic title owns the drawtext path (S77-B) - the effects
+// carrier rides untouched but does NOT render (the exporter warns at
+// export time). The card surfaces the same fact live (txe-kinetic-note)
+// instead of letting the creator discover it at render.
+//
+// THE PREVIEW (HONESTY REQUIRED): a DOM sample of the clip's own title text
+// (the tlyPreviewSource shape) dressed with the live model - CSS
+// approximations, labeled as such: text-shadow is the hard-offset copy
+// (drawtext's shadow has NO blur - the engine's honesty note), the stroke
+// is a -webkit-text-stroke outline stand-in, the gradient fill rides a CSS
+// background-clip:text gradient (the export path is the verified
+// gradients+alphamerge+overlay composite - drawtext takes ONE colour and
+// libass has no gradient tag), and the rounded background is a CSS
+// border-radius stand-in (the export path is an ass \p1 vector drawing
+// sized by the exporter's documented geometry estimate). The preview NEVER
+// claims pixel-parity with the export. THE MAIN PREVIEW CANVAS / preview.js
+// STAYS UNTOUCHED (documented boundary): effects render at EXPORT time -
+// the ✨ card's canvas mirror was feasible because kineticStateAt is a pure
+// function of (id, t); the gradient composite is not preview-cheap. This
+// card's own preview is the WYSIWYG-ish surface. The DOM preview paints
+// inside renderTxeAll (no canvas rAF loop needed - the ✨/📐 loop lifecycle
+// is a canvas concern).
+//
+// FLOWS
+//   - SHADOW: on/off + offset X/Y (-64..64 px, the engine's clamp) + colour
+//     + opacity (0..1). The drawtext path is a hard-offset copy - no blur.
+//   - GRADIENT FILL: on/off + two colours + angle (0..359, 0 = left->right,
+//     90 = top->bottom - the engine's gradient spec, TEXT_EFFECT_DEFAULTS).
+//   - STROKE: on/off + width (0..64 px) + colour + opacity.
+//   - BACKGROUND: on/off + colour + opacity + corner radius (0..256 px;
+//     0 = the rectangular drawtext box, >0 = the ass rounded-path detour).
+//   - EXPORT SEAMS: none left undocumented - half B of this sprint wires
+//     all four slots into exporter.js (shadow/stroke/box as drawtext
+//     options, the rounded background as its own ass= pass, the gradient
+//     fill as the composite); preview.js stays untouched by design.
+//
+// ESCAPE SWEEP: the card opens NO dialog/overlay (no new surface for the
+// S19-B sweep) - its controls are plain Studio-panel card controls; the
+// global Esc sweep (wireKeys) is untouched. The S19-B [data-autofocus]
+// convention applies to dialog roots only (the S78-B/S79-B/S80-B card
+// precedent: a tab-panel card carries none). The card reads NO playhead
+// state (no sentinel-guarded playhead handling needed).
+// The kinetic-id set for the live caveat (the exporter's kinetic gate,
+// mirrored from the S77-B engine imports - KINETIC_ANIMATIONS /
+// KINETIC_LEGACY_IDS already ride this file).
+const TXE_KINETIC_NEW_IDS = new Set(
+  KINETIC_ANIMATIONS.filter(a => !KINETIC_LEGACY_IDS.includes(a.id)).map(a => a.id)
+);
+
+// The per-slot editable fields (everything but `on`) - the toggle seeds a
+// freshly enabled slot from the current values (the normalized off slot
+// already rides the engine's defaults, so toggling never resets the
+// creator's knobs).
+const TXE_SLOT_FIELDS = {
+  shadow: ['x', 'y', 'color', 'opacity'],
+  gradient: ['from', 'to', 'angle'],
+  stroke: ['width', 'color', 'opacity'],
+  background: ['color', 'opacity', 'radius']
+};
+
+// The card's activation gate (the tly-card judgment call): a clip "has a
+// title" when its title is ON.
+function txeHasTitle(clip) {
+  return !!(clip && clip.title && typeof clip.title === 'object' && !Array.isArray(clip.title) && clip.title.on === true);
+}
+
+// ---------- read side (pure; never writes) ----------
+// The current effects model of the selected clip (null when the card is not
+// active). ABSENT/junk title.effects degrades to the engine's defaults (all
+// slots off); the read path DROPS the warnings (the tlyCurrentLayout
+// stance): validate.js repairs junk on load and the WRITE path normalizes +
+// surfaces, so a warning here would mean hand-edited state.
+function txeCurrentEffects() {
+  const clip = selectedClip();
+  if (!txeHasTitle(clip)) return null;
+  const raw = clip.title.effects;
+  // the wrapper shape keeps the legacy bg/bgColor/bgOpacity trio OUT of the
+  // bare-shape mapping (the engine composes it only on a bare clip.title
+  // shape - the carrier never composes it: the legacy box keeps its own
+  // path, the same boundary the exporter half B documents)
+  return normalizeTextEffects({ effects: raw == null ? {} : raw }, []);
+}
+
+// The preview's text source: the selected clip's own title text/size/colour
+// (the tlyPreviewSource shape - uppercase honoured, junk size/colour
+// degrade), the localized sample string when the title is empty.
+function txePreviewSource(clip) {
+  const tt = clip && clip.title;
+  if (tt && typeof tt.text === 'string' && tt.text.trim()) {
+    const sizeRaw = Number(tt.size);
+    return {
+      text: tt.uppercase ? tt.text.toUpperCase() : tt.text,
+      size: Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 64,
+      color: /^#[0-9a-fA-F]{6}$/.test(tt.color || '') ? tt.color : '#ffffff'
+    };
+  }
+  return { text: t('txe.preview.sample'), size: 64, color: '#ffffff' };
+}
+
+// ---------- write side (THE single effects path) ----------
+// THE CANONICAL PERSISTED SHAPE (the engine quirk, S81-A pinned): an ON
+// slot persists as its full normalized object, an OFF slot persists as the
+// boolean `false` - NEVER { on: false, ... } (slot() reads an object slot
+// as ON; writing the normalized off shape back would flip the slot on).
+function txeSerialize(model) {
+  const out = {};
+  for (const id of TEXT_EFFECT_IDS) {
+    const rec = model[id];
+    out[id] = rec && rec.on ? { ...rec } : false;
+  }
+  return out;
+}
+
+function txeSlotPatch(slotId, src) {
+  const p = {};
+  for (const f of TXE_SLOT_FIELDS[slotId]) p[f] = src[f];
+  return p;
+}
+
+// THE SINGLE EFFECTS WRITE PATH (the task's contract, the tlyWriteLayout
+// mirror): merge the patch OVER the current normalized model, normalize
+// through the engine (warnings surfaced - toast + inline warn row, never
+// swallowed), serialize to the canonical persisted shape (off slots as
+// false), commit as ONE undo step through the ONE setClipProp('title', ...)
+// site (the store pushes the history + emits 'change'). Unnormalized state
+// is never written. Returns the verbatim warnings channel (null = refused;
+// the dev hook surfaces it, the UI path already toasted).
+function txeWriteEffects(patch) {
+  const clip = selectedClip();
+  if (!clip || !txeHasTitle(clip)) { toast(t('txe.write.noclip'), 'warn'); return null; }
+  const p = patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {};
+  const cur = txeCurrentEffects() || normalizeTextEffects({}, []);
+  const warnings = [];
+  // slot-level merge: the patch replaces WHOLE slots (the callers send the
+  // full edited slot); untouched slots ride the current model
+  const merged = { ...txeSerialize(cur), ...p };
+  const model = normalizeTextEffects({ effects: merged }, warnings); // the engine is the authority
+  setClipProp(clip.id, 'title', { effects: txeSerialize(model) }); // the ONE setClipProp site - ONE undo step (the store pushes the history + emits 'change')
+  txeSurfaceWarnings(warnings);
+  renderTxeAll();
+  return warnings;
+}
+
+// The slot toggle: ON writes the full slot (the current knob values); OFF
+// writes `false` (the canonical off shape - the engine quirk above).
+function txeToggleWrite(slotId, on) {
+  const cur = txeCurrentEffects();
+  if (!cur) return;
+  const rec = cur[slotId]; // normalized: the fields ride defaults even when off
+  txeWriteEffects({ [slotId]: on ? { on: true, ...txeSlotPatch(slotId, rec) } : false });
+}
+
+// A numeric knob: empty/junk re-syncs WITHOUT a write (the engine's default
+// stays - the tlyNumWrite precedent); a finite number rides the engine's
+// normalizer (its limits clamp with warnings - never swallowed). The write
+// re-sends the FULL slot: normalizeTextEffects merges a slot object over
+// the engine's defaults, so a partial slot would drop the other fields.
+// Editing a knob of an OFF slot switches the slot on (the engine quirk -
+// there is no off-with-values shape).
+function txeNumWrite(slotId, field, raw) {
+  const text = String(raw).trim();
+  const n = Number(text);
+  if (text === '' || !Number.isFinite(n)) { renderTxeAll(); return; } // empty/junk: re-sync, no write
+  const cur = txeCurrentEffects();
+  if (!cur) return;
+  txeWriteEffects({ [slotId]: { on: true, ...txeSlotPatch(slotId, cur[slotId]), [field]: n } });
+}
+
+// A colour knob (the same full-slot shape as txeNumWrite).
+function txeColorWrite(slotId, field, value) {
+  const s = String(value == null ? '' : value).trim();
+  if (!s) { renderTxeAll(); return; } // empty: re-sync, no write
+  const cur = txeCurrentEffects();
+  if (!cur) return;
+  txeWriteEffects({ [slotId]: { on: true, ...txeSlotPatch(slotId, cur[slotId]), [field]: s } });
+}
+
+// The warnings channel: the inline warn row keeps the LAST warning visible
+// and the toast announces it (the tlySurfaceWarnings house shape; an empty
+// channel clears the row).
+function txeSurfaceWarnings(warnings) {
+  const el = $('txe-warn');
+  if (!warnings.length) {
+    if (el) { el.textContent = ''; el.classList.add('hidden'); }
+    return;
+  }
+  if (el) {
+    el.textContent = warnings.length > 1
+      ? t('txe.warnline', { message: warnings[0] }) + ' (+' + (warnings.length - 1) + ')'
+      : t('txe.warnline', { message: warnings[0] });
+    el.classList.remove('hidden');
+  }
+  toast(t('txe.repair.warn', { message: warnings[0] }), 'warn', 6000);
+}
+
+// ---------- render ----------
+function txeRenderTarget() {
+  const el = $('txe-clip-name');
+  if (!el) return;
+  const clip = selectedClip();
+  // cmClipName: the S71-B section's display-name helper (the media name; a
+  // removed media degrades to the clip id - never a throw; the S77-B/S78-B/
+  // S80-B cards ride the same hoisted helper)
+  el.textContent = clip ? cmClipName(clip) : '—';
+}
+
+// The empty state: no clip selected OR the selected clip's title is off (the
+// documented activation gate) -> the controls hide and the empty line shows.
+function txeRenderEmpty() {
+  const active = txeHasTitle(selectedClip());
+  const empty = $('txe-empty');
+  const controls = $('txe-controls');
+  if (empty) empty.classList.toggle('hidden', active);
+  if (controls) controls.classList.toggle('hidden', !active);
+}
+
+// The kinetic caveat (the exporter's kinetic gate, mirrored live): the card
+// surfaces the drop instead of letting the creator find it at render.
+function txeRenderKineticNote() {
+  const el = $('txe-kinetic-note');
+  if (!el) return;
+  const clip = selectedClip();
+  const kin = clip && clip.title && typeof clip.title.kinetic === 'string' ? clip.title.kinetic : null;
+  el.classList.toggle('hidden', !(kin && TXE_KINETIC_NEW_IDS.has(kin)));
+}
+
+function txeSyncControls() {
+  const M = txeCurrentEffects();
+  if (!M) return;
+  const set = (id, prop, val) => { const el = $(id); if (el) el[prop] = val; };
+  set('txe-sh-on', 'checked', M.shadow.on);
+  set('txe-sh-x', 'value', M.shadow.x);
+  set('txe-sh-y', 'value', M.shadow.y);
+  set('txe-sh-color', 'value', M.shadow.color);
+  set('txe-sh-opacity', 'value', M.shadow.opacity);
+  set('txe-gr-on', 'checked', M.gradient.on);
+  set('txe-gr-from', 'value', M.gradient.from);
+  set('txe-gr-to', 'value', M.gradient.to);
+  set('txe-gr-angle', 'value', M.gradient.angle);
+  set('txe-st-on', 'checked', M.stroke.on);
+  set('txe-st-width', 'value', M.stroke.width);
+  set('txe-st-color', 'value', M.stroke.color);
+  set('txe-st-opacity', 'value', M.stroke.opacity);
+  set('txe-bg-on', 'checked', M.background.on);
+  set('txe-bg-color', 'value', M.background.color);
+  set('txe-bg-opacity', 'value', M.background.opacity);
+  set('txe-bg-radius', 'value', M.background.radius);
+}
+
+function txeRenderStatus() {
+  const el = $('txe-status');
+  if (!el) return;
+  const clip = selectedClip();
+  if (!clip) { el.textContent = t('txe.status.noclip'); return; }
+  if (!txeHasTitle(clip)) { el.textContent = t('txe.status.notitle'); return; }
+  const M = txeCurrentEffects();
+  const onOff = (b) => (b ? t('txe.state.on') : t('txe.state.off'));
+  el.textContent = t('txe.status.ready', {
+    clip: cmClipName(clip),
+    shadow: onOff(M.shadow.on),
+    stroke: onOff(M.stroke.on),
+    gradient: onOff(M.gradient.on),
+    background: onOff(M.background.on)
+  });
+}
+
+function renderTxeAll() {
+  txeRenderTarget();
+  txeRenderEmpty();
+  txeRenderKineticNote();
+  txeSyncControls();
+  txeRenderStatus();
+  txeRenderPreview();
+}
+
+// ---------- live preview (DOM; the main preview canvas stays untouched) ----------
+// #rrggbb (+ #rgb) -> rgb()/rgba() for the CSS stand-ins (the engine's
+// colours are normalized #rrggbb; the opacity rides the CSS alpha - the
+// drawtext path rides the @opacity suffix instead, the same value).
+function txeCssColor(hex, opacity) {
+  const s = String(hex == null ? '' : hex).trim();
+  let r = 0, g = 0, b = 0;
+  if (/^#[0-9a-fA-F]{6}$/.test(s)) { r = parseInt(s.slice(1, 3), 16); g = parseInt(s.slice(3, 5), 16); b = parseInt(s.slice(5, 7), 16); }
+  else if (/^#[0-9a-fA-F]{3}$/.test(s)) { r = parseInt(s[1] + s[1], 16); g = parseInt(s[2] + s[2], 16); b = parseInt(s[3] + s[3], 16); }
+  let a = Number(opacity);
+  if (!Number.isFinite(a)) a = 1;
+  a = Math.max(0, Math.min(1, a));
+  return a < 1 ? `rgba(${r},${g},${b},${Math.round(a * 1000) / 1000})` : `rgb(${r},${g},${b})`;
+}
+
+// The DOM preview: the sample dressed with the live model. Every effect is
+// a labeled CSS approximation (the hint string + the section header carry
+// the honesty stance): hard-offset text-shadow (no blur - the drawtext
+// truth), -webkit-text-stroke outline, background-clip:text gradient (the
+// export path is the composite), border-radius box (the export path for
+// radius > 0 is the ass vector drawing). The sample scale is capped for the
+// fixed-height stage (the export geometry is the frame's - the hint carries
+// it). offsetWidth/offsetHeight force the synchronous layout, so the bg box
+// wraps the REAL text box in the same paint.
+function txeRenderPreview() {
+  const stage = $('txe-stage');
+  const sample = $('txe-sample');
+  const bg = $('txe-bg');
+  if (!stage || !sample || !bg) return;
+  const clip = selectedClip();
+  const model = txeHasTitle(clip) ? txeCurrentEffects() : null;
+  if (!model) {
+    sample.textContent = '';
+    bg.classList.add('hidden');
+    return;
+  }
+  const src = txePreviewSource(clip);
+  sample.textContent = src.text;
+  const fs = Math.max(12, Math.min(src.size, 42));
+  sample.style.fontSize = `${fs}px`;
+  // shadow: the hard-offset copy (drawtext has NO blur - honesty)
+  const sh = model.shadow;
+  sample.style.textShadow = sh.on && (sh.x !== 0 || sh.y !== 0)
+    ? `${sh.x}px ${sh.y}px 0 ${txeCssColor(sh.color, sh.opacity)}`
+    : 'none';
+  // stroke: the -webkit-text-stroke outline stand-in
+  const st = model.stroke;
+  sample.style.webkitTextStroke = st.on && st.width > 0 ? `${st.width}px ${txeCssColor(st.color, st.opacity)}` : '';
+  // gradient fill: the CSS background-clip:text stand-in (the export path
+  // is the gradients+alphamerge+overlay composite). The CSS gradient angle
+  // runs +90 from the engine's (0 = left->right / 90 = top->bottom).
+  const gr = model.gradient;
+  if (gr.on) {
+    sample.style.backgroundImage = `linear-gradient(${(gr.angle + 90) % 360}deg, ${gr.from}, ${gr.to})`;
+    sample.style.webkitBackgroundClip = 'text';
+    sample.style.backgroundClip = 'text';
+    sample.style.color = 'transparent';
+    sample.style.webkitTextFillColor = 'transparent';
+  } else {
+    sample.style.backgroundImage = '';
+    sample.style.webkitBackgroundClip = '';
+    sample.style.backgroundClip = '';
+    sample.style.color = src.color;
+    sample.style.webkitTextFillColor = '';
+  }
+  // background shape: the CSS border-radius stand-in wrapping the sample's
+  // box + the exporter's pad formula (max(4, round(size*0.35)))
+  const bgm = model.background;
+  if (bgm.on) {
+    const pad = Math.max(4, Math.round(fs * 0.35));
+    bg.classList.remove('hidden');
+    bg.style.background = txeCssColor(bgm.color, bgm.opacity);
+    bg.style.borderRadius = `${Math.max(0, Math.round(bgm.radius))}px`;
+    const sw = sample.offsetWidth, shh = sample.offsetHeight;
+    bg.style.width = `${sw + pad * 2}px`;
+    bg.style.height = `${shh + pad * 2}px`;
+    bg.style.left = `${sample.offsetLeft - pad}px`;
+    bg.style.top = `${sample.offsetTop - pad}px`;
+  } else {
+    bg.classList.add('hidden');
+  }
+}
+
+// ---------- wiring ----------
+function wireTextEffectsCard() {
+  // every knob rides ONE write path and 'change' (never 'input': one gesture
+  // = one undo entry - the S30-B sub-color / S79-B cs / S80-B tly precedent)
+  const toggle = (id, slotId) => $(id).addEventListener('change', (e) => txeToggleWrite(slotId, e.target.checked));
+  toggle('txe-sh-on', 'shadow');
+  toggle('txe-gr-on', 'gradient');
+  toggle('txe-st-on', 'stroke');
+  toggle('txe-bg-on', 'background');
+  const num = (id, slotId, field) => $(id).addEventListener('change', (e) => txeNumWrite(slotId, field, e.target.value));
+  num('txe-sh-x', 'shadow', 'x');
+  num('txe-sh-y', 'shadow', 'y');
+  num('txe-sh-opacity', 'shadow', 'opacity');
+  num('txe-gr-angle', 'gradient', 'angle');
+  num('txe-st-width', 'stroke', 'width');
+  num('txe-st-opacity', 'stroke', 'opacity');
+  num('txe-bg-opacity', 'background', 'opacity');
+  num('txe-bg-radius', 'background', 'radius');
+  const color = (id, slotId, field) => $(id).addEventListener('change', (e) => txeColorWrite(slotId, field, e.target.value));
+  color('txe-sh-color', 'shadow', 'color');
+  color('txe-gr-from', 'gradient', 'from');
+  color('txe-gr-to', 'gradient', 'to');
+  color('txe-st-color', 'stroke', 'color');
+  color('txe-bg-color', 'background', 'color');
+  on('selection', () => renderTxeAll()); // the target line + the empty state follow the selection
+  on('change', () => renderTxeAll());    // external writes (inspector title sliders, undo/redo) re-sync the card
+  onLocaleChange(() => renderTxeAll());  // the status + sample re-label
+  renderTxeAll();
+}
+
 // ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------
 // PLACEMENT: this section rides ABOVE the S78B section marker on purpose - the
 // golden slice pins bound the setClipProp census: the S77-B "exactly two" pin
@@ -27272,6 +27738,7 @@ async function boot() {
   wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
   wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
   wireTitleLayoutCard(); // Sprint 80B (task-138): Title layout & positioning card (Studio text cluster - 3x3 position grid + margins + safe-zone guide overlay + wrap knobs, ONE-undo-step live writes through normalizeTextLayout on the additive title.layout key)
+  wireTextEffectsCard(); // Sprint 81B (task-139): Text effects card (Studio text cluster - shadow / gradient fill / stroke / background slots over a live DOM sample, ONE-undo-step live writes through normalizeTextEffects on the additive title.effects key)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -27356,6 +27823,7 @@ async function boot() {
   renderTextTemplateBrowser(); // Sprint 78B: the text-templates card's list + library state text
   renderCsAll(); // Sprint 79B: the caption style & burn-in card's controls + preview + burn verdict + status
   renderTlyAll(); // Sprint 80B: the title-layout card's target + empty state + controls + status (the preview + overlay loops start in wireTitleLayoutCard)
+  renderTxeAll(); // Sprint 81B: the text-effects card's target + empty state + kinetic caveat + controls + status + DOM preview (no canvas loop needed - the preview paints in renderTxeAll)
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -28067,6 +28535,30 @@ async function boot() {
       }),
       tlySetLayoutNow: (patch) => {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
+        return w === null ? { ok: false } : { ok: true, warnings: w };
+      },
+      // Sprint 81B (task-139): Text Effects GUI - session inspection + the
+      // effects write entry point for automation parity (the S81-A engine
+      // stays a pure import; the card state is the GUI's). The hooks ride
+      // ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands);
+      // txeWriteEffects rides the S81B section's single setClipProp site
+      // (the hook line itself carries none).
+      getEffectsSession: () => ({
+        clipId: selectedClip() ? selectedClip().id : null,
+        active: txeHasTitle(selectedClip()),
+        // persisted = the clip actually carries the additive title.effects
+        // key (absent stays absent until the first write - legacy
+        // byte-stability)
+        persisted: !!(selectedClip() && selectedClip().title &&
+          typeof selectedClip().title.effects === 'object' && selectedClip().title.effects !== null),
+        effects: txeCurrentEffects(),
+        engine: {
+          ids: TEXT_EFFECT_IDS.slice(),
+          defaults: TEXT_EFFECT_DEFAULTS
+        }
+      }),
+      txeSetEffectsNow: (patch) => {
+        const w = txeWriteEffects(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
       ingestLoudnessMeasure

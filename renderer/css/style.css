@@ -4017,3 +4017,66 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   position: absolute; inset: 0; width: 100%; height: 100%;
   pointer-events: none; border-radius: 14px;
 }
+
+/* ===== Sprint 81B (task-139): Text Effects GUI ===== */
+/* Namespaced .txe-* and appended at the END of this file (the S47/S69-B/
+   .../S80-B collision-guard convention - the .sc-, .csc-, .lut-, .cm-,
+   .ag-, .lk-, .gg-, .kt-, .tt-, .cs-, .tl- and .tly-* namespaces belong to
+   the scene-cut rows + the earlier cards + the timeline toolbar; the
+   .te- and .txe- census was zero before this block). No
+   transitions/animations/keyframes (the S43/S67 motion stance - the card's
+   motion lives in the DOM preview's inline style repaints, never in CSS).
+   The card reuses the house blocks (.card / .card-head / .beats-info /
+   .row-split / .fld / .chk); the target row, the empty note, the kinetic
+   caveat, the blocks, the preview stage + background + sample, the honesty
+   note and the warn/status lines are new. Every color rides the house
+   tokens (no hardcoded hex, the S69-B token stance); the ink tiers are the
+   S46-audited --nc-text-soft labels / --nc-text-muted notes; the warn +
+   kinetic caveat rows ride --nc-status-warn. */
+.txe-target { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+.txe-target-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.txe-clip-name {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.txe-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.txe-kinetic-note {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 6px;
+}
+.txe-block { margin-top: 10px; }
+.txe-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+/* the preview stage: a fixed-height panel with the sample centered - the
+   position:relative anchor the bg box's offset geometry measures against;
+   overflow hidden keeps a long sample from breaking the card */
+.txe-stage {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  height: 132px; overflow: hidden;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface);
+}
+.txe-bg {
+  position: absolute; pointer-events: none;
+}
+.txe-sample {
+  position: relative; z-index: 1;
+  font-weight: 700; line-height: 1.2;
+  max-width: 96%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.txe-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.txe-warn {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 8px;
+}
+.txe-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

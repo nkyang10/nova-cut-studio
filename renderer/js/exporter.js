@@ -47,6 +47,24 @@ import {
   KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS, KINETIC_DEFAULTS,
   animationSpecToDrawtext, typewriterSteps, staggerSteps
 } from './kinetictext.js';
+// Sprint 81B (task-139): the S81-A text-effects engine (texteffects.js -
+// READ-ONLY, commit 7189435). The ADDITIVE title cases ride the engine's
+// generators exactly as its header's "additive exporter wiring" section
+// documents: effectToDrawtext() shapes the shadow/stroke/rectangular-box
+// option fragments, the rounded background detours through
+// effectToAssOverrides()'s \p1 vector drawing (its own ass= stage BELOW the
+// text - drawtext's box is rectangular), and the gradient fill rides the
+// gradientTextGraph() composite (gradients source + white-on-black mask +
+// alphamerge + overlay - drawtext takes ONE colour and libass has no
+// gradient tag, so the composite is the verified path). texteffects.js
+// imports only util.js + subtitlestyle.js (both already imported here), so
+// this import cannot create a cycle. A clip WITHOUT the additive
+// clip.title.effects carrier normalizes to every slot off (or carries no
+// carrier at all), so the title filter/command stays BYTE-IDENTICAL to
+// today's graph (the S77-B additive precedent).
+import {
+  normalizeTextEffects, effectToDrawtext, effectToAssOverrides
+} from './texteffects.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -437,6 +455,20 @@ export function collectTexts(project) {
       const t = clip && clip.title;
       if (t && t.on && typeof t.text === 'string' && t.text.length) {
         out.push({ id: 't:' + clip.id, text: titleText(clip, W) });
+        // Sprint 81B (task-139): a rounded-background title rides its OWN
+        // ass document through the same temp-file channel (the ass:cues
+        // precedent) - the \p1 vector drawing is what drawtext's
+        // rectangular box cannot express (the engine header step 3). The
+        // document is built at the PROJECT frame exactly like the subtitle
+        // ASS document; the exporter consumes it through the 'tbg:<id>'
+        // textfile. Kinetic-gated / inactive carriers emit NOTHING (the
+        // exporter's plan warns on the drop); the warnings sink here is
+        // throwaway - buildExportArgs re-plans with the live channel.
+        const effPlan = titleEffectsPlan(clip, W, num(project.height, 1080), 30, '', []);
+        if (effPlan && effPlan.roundedActive && effPlan.assDrawing) {
+          const doc = buildTitleBgAssFile(clip, effPlan, W, num(project.height, 1080));
+          if (doc) out.push({ id: 'tbg:' + clip.id, text: doc });
+        }
       }
     }
   }
@@ -792,6 +824,181 @@ function kineticTitleFilter(clip, title, kinId, W, H, textFiles, warnings, opts 
   }).join(',');
 }
 
+// ---------- S81-B (task-139): additive text-effects title path ----------
+// The carrier gate: clip.title.effects rides the additive unknown-title-key
+// passthrough (validate.js proven twice already - title.kinetic S77-B,
+// title.layout S80-B - re-proved empirically for `effects` in the S81-B
+// tests). ABSENT stays absent until the first write, so a legacy project
+// never normalizes a slot and builds byte-identically. The plan below is
+// the single decision point the graph reads:
+//   * drawtextActive  -> effectToDrawtext().parts push onto the title
+//     drawtext's option list (titleFilter - the engine header step 2);
+//   * roundedActive   -> the rounded background detours through
+//     effectToAssOverrides()'s \p1 drawing as its OWN ass= stage below the
+//     text (the engine header step 3 - drawtext box=1 is rectangular);
+//   * gradientActive  -> the gradients+alphamerge+overlay composite REPLACES
+//     the plain title drawtext (the engine header step 4 - extra lavfi
+//     inputs + the engine's fragments wired in buildExportArgs).
+// Everything is additive: the engine NEVER emits a "remove" (its header),
+// the hardcoded borderw=2/bordercolor=black@0.45 baseline stays untouched,
+// and a carrier that normalizes to nothing active (or a kinetic title,
+// which owns the drawtext path per S77-B) leaves today's graph untouched.
+//
+// GEOMETRY HONESTY (the rounded ass pass): the engine header asks for the
+// text box "measured the way preview.js does" - preview.js measures with
+// canvas measureText (DOM), which the DOM-free exporter/CLI cannot. The
+// box is therefore sized with the HOUSE estimation heuristics instead:
+// kinetictext.js's 0.55*size/char advance (KINETIC_DEFAULTS.charAdvance) +
+// the 1.22 line-height stack (the linestagger precedent), plus the
+// exporter's max(4, round(size*0.35)) box pad. The rounded rectangle is an
+// approximation of the glyph extent - documented here, in the card's hint
+// and in the sprint report; the drawtext path it approximates is exact.
+function titleEffectsPlan(clip, W, H, FPS, fontDir, warnings) {
+  const title = Object.assign({}, DEFAULT_TITLE, (clip && clip.title) || {});
+  const raw = title.effects;
+  // absent carrier -> no plan (legacy byte-stability; nothing to warn about)
+  if (raw == null) return null;
+  const text = titleText(clip, W);
+  // a title that is off (or empty) draws nothing - the carrier is inert, no
+  // warnings and no graph change (the title.on gate the tly-card shares)
+  if (!title.on || !text) return null;
+  // THE CONTAINER GATE: a junk carrier (string/array/number) degrades to
+  // "every slot off" WITH a warning (the task's junk directive). `false`
+  // stays silent - the engine reads it as a bare all-off shape.
+  if (raw !== false && (typeof raw !== 'object' || Array.isArray(raw))) {
+    warnings.push(`Title ${clip.id}: title.effects ${JSON.stringify(String(raw).slice(0, 30))} is not an effects object - treating every slot as off`);
+    return null;
+  }
+  const size = Math.max(1, Math.round(num(title.size, DEFAULT_TITLE.size)));
+  const font = fontFor(text, { fontDir: fontDir || '', family: titleFontFamily(clip.title) });
+  const x = Math.round(num(title.x, W / 2));
+  const y = Math.round(num(title.y, H / 2));
+  const dur = Math.max(0.2, num(clip.duration, 1));
+  // the anchor geometry mirrors titleFilter's EXACT computation (the
+  // gradient mask mirror + the ass box must never drift from the title)
+  const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
+  const entrance = Math.min(0.8, Math.max(0.22, dur * 0.28));
+  const exprs = animationExprs(anim, entrance, dur);
+  // TWO normalize passes, one warnings array - documented engine contract
+  // detail: normalizeTextEffects surfaces its junk channel ONLY through an
+  // ARRAY sink (its function sink is the engine-internal contract and is
+  // dropped), while effectToDrawtext's own notes (invisible shadow/stroke,
+  // the box-routing note) ride its sink. So: normalize ONCE explicitly with
+  // the array (the junk/clamp channel always lands), then let
+  // effectToDrawtext re-normalize the raw carrier internally - its internal
+  // pass drops silently, so nothing double-surfaces. The wrapper shape
+  // { effects: raw } keeps the legacy bg/bgColor/bgOpacity trio OUT of the
+  // mapping (bare shapes compose it; the carrier never does - the legacy box
+  // keeps its own path untouched).
+  const warns = [];
+  normalizeTextEffects({ effects: raw }, warns);
+  const dt = effectToDrawtext({ effects: raw }, {
+    fontSize: size, width: W, height: H, fps: FPS, warnings: warns
+  });
+  const drawtextActive = dt.parts.length > 0;
+  const gradientActive = !!dt.gradient;
+  let roundedActive = !!dt.roundedBg;
+  // surface the engine's warnings (house channel), minus the internal
+  // routing note 'use the ass rounded-path shape' - this sprint RENDERS
+  // that shape, so it is noise, not user-facing trouble.
+  for (const w of warns) {
+    if (/use the ass rounded-path shape/.test(w)) continue;
+    warnings.push(`Title ${clip.id}: ${w}`);
+  }
+  if (!drawtextActive && !gradientActive && !roundedActive) return null; // byte-identical + warnings only
+  // THE KINETIC GATE (documented judgment call): a kinetic title owns the
+  // drawtext path (S77-B). The effects carrier rides untouched but does NOT
+  // render - the warnings channel carries the drop, never silence.
+  if (kineticTitleId(title.kinetic)) {
+    warnings.push(`Title ${clip.id}: kinetic title active - the title-effects slots do not render alongside a kinetic animation (the carrier rides untouched; composing the two is a later sprint)`);
+    return null;
+  }
+  // THE GRADIENT COMPOSITION BOUNDARY (documented): the composite mirrors
+  // the title's text/x/y/fontsize ONLY (the engine header step 4) - drawtext
+  // option slots cannot ride the alphamerge mask, and the legacy title.bg
+  // box disappears with the replaced drawtext. Both drops warn.
+  if (gradientActive && dt.parts.length) {
+    warnings.push(`Title ${clip.id}: gradient fill replaces the title drawtext - shadow/stroke/background option slots do not render alongside it (the composite mirrors the title geometry only)`);
+  }
+  if (gradientActive && title.bg) {
+    warnings.push(`Title ${clip.id}: gradient fill replaces the plain title drawtext - the legacy title background box (title.bg) does not render alongside it`);
+  }
+  // the rounded-background ass drawing (engine header step 3): the text-box
+  // estimate above + the engine's effectToAssOverrides (\1c fill + \alpha
+  // transparency + \p1 + \an7\pos(0,0) absolute anchor - the verified
+  // libass 0.17.0-63 shape, path OUTSIDE the braces).
+  let assDrawing = null;
+  if (roundedActive) {
+    const lines = text.split('\n');
+    let maxChars = 1;
+    for (const l of lines) maxChars = Math.max(maxChars, [...l].length);
+    const tw = Math.max(2, Math.round(maxChars * size * KINETIC_DEFAULTS.charAdvance));
+    const th = Math.max(2, Math.round(lines.length * size * 1.22));
+    const pad = Math.max(4, Math.round(size * 0.35));
+    const assWarns = [];
+    const ass = effectToAssOverrides({ effects: raw }, {
+      x: x - tw / 2 - pad, y: y - th / 2 - pad,
+      width: tw + pad * 2, height: th + pad * 2, warnings: assWarns
+    });
+    // surface only the radius-clamp adjustment (the gradientBoundary note
+    // is expected - the composite owns the gradient, see above)
+    for (const w of assWarns) {
+      if (/clamped/.test(w)) warnings.push(`Title ${clip.id}: ${w}`);
+    }
+    if (ass.drawing) assDrawing = ass.drawing;
+    else {
+      roundedActive = false;
+      warnings.push(`Title ${clip.id}: rounded-background drawing unavailable - rendering without the rounded background`);
+    }
+  }
+  return {
+    dt, text, font, size, x, y, exprs,
+    drawtextActive, gradientActive, roundedActive,
+    anyActive: true, assDrawing
+  };
+}
+
+// The title's x/y/alpha anchor options - SHARED by the plain drawtext title
+// (titleFilter) and the gradient composite's mask MIRROR (the engine header
+// step 4: the mask drawtext mirrors the title's text/x/y/fontsize), so the
+// two can never drift apart. The strings are byte-identical to the inline
+// pre-S81-B shape titleFilter used to build.
+function titleAnchorParts(x, y, exprs) {
+  const yBase = `${y}-text_h/2`;
+  const anchor = [`x=${x}-text_w/2`, `y=${exprs.y ? `'${exprs.y.replace('CENTER_Y', yBase)}'` : yBase}`];
+  if (exprs.alpha) anchor.push(`alpha='${exprs.alpha}'`);
+  return anchor;
+}
+
+// The rounded-background ASS document for ONE title (collectTexts emits it
+// through the temp-file channel as 'tbg:<clipId>' - the ass:cues
+// precedent). ONE Dialogue spans the clip's duration (the ass= stage runs
+// INSIDE the clip chain, whose time base is clip-relative after
+// setpts=PTS-STARTPTS), the drawing carries the engine's verified tag
+// block + \p1 path (path OUTSIDE the braces - libass 0.17.0-63 drops the
+// whole event otherwise). The PlayRes rides the PROJECT frame exactly like
+// the subtitle ASS document does.
+function buildTitleBgAssFile(clip, plan, W, H) {
+  if (!plan || !plan.assDrawing) return null;
+  const dur = Math.max(0.1, num(clip.duration, 1));
+  return [
+    '[Script Info]',
+    '; Generated by NovaCut Studio - title effects rounded background',
+    'ScriptType: v4.00+',
+    `PlayResX: ${Math.max(2, Math.round(num(W, 1920)))}`,
+    `PlayResY: ${Math.max(2, Math.round(num(H, 1080)))}`,
+    '',
+    '[V4+ Styles]',
+    'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
+    'Style: NovaTxBg,Arial,48,&H00000000,&H00000000,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1',
+    '',
+    '[Events]',
+    'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
+    `Dialogue: 0,${assTime(0)},${assTime(dur)},NovaTxBg,,0,0,0,,${plan.assDrawing}`,
+    ''
+  ].join('\r\n');
+}
+
 function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   const title = Object.assign({}, DEFAULT_TITLE, clip.title || {});
   if (!title.on || !title.text) return null;
@@ -834,10 +1041,22 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
     const a = clamp(num(title.bgOpacity, 0.9), 0, 1);
     parts.push('box=1', `boxcolor=${bgColor}@${round2(a)}`, `boxborderw=${Math.max(4, Math.round(size * 0.35))}`);
   }
-  const yBase = `${y}-text_h/2`;
-  parts.push(`x=${x}-text_w/2`);
-  parts.push(`y=${exprs.y ? `'${exprs.y.replace('CENTER_Y', yBase)}'` : yBase}`);
-  if (exprs.alpha) parts.push(`alpha='${exprs.alpha}'`);
+  // S81-B (task-139): ADDITIVE text-effects slots (shadow / stroke /
+  // rectangular background box) - the engine header's documented wiring
+  // step 2. The effectToDrawtext fragments (shadow -> stroke -> box order)
+  // push AFTER the baseline border + the legacy bg box, so a slot the user
+  // turned on wins its option (drawtext parses options in order - later
+  // duplicates override) while every slot left off keeps today's
+  // byte-identical string. The engine NEVER emits a "remove" (its header);
+  // the hardcoded borderw=2/bordercolor=black@0.45 baseline stays untouched.
+  // The gradient fill + the rounded background are NOT drawtext options:
+  // buildExportArgs routes them (the composite / the ass stage) and skips
+  // this filter entirely when the gradient owns the title layer.
+  const effPlan = opts && Object.prototype.hasOwnProperty.call(opts, 'effectsPlan')
+    ? opts.effectsPlan
+    : titleEffectsPlan(clip, W, H, opts && opts.fps ? opts.fps : 30, fontDir, warnings);
+  if (effPlan && effPlan.dt.parts.length) parts.push(...effPlan.dt.parts);
+  parts.push(...titleAnchorParts(x, y, exprs));
   return parts.join(':');
 }
 
@@ -1130,6 +1349,12 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       const videoChain = !audioOnly && track.kind === 'video' && media.hasVideo !== false;
       const chroma = videoChain && media.kind !== 'image' ? chromaSettings(clip, warnings) : null;
 
+      // Sprint 81B (task-139): the title-effects plan (ADDITIVE - null when
+      // the clip carries no clip.title.effects carrier or it normalizes to
+      // nothing active; a kinetic title warns + drops). Titles only ever
+      // render in the video chain, so the plan is video-chain-only.
+      const effPlan = videoChain ? titleEffectsPlan(clip, W, H, FPS, fontDir, warnings) : null;
+
       // ---- keyframe motion (Sprint 9) ----
       // clip.keyframes animates x/y/scale/rotation over CLIP-RELATIVE seconds;
       // the per-clip chain's setpts=PTS-STARTPTS makes ffmpeg's `t` variable
@@ -1190,6 +1415,24 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
             args.push('-loop', '1', '-t', duration.toFixed(3), '-i', bgMedia.path);
           }
         }
+      }
+
+      // Sprint 81B (task-139): the gradient composite's extra lavfi sources
+      // - claimed RIGHT AFTER the clip's existing inputs (the sequencing
+      // rule above, the keyframe-base / chroma-bg precedent) so every input
+      // index stays sequential: the engine's gradients source
+      // (gradientTextGraph().input - static + deterministic by construction:
+      // speed=0.00001, seed=1, probed frame-invariant) + the frame-sized
+      // black base the white mask MIRROR drawtext paints on. Both ride
+      // -t duration exactly like the keyframe base (bounded streams
+      // terminate with the clip chain; the composite overlay ends on the
+      // main input's EOF).
+      let gradIdx = -1, maskIdx = -1;
+      if (effPlan && effPlan.gradientActive) {
+        gradIdx = inputIndex++;
+        args.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', effPlan.dt.gradient.input);
+        maskIdx = inputIndex++;
+        args.push('-f', 'lavfi', '-t', duration.toFixed(3), '-i', `color=c=black:s=${W}x${H}:r=${FPS}`);
       }
 
       // ---- video chain ----
@@ -1275,31 +1518,122 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         } else if (rot) {
           postTail.push(`rotate=${(rot * Math.PI / 180).toFixed(4)}:c=black@0`);
         }
-        const tFilter = titleFilter(clip, W, H, textFiles, warnings, { fontDir });
-        if (tFilter) postTail.push(tFilter);
+        // Sprint 81B (task-139): the title stage. The plan above decided the
+        // shape: drawtext-only slots ride titleFilter's option append inside
+        // the single legacy chain (the chain STRUCTURE stays byte-identical);
+        // the rounded background (ass stage) or the gradient composite
+        // (engine fragments) SPLIT the tail around the title stage instead.
+        const preTitleLen = postTail.length; // the split boundary (after color + rotate)
+        const effSplit = !!(effPlan && effPlan.anyActive && (effPlan.roundedActive || effPlan.gradientActive));
+        const tFilter = effSplit && effPlan.gradientActive
+          ? null // the gradient composite owns the title layer (engine header step 4)
+          : titleFilter(clip, W, H, textFiles, warnings, { fontDir, effectsPlan: effPlan, fps: FPS });
+        if (tFilter && !effSplit) postTail.push(tFilter);
         if (opacity < 1) postTail.push(`colorchannelmixer=aa=${opacity}`);
         if (fadeIn > 0) postTail.push(`fade=t=in:st=0:d=${fadeIn}:alpha=1`);
         if (fadeOut > 0) postTail.push(`fade=t=out:st=${Math.max(0, duration - fadeOut).toFixed(3)}:d=${fadeOut}:alpha=1`);
         postTail.push('format=yuva420p');
         postTail.push('settb=AVTB');
         let vLabel = `vc${idx}`;
-        if (animScale || animX || animY) {
-          // Keyframe stage: composite the animated clip over the transparent
-          // base. overlay evaluates x/y per frame (its default), so the pan
-          // expressions ride ffmpeg's `t` - clip-relative seconds thanks to
-          // the setpts above. (main_w-overlay_w)/2 keeps the scaled frame
-          // centred; it is a no-op when the scale is static.
-          const preLabel = `kfp${idx}`;
-          const baseLabel = `kfb${idx}`;
-          const posLabel = `kfq${idx}`;
-          chains.push(`[${geoLabel}]${postHead.join(',')}[${preLabel}]`);
-          chains.push(`[${kfBaseIdx}:v]format=yuva444p,colorchannelmixer=aa=0,settb=AVTB[${baseLabel}]`);
-          const xE = animX ? kfXExpr : '0';
-          const yE = animY ? kfYExpr : '0';
-          chains.push(`[${baseLabel}][${preLabel}]overlay=x='(main_w-overlay_w)/2+(${xE})':y='(main_h-overlay_h)/2+(${yE})':format=auto:shortest=1[${posLabel}]`);
-          chains.push(`[${posLabel}]${postTail.join(',')}[${vLabel}]`);
+        if (!effSplit) {
+          // ---- pre-S81-B emission (byte-identical structure) ----
+          if (animScale || animX || animY) {
+            // Keyframe stage: composite the animated clip over the transparent
+            // base. overlay evaluates x/y per frame (its default), so the pan
+            // expressions ride ffmpeg's `t` - clip-relative seconds thanks to
+            // the setpts above. (main_w-overlay_w)/2 keeps the scaled frame
+            // centred; it is a no-op when the scale is static.
+            const preLabel = `kfp${idx}`;
+            const baseLabel = `kfb${idx}`;
+            const posLabel = `kfq${idx}`;
+            chains.push(`[${geoLabel}]${postHead.join(',')}[${preLabel}]`);
+            chains.push(`[${kfBaseIdx}:v]format=yuva444p,colorchannelmixer=aa=0,settb=AVTB[${baseLabel}]`);
+            const xE = animX ? kfXExpr : '0';
+            const yE = animY ? kfYExpr : '0';
+            chains.push(`[${baseLabel}][${preLabel}]overlay=x='(main_w-overlay_w)/2+(${xE})':y='(main_h-overlay_h)/2+(${yE})':format=auto:shortest=1[${posLabel}]`);
+            chains.push(`[${posLabel}]${postTail.join(',')}[${vLabel}]`);
+          } else {
+            chains.push(`[${geoLabel}]${postHead.concat(postTail).join(',')}[${vLabel}]`);
+          }
         } else {
-          chains.push(`[${geoLabel}]${postHead.concat(postTail).join(',')}[${vLabel}]`);
+          // ---- Sprint 81B (task-139): the SPLIT emission ----
+          const preTitle = postTail.slice(0, preTitleLen); // color + rotate
+          const postTitle = postTail.slice(preTitleLen);   // opacity/fades/formats
+          // the tail-in label: the keyframe stage's overlay output, or the
+          // fitted frame itself (the keyframe variant already ran postHead
+          // on the animated base - its head stage is the bare pre-title
+          // slice; an EMPTY head stage needs no extra chain at all)
+          let cur;
+          if (animScale || animX || animY) {
+            const preLabel = `kfp${idx}`;
+            const baseLabel = `kfb${idx}`;
+            const posLabel = `kfq${idx}`;
+            chains.push(`[${geoLabel}]${postHead.join(',')}[${preLabel}]`);
+            chains.push(`[${kfBaseIdx}:v]format=yuva444p,colorchannelmixer=aa=0,settb=AVTB[${baseLabel}]`);
+            const xE = animX ? kfXExpr : '0';
+            const yE = animY ? kfYExpr : '0';
+            chains.push(`[${baseLabel}][${preLabel}]overlay=x='(main_w-overlay_w)/2+(${xE})':y='(main_h-overlay_h)/2+(${yE})':format=auto:shortest=1[${posLabel}]`);
+            cur = posLabel;
+          } else {
+            cur = geoLabel;
+          }
+          const headStage = (animScale || animX || animY)
+            ? preTitle.join(',')
+            : postHead.concat(preTitle).join(',');
+          const ttIn = `ttin${idx}`;
+          if (headStage) {
+            chains.push(`[${cur}]${headStage}[${ttIn}]`);
+            cur = ttIn;
+          }
+          // the rounded-background ass stage BELOW the text (the engine
+          // header step 3: drawtext box=1 is rectangular - the rounded
+          // shape is its own \p1 vector drawing, the ass:cues temp-file
+          // channel carries the document)
+          if (effPlan.roundedActive) {
+            const tbgFile = textFiles && typeof textFiles['tbg:' + clip.id] === 'string' ? textFiles['tbg:' + clip.id] : null;
+            if (tbgFile) {
+              const tbgOut = `ttbg${idx}`;
+              chains.push(`[${cur}]ass='${escapeFilterPath(tbgFile)}'[${tbgOut}]`);
+              cur = tbgOut;
+            } else {
+              warnings.push(`Title ${clip.id}: rounded-background ASS document unavailable - rendering without the rounded background`);
+            }
+          }
+          if (effPlan.gradientActive) {
+            // the gradient composite (engine header step 4): the mask mirror
+            // drawtext + the engine's fragments, every label idx-suffixed so
+            // two gradient titles in one project cannot collide. The mirror
+            // carries the title's text/x/y/fontsize (the SHARED anchor
+            // parts) + white fill (the mask luma IS the fill alpha after
+            // alphamerge) + the animation alpha (the title fade rides the
+            // composite exactly like the plain drawtext would).
+            const mirror = [
+              `drawtext=fontfile='${effPlan.font}'`,
+              textOption('t:' + clip.id, effPlan.text, textFiles, warnings),
+              'expansion=none',
+              `fontsize=${effPlan.size}`,
+              'fontcolor=white',
+              ...titleAnchorParts(effPlan.x, effPlan.y, effPlan.exprs)
+            ].join(':');
+            const gg = effPlan.dt.gradient;
+            const sub = (f) => f
+              .replaceAll('[TE_GRAD]', `[${gradIdx}:v]`)
+              .replaceAll('[TE_MASK]', `[tmraw${idx}]`)
+              .replaceAll('[TE_BASE]', `[${cur}]`)
+              .replaceAll('[tgrad]', `[tgrad${idx}]`)
+              .replaceAll('[tmask]', `[tmask${idx}]`)
+              .replaceAll('[tgt]', `[tgt${idx}]`)
+              .replaceAll('[tout]', `[tout${idx}]`);
+            chains.push(`[${maskIdx}:v]${mirror}[tmraw${idx}]`);
+            for (const f of gg.fragments) chains.push(sub(f));
+            cur = `tout${idx}`;
+          } else if (tFilter) {
+            // the plain drawtext title (with its appended effect options)
+            const ttxOut = `ttx${idx}`;
+            chains.push(`[${cur}]${tFilter}[${ttxOut}]`);
+            cur = ttxOut;
+          }
+          chains.push(`[${cur}]${postTitle.join(',')}[${vLabel}]`);
         }
         if (bgIdx >= 0) {
           // Composite the keyed clip over its background for the clip's timeline

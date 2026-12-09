@@ -1169,6 +1169,107 @@
           <div id="tly-status" class="tly-status" aria-live="polite"></div>
         </div>
 
+        <!-- Sprint 81B (task-139): Text Effects GUI on top of the S81-A
+             engine (renderer/js/texteffects.js - READ-ONLY: TEXT_EFFECT_IDS
+             / TEXT_EFFECT_DEFAULTS / normalizeTextEffects / roundedRectPath
+             / gradientTextGraph / effectToDrawtext / effectToAssOverrides).
+             SURFACE DECISION (documented): rides the Studio panel's text
+             cluster as its own ✦ card directly under 📐 Title layout (the
+             S69-B/S70-B/S74-B/S77-B/S78-B/S80-B card precedent) - the
+             dressing surface the phase-10 text tooling has been missing:
+             the ✨ card animates a title, the 🔤 card styles one, the 📐
+             card places one, THIS card dresses one. ICON DECISION: ✦ - the
+             cluster's glyphs are taken (✨/🔤/📐/🎨) and ✦ is the free
+             sparkle-adjacent glyph. The effects model rides the ADDITIVE
+             clip.title.effects carrier key (the S77-B title.kinetic /
+             S80-B title.layout precedent - validate.js passes unknown
+             top-level title keys through untouched, re-proved empirically
+             this sprint); every control commits through normalizeTextEffects
+             in ONE undo step (no apply button - the S79-B/S80-B live-commit
+             precedent). THE ENGINE QUIRK THE MARKUP HONORS: an off slot
+             persists as the boolean false (an object slot is always ON).
+             The preview is a DOM sample dressed with labeled CSS
+             approximations (the main preview canvas stays untouched -
+             effects render at export time). The status + warn lines carry
+             aria-live="polite" (the S59-B/S67 announce contract); the
+             preview stage repaints per model change and deliberately
+             carries NO aria-live (the S77-B scope-canvas stance). -->
+        <div class="card" id="txe-card">
+          <div class="card-head" data-i18n="txe.title">✦ Text effects</div>
+          <div class="beats-info" data-i18n="txe.hint">Dress a title with four effect slots — shadow, gradient fill, stroke and a background shape — over a live sample of its own text. Every knob commits live in ONE undo step on the additive title.effects key (absent until your first edit — old projects round-trip byte-stably), and the card only goes live for a clip with its title switched on (the ✨/🔤 cards and the inspector switch titles on — this card never creates one implicitly). A kinetic title ignores the effects carrier (a caveat line shows live; the exporter warns at render). The preview is an honest CSS approximation, not a pixel mirror — the effects render at export time.</div>
+
+          <div class="txe-target">
+            <span class="txe-target-label" data-i18n="txe.target.label">Target clip</span>
+            <span id="txe-clip-name" class="txe-clip-name">—</span>
+          </div>
+
+          <div id="txe-empty" class="txe-empty hidden" data-i18n="txe.empty">Select a clip with its title switched on to dress its effects — this card never creates a title implicitly.</div>
+          <div id="txe-kinetic-note" class="txe-kinetic-note hidden" data-i18n="txe.kinetic.note">This clip carries a kinetic animation — the effects slots do not render alongside it (the carrier rides untouched; composing the two is a later sprint).</div>
+
+          <div id="txe-controls">
+            <div class="txe-block">
+              <div class="txe-block-head" data-i18n="txe.shadow.head">Shadow</div>
+              <label class="chk"><input type="checkbox" id="txe-sh-on" data-i18n-title="txe.shadow.on.title" title="Enable the shadow slot (the export path is a hard-offset copy — no blur exists)"> <span data-i18n="txe.shadow.on">Add a shadow</span></label>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.shadow.x">Offset X (px)</span> <input type="number" id="txe-sh-x" min="-64" max="64" step="1" value="4" data-i18n-title="txe.shadow.x.title" title="Shadow offset X in pixels — the engine range is -64..64 (the drawtext shadow is a hard-offset copy: no blur exists)"></label>
+                <label class="fld"><span data-i18n="txe.shadow.y">Offset Y (px)</span> <input type="number" id="txe-sh-y" min="-64" max="64" step="1" value="4" data-i18n-title="txe.shadow.y.title" title="Shadow offset Y in pixels — the engine range is -64..64"></label>
+              </div>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.shadow.color">Shadow colour</span> <input type="color" id="txe-sh-color" value="#000000" data-i18n-title="txe.shadow.color.title" title="The shadow colour (the drawtext shadowcolor option)"></label>
+                <label class="fld"><span data-i18n="txe.shadow.opacity">Opacity</span> <input type="number" id="txe-sh-opacity" min="0" max="1" step="0.05" value="0.6" data-i18n-title="txe.shadow.opacity.title" title="Shadow opacity 0..1 (the drawtext @alpha suffix)"></label>
+              </div>
+            </div>
+
+            <div class="txe-block">
+              <div class="txe-block-head" data-i18n="txe.gradient.head">Gradient fill</div>
+              <label class="chk"><input type="checkbox" id="txe-gr-on" data-i18n-title="txe.gradient.on.title" title="Enable the gradient fill slot (the export path is the gradients+alphamerge+overlay composite — drawtext takes one colour and libass has no gradient tag)"> <span data-i18n="txe.gradient.on">Enable gradient fill</span></label>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.gradient.from">From colour</span> <input type="color" id="txe-gr-from" value="#FF5C93" data-i18n-title="txe.gradient.from.title" title="The gradient start colour (the composite source c0)"></label>
+                <label class="fld"><span data-i18n="txe.gradient.to">To colour</span> <input type="color" id="txe-gr-to" value="#5CC8FF" data-i18n-title="txe.gradient.to.title" title="The gradient end colour (the composite source c1)"></label>
+              </div>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.gradient.angle">Angle (°)</span> <input type="number" id="txe-gr-angle" min="0" max="359" step="1" value="0" data-i18n-title="txe.gradient.angle.title" title="Gradient angle 0..359 degrees — 0 = left to right, 90 = top to bottom (the engine clips the gradient line to the frame)"></label>
+              </div>
+            </div>
+
+            <div class="txe-block">
+              <div class="txe-block-head" data-i18n="txe.stroke.head">Stroke</div>
+              <label class="chk"><input type="checkbox" id="txe-st-on" data-i18n-title="txe.stroke.on.title" title="Enable the stroke slot (the export path is the drawtext borderw/bordercolor options — it overrides the title's baseline outline)"> <span data-i18n="txe.stroke.on">Add a stroke</span></label>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.stroke.width">Width (px)</span> <input type="number" id="txe-st-width" min="0" max="64" step="1" value="2" data-i18n-title="txe.stroke.width.title" title="Stroke width 0..64 pixels (the drawtext borderw option)"></label>
+                <label class="fld"><span data-i18n="txe.stroke.color">Stroke colour</span> <input type="color" id="txe-st-color" value="#000000" data-i18n-title="txe.stroke.color.title" title="The stroke colour (the drawtext bordercolor option)"></label>
+              </div>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.stroke.opacity">Opacity</span> <input type="number" id="txe-st-opacity" min="0" max="1" step="0.05" value="0.45" data-i18n-title="txe.stroke.opacity.title" title="Stroke opacity 0..1 (the drawtext @alpha suffix)"></label>
+              </div>
+            </div>
+
+            <div class="txe-block">
+              <div class="txe-block-head" data-i18n="txe.background.head">Background shape</div>
+              <label class="chk"><input type="checkbox" id="txe-bg-on" data-i18n-title="txe.background.on.title" title="Enable the background slot (radius 0 rides the rectangular drawtext box; above 0 rides the ass rounded-path detour — the export path is an ass vector drawing)"> <span data-i18n="txe.background.on">Add a background</span></label>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.background.color">Background colour</span> <input type="color" id="txe-bg-color" value="#FF8FC7" data-i18n-title="txe.background.color.title" title="The background fill colour"></label>
+                <label class="fld"><span data-i18n="txe.background.opacity">Opacity</span> <input type="number" id="txe-bg-opacity" min="0" max="1" step="0.05" value="0.9" data-i18n-title="txe.background.opacity.title" title="Background opacity 0..1"></label>
+              </div>
+              <div class="row-split">
+                <label class="fld"><span data-i18n="txe.background.radius">Corner radius (px)</span> <input type="number" id="txe-bg-radius" min="0" max="256" step="1" value="0" data-i18n-title="txe.background.radius.title" title="Corner radius 0..256 pixels — 0 = the rectangular drawtext box, above 0 = the ass rounded-path detour (the export path is an ass vector drawing sized by an estimate)"></label>
+              </div>
+            </div>
+
+            <div class="txe-block">
+              <div class="txe-block-head" data-i18n="txe.preview.head">Preview</div>
+              <div id="txe-stage" class="txe-stage" role="img" data-i18n-aria="txe.preview.aria" aria-label="Live preview of the selected clip's title dressed with the effect slots">
+                <div id="txe-bg" class="txe-bg hidden"></div>
+                <span id="txe-sample" class="txe-sample"></span>
+              </div>
+              <div class="txe-note" data-i18n="txe.preview.note">Honesty: the preview is a CSS approximation, not a pixel mirror — the shadow is a hard-offset copy (the export shadow has no blur either), the stroke is an outline stand-in, the gradient fill rides a CSS background-clip:text stand-in (the export path is the gradients+alphamerge+overlay composite) and the rounded background is a radius stand-in (the export path is an ass vector drawing sized by an estimate). The sample is scaled to the panel; effects render at export time.</div>
+            </div>
+          </div>
+
+          <div id="txe-warn" class="txe-warn hidden" aria-live="polite"></div>
+          <div id="txe-status" class="txe-status" aria-live="polite"></div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,
