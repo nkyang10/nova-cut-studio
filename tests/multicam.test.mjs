@@ -908,3 +908,312 @@ test('mc: switch preview cache round-trips, isolates, caps and clears', () => {
   MC.clearSwitchPreview();
   assert.deepEqual(MC.allSwitchPreviews(), {});
 });
+
+// ---------------------------------------------------------------------------
+// S33-A (task-62): audioEnergyPlan + driftCorrection.
+// Hermetic like the rest of this file: synthetic PCM from the LCG helpers
+// above; no ffmpeg, no DOM, no Math.random.
+// ---------------------------------------------------------------------------
+
+// Piecewise-constant-amplitude deterministic signal: a 4096-sample noise
+// table (LCG) as carrier, scaled by per-segment amplitudes. Amplitude
+// changes land on multiples of the analysis frame (0.75s at the default
+// hysteresisSec) so every frame's RMS is exactly amp * tableRms - dB
+// differences between angles are exact. Gaps between segments are silence.
+const EP_TABLE = 4096;
+function ampSignal(durationSec, sampleRate, segments, seed = 1) {
+  const rnd = lcg(seed);
+  const table = new Float32Array(EP_TABLE);
+  for (let i = 0; i < EP_TABLE; i++) table[i] = rnd() * 2 - 1;
+  const n = Math.round(durationSec * sampleRate);
+  const out = new Float32Array(n);
+  for (const seg of segments) {
+    const from = Math.max(0, Math.round(seg.from * sampleRate));
+    const to = Math.min(n, Math.round(seg.to * sampleRate));
+    for (let i = from; i < to; i++) out[i] = table[i & (EP_TABLE - 1)] * seg.amp;
+  }
+  return out;
+}
+
+const SR_T = 8000; // cheap rate for the plan tests; frameSec 0.75 -> hop 6000
+const F_ = 0.75;   // analysis frame at the default hysteresisSec (1.5/2)
+
+const epClips = (dur = 24) => [
+  { id: 'ca', mediaId: 'ma', start: 0, inPoint: 0, speed: 1, duration: dur },
+  { id: 'cb', mediaId: 'mb', start: 0, inPoint: 0, speed: 1, duration: dur }
+];
+const epGroup = () => ({
+  angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0 }]
+});
+
+// The bare-array returns carry an attached `warnings` property; extract the
+// entry fields so deepEqual compares plain literals.
+const epEntries = (plan) => plan.map(({ start, end, angleIndex }) => ({ start, end, angleIndex }));
+const dcEntries = (corr) => corr.map(({ clipId, oldOffsetSec, newOffsetSec, deltaSec, confidence }) =>
+  ({ clipId, oldOffsetSec, newOffsetSec, deltaSec, confidence }));
+
+test('audioEnergyPlan: loud angle wins the windows it dominates', () => {
+  const dur = 24;
+  // A dominates [0, 10.5), B dominates [10.5, 24) - boundaries on 0.75s frames
+  const samplesByMedia = {
+    ma: { samples: ampSignal(dur, SR_T, [
+      { from: 0, to: 10.5, amp: 0.8 }, { from: 10.5, to: dur, amp: 0.05 }
+    ]), sampleRate: SR_T },
+    mb: { samples: ampSignal(dur, SR_T, [
+      { from: 0, to: 10.5, amp: 0.05 }, { from: 10.5, to: dur, amp: 0.8 }
+    ]), sampleRate: SR_T }
+  };
+  const plan = MC.audioEnergyPlan({ group: epGroup(), clips: epClips(dur), samplesByMedia });
+  // true switch at 10.5s; the sustain commits at frame 15 (11.25s); the
+  // [8,16) window's majority is B, so the merged plan reports at 8s.
+  assert.deepEqual(epEntries(plan), [
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 8, end: 24, angleIndex: 1 }
+  ]);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test('audioEnergyPlan: coverage is complete + contiguous (odd duration/window)', () => {
+  const dur = 33, windowSec = 7;
+  // A dominates [0,15), B [15,33) - 15s = frame 20, frame-aligned
+  const samplesByMedia = {
+    ma: { samples: ampSignal(dur, SR_T, [
+      { from: 0, to: 15, amp: 0.8 }, { from: 15, to: dur, amp: 0.05 }
+    ]), sampleRate: SR_T },
+    mb: { samples: ampSignal(dur, SR_T, [
+      { from: 0, to: 15, amp: 0.05 }, { from: 15, to: dur, amp: 0.8 }
+    ]), sampleRate: SR_T }
+  };
+  const plan = MC.audioEnergyPlan(
+    { group: epGroup(), clips: epClips(dur), samplesByMedia },
+    { windowSec: 7 } // positional opts style (args.opts also works)
+  );
+  assert.deepEqual(epEntries(plan), [
+    { start: 0, end: 14, angleIndex: 0 },
+    { start: 14, end: 33, angleIndex: 1 }
+  ]);
+  // generic coverage invariants
+  assert.equal(plan[0].start, 0);
+  assert.equal(plan[plan.length - 1].end, dur);
+  for (let i = 1; i < plan.length; i++) assert.equal(plan[i].start, plan[i - 1].end);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test('audioEnergyPlan: hysteresis prevents flutter on alternating close energies', () => {
+  const dur = 24;
+  // every 0.75s frame the close pair swaps which one is louder (0.5 vs 0.48:
+  // ~0.36 dB apart) - a single-frame lead must never trigger a switch
+  const alt = (base, other) => {
+    const segs = [];
+    for (let f = 0; f * F_ < dur; f++) {
+      segs.push({ from: f * F_, to: (f + 1) * F_, amp: f % 2 ? other : base });
+    }
+    return segs;
+  };
+  const samplesByMedia = {
+    ma: { samples: ampSignal(dur, SR_T, alt(0.5, 0.48)), sampleRate: SR_T },
+    mb: { samples: ampSignal(dur, SR_T, alt(0.48, 0.5)), sampleRate: SR_T }
+  };
+  const plan = MC.audioEnergyPlan(
+    { group: epGroup(), clips: epClips(dur), samplesByMedia, opts: { hysteresisSec: 1.5 } }
+  );
+  // the frame-0 winner (A) holds every window: no switch ever commits
+  assert.deepEqual(epEntries(plan), [{ start: 0, end: 24, angleIndex: 0 }]);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test('audioEnergyPlan: empty/missing/junk samples -> [] + warnings, never throws', () => {
+  // no samplesByMedia at all
+  const r1 = MC.audioEnergyPlan({ group: epGroup(), clips: epClips() });
+  assert.deepEqual(epEntries(r1), []);
+  assert.ok(r1.warnings.length >= 1);
+  // empty sample arrays for every angle
+  const r2 = MC.audioEnergyPlan({
+    group: epGroup(), clips: epClips(),
+    samplesByMedia: {
+      ma: { samples: new Float32Array(0), sampleRate: SR_T },
+      mb: { samples: new Float32Array(0), sampleRate: SR_T }
+    }
+  });
+  assert.deepEqual(epEntries(r2), []);
+  assert.ok(r2.warnings.length >= 1);
+  // one angle usable, the other empty: the usable one plans alone
+  const r3 = MC.audioEnergyPlan({
+    group: epGroup(), clips: epClips(),
+    samplesByMedia: {
+      ma: { samples: ampSignal(24, SR_T, [{ from: 0, to: 24, amp: 0.5 }]), sampleRate: SR_T }
+    }
+  });
+  assert.ok(epEntries(r3).length >= 1);
+  assert.ok(r3.warnings.some(w => /no usable audio samples/.test(w)), r3.warnings.join(' | '));
+  // junk arguments of every flavour
+  for (const junk of [undefined, null, 'nope', 42]) {
+    const r = MC.audioEnergyPlan(junk);
+    assert.deepEqual(epEntries(r), []);
+    assert.ok(r.warnings.length >= 1);
+  }
+  // group without angles / without clips
+  const r4 = MC.audioEnergyPlan({ group: { angles: [] }, clips: [] });
+  assert.deepEqual(epEntries(r4), []);
+  assert.ok(r4.warnings.length >= 1);
+  const r5 = MC.audioEnergyPlan({ group: epGroup(), clips: null });
+  assert.deepEqual(epEntries(r5), []); // no clips -> no duration -> nothing to plan
+  assert.ok(r5.warnings.length >= 1);
+});
+
+test('audioEnergyPlan: deterministic + pure (frozen inputs)', () => {
+  const samplesByMedia = {
+    ma: { samples: ampSignal(24, SR_T, [{ from: 0, to: 10.5, amp: 0.8 }, { from: 10.5, to: 24, amp: 0.05 }]), sampleRate: SR_T },
+    mb: { samples: ampSignal(24, SR_T, [{ from: 0, to: 10.5, amp: 0.05 }, { from: 10.5, to: 24, amp: 0.8 }]), sampleRate: SR_T }
+  };
+  const group = epGroup();
+  const clips = epClips();
+  Object.freeze(group);
+  for (const a of group.angles) Object.freeze(a);
+  Object.freeze(clips);
+  for (const c of clips) Object.freeze(c);
+  Object.freeze(samplesByMedia);
+  for (const k of Object.keys(samplesByMedia)) Object.freeze(samplesByMedia[k]);
+  const sumA = checksum(samplesByMedia.ma.samples), sumB = checksum(samplesByMedia.mb.samples);
+  const r1 = MC.audioEnergyPlan({ group, clips, samplesByMedia });
+  const r2 = MC.audioEnergyPlan({ group, clips, samplesByMedia });
+  assert.deepEqual(epEntries(r1), epEntries(r2));
+  assert.deepEqual(r1.warnings, r2.warnings);
+  assert.equal(checksum(samplesByMedia.ma.samples), sumA, 'samples A untouched');
+  assert.equal(checksum(samplesByMedia.mb.samples), sumB, 'samples B untouched');
+});
+
+test('audioEnergyPlan: 60-min podcast-scale synthetics complete fast', () => {
+  const dur = 3600; // 2 x 28.8M samples at 8 kHz
+  // A/B alternate dominance in 30-min blocks; boundaries on 0.75s frames
+  const samplesByMedia = {
+    ma: { samples: ampSignal(dur, SR_T, [{ from: 0, to: 1800, amp: 0.8 }, { from: 1800, to: dur, amp: 0.05 }]), sampleRate: SR_T },
+    mb: { samples: ampSignal(dur, SR_T, [{ from: 0, to: 1800, amp: 0.05 }, { from: 1800, to: dur, amp: 0.8 }]), sampleRate: SR_T }
+  };
+  const group = epGroup(), clips = epClips(dur);
+  const t0 = Date.now();
+  const plan = MC.audioEnergyPlan({ group, clips, samplesByMedia });
+  const elapsed = Date.now() - t0; // plan time only; generation excluded
+  const entries = epEntries(plan);
+  assert.ok(entries.length >= 1);
+  assert.equal(entries[0].start, 0);
+  assert.equal(entries[entries.length - 1].end, dur);
+  assert.ok(entries.some(e => e.angleIndex === 0) && entries.some(e => e.angleIndex === 1));
+  // two 28.8M-sample energyEnvelope passes + the frame state machine
+  assert.ok(elapsed < 5000, `60-min plan took ${elapsed}ms (budget 5000ms)`);
+  console.log(`[s33] audioEnergyPlan on 60-min synthetics (2 angles, 8 kHz): ${elapsed}ms`);
+});
+
+test('driftCorrection: delayed angle -> refined offset ~ true delay, delta = new - old', () => {
+  const ref = speechLike(20, SR, 11);
+  const group = { angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0.2 }] };
+  const samplesByRef = { samples: ref, sampleRate: SR };
+  const corr = MC.driftCorrection({
+    group, samplesByRef,
+    samplesByAngle: { ca: { samples: ref, sampleRate: SR }, cb: { samples: delayed(ref, SR, 0.75), sampleRate: SR } }
+  });
+  assert.equal(corr.length, 1, 'the reference angle (angles[0]) is excluded');
+  const cb = corr[0];
+  assert.equal(cb.clipId, 'cb');
+  assert.equal(cb.oldOffsetSec, 0.2);
+  assert.ok(Math.abs(cb.newOffsetSec - 0.75) <= 0.05, `newOffset ${cb.newOffsetSec} ~ 0.75`);
+  assert.ok(Math.abs(cb.deltaSec - (cb.newOffsetSec - cb.oldOffsetSec)) <= 0.001, 'delta self-consistent');
+  assert.ok(cb.confidence >= 0.3 && cb.confidence <= 1);
+  assert.deepEqual(cb.warnings, []);
+  assert.deepEqual(corr.warnings, []);
+  // a second delay distance lands the same way (args.opts style this time)
+  const corr2 = MC.driftCorrection({
+    group, samplesByRef,
+    samplesByAngle: { cb: { samples: delayed(ref, SR, 2.5), sampleRate: SR } },
+    opts: { maxOffsetSec: 30 }
+  });
+  assert.ok(Math.abs(corr2[0].newOffsetSec - 2.5) <= 0.05, `newOffset ${corr2[0].newOffsetSec} ~ 2.5`);
+});
+
+test('driftCorrection: below-confidence angle keeps its old offset + warning', () => {
+  const ref = speechLike(20, SR, 11);
+  const other = speechLike(20, SR, 12); // statistically similar, content-different
+  const corr = MC.driftCorrection({
+    group: { angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 1.2 }] },
+    samplesByRef: { samples: ref, sampleRate: SR },
+    samplesByAngle: { cb: { samples: other, sampleRate: SR } }
+  });
+  const cb = corr[0];
+  assert.equal(cb.oldOffsetSec, 1.2);
+  assert.equal(cb.newOffsetSec, 1.2, 'kept the stored offset');
+  assert.equal(cb.deltaSec, 0);
+  assert.ok(cb.warnings.length >= 1);
+  assert.match(cb.warnings.join(' | '), /kept the stored offset/);
+  // pure silence has no correlation structure at all
+  const corrSilent = MC.driftCorrection({
+    group: { angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 1.2 }] },
+    samplesByRef: { samples: ref, sampleRate: SR },
+    samplesByAngle: { cb: { samples: new Float32Array(SR * 10), sampleRate: SR } }
+  });
+  assert.equal(corrSilent[0].newOffsetSec, 1.2);
+  assert.equal(corrSilent[0].deltaSec, 0);
+  assert.ok(corrSilent[0].warnings.length >= 1);
+});
+
+test('driftCorrection: missing samples per angle keep the old offset + warning', () => {
+  const ref = speechLike(10, SR, 13);
+  const corr = MC.driftCorrection({
+    group: {
+      angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0.5 }, { clipId: 'cc', offsetSec: -0.3 }]
+    },
+    samplesByRef: { samples: ref, sampleRate: SR },
+    samplesByAngle: { cb: { samples: delayed(ref, SR, 0.4), sampleRate: SR } } // cc missing
+  });
+  assert.equal(corr.length, 2, 'both non-reference angles are reported');
+  const cb = corr.find(e => e.clipId === 'cb');
+  assert.ok(Math.abs(cb.newOffsetSec - 0.4) <= 0.05, `newOffset ${cb.newOffsetSec} ~ 0.4`);
+  const cc = corr.find(e => e.clipId === 'cc');
+  assert.equal(cc.newOffsetSec, -0.3);
+  assert.equal(cc.deltaSec, 0);
+  assert.ok(cc.warnings.some(w => /no usable samples/.test(w)), cc.warnings.join(' | '));
+});
+
+test('driftCorrection: junk inputs degrade to [] + warnings, never throw', () => {
+  for (const junk of [undefined, null, 'nope', 42]) {
+    const r = MC.driftCorrection(junk);
+    assert.deepEqual(dcEntries(r), []);
+    assert.ok(r.warnings.length >= 1);
+  }
+  // no reference samples
+  const r2 = MC.driftCorrection({ group: { angles: [{ clipId: 'a', offsetSec: 0 }, { clipId: 'b', offsetSec: 0 }] } });
+  assert.deepEqual(dcEntries(r2), []);
+  assert.ok(r2.warnings.length >= 1);
+  // fewer than two angles
+  const r3 = MC.driftCorrection({
+    group: { angles: [{ clipId: 'a', offsetSec: 0 }] },
+    samplesByRef: { samples: new Float32Array(SR), sampleRate: SR }
+  });
+  assert.deepEqual(dcEntries(r3), []);
+  assert.ok(r3.warnings.length >= 1);
+  // junk angle entries are repaired away; only the survivor is reported
+  const r4 = MC.driftCorrection({
+    group: { angles: ['junk', { clipId: ' a ' }, { clipId: 'a' }, { clipId: 'b', offsetSec: 'x' }] },
+    samplesByRef: { samples: new Float32Array(SR * 5), sampleRate: SR }
+  });
+  assert.equal(r4.length, 1, 'reference "a" excluded, "b" kept (offset repaired to 0)');
+  assert.equal(r4[0].clipId, 'b');
+  assert.equal(r4[0].oldOffsetSec, 0);
+  assert.ok(r4[0].warnings.length >= 1, 'b has no samples -> warning');
+});
+
+test('driftCorrection: deterministic + pure', () => {
+  const ref = speechLike(15, SR, 14);
+  const d = delayed(ref, SR, 0.6);
+  const sumRef = checksum(ref), sumD = checksum(d);
+  const args = {
+    group: { angles: [{ clipId: 'ca', offsetSec: 0 }, { clipId: 'cb', offsetSec: 0.1 }] },
+    samplesByRef: { samples: ref, sampleRate: SR },
+    samplesByAngle: { cb: { samples: d, sampleRate: SR } }
+  };
+  const r1 = MC.driftCorrection(args);
+  const r2 = MC.driftCorrection(args);
+  assert.deepEqual(dcEntries(r1), dcEntries(r2));
+  assert.deepEqual(r1.warnings, r2.warnings);
+  assert.equal(checksum(ref), sumRef);
+  assert.equal(checksum(d), sumD);
+});

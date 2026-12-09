@@ -12,6 +12,10 @@
 //                            the GUI/CLI applies them through the store mutators)
 //   normalizeMulticamGroup() untrusted-input repair for one project.multicamGroups
 //                            entry (validate.js calls this per group on load)
+//   audioEnergyPlan()        S33-A: audio-energy auto-switch plan (windowed
+//                            RMS loudest-angle-wins + hysteresis + silence floor)
+//   driftCorrection()        S33-A: refine stored angle offsets by re-running
+//                            correlationSync against the reference angle
 //
 // DATA MODEL (project.multicamGroups; normalized by validate.js on load)
 //   group = { id, name, angles: [{ clipId, offsetSec }], switches: [{ start, end, angleIndex }] }
@@ -803,4 +807,354 @@ export function allSwitchPreviews() {
 export function clearSwitchPreview(groupId) {
   if (groupId === undefined) switchPreviewCache.clear();
   else switchPreviewCache.delete(String(groupId));
+}
+
+// =====================================================================
+// S33-A (task-62) - Podcast multicam auto-switch engine. Two pure,
+// junk-tolerant functions that turn a group's DECODED audio (PCM
+// CONTRACT above - the caller fetches/decodes/slices via the /__media/
+// path and hands { samples: Float32Array (mono), sampleRate } per
+// mediaId) into an editable switch plan + refined offsets, so a 60-min
+// 2-cam episode no longer has to be cut angle-by-angle by hand:
+//   7. audioEnergyPlan()  windowed per-angle RMS energy, loudest-angle-
+//                         wins under a hysteresis state machine + a dB
+//                         silence floor -> [{ start, end, angleIndex }]
+//                         (planAngleSwitches output shape; consecutive
+//                         same-angle windows merge; feeds flatten /
+//                         setSwitchPreview unchanged)
+//   8. driftCorrection()  per-angle correlationSync (SHIPPED function,
+//                         reused as-is) against the reference angle's
+//                         samples refines the stored offsets
+// RETURN-SHAPE NOTE: both are specified to return a BARE array, so
+// module-level warnings ride along as an own `warnings` property on the
+// returned array (driftCorrection entries additionally carry a per-entry
+// `warnings` array). deepEqual-style assertions should compare extracted
+// entries - the extra own property would break a plain literal compare.
+// =====================================================================
+
+// ---------- 7. audio-energy auto-switch planning (S33-A) ----------
+// audioEnergyPlan({ group, clips, samplesByMedia, opts }) -> [{ start, end, angleIndex }]
+//
+// Knobs (read from args.opts AND the positional opts - positional wins,
+// flattenMulticamPlan/ correlationSync call-style precedent):
+//   windowSec      output plan window length (default 8)
+//   hysteresisSec  how long a challenger must dominate before a switch
+//                  commits (default 1.5)
+//   minEnergyDb    silence floor in dB: an angle below it is never a
+//                  candidate (default -40)
+//   marginDb       optional extra dB margin a challenger needs over the
+//                  current angle (default 0 = strictly louder)
+//
+// ALGORITHM (deterministic; pure - inputs never mutated; never throws):
+//   1. repair the group's angles with the flattenMulticamPlan rules - the
+//      plan's angleIndex values position into this REPAIRED list (for a
+//      group that already went through normalizeMulticamGroup/validate.js
+//      that is identical to group.angles). Program duration =
+//      planDurationForGroup (latest angle-clip end). Angles whose clip is
+//      missing, or whose media has no usable samples, stay at their index
+//      but are marked silent - they can never win a window (warning).
+//   2. output grid: windowSec-sized windows over [0, duration), contiguous
+//      and complete (the last may be short); consecutive same-angle
+//      windows merge. Capped at MULTICAM_MAX_SWITCHES (validate policy).
+//   3. energy: ONE beat.js energyEnvelope pass per angle with
+//      NON-OVERLAPPING frames of frameSec = clamp(hysteresisSec/2, 0.1,
+//      windowSec), over the source span that program [0, duration) maps
+//      to. Program time t reads the angle's tape at
+//      inPoint + offsetSec*speed + (t - clip.start)/speed (the
+//      correlationSync offset sign + flatten's tape semantics), so a
+//      DELAYED angle's audio is sampled offsetSec*speed seconds LATER in
+//      its source. Frame RMS -> dB (1e-7 floor ~ -140 dB).
+//   4. hysteresis state machine over the fine frames (the anti-flutter
+//      core): the current angle is kept unless a challenger is the
+//      loudest candidate (frame dB >= minEnergyDb) for
+//      sustainFrames = max(2, ceil(hysteresisSec/frameSec)) CONSECUTIVE
+//      frames AND exceeds the current angle by marginDb. Single-frame
+//      spikes and alternating close energies therefore never switch -
+//      "sustained >= hysteresisSec" is the sustain requirement. A switch
+//      commits at the fine frame whose sustain completes; each output
+//      window reports the MAJORITY frame decision (tie -> the angle in
+//      effect at the window's first frame), so a mid-window commit
+//      surfaces at the next window boundary (inherent to windowSec
+//      granularity - the plan is editable).
+//   5. junk paths: no angles / no duration / no usable samples -> [] +
+//      warnings; anything unexpected -> [] + warning (never throws).
+export function audioEnergyPlan(args = {}, opts = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  const finish = (plan) => { plan.warnings = warnings; return plan; };
+  try {
+    const { group, clips, samplesByMedia } = (args && typeof args === 'object') ? args : {};
+    // knobs from args.opts AND the positional opts (positional wins); copied
+    // into a fresh object so the caller's opts is never mutated
+    const o = {};
+    if (isObj(args && args.opts)) Object.assign(o, args.opts);
+    if (isObj(opts)) Object.assign(o, opts);
+
+    // ---- knobs ----
+    const num = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+    let windowSec = num(o.windowSec, 8);
+    if (windowSec <= 0) windowSec = 8;
+    windowSec = clampNum(windowSec, 0.25, 3600);
+    let hysteresisSec = num(o.hysteresisSec, 1.5);
+    if (hysteresisSec <= 0) hysteresisSec = 1.5;
+    hysteresisSec = clampNum(hysteresisSec, 0.1, 600);
+    const minEnergyDb = num(o.minEnergyDb, -40);
+    const marginDb = num(o.marginDb, 0);
+
+    // ---- angles (flattenMulticamPlan repair rules; indexes stay stable) ----
+    const rawAngles = isObj(group) && Array.isArray(group.angles) ? group.angles : [];
+    const angles = [];
+    const seen = new Set();
+    for (const a of rawAngles) {
+      if (!isObj(a)) { warn('dropped a non-object angle entry.'); continue; }
+      const clipId = typeof a.clipId === 'string' ? a.clipId.trim() : '';
+      if (!clipId) { warn('dropped an angle without a clip id.'); continue; }
+      if (seen.has(clipId)) { warn(`dropped duplicate angle clip "${clipId}".`); continue; }
+      seen.add(clipId);
+      let off = Number(a.offsetSec);
+      if (!Number.isFinite(off)) {
+        warn(`angle "${clipId}": offsetSec ${String(a.offsetSec == null ? 'null' : String(a.offsetSec).slice(0, 20))} is not finite; using 0.`);
+        off = 0;
+      }
+      angles.push({ clipId, offsetSec: clampNum(off, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC) });
+    }
+    if (!angles.length) { warn('group has no valid angles; nothing to plan.'); return finish([]); }
+
+    const duration = planDurationForGroup(group, clips);
+    if (!(duration > 0)) {
+      warn('group has no positive program duration (no angle clip with usable timing); nothing to plan.');
+      return finish([]);
+    }
+
+    const clipById = new Map();
+    for (const c of Array.isArray(clips) ? clips : []) {
+      if (!isObj(c) || typeof c.id !== 'string' || !c.id.trim()) continue;
+      if (!clipById.has(c.id)) clipById.set(c.id, c);
+    }
+
+    // ---- per-angle tape mapping + usable samples (PCM CONTRACT shape) ----
+    const byMedia = isObj(samplesByMedia) ? samplesByMedia : {};
+    const tracks = [];
+    for (const ang of angles) {
+      const clip = clipById.get(ang.clipId);
+      if (!clip) {
+        warn(`angle "${ang.clipId}" has no clip in the project; it can never win a window.`);
+        tracks.push(null);
+        continue;
+      }
+      let start = Number(clip.start);
+      if (!Number.isFinite(start)) { warn(`clip "${ang.clipId}": start is not finite; using 0.`); start = 0; }
+      let speed = Number(clip.speed);
+      if (!Number.isFinite(speed) || speed <= 0) { warn(`clip "${ang.clipId}": speed is not positive-finite; using 1.`); speed = 1; }
+      let inPoint = Number(clip.inPoint);
+      if (!Number.isFinite(inPoint) || inPoint < 0) { warn(`clip "${ang.clipId}": inPoint is not non-negative-finite; using 0.`); inPoint = 0; }
+      const entry = isObj(byMedia[clip.mediaId]) ? byMedia[clip.mediaId] : null;
+      const samples = entry ? toSamples(entry.samples) : null;
+      const rate = entry ? Number(entry.sampleRate) : NaN;
+      if (!samples || !samples.length || !Number.isFinite(rate) || rate <= 0) {
+        warn(`angle "${ang.clipId}": no usable audio samples for media "${String(clip.mediaId)}"; it can never win a window.`);
+        tracks.push(null);
+        continue;
+      }
+      tracks.push({ clipId: ang.clipId, offsetSec: ang.offsetSec, start, speed, inPoint, samples, rate, frames: null, i0: 0, hop: 0 });
+    }
+    if (!tracks.some(Boolean)) {
+      warn('no angle has usable audio samples; cannot plan.');
+      return finish([]);
+    }
+
+    // ---- grids: output windows (windowSec) + analysis frames (hysteresis/2) ----
+    const nWin = Math.max(1, Math.ceil(duration / windowSec - EPS));
+    const frameSec = clampNum(hysteresisSec / 2, 0.1, windowSec);
+    const sustainFrames = Math.max(2, Math.ceil(hysteresisSec / frameSec - EPS));
+    const nFrames = Math.max(1, Math.ceil(duration / frameSec - EPS));
+
+    // ---- one energyEnvelope pass per angle over the mapped source span ----
+    let anyFrames = false;
+    for (const tr of tracks) {
+      if (!tr) continue;
+      const s0 = tr.inPoint + tr.offsetSec * tr.speed + (0 - tr.start) / tr.speed;
+      const s1 = tr.inPoint + tr.offsetSec * tr.speed + (duration - tr.start) / tr.speed;
+      const len = tr.samples.length;
+      const i0 = clampNum(Math.floor(s0 * tr.rate), 0, len);
+      const i1 = clampNum(Math.ceil(s1 * tr.rate), 0, len);
+      const hop = Math.max(32, Math.round(frameSec * tr.rate));
+      if (i1 - i0 < hop) {
+        warn(`angle "${tr.clipId}": mapped source span is shorter than one analysis frame; treated as silent.`);
+        continue;
+      }
+      const { env } = energyEnvelope(tr.samples.subarray(i0, i1), tr.rate, { frameSize: hop, hopSize: hop });
+      tr.frames = env;
+      tr.i0 = i0;
+      tr.hop = hop;
+      anyFrames = true;
+    }
+    if (!anyFrames) {
+      warn('no angle produced usable energy frames; cannot plan.');
+      return finish([]);
+    }
+
+    // ---- hysteresis state machine over the fine frames ----
+    const frameAngle = new Array(nFrames);
+    let current = 0, challengerId = -1, streak = 0;
+    for (let f = 0; f < nFrames; f++) {
+      const tf = f * frameSec;
+      const dbs = new Array(tracks.length);
+      let candBestK = -1, candBestDb = -Infinity;
+      for (let k = 0; k < tracks.length; k++) {
+        const tr = tracks[k];
+        let db = -Infinity;
+        if (tr && tr.frames) {
+          const s = tr.inPoint + tr.offsetSec * tr.speed + (tf - tr.start) / tr.speed;
+          const i = Math.floor((s * tr.rate - tr.i0) / tr.hop);
+          if (i >= 0 && i < tr.frames.length) db = 20 * Math.log10(Math.max(tr.frames[i], 1e-7));
+        }
+        dbs[k] = db;
+        if (db >= minEnergyDb && db > candBestDb) { candBestDb = db; candBestK = k; }
+      }
+      if (f === 0 && candBestK >= 0) current = candBestK; // no switch cost at t=0
+      if (candBestK < 0 || candBestK === current) {
+        challengerId = -1; streak = 0;
+      } else {
+        if (candBestK === challengerId) streak++;
+        else { challengerId = candBestK; streak = 1; }
+        // a silent current angle (-Infinity dB) is always challengeable
+        if (candBestDb >= dbs[current] + marginDb && streak >= sustainFrames) {
+          current = candBestK;
+          challengerId = -1; streak = 0;
+        }
+      }
+      frameAngle[f] = current;
+    }
+
+    // ---- aggregate frames into merged output windows (majority; tie -> the
+    // angle in effect at the window's first frame) ----
+    const plan = [];
+    for (let w = 0; w < nWin; w++) {
+      const s = w * windowSec, e = Math.min(duration, (w + 1) * windowSec);
+      const f0 = Math.min(nFrames - 1, Math.floor(s / frameSec));
+      const f1 = Math.min(nFrames - 1, Math.ceil(e / frameSec) - 1);
+      const counts = new Array(tracks.length).fill(0);
+      for (let f = f0; f <= f1; f++) counts[frameAngle[f]]++;
+      let bestK = frameAngle[f0];
+      let bestC = counts[bestK];
+      for (let k = 1; k < counts.length; k++) {
+        if (counts[k] > bestC) { bestC = counts[k]; bestK = k; } // strict: ties keep the first-frame angle
+      }
+      const rs = r3(s), re = r3(e);
+      if (!(re > rs)) { warn(`window [${rs}, ${re}]s: degenerate after rounding; dropped.`); continue; }
+      const last = plan[plan.length - 1];
+      if (last && last.angleIndex === bestK) last.end = re; // merge same-angle neighbours
+      else plan.push({ start: rs, end: re, angleIndex: bestK });
+    }
+    if (plan.length > MULTICAM_MAX_SWITCHES) {
+      warn(`plan truncated to ${MULTICAM_MAX_SWITCHES} windows.`);
+      plan.length = MULTICAM_MAX_SWITCHES;
+    }
+    return finish(plan);
+  } catch (e) {
+    warn(`unexpected failure (${e && e.message ? String(e.message).slice(0, 80) : 'unknown'}); returning an empty plan.`);
+    return finish([]);
+  }
+}
+
+// ---------- 8. drift correction via correlationSync re-runs (S33-A) ----------
+// driftCorrection({ group, samplesByRef, samplesByAngle, opts })
+//   -> [{ clipId, oldOffsetSec, newOffsetSec, deltaSec, confidence, warnings }]
+//
+// Re-runs the SHIPPED correlationSync per non-reference angle against the
+// reference angle's samples (samplesByRef = { samples, sampleRate }; the
+// reference is group.angles[0] per the module's DATA MODEL - its stored
+// offset is 0 by convention, so it is EXCLUDED from the output). The sync
+// sign matches the stored convention (positive = the angle's recording was
+// DELAYED relative to the reference), so its offsetSec IS the refined
+// offset; deltaSec = newOffsetSec - oldOffsetSec (r3).
+//
+// CONFIDENCE POLICY: an angle is refined only when correlationSync reports
+// ok - i.e. confidence >= minConfidence (default 0.3, pass-through via
+// opts.minConfidence; frameSec/maxOffsetSec pass through too) AND the peak
+// is unambiguous. Below that (or junk/missing samples) the entry keeps
+// oldOffsetSec with a per-entry warning naming the measured confidence.
+// deltaSec stays exactly 0 on kept offsets so callers can diff cheaply.
+// Junk-tolerant like the rest of the module: never throws, [] + attached
+// warnings on every failure path.
+export function driftCorrection(args = {}, opts = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  const finish = (out) => { out.warnings = warnings; return out; };
+  try {
+    const { group, samplesByRef, samplesByAngle } = (args && typeof args === 'object') ? args : {};
+    // knobs from args.opts AND the positional opts (positional wins); copied
+    // into a fresh object so the caller's opts is never mutated
+    const o = {};
+    if (isObj(args && args.opts)) Object.assign(o, args.opts);
+    if (isObj(opts)) Object.assign(o, opts);
+
+    // ---- angles (same repair as flattenMulticamPlan; order preserved) ----
+    const rawAngles = isObj(group) && Array.isArray(group.angles) ? group.angles : [];
+    const angles = [];
+    const seen = new Set();
+    for (const a of rawAngles) {
+      if (!isObj(a)) { warn('dropped a non-object angle entry.'); continue; }
+      const clipId = typeof a.clipId === 'string' ? a.clipId.trim() : '';
+      if (!clipId) { warn('dropped an angle without a clip id.'); continue; }
+      if (seen.has(clipId)) { warn(`dropped duplicate angle clip "${clipId}".`); continue; }
+      seen.add(clipId);
+      let off = Number(a.offsetSec);
+      if (!Number.isFinite(off)) {
+        warn(`angle "${clipId}": offsetSec ${String(a.offsetSec == null ? 'null' : String(a.offsetSec).slice(0, 20))} is not finite; using 0.`);
+        off = 0;
+      }
+      angles.push({ clipId, offsetSec: clampNum(off, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC) });
+    }
+    if (angles.length < 2) {
+      warn('drift correction needs at least 2 angles (angle 0 is the reference); nothing to do.');
+      return finish([]);
+    }
+
+    const refEntry = isObj(samplesByRef) ? samplesByRef : null;
+    const refSamples = refEntry ? toSamples(refEntry.samples) : null;
+    const refRate = refEntry ? Number(refEntry.sampleRate) : NaN;
+    if (!refSamples || !refSamples.length || !Number.isFinite(refRate) || refRate <= 0) {
+      warn('reference samples are missing/invalid (samplesByRef = { samples, sampleRate }); no angle can be corrected.');
+      return finish([]);
+    }
+
+    // pass-through knobs for the shipped correlationSync
+    const syncOpts = {};
+    for (const k of ['frameSec', 'maxOffsetSec', 'minConfidence']) {
+      const n = Number(o[k]);
+      if (Number.isFinite(n)) syncOpts[k] = n;
+    }
+
+    const byAngle = isObj(samplesByAngle) ? samplesByAngle : {};
+    const out = [];
+    for (let k = 1; k < angles.length; k++) { // angle 0 = reference: excluded
+      const { clipId, offsetSec: old } = angles[k];
+      const entry = { clipId, oldOffsetSec: old, newOffsetSec: old, deltaSec: 0, confidence: 0, warnings: [] };
+      const sEntry = isObj(byAngle[clipId]) ? byAngle[clipId] : null;
+      const s = sEntry ? toSamples(sEntry.samples) : null;
+      const sr = sEntry ? Number(sEntry.sampleRate) : NaN;
+      if (!s || !s.length || !Number.isFinite(sr) || sr <= 0) {
+        entry.warnings.push(`angle "${clipId}": no usable samples; kept the stored offset ${old}s.`);
+        out.push(entry);
+        continue;
+      }
+      const r = correlationSync({ samplesA: refSamples, sampleRateA: refRate, samplesB: s, sampleRateB: sr }, syncOpts);
+      entry.confidence = r.confidence;
+      if (!r.ok) {
+        entry.warnings.push(`angle "${clipId}": sync confidence ${r.confidence} below threshold (or ambiguous peak); kept the stored offset ${old}s.`);
+        out.push(entry);
+        continue;
+      }
+      const nw = clampNum(r.offsetSec, -MULTICAM_MAX_OFFSET_SEC, MULTICAM_MAX_OFFSET_SEC);
+      entry.newOffsetSec = r3(nw);
+      entry.deltaSec = r3(nw - old);
+      out.push(entry);
+    }
+    return finish(out);
+  } catch (e) {
+    warn(`unexpected failure (${e && e.message ? String(e.message).slice(0, 80) : 'unknown'}); returning no corrections.`);
+    return finish([]);
+  }
 }
