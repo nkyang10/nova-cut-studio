@@ -163,3 +163,269 @@ export function peaks(samples, buckets = 400) {
   }
   return out;
 }
+
+// =====================================================================
+// S38-A (task-73) - Beat-synced cutting engine (phase-5 research signal
+// N24: Canva Beat Sync / vidio.ai productized beat-synced cutting for
+// montages and social energy). Two additions on top of the S3/S7
+// energy-envelope engine above, plus one in montage.js (montageToBeats):
+//
+//   beatGrid()          onset-style peak-picking tuned for beat grids:
+//                       adaptive-threshold local maxima of the envelope's
+//                       positive difference, min-interval enforced,
+//                       sub-frame parabolic refinement, IOI-median tempo
+//                       estimate with a stability-gated bpm/confidence
+//   snapTimesToBeats()  move arbitrary timeline times onto the nearest
+//                       detected beat (within maxSnapSec) so edits can be
+//                       beat-locked (the vidio.ai/Canva "cut on the beat"
+//                       interaction, computed offline and deterministically)
+//
+// PCM CONTRACT (same as correlationSync in multicam.js): sample i maps to
+// time i / sampleRate seconds; samples is a Float32Array (or a plain array
+// whose non-finite entries are zeroed). Pure + deterministic: no DOM, no
+// randomness, no I/O; identical input -> identical output; inputs are
+// never mutated. Junk/empty/silent input never throws: it returns
+// { beats: [], bpm: 0, confidence: 0, warnings: [...] }.
+// =====================================================================
+
+const BG_DEFAULTS = { minIntervalSec: 0.25, sensitivity: 1.4 };
+const BG_HOP_SEC = 0.008;           // analysis grid: ~8 ms envelope steps
+const BG_THRESHOLD_WINDOW_SEC = 1.5; // adaptive local-mean window (each side)
+const BG_FLUX_FLOOR = 1e-5;          // absolute onset floor (silence rejection)
+const BG_REL_FLOOR = 0.05;           // onset floor as a fraction of max flux
+const BG_MIN_IOI_SEC = 0.2;          // plausible inter-onset band for tempo
+const BG_MAX_IOI_SEC = 2.0;
+const BG_STABLE_TOL = 0.12;          // IOIs within 12% of the median = stable
+const BG_STABLE_FRAC = 0.75;         // ... and >= 75% of the gaps must be stable
+
+// ms rounding for output times (detectBeats precedent); -0 normalises to 0.
+const bgR3 = (x) => { const r = Math.round(x * 1000) / 1000; return r === 0 ? 0 : r; };
+
+// Float32Array passes through; plain arrays are converted element-wise with
+// non-finite entries zeroed (multicam.js toSamples precedent - junk never
+// throws and never poisons the RMS sums). Anything else -> null (junk).
+function bgToSamples(v) {
+  if (v instanceof Float32Array) return v;
+  if (Array.isArray(v)) {
+    const out = new Float32Array(v.length);
+    for (let i = 0; i < v.length; i++) {
+      const n = Number(v[i]);
+      out[i] = Number.isFinite(n) ? n : 0;
+    }
+    return out;
+  }
+  return null;
+}
+
+/**
+ * Detect a beat grid by onset-style peak-picking on the energy envelope.
+ *
+ * ALGORITHM (all steps deterministic):
+ *   1. energyEnvelope() over the samples on a ~8 ms grid (hop = 0.008 s,
+ *      frame = 2 * hop - the beat.js default ratio), then onset strength =
+ *      positive difference of the envelope with an edge correction (flux[0]
+ *      = env[0], so an onset at the very start of the audio still counts).
+ *   2. candidate peaks: frames above an adaptive threshold (local mean over
+ *      a +-1.5 s window * sensitivity, plus an absolute 1e-5 floor and a
+ *      5%-of-max-flux relative floor) that are local maxima (not lower than
+ *      the previous frame, strictly higher than the next - plateaus resolve
+ *      to their first frame).
+ *   3. min-interval enforcement: candidates closer than minIntervalSec to
+ *      the previous accepted peak are dropped, keeping the stronger one
+ *      (pickOnsets precedent; gap count is CEILed so the spacing is always
+ *      >= minIntervalSec).
+ *   4. sub-frame refinement: the parabolic vertex of the ENERGY envelope
+ *      around each peak (clamped to +-1 frame) - click-style onsets sit on
+ *      a two-frame RMS plateau where the vertex lands mid-plateau, keeping
+ *      every beat within ~1.5 hops (< 12 ms at 48 kHz) of the true onset.
+ *   5. tempo: inter-onset-interval median folded into 60..190 BPM
+ *      (estimateBpm precedent), reported ONLY when the pulse is
+ *      tempo-stable (>= 75% of IOIs within 12% of the median, >= 4 IOIs);
+ *      otherwise bpm stays 0 and a warning explains.
+ *   6. confidence in [0,1] = (0.45 periodicity + 0.35 onset-contrast +
+ *      0.20 coverage) * min(1, beatCount/8): periodicity = the stability
+ *      fraction, contrast = median onset flux vs median overall flux,
+ *      coverage saturates at 8 beats.
+ *
+ * @param {Float32Array|number[]} samples  mono PCM (contract above)
+ * @param {number} sampleRate
+ * @param {object} [opts]
+ * @param {number} [opts.minIntervalSec=0.25]  minimum beat spacing (clamped 0.05..5)
+ * @param {number} [opts.sensitivity=1.4]      adaptive-threshold multiplier (clamped 0.5..5)
+ * @returns {{beats:number[], bpm:number, confidence:number, warnings:string[]}}
+ *          times in seconds (ms-rounded, strictly increasing); bpm 0 = no
+ *          stable tempo estimated.
+ */
+export function beatGrid(samples, sampleRate, opts = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  const fail = (reason) => { warn(reason); return { beats: [], bpm: 0, confidence: 0, warnings }; };
+
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  let minIntervalSec = Number(o.minIntervalSec);
+  if (!Number.isFinite(minIntervalSec) || minIntervalSec <= 0) minIntervalSec = BG_DEFAULTS.minIntervalSec;
+  minIntervalSec = Math.min(5, Math.max(0.05, minIntervalSec));
+  let sensitivity = Number(o.sensitivity);
+  if (!Number.isFinite(sensitivity)) sensitivity = BG_DEFAULTS.sensitivity;
+  sensitivity = Math.min(5, Math.max(0.5, sensitivity));
+
+  const data = bgToSamples(samples);
+  if (!data) return fail('samples is not a Float32Array or plain array; treated as junk.');
+  const sr = Number(sampleRate);
+  if (!Number.isFinite(sr) || sr <= 0) return fail('sampleRate must be a positive finite number.');
+  if (!data.length) return fail('samples are empty.');
+
+  const hop = Math.max(32, Math.round(BG_HOP_SEC * sr));
+  const frame = Math.max(64, hop * 2);
+  if (data.length < frame + hop) return fail('audio too short for onset analysis.');
+  const { env, frameRate } = energyEnvelope(data, sr, { frameSize: frame, hopSize: hop });
+  const n = env.length;
+  if (n < 8) return fail('audio too short for onset analysis.');
+
+  // onset strength with the edge correction (see header step 1)
+  const f = new Array(n);
+  f[0] = env[0];
+  let maxF = 0;
+  for (let i = 0; i < n; i++) {
+    if (i > 0) f[i] = Math.max(0, env[i] - env[i - 1]);
+    if (f[i] > maxF) maxF = f[i];
+  }
+  if (!(maxF > BG_FLUX_FLOOR)) return fail('no audible energy above the silence floor.');
+
+  // prefix sums for O(1) adaptive-threshold windows
+  const pre = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) pre[i + 1] = pre[i] + f[i];
+  const W = Math.max(4, Math.round(BG_THRESHOLD_WINDOW_SEC * frameRate));
+  const gapFrames = Math.max(1, Math.ceil(minIntervalSec * frameRate - 1e-9));
+
+  const accepted = []; // candidate frame indices: increasing, >= gapFrames apart
+  for (let i = 0; i < n; i++) {
+    if (f[i] < BG_FLUX_FLOOR) continue;
+    const from = Math.max(0, i - W), to = Math.min(n, i + W + 1);
+    const mean = (pre[to] - pre[from]) / (to - from);
+    const threshold = Math.max(mean * sensitivity, BG_REL_FLOOR * maxF) + BG_FLUX_FLOOR;
+    if (f[i] < threshold) continue;
+    // local maximum (f[-1] = f[n] = 0 at the edges)
+    const fPrev = i > 0 ? f[i - 1] : 0;
+    const fNext = i < n - 1 ? f[i + 1] : 0;
+    if (!(f[i] >= fPrev && f[i] > fNext)) continue;
+    if (accepted.length && i - accepted[accepted.length - 1] < gapFrames) {
+      const last = accepted[accepted.length - 1];
+      if (f[i] > f[last]) accepted[accepted.length - 1] = i; // keep the stronger
+      continue;
+    }
+    accepted.push(i);
+  }
+  if (!accepted.length) return fail('no onset above the adaptive threshold.');
+
+  // sub-frame refinement + ms rounding (header steps 4)
+  const beats = [];
+  for (const i of accepted) {
+    let delta = 0;
+    if (i > 0 && i < n - 1) {
+      const c0 = env[i - 1], c1 = env[i], c2 = env[i + 1];
+      const denom = c0 - 2 * c1 + c2;
+      if (denom < -1e-12) { // concave (a true local max): vertex offset
+        delta = 0.5 * (c0 - c2) / denom;
+        if (!Number.isFinite(delta)) delta = 0;
+        delta = Math.max(-1, Math.min(1, delta));
+      }
+    }
+    beats.push(bgR3((i + delta) / frameRate));
+  }
+  // strictly increasing after refinement (rounding collisions)
+  for (let i = 1; i < beats.length; i++) {
+    if (beats[i] <= beats[i - 1]) beats[i] = bgR3(beats[i - 1] + minIntervalSec);
+  }
+
+  // tempo estimate + stability gate (header step 5)
+  let bpm = 0;
+  let stableFrac = 0;
+  const gaps = [];
+  for (let i = 1; i < beats.length; i++) {
+    const g = beats[i] - beats[i - 1];
+    if (g >= BG_MIN_IOI_SEC && g <= BG_MAX_IOI_SEC) gaps.push(g);
+  }
+  if (gaps.length >= 4) {
+    const med = median(gaps);
+    const tol = Math.max(0.01, BG_STABLE_TOL * med);
+    let stable = 0;
+    for (const g of gaps) if (Math.abs(g - med) <= tol) stable++;
+    stableFrac = stable / gaps.length;
+    if (stableFrac >= BG_STABLE_FRAC) {
+      bpm = 60 / med;
+      while (bpm < 60) bpm *= 2;   // fold into the 60..190 BPM musical band
+      while (bpm > 190) bpm /= 2;
+      bpm = Math.round(bpm * 10) / 10;
+    }
+  }
+
+  // confidence (header step 6)
+  const onFlux = accepted.map(i => f[i]).sort((a, b) => a - b);
+  const medOn = median(onFlux);
+  const medAll = median(f.slice().sort((a, b) => a - b));
+  const ratio = medAll > 1e-9 ? medOn / medAll : (medOn > 1e-9 ? 1e6 : 1);
+  const contrast = Math.max(0, Math.min(1, (ratio - 1) / 2));
+  const coverage = Math.min(1, beats.length / 8);
+  let confidence = (0.45 * stableFrac + 0.35 * contrast + 0.2 * coverage)
+    * Math.min(1, beats.length / 8);
+  confidence = bgR3(Math.max(0, Math.min(1, confidence)));
+
+  if (bpm <= 0) {
+    warn(gaps.length < 4
+      ? 'too few onsets to estimate a stable tempo; bpm omitted.'
+      : 'pulse not tempo-stable; bpm omitted.');
+  }
+  return { beats, bpm, confidence, warnings };
+}
+
+/**
+ * Snap timeline times onto the nearest beat of a detected grid.
+ *
+ * Each input time moves to the nearest beat when one lies within
+ * maxSnapSec, otherwise it is kept untouched. Ties resolve to the EARLIER
+ * beat (ascending scan with strict <). Deterministic + pure: the input
+ * array is never mutated.
+ *
+ * @param {number[]} times          seconds (non-finite entries are dropped)
+ * @param {{beats:number[]}|number[]} grid  beatGrid() result OR a bare array
+ *                                           of beat times
+ * @param {object} [opts]
+ * @param {number} [opts.maxSnapSec=0.25]   snap radius (clamped 0..5;
+ *                                           non-finite/negative -> default)
+ * @returns {Array<{time:number, snapped:boolean, deltaSec:number}>}
+ *          time = the (snapped) output time in seconds; deltaSec = how far
+ *          the time MOVED (beat - original, ms-rounded) - 0 when unsnapped.
+ */
+export function snapTimesToBeats(times, grid, opts = {}) {
+  const rawBeats = Array.isArray(grid) ? grid
+    : (grid && typeof grid === 'object' && Array.isArray(grid.beats)) ? grid.beats : [];
+  const beatList = [];
+  for (const b of rawBeats) {
+    const x = Number(b);
+    if (Number.isFinite(x)) beatList.push(x);
+  }
+  beatList.sort((a, b) => a - b);
+
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  let maxSnapSec = Number(o.maxSnapSec);
+  if (!Number.isFinite(maxSnapSec) || maxSnapSec < 0) maxSnapSec = 0.25;
+  maxSnapSec = Math.min(5, maxSnapSec);
+
+  const out = [];
+  for (const tRaw of Array.isArray(times) ? times : []) {
+    const t = Number(tRaw);
+    if (!Number.isFinite(t)) continue; // junk entries are dropped
+    let best = t, bestD = Infinity;
+    for (const b of beatList) { // ascending: strict < keeps the earlier beat on ties
+      const d = Math.abs(b - t);
+      if (d < bestD) { bestD = d; best = b; }
+    }
+    if (beatList.length && bestD <= maxSnapSec + 1e-9) {
+      out.push({ time: best, snapped: true, deltaSec: bgR3(best - t) });
+    } else {
+      out.push({ time: t, snapped: false, deltaSec: 0 });
+    }
+  }
+  return out;
+}

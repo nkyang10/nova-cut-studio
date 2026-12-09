@@ -155,3 +155,155 @@ export function shotLengthForBpm(bpm, beatsPerShot = 2) {
   const n = clampNum(beatsPerShot, 0.5, 8);
   return Math.round(clampNum(perBeat * n, MIN_SHOT, MAX_SHOT) * 100) / 100;
 }
+
+// =====================================================================
+// S38-A (task-73) - Beat-synced cutting (phase-5 research signal N24:
+// Canva Beat Sync / vidio.ai productized beat-synced montages). One
+// addition on top of the S7 montage engine above:
+//
+//   montageToBeats()  turns beat times (beat.js beatGrid output, or any
+//                     sorted array of seconds) into a beat-aligned
+//                     montage plan: cuts land ON beats, clips cycle
+//                     through clipCount media slots.
+//
+// PLAN-SHAPE COMPATIBILITY (the applier contract, read from planMontage +
+// store.js applyMontage): the returned object EXTENDS planMontage's
+// return { clips, total, shots, beatSynced } with a `warnings` string
+// array; plan.clips entries are EXACTLY the { mediaId, start, inPoint,
+// duration, transition } objects applyMontage() consumes (inPoint 0,
+// transition null on the last clip), so the plan can be handed to
+// applyMontage(trackId, plan) - or to anything that reads planMontage
+// output - unchanged. Unknown extra keys (warnings) are ignored by the
+// applier.
+//
+// BEAT MAPPING (how cuts land on beats): the plan is laid out by
+// planMontage itself in beatSync mode, so every cut lands ON a beat: the
+// first clip starts at startAt (default 0) and its outgoing transition is
+// the overlap that makes
+//     start + duration - transition.duration === the next beat time
+// (ms-exact, planMontage's r3 rounding), each subsequent clip starts at
+// the previous cut, and clips cycle through clipCount media slots
+// (index % clipCount) until the last beat (or opts.durationSec). The
+// last clip carries no transition and may extend past the final beat by
+// its transition overlap, clamped to the plan end (planMontage
+// semantics). shotSeconds is RAISED (with a warning) when the sparsest
+// beat gap cannot reach a beat within planMontage's 1.8x window - beat
+// alignment wins over the nominal clip length.
+// =====================================================================
+
+/**
+ * Plan a beat-synced montage: cuts on beats, clips cycled.
+ *
+ * @param {object} args
+ * @param {number[]} args.beatTimes        beat times in seconds (beat.js
+ *                                         beatGrid output; non-finite,
+ *                                         negative and duplicate entries are
+ *                                         dropped with a warning)
+ * @param {number} args.clipCount          number of distinct media slots to
+ *                                         cycle through (integer >= 1;
+ *                                         invalid values THROW - planners
+ *                                         fail loudly, planAngleSwitches
+ *                                         precedent)
+ * @param {number} [args.clipDurationSec]  nominal/target shot length
+ *                                         (default 2, clamped MIN_SHOT..MAX_SHOT;
+ *                                         raised when beat gaps are sparse)
+ * @param {object} [args.opts]
+ * @param {string[]} [args.opts.mediaIds]  real project media ids to cycle
+ *                                         over the clipCount slots (shorter
+ *                                         lists cycle; absent -> placeholder
+ *                                         ids `beatshot_0..` with a warning -
+ *                                         map them before applying)
+ * @param {string} [args.opts.transition='fade']
+ * @param {number} [args.opts.transitionDuration=0.35]
+ * @param {number} [args.opts.startAt=0]
+ * @param {number} [args.opts.durationSec]  cap the plan length (e.g. the
+ *                                         music bed); default: fill to the
+ *                                         last beat
+ * @returns {{clips:Array, total:number, shots:number, beatSynced:boolean, warnings:string[]}}
+ *          planMontage's shape + warnings; beatSynced false + empty clips
+ *          when fewer than 2 distinct beat times are given.
+ */
+export function montageToBeats(args = {}) {
+  const warnings = [];
+  const warn = (m) => warnings.push(m);
+  const { beatTimes, clipCount, clipDurationSec } =
+    (args && typeof args === 'object') ? args : {};
+  const o = (args && typeof args.opts === 'object' && args.opts) ? args.opts : {};
+
+  const cc = Number(clipCount);
+  if (!Number.isInteger(cc) || cc < 1) {
+    throw new Error(`montageToBeats: clipCount must be an integer >= 1 (got ${String(clipCount == null ? 'null' : clipCount).slice(0, 20)})`);
+  }
+
+  // beats: finite, >= 0, ms-deduped, sorted (planMontage input hygiene)
+  if (!Array.isArray(beatTimes)) warn('beatTimes is not an array; treated as empty.');
+  const raw = Array.isArray(beatTimes) ? beatTimes : [];
+  const beats = [];
+  const seen = new Set();
+  let dropped = 0;
+  for (const bRaw of raw) {
+    const b = Number(bRaw);
+    if (!Number.isFinite(b) || b < 0) { dropped++; continue; }
+    const key = Math.round(b * 1000);
+    if (seen.has(key)) { dropped++; continue; }
+    seen.add(key);
+    beats.push(Math.round(b * 1000) / 1000);
+  }
+  if (dropped) warn(`dropped ${dropped} non-finite/negative/duplicate beat time(s).`);
+  beats.sort((a, b) => a - b);
+  if (beats.length < 2) {
+    warn('need at least 2 distinct beat times for a beat-synced montage; returning an empty plan.');
+    return { clips: [], total: 0, shots: 0, beatSynced: false, warnings };
+  }
+
+  // shot length: the requested clip duration, raised when the sparsest beat
+  // gap cannot reach a beat within planMontage's 1.8x window. The worst-case
+  // cut gap is MIN_SHOT-regime-dependent: minShot = max(MIN_SHOT, 0.55*shot),
+  // so the requirement 1.8*shot >= minShot + maxIoI reads
+  //   shot < MIN_SHOT/0.55 (minShot = MIN_SHOT):  shot >= (MIN_SHOT+maxIoI)/1.8
+  //   shot >= MIN_SHOT/0.55 (minShot = 0.55*shot): shot >= (MIN_SHOT+maxIoI)/1.25
+  // The piecewise floor below is the exact smallest satisfying shot; the
+  // regime switch sits at need = 1.8*MIN_SHOT/0.55 (~1.3091 s).
+  const req = Number(clipDurationSec);
+  let shotSeconds = clampNum(Number.isFinite(req) ? req : 2, MIN_SHOT, MAX_SHOT);
+  let maxIoI = 0;
+  for (let i = 1; i < beats.length; i++) maxIoI = Math.max(maxIoI, beats[i] - beats[i - 1]);
+  const need = MIN_SHOT + maxIoI;
+  const shotFloor = (need <= 1.3090909090909092 ? need / 1.8 : need / 1.25) + 1e-6;
+  // compare with the same epsilon: a shot already AT the floor must not raise
+  if (shotFloor > shotSeconds + 1e-6) {
+    const raised = Math.min(MAX_SHOT, Math.max(MIN_SHOT, shotFloor));
+    warn(`shot length raised from ${Math.round(shotSeconds * 1000) / 1000}s to ${Math.round(raised * 1000) / 1000}s so cuts can land on beats (beat gaps up to ${Math.round(maxIoI * 1000) / 1000}s).`);
+    shotSeconds = raised;
+  }
+
+  // media slots: opts.mediaIds cycles over the clipCount slots; placeholder
+  // ids keep the planner pure when the caller has no media list yet
+  const ids = (Array.isArray(o.mediaIds) ? o.mediaIds : [])
+    .map(m => (typeof m === 'string' ? m.trim() : ''))
+    .filter(Boolean);
+  const items = [];
+  for (let i = 0; i < cc; i++) {
+    // no duration on purpose: the plan must never clamp shots to a source
+    // length (inPoint stays 0), so cuts can land exactly on beats
+    items.push({ mediaId: ids.length ? ids[i % ids.length] : `beatshot_${i}`, kind: 'video' });
+  }
+  if (!ids.length) {
+    warn('no opts.mediaIds given; plan uses placeholder media ids (beatshot_0..); map them to project media before applying.');
+  } else if (ids.length < cc) {
+    warn(`opts.mediaIds has ${ids.length} id(s) for ${cc} clip slots; ids cycle.`);
+  }
+
+  const plan = planMontage({
+    items,
+    shotSeconds,
+    beats,
+    beatSync: true,
+    transition: typeof o.transition === 'string' && o.transition ? o.transition : 'fade',
+    transitionDuration: o.transitionDuration,
+    startAt: o.startAt,
+    duration: Number(o.durationSec) > 0 ? Number(o.durationSec) : null,
+    loopItems: true
+  });
+  return { ...plan, warnings };
+}
