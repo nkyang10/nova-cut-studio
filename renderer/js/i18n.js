@@ -2839,7 +2839,20 @@ export const CATALOGS = {
     'cln.apply.title': 'Persist the cleanup plan on the track\'s repair model through the same apply as the 🩹 card (ONE undo step)',
     'cln.reset.done': 'Cleanup session reset',
     'help.row.clean': 'Clean audio — the guided measure → suggest → apply flow on the cleanup engine: pull the meter reading or paste measure output, review the per-preset reasons (each quoting the measured value), override the checklist, and apply the plan as ONE undo step; the ?dev=1 ingestCleanupMeasure hook feeds structured measurements',
-    'help.row.clean.keys': 'Studio · 🧹 Clean audio'
+    'help.row.clean.keys': 'Studio · 🧹 Clean audio',
+    // ----- Sprint 69B (task-119): Color Scopes GUI -----
+    'csc.title': '📊 Color scopes',
+    'csc.hint': 'Live measurements of the frame under the playhead — the grading measurement currency (research N41). The sample is a bounded downscale grab of the preview canvas, so what you read here is WYSIWYG with your grading; empty axes mean no clip sits under the playhead.',
+    'csc.histogram': 'Histogram',
+    'csc.waveform': 'Waveform',
+    'csc.vectorscope': 'Vectorscope',
+    'csc.empty': 'No frame to measure — drop a clip on the timeline and move the playhead onto it.',
+    'csc.sample': 'Sample {w}×{h} · {n} frame(s) in the waveform window',
+    'csc.hist.aria': 'Histogram of the sampled frame: red, green, blue and Rec.601 luma level distributions',
+    'csc.wave.aria': 'Waveform monitor of the recent sampled frames: luma range and mean per column',
+    'csc.vec.aria': 'Vectorscope of the sampled frame: BT.601 Cb/Cr chroma scatter, gray at the centre',
+    'help.row.scopes': 'Color scopes — live grading measurements of the frame under the playhead (research N41): a histogram (RGB + Rec.601 luma distribution), a waveform monitor (per-column luma across the recent sample window) and a vectorscope (BT.601 Cb/Cr chroma scatter). The GUI grabs a bounded downscale of the preview canvas and the scopes update as you move the playhead or edit clips',
+    'help.row.scopes.keys': 'Studio · 📊 Color scopes'
   },
 
   'zh-CN': {
@@ -5623,7 +5636,20 @@ export const CATALOGS = {
     'cln.apply.title': '通过与 🩹 卡片相同的修复应用，把清理计划持久化到轨道修复模型（单条撤销步骤）',
     'cln.reset.done': '清理会话已重置',
     'help.row.clean': '音频清理 —— 清理引擎之上的引导式 测量 → 建议 → 应用 流程：拉取电平表读数或粘贴测量输出，审阅每条引用实测值的预设理由，覆盖勾选清单，并把计划作为单条撤销步骤应用；?dev=1 的 ingestCleanupMeasure 钩子喂入结构化测量',
-    'help.row.clean.keys': '工作室面板 → 🧹 音频清理'
+    'help.row.clean.keys': '工作室面板 → 🧹 音频清理',
+    // ----- Sprint 69B (task-119): Color Scopes GUI -----
+    'csc.title': '📊 色彩示波器',
+    'csc.hint': '对播放头下画面的实时测量 —— 调色的度量货币（研究 N41）。采样取自预览画布的缩小抓取（成本有界），因此读数与你看到的调色效果一致（所见即所得）；坐标轴为空表示播放头下没有片段。',
+    'csc.histogram': '直方图',
+    'csc.waveform': '波形监视器',
+    'csc.vectorscope': '矢量示波器',
+    'csc.empty': '没有可测量的画面 —— 把片段拖上时间线，并将播放头移到片段上。',
+    'csc.sample': '采样 {w}×{h} · 波形窗口内 {n} 帧',
+    'csc.hist.aria': '采样画面的直方图：红、绿、蓝与 Rec.601 亮度的电平分布',
+    'csc.wave.aria': '最近采样帧的波形监视器：逐列亮度范围与均值',
+    'csc.vec.aria': '采样画面的矢量示波器：BT.601 Cb/Cr 色度散点，灰色位于中心',
+    'help.row.scopes': '色彩示波器 —— 对播放头下画面的实时调色度量（研究 N41：示波器是调色的度量货币）：直方图（RGB + Rec.601 亮度分布）、波形监视器（最近采样窗口内的逐列亮度）与矢量示波器（BT.601 Cb/Cr 色度散点）。GUI 以有界成本抓取预览画布的缩小采样，移动播放头或编辑片段时示波器随之更新',
+    'help.row.scopes.keys': '工作室面板 → 📊 色彩示波器'
   }
 };
 

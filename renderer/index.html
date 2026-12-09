@@ -270,6 +270,41 @@
           <div id="mix-preset-hint" class="mix-hint"></div>
         </div>
 
+        <!-- Sprint 69B (task-119): Color Scopes GUI on top of the S69-A
+             scopes engine (renderer/js/scopes.js - READ-ONLY:
+             histogramFromFrame / waveformFromFrames / vectorscopeFromFrame,
+             the always-shaped-empty fallback). SURFACE DECISION
+             (documented): rides the Studio panel as its own 📊 card (the
+             phase-8 dk/arp/mst/met/cln card precedent) instead of a preview
+             overlay - the scopes are a grading MEASUREMENT surface (research
+             N41: video scopes are the grading measurement currency) and the
+             Studio panel already carries every measurement card; an overlay
+             would compete with the WYSIWYG frame for the user's eye. The
+             three canvases render the engine's scope shapes (empty axes on
+             the fallback - never a blank hole); the bounded sampling feed
+             (the S41 columnEnergy precedent, canvas-preview path) lives in
+             app.js's S69B section. The status line deliberately carries NO
+             aria-live: it repaints per sample (~8/s during playback) and
+             would spam assistive tech - the canvases' role=img labels are
+             the announcement contract (the S59-B stance). -->
+        <div class="card" id="csc-card">
+          <div class="card-head" data-i18n="csc.title">📊 Color scopes</div>
+          <div class="beats-info" data-i18n="csc.hint">Live measurements of the frame under the playhead — the grading measurement currency (research N41). The sample is a bounded downscale grab of the preview canvas, so what you read here is WYSIWYG with your grading; empty axes mean no clip sits under the playhead.</div>
+          <div class="csc-block">
+            <div class="csc-label" data-i18n="csc.histogram">Histogram</div>
+            <canvas id="csc-hist" class="csc-canvas" width="256" height="72" role="img" data-i18n-aria="csc.hist.aria" aria-label="Histogram of the sampled frame"></canvas>
+          </div>
+          <div class="csc-block">
+            <div class="csc-label" data-i18n="csc.waveform">Waveform</div>
+            <canvas id="csc-wave" class="csc-canvas" width="256" height="72" role="img" data-i18n-aria="csc.wave.aria" aria-label="Waveform monitor of the recent sampled frames"></canvas>
+          </div>
+          <div class="csc-block">
+            <div class="csc-label" data-i18n="csc.vectorscope">Vectorscope</div>
+            <canvas id="csc-vec" class="csc-canvas csc-canvas-vec" width="148" height="148" role="img" data-i18n-aria="csc.vec.aria" aria-label="Vectorscope chroma scatter of the sampled frame"></canvas>
+          </div>
+          <div id="csc-status" class="csc-status"></div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

@@ -5693,3 +5693,151 @@ test('S67: zh-CN naturalness - the phase-8 strings ride product Chinese (the S43
   // the coverage bar stands (no key added or dropped by the naturalness pass)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+// =====================================================================
+// Sprint 69B (task-119) - Color Scopes GUI: the 📊 Studio card, the bounded
+// frame-sampling feed over the S69-A engine (the GUI owns decode/sample -
+// the engine never reads video), the three renderings with the
+// always-shaped-empty fallback, i18n (BOTH catalogs) + the ?dev=1 hooks.
+// Same hermetic static-assert pattern as the phase-8 blocks above.
+// =====================================================================
+
+test('S69-B: the scopes panel ships as a Studio card with the three scope canvases', () => {
+  // SURFACE DECISION pin: a plain Studio card (the phase-8 dk/arp/mst/met/cln
+  // convention), NOT a modal/overlay root
+  assert.match(html, /class="card" id="csc-card"/);
+  // the three renderings + the status line exist
+  for (const id of ['csc-hist', 'csc-wave', 'csc-vec', 'csc-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // every canvas is an image with an accessible name (the S59-B a11y
+  // contract); the status line deliberately carries NO aria-live (it
+  // repaints per sample and would spam AT - the canvas labels announce)
+  assert.equal((html.match(/<canvas id="csc-(?:hist|wave|vec)"[^>]*role="img"/g) || []).length, 3);
+  assert.ok(!/id="csc-status"[^>]*aria-live/.test(html));
+  for (const k of ['csc.hist.aria', 'csc.wave.aria', 'csc.vec.aria']) {
+    assert.match(html, new RegExp(`data-i18n-aria="${k.replace(/\./g, '\\.')}"`));
+  }
+  // the card head + hint + the three scope labels ride the catalog keys
+  for (const k of ['csc.title', 'csc.hint', 'csc.histogram', 'csc.waveform', 'csc.vectorscope']) {
+    assert.match(html, new RegExp(`data-i18n="${k.replace(/\./g, '\\.')}"`));
+  }
+});
+
+test('S69-B: the sampling feed is the canvas-preview path, bounded like the S41 precedent', () => {
+  // the GUI imports the PURE engine (the engine never reads video - the
+  // FRAME-SAMPLING CONTRACT lives in the GUI's feed)
+  assert.match(appJs, /import \{[\s\S]*?histogramFromFrame[\s\S]*?waveformFromFrames[\s\S]*?vectorscopeFromFrame[\s\S]*?\} from '\.\/scopes\.js';/);
+  // the cost bounds are frozen constants (downscale / ring / throttle / stride)
+  assert.match(appJs, /const SCOPES_SAMPLE_MAX_W = 192;/);
+  assert.match(appJs, /const SCOPES_FRAME_HISTORY = 6;/);
+  assert.match(appJs, /const SCOPES_SAMPLE_MS = 120;/);
+  assert.match(appJs, /const SCOPES_VEC_STRIDE = 2;/);
+  // the grab downscales the preview canvas + reads RGB-interlaced pixels
+  // (the engine's {width,height,data} contract - alpha dropped)
+  assert.match(appJs, /sctx\.drawImage\(src, 0, 0, w, h\);/);
+  assert.match(appJs, /sctx\.getImageData\(0, 0, w, h\)/);
+  assert.match(appJs, /new Uint8Array\(w \* h \* 3\)/);
+  // the ring re-keys on the clip under the playhead (no mixed-clip waveform);
+  // the feed's lookup is visibility-aware (the preview paints visible tracks
+  // only - hidden footage reads as "no frame")
+  assert.match(appJs, /function scopesClipOnStage\(\) \{/);
+  assert.match(appJs, /const clip = scopesClipOnStage\(\);/);
+  assert.match(appJs, /scopesClearRing\(\); \/\/ the ring belongs to ONE clip/);
+  // the throttle gates the ~60x/s playhead ticks (leading + ONE trailing)
+  assert.match(appJs, /on\('playhead', \(\) => scopesRequestSample\(\)\);/);
+  assert.match(appJs, /on\('change', \(\) => scopesRequestSample\(\)\);/);
+  assert.match(appJs, /scTrailingTimer = setTimeout/);
+  // whole frames go to the engine; the vectorscope rides its stride subsample
+  assert.match(appJs, /histogramFromFrame\(latest\)/);
+  assert.match(appJs, /waveformFromFrames\(scFrames\)/);
+  assert.match(appJs, /vectorscopeFromFrame\(latest, \{ stride: SCOPES_VEC_STRIDE \}\)/);
+});
+
+test('S69-B: the three renderings draw the engine shapes and the empty fallback draws empty axes', () => {
+  assert.match(appJs, /function scopesDrawHistogram\(hist\) \{/);
+  assert.match(appJs, /function scopesDrawWaveform\(wave\) \{/);
+  assert.match(appJs, /function scopesDrawVectorscope\(vec\) \{/);
+  // shaped-empty guards: the axes/graticule draw FIRST, then the guard bails
+  // before the data pass (the engine's fallback never null - these guards
+  // keep the zero-width/zero-count shapes from drawing junk)
+  assert.match(appJs, /if \(!hist \|\| !hist\.total \|\| !hist\.binCount\) return; \/\/ shaped-empty: axes only/);
+  assert.match(appJs, /if \(!wave \|\| !wave\.width \|\| !wave\.min\.length\) return; \/\/ shaped-empty: grid only/);
+  assert.match(appJs, /if \(!vec \|\| !vec\.count \|\| !vec\.points\.length\) return; \/\/ shaped-empty: face only/);
+  // the vectorscope maps the engine's [0,1] Cb/Cr scatter (gray centred)
+  assert.match(appJs, /const x = p\.x \* size;/);
+  assert.match(appJs, /const y = \(1 - p\.y\) \* size;/);
+  // the status line distinguishes the empty fallback from a real sample
+  assert.match(appJs, /t\('csc\.empty'\)/);
+  assert.match(appJs, /t\('csc\.sample', \{ w: s\.w, h: s\.h, n: s\.n \}\)/);
+  // the locale switch re-renders the cached scopes (the status re-translates)
+  assert.match(appJs, /onLocaleChange\(\(\) => scopesRenderLast\(\)\);/);
+});
+
+test('S69-B: the scopes CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 69B (task-119): Color Scopes GUI =====');
+  assert.ok(start > 0, 'the S69-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-* namespace belongs to the scene-cut rows + the shortcut editor
+  // (the S47 collision guard): the scopes ride .csc-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S69-B block must not use the .sc-* namespace');
+  // token guard (the phase-8 stance extends to EOF): no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S69-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S69-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S69-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S69-B CSS must not introduce keyframes');
+});
+
+test('S69-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'csc.title', 'csc.hint', 'csc.histogram', 'csc.waveform', 'csc.vectorscope',
+    'csc.empty', 'csc.sample', 'csc.hist.aria', 'csc.wave.aria', 'csc.vec.aria',
+    'help.row.scopes', 'help.row.scopes.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {w}/{h}/{n} contract)
+  for (const cat of [en, zh]) {
+    for (const p of ['{w}', '{h}', '{n}']) {
+      assert.ok(cat['csc.sample'].includes(p), `csc.sample must carry ${p}`);
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 示波器 family (never a transliteration)
+  assert.equal(zh['csc.title'], '📊 色彩示波器');
+  assert.equal(zh['csc.histogram'], '直方图');
+  assert.equal(zh['csc.waveform'], '波形监视器');
+  assert.equal(zh['csc.vectorscope'], '矢量示波器');
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.scopes.keys'], '工作室面板 → 📊 色彩示波器');
+  // the coverage bar stands (12 keys added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S69-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.scopes'\), t\('help\.row\.scopes\.keys'\)\],/);
+  // the boot wires the card
+  assert.match(appJs, /wireColorScopes\(\); \/\/ Sprint 69B/);
+  // the dev hooks expose the session + the manual sample entry point
+  assert.match(appJs, /getScopesSession: \(\) => \(\{/);
+  assert.match(appJs, /scopesSampleNow: \(\) => scopesSample\(\),/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});

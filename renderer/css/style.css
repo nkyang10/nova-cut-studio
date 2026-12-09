@@ -3419,3 +3419,29 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1px solid var(--nc-border); padding: 6px 8px;
 }
 #cln-paste:focus { outline: none; border-color: var(--nc-accent); }
+
+/* ===== Sprint 69B (task-119): Color Scopes GUI ===== */
+/* Namespaced .csc-* and appended at the END of this file (the S47
+   collision-guard convention - the .sc-* namespace belongs to the scene-cut
+   rows + the shortcut editor). No new @keyframes and NO transitions: the
+   scopes repaint discretely per sample (~8/s max, the S43/S67 motion
+   stance). The canvases ride the house surface/border/radius tokens; the ink
+   tiers are the S46-audited --nc-text-soft labels / --nc-text-muted status.
+   The canvas DRAW colors live in app.js's scopesDraw* routines (canvas
+   pixels are outside the CSS token system - the graticule stays legible on
+   the white surface in both themes). */
+.csc-block { margin-top: 8px; }
+.csc-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.csc-canvas {
+  display: block; width: 100%; height: auto;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.csc-canvas-vec { max-width: 176px; margin: 0 auto; }
+.csc-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

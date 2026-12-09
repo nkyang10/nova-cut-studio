@@ -336,6 +336,18 @@ import { parseAstats } from './metering.js';
 import {
   CLEANUP_RULE_IDS, suggestRepairs, buildCleanupPlan
 } from './audiocleanup.js';
+// Sprint 69B (task-119): the S69-A Color Scopes engine
+// (renderer/js/scopes.js - READ-ONLY this sprint; dependency-free pure ESM,
+// commit 8e1e6ce). histogramFromFrame(pixels) / waveformFromFrames(frames) /
+// vectorscopeFromFrame(pixels, {stride}) shape scope DATA from the
+// {width,height,data} RGB-interlaced frames THIS module samples (the engine's
+// FRAME-SAMPLING CONTRACT: it never reads video - the GUI owns decode/sample,
+// the S41 columnEnergy precedent). Every entry point returns an
+// always-shaped-empty result (never null), so the 📊 card draws empty axes
+// without null-checking.
+import {
+  histogramFromFrame, waveformFromFrames, vectorscopeFromFrame
+} from './scopes.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -16807,6 +16819,8 @@ function openHelp() {
       [t('help.row.met'), t('help.row.met.keys')],
       // Sprint 66B (task-114): Guided Audio-Cleanup GUI (measure -> suggest -> apply with per-preset reasons)
       [t('help.row.clean'), t('help.row.clean.keys')],
+      // Sprint 69B (task-119): Color Scopes GUI (histogram + waveform + vectorscope over the bounded sample)
+      [t('help.row.scopes'), t('help.row.scopes.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22115,6 +22129,324 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 69B (task-119): Color Scopes GUI ----------
+// The S69-A scopes engine (renderer/js/scopes.js - READ-ONLY, commit 8e1e6ce)
+// shapes scope DATA from pixels; the GUI owns decode/sample (the engine's
+// FRAME-SAMPLING CONTRACT: it never reads video). SURFACE DECISION
+// (documented, mirrored in index.html): the panel rides the Studio panel as
+// its own 📊 card (the phase-8 dk/arp/mst/met/cln card precedent) rather than
+// a preview overlay - the scopes are a grading MEASUREMENT surface (research
+// N41: video scopes are the grading measurement currency), the Studio panel
+// already carries every measurement/readout card, and an overlay would
+// compete with the WYSIWYG frame for the user's eye.
+//
+// SAMPLING FEED (the S41 columnEnergy precedent, canvas-preview path):
+//   the GUI grabs the LIVE preview canvas at the playhead (the /__media/
+//   token URLs are same-origin canvas-safe - the shipped saveFrame read path
+//   proves it), downscales the grab to <= SCOPES_SAMPLE_MAX_W px wide and
+//   hands whole {width,height,data} RGB-interlaced 8-bit frames to the pure
+//   engine. Cost bounds (all documented, the S41 bounded-decode stance):
+//     - downscale: one grab is <= 192x108 px (~20.7k px) regardless of the
+//       preview resolution;
+//     - throttle: playback fires 'playhead' ~60x/s; samples are gated to
+//       ~8/s (SCOPES_SAMPLE_MS) with ONE trailing sample, so the paused
+//       final position always lands;
+//     - ring: the waveform window keeps the last SCOPES_FRAME_HISTORY frames
+//       (6), so waveformFromFrames stays O(6 x 20.7k px);
+//     - vectorscope: the engine's opts.stride subsamples the O(pixels)
+//       scatter (SCOPES_VEC_STRIDE = every 2nd pixel).
+//   The sample is WYSIWYG: it measures the COMPOSITED preview frame (the
+//   clip grading via ctx.filter + overlays included - grading is exactly
+//   what scopes measure). Documented deviation: safe-zone guides, when
+//   toggled on, are drawn on the preview canvas and are part of the
+//   measured frame. Clip/playhead change handling: the clip under the
+//   playhead owns the ring - moving ACROSS clips clears it (no mixed-clip
+//   waveform), and no clip under the playhead renders the engine's
+//   always-shaped-empty fallback (empty axes, never null).
+
+const SCOPES_SAMPLE_MAX_W = 192;  // downscale bound (px wide) - the cost cap
+const SCOPES_FRAME_HISTORY = 6;   // waveform ring: frames kept in the window
+const SCOPES_SAMPLE_MS = 120;     // throttle: ~8 samples/s under playback
+const SCOPES_VEC_STRIDE = 2;      // vectorscope subsample step (engine opts)
+
+let scFrames = [];        // ring of sampled {width,height,data} frames (RGB)
+let scLastSample = null;  // {width,height} of the latest grab, or null
+let scLastClipKey = null; // the clip-id key the ring currently belongs to
+let scLastScope = null;   // last computed {hist,wave,vec,w,h,n,empty} render cache
+let scSampleCv = null;    // the reused offscreen downscale canvas
+let scLastSampleAt = 0;   // throttle timestamp (ms)
+let scTrailingTimer = null;
+
+// The ring belongs to ONE clip: clear it when the playhead crosses clips (or
+// leaves footage entirely) so the waveform never mixes two shots.
+function scopesClearRing() {
+  scFrames = [];
+  scLastSample = null;
+}
+
+// One bounded grab of the preview canvas -> the engine's frame shape
+// {width,height,data} (RGB-INTERLACED row-major 8-bit 0..255, alpha dropped -
+// the preview canvas is opaque: it paints its own background first). null on
+// an unreadable/tainted canvas or a zero-sized stage: the caller degrades to
+// the always-shaped-empty fallback.
+function scopesGrabFrame() {
+  const src = $('preview-canvas');
+  if (!src || !src.width || !src.height) return null;
+  const w = Math.min(src.width, SCOPES_SAMPLE_MAX_W);
+  const h = Math.max(1, Math.round(src.height * w / src.width));
+  try {
+    if (!scSampleCv) scSampleCv = document.createElement('canvas');
+    scSampleCv.width = w;
+    scSampleCv.height = h;
+    const sctx = scSampleCv.getContext('2d', { willReadFrequently: true });
+    sctx.drawImage(src, 0, 0, w, h);
+    const rgba = sctx.getImageData(0, 0, w, h).data;
+    const data = new Uint8Array(w * h * 3);
+    for (let p = 0, q = 0; p < data.length; p += 3, q += 4) {
+      data[p] = rgba[q];
+      data[p + 1] = rgba[q + 1];
+      data[p + 2] = rgba[q + 2];
+    }
+    return { width: w, height: h, data };
+  } catch (e) {
+    return null; // SecurityError (tainted) or a context refusal: empty fallback
+  }
+}
+
+// The clip under the playhead for the SCOPES feed: a visibility-aware mirror
+// of clipAtPlayhead() - the preview paints only VISIBLE, unlocked tracks
+// (preview.js render()), so the scopes must measure what is actually on
+// screen: a clip parked on a hidden track reads as "no frame", not as a
+// sample of invisible footage.
+function scopesClipOnStage() {
+  const tracks = state.project ? state.project.tracks : [];
+  for (const pass of [tr => tr.kind === 'video' && !tr.locked && tr.visible, tr => !tr.locked && tr.visible]) {
+    for (const track of tracks) {
+      if (!pass(track)) continue;
+      const clip = getClipAt(track, state.playhead);
+      if (clip) return clip;
+    }
+  }
+  return null;
+}
+
+// The feed itself: re-key the ring on the clip under the playhead, grab one
+// bounded frame, hand whole frames to the PURE engine, cache + render.
+function scopesSample() {
+  const clip = scopesClipOnStage();
+  const key = clip && clip.id != null ? String(clip.id) : null;
+  if (key !== scLastClipKey) {
+    scLastClipKey = key;
+    scopesClearRing(); // the ring belongs to ONE clip: no mixed-clip waveform
+  }
+  const frame = key ? scopesGrabFrame() : null;
+  if (!frame) {
+    scopesClearRing();
+    scLastScope = { empty: true };
+    scopesRenderLast();
+    return;
+  }
+  scFrames.push(frame);
+  while (scFrames.length > SCOPES_FRAME_HISTORY) scFrames.shift();
+  scLastSample = { width: frame.width, height: frame.height };
+  // the FRAME-SAMPLING CONTRACT: whole frames go to the engine (it never
+  // reads video); the vectorscope rides its documented stride subsample
+  const latest = scFrames[scFrames.length - 1];
+  scLastScope = {
+    empty: false,
+    w: frame.width, h: frame.height, n: scFrames.length,
+    hist: histogramFromFrame(latest),
+    wave: waveformFromFrames(scFrames),
+    vec: vectorscopeFromFrame(latest, { stride: SCOPES_VEC_STRIDE })
+  };
+  scopesRenderLast();
+}
+
+// Throttle gate: playback fires 'playhead' ~60x/s - at most one sample per
+// SCOPES_SAMPLE_MS (leading), plus ONE queued trailing sample so the final
+// paused position always lands (the repaintSoon multi-tail stance, one timer).
+function scopesRequestSample() {
+  const now = Date.now();
+  const wait = SCOPES_SAMPLE_MS - (now - scLastSampleAt);
+  if (wait <= 0) {
+    scLastSampleAt = now;
+    scopesSample();
+    return;
+  }
+  if (scTrailingTimer) return;
+  scTrailingTimer = setTimeout(() => {
+    scTrailingTimer = null;
+    scLastSampleAt = Date.now();
+    scopesSample();
+  }, wait);
+}
+
+// ---------- the three renderings (canvas) ----------
+// Every drawing routine takes the engine's ALWAYS-shaped-empty shape: the
+// axes/graticule draw FIRST, then a shaped-empty guard bails before the data
+// pass - the fallback renders empty axes, never a blank hole (the S69-A
+// fallback policy made null-checking unnecessary; these guards keep the
+// zero-width/zero-count shapes from drawing junk).
+
+// Histogram: RGB filled curves + the Rec.601 luma curve stroked on top. One
+// shared normalizer across the four channels keeps the RELATIVE channel
+// energy readable (a blown red channel stays blown against the others).
+function scopesDrawHistogram(hist) {
+  const cv = $('csc-hist');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  // baseline axis - always drawn (the empty fallback renders empty axes)
+  ctx.strokeStyle = 'rgba(74, 59, 82, 0.35)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, H - 0.5);
+  ctx.lineTo(W, H - 0.5);
+  ctx.stroke();
+  if (!hist || !hist.total || !hist.binCount) return; // shaped-empty: axes only
+  const bins = hist.binCount;
+  const bw = W / bins;
+  let max = 0;
+  for (const arr of [hist.red, hist.green, hist.blue, hist.luma]) {
+    for (const v of arr) if (v > max) max = v;
+  }
+  if (max <= 0) return;
+  const chan = (arr, fill, stroke) => {
+    ctx.beginPath();
+    for (let i = 0; i < bins; i++) {
+      const h = (arr[i] / max) * (H - 2);
+      const x = i * bw;
+      if (i === 0) ctx.moveTo(x, H - h);
+      else ctx.lineTo(x, H - h);
+    }
+    if (fill) {
+      ctx.lineTo(W, H);
+      ctx.lineTo(0, H);
+      ctx.closePath();
+      ctx.fillStyle = fill;
+      ctx.fill();
+    }
+    if (stroke) {
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+    }
+  };
+  chan(hist.red, 'rgba(214, 69, 69, 0.40)');
+  chan(hist.green, 'rgba(58, 148, 84, 0.40)');
+  chan(hist.blue, 'rgba(64, 118, 214, 0.40)');
+  chan(hist.luma, null, 'rgba(42, 36, 51, 0.9)'); // Rec.601 luma on top
+}
+
+// Waveform monitor: the per-column min->max luma band (the body) + the
+// per-column MEAN as the accent line (the S67 non-text stance: a distinct,
+// readable overlay - the band alone is the range). Quarter gridlines anchor
+// the 0..255 luma scale.
+function scopesDrawWaveform(wave) {
+  const cv = $('csc-wave');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  // quarter gridlines (25/50/75% luma) - always drawn (empty axes)
+  ctx.strokeStyle = 'rgba(74, 59, 82, 0.18)';
+  ctx.lineWidth = 1;
+  for (let q = 1; q < 4; q++) {
+    const y = Math.round(H - (q / 4) * (H - 1)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(W, y);
+    ctx.stroke();
+  }
+  if (!wave || !wave.width || !wave.min.length) return; // shaped-empty: grid only
+  const colW = W / wave.width;
+  const yOf = (v) => H - (Math.max(0, Math.min(255, v)) / 255) * (H - 1);
+  ctx.fillStyle = 'rgba(42, 36, 51, 0.55)';
+  for (let x = 0; x < wave.width; x++) {
+    const y1 = yOf(wave.min[x]);
+    const y2 = yOf(wave.max[x]);
+    const top = Math.min(y1, y2);
+    ctx.fillRect(x * colW, top, Math.max(colW, 0.75), Math.max(1, Math.abs(y1 - y2)));
+  }
+  ctx.strokeStyle = 'rgba(194, 37, 92, 0.85)'; // --nc-accent family
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  for (let x = 0; x < wave.width; x++) {
+    const y = yOf(wave.mean[x]);
+    if (x === 0) ctx.moveTo(x * colW, y);
+    else ctx.lineTo(x * colW + colW / 2, y);
+  }
+  ctx.stroke();
+}
+
+// Vectorscope: the classic graticule (outer circle + 50% saturation ring +
+// crosshair + centre dot) ALWAYS drawn, then the BT.601 Cb/Cr scatter.
+// Mapping (documented): horizontal = Cb (blue difference), vertical = Cr
+// (red difference, UP positive) - gray (0.5, 0.5) lands on the centre dot,
+// saturation is the radius, hue the angle. One batched path keeps the
+// ~10k-point scatter (20.7k px / stride 2) to a single fill.
+function scopesDrawVectorscope(vec) {
+  const cv = $('csc-vec');
+  if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2;
+  const R = Math.min(W, H) / 2 - 4;
+  ctx.strokeStyle = 'rgba(74, 59, 82, 0.30)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.arc(cx, cy, R, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(cx, cy, R * 0.5, 0, Math.PI * 2);
+  ctx.stroke(); // the 50% saturation ring
+  ctx.beginPath();
+  ctx.moveTo(cx - R, cy);
+  ctx.lineTo(cx + R, cy);
+  ctx.moveTo(cx, cy - R);
+  ctx.lineTo(cx, cy + R);
+  ctx.stroke();
+  if (!vec || !vec.count || !vec.points.length) return; // shaped-empty: face only
+  const size = Math.min(W, H);
+  ctx.fillStyle = 'rgba(120, 84, 190, 0.35)';
+  ctx.beginPath();
+  for (const p of vec.points) {
+    const x = p.x * size;
+    const y = (1 - p.y) * size;
+    ctx.rect(x - 0.75, y - 0.75, 1.5, 1.5);
+  }
+  ctx.fill();
+  // re-mark the neutral centre above the scatter (the gray anchor)
+  ctx.fillStyle = 'rgba(74, 59, 82, 0.8)';
+  ctx.fillRect(cx - 1.5, cy - 1.5, 3, 3);
+}
+
+// Render the cached scope shapes (or the empty fallback) + the status line.
+// Re-runnable: the locale switch calls it so the status re-translates.
+function scopesRenderLast() {
+  const s = scLastScope;
+  scopesDrawHistogram(s && s.hist ? s.hist : null);
+  scopesDrawWaveform(s && s.wave ? s.wave : null);
+  scopesDrawVectorscope(s && s.vec ? s.vec : null);
+  const status = $('csc-status');
+  if (!status) return;
+  status.textContent = (!s || s.empty)
+    ? t('csc.empty')
+    : t('csc.sample', { w: s.w, h: s.h, n: s.n });
+}
+
+function wireColorScopes() {
+  // scopes update on clip/playhead change: 'playhead' ticks ride the
+  // throttle; 'change' covers clip add/move/trim + undo/redo (a moved clip
+  // changes the clip under the playhead -> scopesSample re-keys the ring)
+  on('playhead', () => scopesRequestSample());
+  on('change', () => scopesRequestSample());
+  onLocaleChange(() => scopesRenderLast()); // re-translate the status line
+  scopesRenderLast(); // empty axes before the first sample ever lands
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -22176,6 +22508,7 @@ async function boot() {
   wireWelcome();
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
+  wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -22614,6 +22947,18 @@ async function boot() {
       applyCleanupClick: clnApplyNow,
       resetCleanupClick: clnResetNow,
       ingestCleanupMeasure,
+      // Sprint 69B (task-119): Color Scopes GUI - session inspection (the
+      // sample contract + the last scope shapes) + the manual sample entry
+      // point for automation parity (the S69-A engine stays a pure import).
+      getScopesSession: () => ({
+        frames: scFrames.length,
+        sample: scLastSample ? { width: scLastSample.width, height: scLastSample.height } : null,
+        clipKey: scLastClipKey,
+        empty: !scLastScope || scLastScope.empty === true,
+        histTotal: scLastScope && scLastScope.hist ? scLastScope.hist.total : 0,
+        vecCount: scLastScope && scLastScope.vec ? scLastScope.vec.count : 0
+      }),
+      scopesSampleNow: () => scopesSample(),
       ingestLoudnessMeasure
     };
   }
