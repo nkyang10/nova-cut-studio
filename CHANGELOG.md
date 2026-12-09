@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.8.0 — the kinetic-text release (sprints 77–84, phase 10)
+
+NovaCut Studio v2.8.0 makes text a first-class surface. Six engines (kinetic typography, text templates, subtitle styling, text layout, text effects, text presets) and six Studio/Captions-tab cards ship on top of them — every filter shape empirically verified against the bundled FFmpeg 6.1.1 with libass 0.17.0-63 (real renders, pixel measurements, zero-warning libass probes), and the one exporter-touching sprint (S81-B) landed additive-only with legacy byte-identity pinned against a pre-edit snapshot. The text cluster is now a coherent flow: ✨ animate → 🔤 template → 📐 place → ✦ style → 🎨 caption → 🎴 preset.
+
+### ✨ Sprint 77 — Kinetic Typography
+- The ✨ Text animation card: the full 20-animation kinetic set (4 legacy ids + 16 kinetic — slides, hard-edge wipes, scale bounces & zoom-ins, pulse/flicker oscillations, exit-only fade, typewriter/word-stagger/line-stagger families) grouped seven ways, with a live canvas preview looping the pick through the engine's own state function. Kinetic picks ride the additive `title.kinetic` carrier key (validate.js whitelists `title.animation`, so the carrier passes through untouched) and render through additive exporter drawtext cases — legacy picks stay byte-for-byte identical.
+
+### 🔤 Sprint 78 — Text Templates / Lower Thirds
+- The 🔤 Text templates card: eleven built-in lower-third/title-card/quote/social-overlay templates grouped by category plus a custom library (`text-templates.json`, all-or-nothing, cap 64), a WYSIWYG frame-scaled patch preview, and apply-to-clip in one undo step. The kinetic caveat is wired per S77-B: a template that mentions animation clears the carrier so its own animation renders; 💾 Save toasts the caveat instead of silently losing kinetic motion.
+
+### 🎨 Sprint 79 — Subtitle Styling & Burn-in
+- The 🎨 Caption style & burn-in card in the Captions tab: the legacy CAPTION_STYLES chips stay (the legacy contract) while the S79-A knobs — font family, size, text/highlight/outline colours, outline width (0 = auto), background box, margins (auto = 6% of width), the 3×3 `\an1..9` position grid, bold/italic/uppercase, animation and the karaoke switch — write through `normalizeSubtitleStyle` as the single path (one undo step, warnings surfaced). Karaoke previews honestly ride word-timings (no timings → the UI says so). Burn-in vs soft-track persists on the additive `project.subtitleBurn` key, and the soft ASS-into-MP4 refusal is surfaced with a one-click "Use SRT instead" fix — never silent.
+
+### 📐 Sprint 80 — Text Layout & Positioning
+- The 📐 Title layout card: a 3×3 position grid (title.x/y is the alignment reference point), margins, the SMPTE-style safe-zone guide (action 90% / title 80%) painted as a view-only overlay canvas that never contaminates frame grabs or export, line/letter/word spacing and greedy wrap preview. Everything writes the additive `clip.title.layout` carrier through `normalizeTextLayout` — frame-relative by construction, so it survives any project format without rescaling.
+
+### ✦ Sprint 81 — Text Effects (the additive exporter sprint)
+- The ✦ Text effects card (shadow / gradient fill / stroke / rounded background) AND the phase's only exporter surgery, additive-only: effect drawtext parts append later-wins over the legacy baseline, the rounded background rides a dedicated `\p1` vector-drawing ASS pass (path outside the braces — the pinned libass 0.17.0-63 quirk), and gradient fill lands as the honest `gradients`+`alphamerge`+`overlay` composite (drawtext takes one colour; libass has no gradient tag). Twelve empirical renders measured the pixels; legacy and kinetic titles stay byte-identical (pre-edit snapshot pinned); gradient titles get idx-suffixed labels so two in one project cannot collide.
+
+### 🎴 Sprint 82 — Text Presets / Workflow
+- The 🎴 Text presets browser composes all five engines: eight built-in presets (social caption, cinematic title, bold lower third, elegant quote, neon pop, typewriter intro, karaoke caption, clean minimal) grouped by target family with surface chips, a custom library (`text-presets.json`, strict write / lenient read / cap 64), SELECTION/TRACK/SEQUENCE targets with a per-built-in title/cue split (caption-ish presets target cues only), and apply in ONE undo step via the batch engine. A per-cue `cue.stylePatch` additive key carries cue-level style (validate carry-proven; the consumer seam is documented, never a silent drop), and kinetic picks map to the legacy knob or the carrier per the S77-B contract.
+
+### 🧹 Sprint 83 — Polish + Audit (round 7)
+- Row-apply focus hand-back on the two browser cards, `aria-live` on the four dynamic caveat lines (the 60 Hz karaoke warning deliberately stays silent), 13 zh-CN de-machine-translation rewrites, help-key unification. i18n coverage 100% (3236 keys); the setClipProp census bands are unchanged; the audit table ships as `docs/product/AUDIT-S83.md` (8 fixed / 5 deferred).
+
+### Quality gate
+- `npm test`: **2178/2178** across 60 suites; `tools/export-smoke.mjs` all scenarios rendered (zero warnings); `tools/perf-probe.mjs` pass (hermetic LOD 12/12, startup/paint/frame budgets held; `docs/PERF.md` refreshed).
+- Live-app staged CDP smoke over the six phase-10 surfaces: cards in DOM, all session hooks, a live caption-style write round-trip, the burn-refusal warning channel, graceful clip-level degradation — **zero native dialogs fired, zero page errors**.
+
 ## v2.7.0 — the deep-color release (sprints 69–75, phase 9)
 
 NovaCut Studio v2.7.0 gives color the depth the audio side got in v2.6.0. Every engine was empirically verified against the real bundled FFmpeg 6.1.1 (filter shapes probe-tested, renders measured, blends proven bit-exact), and every GUI keeps the exporter untouched via documented carrier-key seams. The color surface is now a coherent cluster: scopes → LUT → match → advanced → looks → group grading.
