@@ -463,3 +463,110 @@ test('wiring: LOD state is session-only (no persistence hooks added)', () => {
   const ser = /export function serializeProject\(\)/.exec(src);
   assert.ok(ser, 'serializeProject still present');
 });
+
+// ---------------------------------------------------------------------------
+// 6. S45 (task-83): canvas-ink WCAG AA - the S43 contrast-recomputing pattern
+//    (tests/ui-wiring.test.mjs, 'S43: contrast - every phase-5 badge ink ...')
+//    applied to the timeline.js COLORS constants instead of style.css. The S43
+//    audit (commit 5852c5d) measured COLORS.beat at 1.2-1.8:1 and the
+//    suggestion-diamond fills at 2.35-4.18:1 on their painted surfaces; S45
+//    darkened them. This pin recomputes the ratios FROM THE SHIPPED CONSTANTS
+//    against the REAL backgrounds, so a future color edit cannot silently
+//    regress it.
+//
+//    Backgrounds are the ones the paint code actually fills with (read from
+//    the palette itself):
+//    - lane-wide beat grid (draw(): strokeStyle COLORS.beat @ globalAlpha .5,
+//      dashed, RULER_H down) rides the track lanes COLORS.lane / COLORS.laneAlt
+//      and the COLORS.bg base showing through the lane gaps;
+//    - audio-clip beat ticks (drawClip(): COLORS.beat @ globalAlpha .9, bottom
+//      band y+h-9..y+h-2) ride the clip gradient's BOTTOM stop clipAudio[1];
+//    - suggestion diamonds (drawRuler(): full-alpha PACING_SUGG_COLORS fills,
+//      white keyline) ride the ruler band COLORS.rulerBg.
+//    WCAG measures rendered pixels, so the test models the same src-over blend
+//    the paints produce (the S43 test's blend() pattern).
+//
+//    Thresholds: sole graphical indicators >= 3:1 (WCAG 1.4.11 non-text). None
+//    of these inks carries text: the audio ticks pass UNDER the clip badge
+//    text (which paints over them), and the lane grid never touches a glyph.
+//    Note the beat grid CANNOT reach the 4.5:1 text tier at all: painted at
+//    globalAlpha .5 over the near-white lanes, even pure black caps at ~3.9:1
+//    (verified by computation), so 3:1 is its only achievable AA class.
+// ---------------------------------------------------------------------------
+
+test('S45: canvas inks hold WCAG AA on the real painted backgrounds', () => {
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const blend = (fg, alpha, bg) => fg.map((c, i) => Math.round(c * alpha + bg[i] * (1 - alpha)));
+
+  // extract the shipped palette literal (no import - timeline.js touches document)
+  const cm = /const COLORS = \{([\s\S]*?)\n\};/.exec(src);
+  assert.ok(cm, 'timeline.js must define the COLORS palette');
+  const pal = cm[1];
+  const str = (key) => {
+    const r = new RegExp('(?:^|[\\s{])' + key + ":\\s*'([^']+)'").exec(pal);
+    assert.ok(r, `COLORS.${key} must be defined`);
+    return r[1];
+  };
+
+  // the real backgrounds, straight from the palette the paints fill with
+  const LANE = hex(str('lane'));        // even track lanes
+  const LANEALT = hex(str('laneAlt'));  // odd track lanes
+  const BG = hex(str('bg'));            // canvas base - shows through the lane gaps
+  const RULER = hex(str('rulerBg'));    // ruler band - the diamonds' surface
+  const audio = /clipAudio:\s*\[\s*'([^']+)'\s*,\s*'([^']+)'\s*\]/.exec(pal);
+  assert.ok(audio, 'COLORS.clipAudio must stay a [top, bottom] gradient pair');
+  const AUDIO_BOTTOM = hex(audio[2]);   // the tick band rides the bottom stop
+
+  // 1) beat ticks: modeled at the alphas the two paints use
+  const beat = hex(str('beat'));
+  const beatCases = [
+    ['lane grid @0.5 over lane', blend(beat, 0.5, LANE), LANE],
+    ['lane grid @0.5 over laneAlt', blend(beat, 0.5, LANEALT), LANEALT],
+    ['lane grid @0.5 over bg (lane gaps)', blend(beat, 0.5, BG), BG],
+    ['audio ticks @0.9 over the clipAudio bottom stop', blend(beat, 0.9, AUDIO_BOTTOM), AUDIO_BOTTOM]
+  ];
+  for (const [label, fg, bg] of beatCases) {
+    const r = ratio(fg, bg);
+    assert.ok(r >= 3.0, `COLORS.beat ${label} = ${r.toFixed(2)} < 3.0 (WCAG 1.4.11 AA)`);
+  }
+
+  // 2) suggestion diamonds: full-alpha fills on the white ruler band, so raw
+  //    ink vs rulerBg IS the rendered ratio. Each ink is pinned to its S43
+  //    panel-badge ink (style.css .pacing-badge-* color) - diamonds and badges
+  //    stay one hue family; if a badge ink ever changes, update in lockstep.
+  const families = [
+    ['suggZoomIn', '#a0510c', '.pacing-badge-zoom-in'],
+    ['suggCutIn', '#2f5fc0', '.pacing-badge-cut-in'],
+    ['suggBroll', '#1a6b46', '.pacing-badge-broll'],
+    ['suggGraphic', '#6a3fc0', '.pacing-badge-graphic']
+  ];
+  for (const [key, badgeInk, sel] of families) {
+    const ink = str(key);
+    assert.equal(ink.toLowerCase(), badgeInk,
+      `COLORS.${key} must ride the S43 badge ink ${badgeInk} (${sel}) - diamonds and badges stay one family`);
+    const r = ratio(hex(ink), RULER);
+    assert.ok(r >= 3.0, `COLORS.${key} ${ink} vs ruler = ${r.toFixed(2)} < 3.0 (WCAG 1.4.11 AA)`);
+  }
+});
+
+test('S45: the AA inks stay wired to the canvas paint', () => {
+  // the beat ink must still stroke BOTH beat paints (lane grid + audio ticks)
+  assert.equal((src.match(/ctx\.strokeStyle = COLORS\.beat;/g) || []).length, 2,
+    'COLORS.beat must paint the lane-wide grid and the audio-clip ticks');
+  // every suggestion type must map through PACING_SUGG_COLORS to its diamond ink
+  const mapM = /const PACING_SUGG_COLORS = \{([\s\S]*?)\n\};/.exec(src);
+  assert.ok(mapM, 'PACING_SUGG_COLORS map must exist');
+  for (const [type, key] of [['zoom-in', 'suggZoomIn'], ['cut-in', 'suggCutIn'], ['broll', 'suggBroll'], ['graphic', 'suggGraphic']]) {
+    assert.ok(mapM[1].includes(`'${type}': COLORS.${key}`), `PACING_SUGG_COLORS must map '${type}' -> COLORS.${key}`);
+  }
+  assert.match(src, /ctx\.fillStyle = PACING_SUGG_COLORS\[s\.type\] \|\| COLORS\.suggGraphic;/,
+    'the ruler diamond fill must consume PACING_SUGG_COLORS');
+});

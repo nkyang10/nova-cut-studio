@@ -106,7 +106,12 @@ const COLORS = {
   transition: '#FFC94D',
   transitionStroke: '#E0A63A',
   gridLine: '#FFE9F2',
-  beat: '#CDB4FF',
+  // S45 (task-83): was #CDB4FF (1.2-1.8:1). The lane-wide grid paints at
+  // globalAlpha .5 over the near-white lanes - pure black there still caps at
+  // ~3.9:1, so the grid's AA class is WCAG 1.4.11 non-text (>=3:1); #3107a3
+  // holds it at every painted surface (same violet family, 256deg vs 260deg).
+  // Ratio pins: tests/timeline-lod.test.mjs (S45).
+  beat: '#3107a3',
   marker: '#6FB3F2',
   comment: '#B06FE0',
   commentInk: '#7C3FB8',
@@ -115,11 +120,13 @@ const COLORS = {
   // Sprint 39B (task-78): pacing palette - hold shading + one hue per
   // pattern-interrupt suggestion type (the DOM badges in style.css carry the
   // same hues, so the ruler diamonds and the panel chips read as one family).
+  // S45 (task-83): the ruler diamond fills measured 2.35-4.18:1 on the white
+  // ruler; they now ride the S43 badge inks exactly - one family, AA-safe.
   holdShade: 'rgba(129,140,248,.32)', // soft indigo - distinct from the teal protected / dark silence stripes
-  suggZoomIn: '#FF8A3D',
-  suggCutIn: '#5B8DEF',
-  suggBroll: '#3BA776',
-  suggGraphic: '#8E66D6'
+  suggZoomIn: '#a0510c',  // = .pacing-badge-zoom-in ink (was #FF8A3D, 2.35:1)
+  suggCutIn: '#2f5fc0',   // = .pacing-badge-cut-in ink  (was #5B8DEF, 3.23:1)
+  suggBroll: '#1a6b46',   // = .pacing-badge-broll ink   (was #3BA776, 3.01:1)
+  suggGraphic: '#6a3fc0'  // = .pacing-badge-graphic ink (was #8E66D6, 4.18:1)
 };
 
 // Sprint 39B (task-78): suggestion type -> ruler diamond colour.
