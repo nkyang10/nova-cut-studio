@@ -62,7 +62,7 @@ Full QA sweep (all suites + export-smoke + perf-probe + live CDP smoke over phas
 | 30 | CJK/Bilingual Subtitles | ⚪ planned (engine dispatched wave 1) |
 | 31 | Publish Pack Export | ⚪ planned (after S30-A) |
 | 32 | Shorts Factory v2 | ⚪ planned (wave 2) |
-| 33 | Podcast Multicam Auto-Switch | ⚪ planned (engine dispatched wave 1) |
+| 33 | Podcast Multicam Auto-Switch | 🟡 engine ✅ (task-62: multicam.js append — audioEnergyPlan (hysteresis state machine on fine frames, majority-per-window aggregation, 26ms/60min synthetic) + driftCorrection (correlationSync reuse, confidence-gated, ±0.05s verified), 62/62; commit dff0e6c); GUI queued (S33-B, wave 2) |
 | 34 | Sponsor Kit + Metadata + ASR Helper | ⚪ planned |
 | 35 | Table-Stakes UX Audit + Polish | ⚪ planned |
 | 36 | v2.2.0 Release Gate | ⚪ planned |
