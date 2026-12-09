@@ -166,6 +166,23 @@ export function normalizeClipColor(state, warn = null) {
     out[key] = clamped;
   }
   out.lut = normalizeLut(state.lut, w);
+  // Sprint 72-A advanced grading keys: EXPLICIT-only repair (the legacy
+  // contract above - absent keys stay absent, nothing materialises). An
+  // unusable value drops the key with a warning; a usable one is the repaired
+  // object (possibly empty - explicit empties stay explicit, they emit
+  // nothing downstream).
+  if (state.curves !== undefined) {
+    const curves = normalizeCurves(state.curves, w);
+    if (curves !== null) out.curves = curves;
+  }
+  if (state.colorBalance !== undefined) {
+    const balance = normalizeColorBalance(state.colorBalance, w);
+    if (balance !== null) out.colorBalance = balance;
+  }
+  if (state.channelMixer !== undefined) {
+    const mixer = normalizeChannelMixer(state.channelMixer, w);
+    if (mixer !== null) out.channelMixer = mixer;
+  }
   return out;
 }
 
@@ -223,6 +240,15 @@ export function buildColorFilters(colorState, opts = {}) {
       }
     }
   }
+
+  // Sprint 72-A advanced grading stages (curves / colorbalance /
+  // colorchannelmixer) APPEND after lut3d when their keys are present; absent
+  // keys append NOTHING (byte-stability for legacy and color-free projects).
+  // buildAdvancedColorFilters re-validates every value itself, so a hand-made
+  // state can never inject text into these fragments either.
+  const advanced = buildAdvancedColorFilters(colorState);
+  filters.push(...advanced.filters);
+  warnings.push(...advanced.warnings);
   return { filters, warnings };
 }
 
@@ -416,4 +442,333 @@ export function lutById(id) {
 // swatch; callers that need only generated looks filter id !== 'none'.
 export function listLuts() {
   return LUT_PACK.slice();
+}
+
+// ============================================================================
+// SPRINT 72-A - ADVANCED GRADING CONTROLS (curves / colorbalance /
+// colorchannelmixer). APPENDED, ADDITIVE BY CONTRACT: the S10 model above is
+// untouched; three NEW OPTIONAL clip.color keys join it - absent stays absent
+// and byte-stable:
+//   color.curves       - { master?, red?, green?, blue? }, each an array of
+//                        [x, y] control points with x, y in 0..1
+//   color.colorBalance - { rs, gs, bs, rm, gm, bm, rh, gh, bh }, each -1..1
+//                        (shadows / midtones / highlights x red/green/blue)
+//   color.channelMixer - { rr, rg, rb, gr, gg, gb, br, bg, bb }, each -2..2
+//                        (row = OUTPUT channel: outR = rr*inR + rg*inG + rb*inB)
+// normalizeClipColor() repairs an EXPLICIT object only (the S10 pattern:
+// missing keys stay missing, present-but-junk is repaired with a warning).
+// buildColorFilters() APPENDS the three stages after lut3d when the keys are
+// present and emits NOTHING when they are absent - legacy and color-free
+// projects keep byte-identical args (golden-pinned in tests/color.test.mjs).
+// Fixed stage order inside the color stage: eq -> colortemperature -> lut3d
+// -> curves -> colorbalance -> colorchannelmixer (the advanced stages sculpt
+// the graded/looked result; the fixed order keeps output deterministic).
+//
+// FFMPEG MAPPING (verified against the bundled FFmpeg 6.1.1-essentials build
+// via `-h filter=`, real renders and the release/6.1 libavfilter sources):
+//   curves (vf_curves.c): master/m, red/r, green/g, blue/b (+ all) take POINT
+//     STRINGS - "x/y" pairs separated by single spaces, single-quoted inside
+//     the filtergraph (probed: the quoted shape renders through BOTH -vf and
+//     the exporter's filter_complex_script context). parse_points_str REJECTS
+//     x or y outside [0,1] (probed: x=1.5 / y=1.5 / y=-0.2 fail the whole
+//     graph, "Invalid key point coordinates") and requires x to strictly
+//     increase at LUT resolution - (int)(x*255) must grow (probed: gaps of
+//     0.002 and 0.0039 fail "too close from each other or not strictly
+//     increasing", 0.005 passes) - hence CURVES_MIN_X_GAP = 0.005, STRICTER
+//     than ffmpeg's 1/255 step so float rounding can never collide. There is
+//     NO point-count cap in the filter (64 points probed OK);
+//     CURVES_MAX_POINTS = 32 is a product bound, not an ffmpeg one. One point
+//     parses but maps the channel to a FLAT COLOR (ffmpeg warns) - the
+//     builder requires >= 2 usable points and skips the component otherwise.
+//     Input below the first point / above the last pads with the endpoint's y
+//     (probed: black + '0/0.2 1/0.8' -> 51, white -> 204). The master curve
+//     composes AFTER the per-channel curves (config_input: graph[i][j] =
+//     graph[MASTER][graph[i][j]]). interp (natural/pchip) and preset are NOT
+//     emitted - filter defaults apply.
+//   colorbalance (vf_colorbalance.c): rs/gs/bs (shadows), rm/gm/bm (mids),
+//     rh/gh/bh (highlights), each float -1..1; probed: out-of-range (rs=1.5)
+//     FAILS the whole graph ("Result too large"), so clamping is REQUIRED,
+//     not cosmetic. pl (preserve lightness, default false) is not emitted.
+//     S71-A MASK QUIRK (colormatch.test.mjs; re-probed here): the per-pixel
+//     band coordinate is l = max(r,g,b) + min(r,g,b) - NOT an average, range
+//     0..2 - and get_component() weights the bands with a=4, b=1/3,
+//     scale=0.7, so MID GRAY (l ~= 1.0) lands in the HIGHLIGHT band: rm/gm/bm
+//     are a NO-OP on 0x808080 (probed) while rh/gh/bh do the work (rh=0.5
+//     lifts R 128 -> 217). Dark tones (l ~= 0.25 for 0x202020) answer rs and
+//     slightly rm; bright tones answer rh/gh/bh. pl=true rebuilds each pixel
+//     through HSL at the ORIGINAL (max+min)/2 lightness, with the quirk that
+//     max==1 or min==0 forces saturation 0 (probed: pl on pure red yields a
+//     gray at the same lightness). The 9 knobs map 1:1 onto the filter
+//     options; the band behavior above is DOCUMENTED, not compensated.
+//   colorchannelmixer (vf_colorchannelmixer.c): rr..bb doubles -2..2 (probed:
+//     rr=3.0 / rr=-3.0 fail the graph - clamp required). Matrix direction
+//     verified from the lut build AND renders: outR = rr*inR + rg*inG + rb*inB,
+//     outG = gr*inR + gg*inG + gb*inB, outB = br*inR + bg*inG + bb*inB
+//     (probed: green source + rg=1 paints red; red source + gr=1 paints
+//     green; rr=0.5 halves red; negative gains clip at 0). Diagonal defaults
+//     are 1 (rr/gg/bb), off-diagonal 0 - only non-default knobs are emitted,
+//     in the fixed CHANNEL_MIXER_KEYS order. ALPHA options (ra/ga/ba/ar/ag/
+//     ab/aa) are NEVER emitted: the exporter's opacity stage owns
+//     colorchannelmixer=aa and grading must not touch alpha. pc/pa
+//     (preserve color) are not emitted.
+//   PIXEL FORMATS: all three filters are RGB-ONLY (no YUV format in their
+//     lists). The exporter's color stage runs inside a format=yuva444p chain
+//     (chromakey/overlay alpha upstream, fade alpha=1 + opacity aa
+//     downstream), so ffmpeg auto-inserts conversions - probed
+//     ALPHA-PRESERVING: an alpha plane of 128 (made with
+//     colorchannelmixer=aa=0.5) survives each of the three filters alone AND
+//     all three combined, and a downstream fade alpha=1 still ramps. No
+//     format guard is emitted; the known cost is an 8-bit YUV->RGB->YUV round
+//     trip per advanced stage.
+//
+// INJECTION SAFETY: every emitted number passes toNum + clamp + r4/toFixed
+// (validated literals only); curves point strings can contain only [0-9],
+// '.', '/' and single spaces - no quote/colon/comma can ever appear - and are
+// wrapped in single quotes exactly like the lut3d paths above.
+//
+// PREVIEW: previewFilterString() is UNCHANGED - the advanced stages are
+// EXPORT-ONLY in this wave (CSS filter functions cannot express control
+// points / band balance / channel mixing; the S10 LUT export-only precedent).
+// ============================================================================
+
+// Curves component order in the emitted option string (matches -h order).
+export const CURVES_COMPONENTS = ['master', 'red', 'green', 'blue'];
+// Product bound on control points per component (ffmpeg has no cap - probed).
+export const CURVES_MAX_POINTS = 32;
+// Minimum x spacing between kept points: ffmpeg requires (int)(x*255) to
+// strictly increase (probed: 0.0039 fails, 0.005 passes); 0.005*255 = 1.275
+// guarantees a >= 1 integer step even with float rounding.
+export const CURVES_MIN_X_GAP = 0.005;
+// colorBalance: the 9 band knobs in emission order (rs..bh), each -1..1.
+export const COLOR_BALANCE_KEYS = ['rs', 'gs', 'bs', 'rm', 'gm', 'bm', 'rh', 'gh', 'bh'];
+export const COLOR_BALANCE_LIMIT = 1;
+// channelMixer: the 9 RGB mixing gains in emission order; row = OUTPUT
+// channel. Diagonal defaults 1, off-diagonal 0 (the filter's own defaults -
+// only non-default knobs are emitted). Alpha gains are deliberately absent.
+export const CHANNEL_MIXER_KEYS = ['rr', 'rg', 'rb', 'gr', 'gg', 'gb', 'br', 'bg', 'bb'];
+export const CHANNEL_MIXER_LIMIT = 2;
+export const CHANNEL_MIXER_DEFAULTS = { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 };
+// The three new clip.color keys (for consumers that enumerate them).
+export const ADVANCED_COLOR_KEYS = ['curves', 'colorBalance', 'channelMixer'];
+
+// 4-decimal rounding; -0 normalises to 0 (r3 precedent, one decade finer).
+const r4 = (x) => { const r = Math.round(x * 10000) / 10000; return r === 0 ? 0 : r; };
+const clampTo = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+// Compact deterministic literal for curve coordinates: r4 of a finite clamped
+// number can only produce [0-9], '.', '-' (0.5 -> "0.5", 1 -> "1", -0 -> "0").
+const fmtCoord = (v) => String(r4(v));
+
+// Repairs ONE curves component (raw value -> array of [x, y] or null). The
+// normalizer and the builder share this function, so both contexts repair
+// identically and the repair is IDEMPOTENT (cleaned points pass through
+// unchanged, silently). warn receives complete, self-describing messages.
+// Rules (all probed - see the sprint header):
+//  - non-array -> null + warning;
+//  - entries must be arrays with two finite numbers (numeric strings coerce,
+//    toNum); anything else is dropped with a warning;
+//  - x/y clamp to 0..1 with a warning (ffmpeg REJECTS out-of-range points);
+//  - stable sort by x, then a point closer than CURVES_MIN_X_GAP to the last
+//    kept point is dropped with a warning;
+//  - truncation to CURVES_MAX_POINTS with a warning;
+//  - fewer than 2 usable points -> null (one point is a flat color, never the
+//    grading intent); an EMPTY input array drops silently.
+function cleanCurvePoints(value, warn, comp) {
+  if (!Array.isArray(value)) {
+    warn(`curves ${comp} is not a point array; skipped.`);
+    return null;
+  }
+  const hadEntries = value.length > 0;
+  const cleaned = [];
+  value.forEach((entry, i) => {
+    if (!Array.isArray(entry) || entry.length < 2) {
+      warn(`curves ${comp} point ${i} is not an [x, y] pair; dropped.`);
+      return;
+    }
+    const x = toNum(entry[0]);
+    const y = toNum(entry[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      warn(`curves ${comp} point ${i} has non-finite coordinates; dropped.`);
+      return;
+    }
+    const cx = clampTo(x, 0, 1);
+    const cy = clampTo(y, 0, 1);
+    if (cx !== x) warn(`curves ${comp} point ${i} x ${x} clamped to ${cx}.`);
+    if (cy !== y) warn(`curves ${comp} point ${i} y ${y} clamped to ${cy}.`);
+    cleaned.push([cx, cy]);
+  });
+  cleaned.sort((a, b) => a[0] - b[0]); // stable: equal x keeps input order
+  const kept = [];
+  for (const p of cleaned) {
+    if (kept.length && p[0] - kept[kept.length - 1][0] < CURVES_MIN_X_GAP) {
+      warn(`curves ${comp} point x=${p[0]} is closer than ${CURVES_MIN_X_GAP} to the previous point; dropped.`);
+      continue;
+    }
+    kept.push(p);
+  }
+  if (kept.length > CURVES_MAX_POINTS) {
+    warn(`curves ${comp} has more than ${CURVES_MAX_POINTS} points; truncated.`);
+    kept.length = CURVES_MAX_POINTS;
+  }
+  if (kept.length < 2) {
+    if (hadEntries) warn(`curves ${comp} has fewer than 2 usable points; skipped.`);
+    return null;
+  }
+  return kept;
+}
+
+// Structural repair of one curves value: { master?, red?, green?, blue? }
+// with cleaned [x, y] arrays. Returns null when the value itself is unusable
+// (the caller then DROPS the key - absent stays absent). Unknown keys are
+// ignored with a warning; the input is never mutated.
+export function normalizeCurves(value, warn = null) {
+  const w = typeof warn === 'function' ? warn : () => {};
+  if (!isObj(value)) {
+    w('curves is not an object; ignored.');
+    return null;
+  }
+  const out = {};
+  for (const comp of CURVES_COMPONENTS) {
+    if (value[comp] === undefined) continue;
+    const pts = cleanCurvePoints(value[comp], w, comp);
+    if (pts) out[comp] = pts;
+  }
+  for (const k of Object.keys(value)) {
+    if (!CURVES_COMPONENTS.includes(k)) w(`curves has unknown key "${k.slice(0, 20)}"; ignored.`);
+  }
+  return out;
+}
+
+// Structural repair of one colorBalance value: only the knobs PRESENT in the
+// input survive (repaired to -1..1; junk falls back to 0 with a warning -
+// the slider precedent). Absent knobs stay absent (the filter's own 0
+// defaults apply at render). null when the value itself is unusable.
+export function normalizeColorBalance(value, warn = null) {
+  const w = typeof warn === 'function' ? warn : () => {};
+  if (!isObj(value)) {
+    w('colorBalance is not an object; ignored.');
+    return null;
+  }
+  const out = {};
+  for (const key of COLOR_BALANCE_KEYS) {
+    if (value[key] === undefined) continue;
+    const raw = toNum(value[key]);
+    if (!Number.isFinite(raw)) {
+      w(`colorBalance ${key} ${JSON.stringify(String(value[key]).slice(0, 20))} is not a finite number; using 0.`);
+      out[key] = 0;
+      continue;
+    }
+    const clamped = clampTo(raw, -COLOR_BALANCE_LIMIT, COLOR_BALANCE_LIMIT);
+    if (clamped !== raw) w(`colorBalance ${key} ${raw} clamped to ${clamped}.`);
+    out[key] = clamped;
+  }
+  for (const k of Object.keys(value)) {
+    if (!COLOR_BALANCE_KEYS.includes(k)) w(`colorBalance has unknown key "${k.slice(0, 20)}"; ignored.`);
+  }
+  return out;
+}
+
+// Structural repair of one channelMixer value: only the knobs PRESENT in the
+// input survive (repaired to -2..2; junk falls back to the key's filter
+// default with a warning). Absent knobs stay absent. null when the value
+// itself is unusable. Alpha keys are never part of the model (the opacity
+// stage owns colorchannelmixer=aa).
+export function normalizeChannelMixer(value, warn = null) {
+  const w = typeof warn === 'function' ? warn : () => {};
+  if (!isObj(value)) {
+    w('channelMixer is not an object; ignored.');
+    return null;
+  }
+  const out = {};
+  for (const key of CHANNEL_MIXER_KEYS) {
+    if (value[key] === undefined) continue;
+    const raw = toNum(value[key]);
+    if (!Number.isFinite(raw)) {
+      w(`channelMixer ${key} ${JSON.stringify(String(value[key]).slice(0, 20))} is not a finite number; using ${CHANNEL_MIXER_DEFAULTS[key]}.`);
+      out[key] = CHANNEL_MIXER_DEFAULTS[key];
+      continue;
+    }
+    const clamped = clampTo(raw, -CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_LIMIT);
+    if (clamped !== raw) w(`channelMixer ${key} ${raw} clamped to ${clamped}.`);
+    out[key] = clamped;
+  }
+  for (const k of Object.keys(value)) {
+    if (!CHANNEL_MIXER_KEYS.includes(k)) w(`channelMixer has unknown key "${k.slice(0, 20)}"; ignored.`);
+  }
+  return out;
+}
+
+// ---------- S72-A fragment builders ----------
+// Each returns the filter string or null (nothing to emit). Junk KNOB values
+// neutralise silently exactly like the S10 slider knobs (warnings live in
+// normalizeClipColor at load time); STRUCTURAL junk (a key value that is not
+// an object, a component that is not a point array) warns, like the LUT path
+// rules above. Every number passes toNum + clamp + r4/toFixed, so only
+// validated literals can reach a fragment.
+function curvesFragment(curvesState, warnings) {
+  if (!isObj(curvesState)) {
+    warnings.push('curves is not an object; stage skipped');
+    return null;
+  }
+  const parts = [];
+  for (const comp of CURVES_COMPONENTS) {
+    if (curvesState[comp] === undefined) continue;
+    const pts = cleanCurvePoints(curvesState[comp], (m) => warnings.push(m), comp);
+    if (pts) parts.push(`${comp}='${pts.map(p => `${fmtCoord(p[0])}/${fmtCoord(p[1])}`).join(' ')}'`);
+  }
+  return parts.length ? `curves=${parts.join(':')}` : null;
+}
+
+function colorBalanceFragment(cbState, warnings) {
+  if (!isObj(cbState)) {
+    warnings.push('colorBalance is not an object; stage skipped');
+    return null;
+  }
+  const parts = [];
+  for (const key of COLOR_BALANCE_KEYS) {
+    if (cbState[key] === undefined) continue;
+    const n = toNum(cbState[key]);
+    const q = Number.isFinite(n) ? r4(clampTo(n, -COLOR_BALANCE_LIMIT, COLOR_BALANCE_LIMIT)) : 0;
+    if (q !== 0) parts.push(`${key}=${q.toFixed(4)}`);
+  }
+  return parts.length ? `colorbalance=${parts.join(':')}` : null;
+}
+
+function channelMixerFragment(cmState, warnings) {
+  if (!isObj(cmState)) {
+    warnings.push('channelMixer is not an object; stage skipped');
+    return null;
+  }
+  const parts = [];
+  for (const key of CHANNEL_MIXER_KEYS) {
+    if (cmState[key] === undefined) continue;
+    const n = toNum(cmState[key]);
+    const q = Number.isFinite(n)
+      ? r4(clampTo(n, -CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_LIMIT))
+      : CHANNEL_MIXER_DEFAULTS[key];
+    if (q !== CHANNEL_MIXER_DEFAULTS[key]) parts.push(`${key}=${q.toFixed(4)}`);
+  }
+  return parts.length ? `colorchannelmixer=${parts.join(':')}` : null;
+}
+
+// The three advanced stages as one builder: { filters, warnings } - empty
+// when grading is off or no new key carries anything to emit. buildColorFilters
+// appends these after lut3d; also callable standalone. opts is accepted for
+// symmetry with buildColorFilters (the advanced stages need no text channel).
+export function buildAdvancedColorFilters(colorState, opts = {}) {
+  const warnings = [];
+  const filters = [];
+  if (!isObj(colorState) || colorState.on !== true) return { filters, warnings };
+  if (colorState.curves !== undefined) {
+    const f = curvesFragment(colorState.curves, warnings);
+    if (f) filters.push(f);
+  }
+  if (colorState.colorBalance !== undefined) {
+    const f = colorBalanceFragment(colorState.colorBalance, warnings);
+    if (f) filters.push(f);
+  }
+  if (colorState.channelMixer !== undefined) {
+    const f = channelMixerFragment(colorState.channelMixer, warnings);
+    if (f) filters.push(f);
+  }
+  return { filters, warnings };
 }

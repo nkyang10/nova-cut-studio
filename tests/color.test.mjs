@@ -678,3 +678,451 @@ test('real ffmpeg: builder fragments + generated cube render; .txt rejected', {
   assert.notEqual(bad.status, 0, '.txt LUT must be rejected by lut3d');
   assert.match(bad.stderr || '', /Unrecognized '\.txt' file type/);
 });
+
+// ---------------------------------------------------------------------------
+// 11. SPRINT 72-A - ADVANCED GRADING (curves / colorbalance / colorchannelmixer)
+//     Additive engine contract: the three new optional clip.color keys, the
+//     empirically-probed filter shapes (bundled 6.1.1: `-h filter=` + real
+//     renders + the release/6.1 libavfilter sources - see the color.js
+//     sprint header), absent-stays-absent byte stability, normalizeClipColor
+//     explicit-only repair, determinism and frozen-input purity.
+// ---------------------------------------------------------------------------
+
+test('S72-A: constants - component/key orders, limits, mixer defaults', () => {
+  assert.deepEqual(C.CURVES_COMPONENTS, ['master', 'red', 'green', 'blue']);
+  assert.equal(C.CURVES_MAX_POINTS, 32);
+  assert.equal(C.CURVES_MIN_X_GAP, 0.005, 'probed: 0.0039 fails ffmpeg strictly-increasing, 0.005 passes');
+  assert.deepEqual(C.COLOR_BALANCE_KEYS, ['rs', 'gs', 'bs', 'rm', 'gm', 'bm', 'rh', 'gh', 'bh']);
+  assert.equal(C.COLOR_BALANCE_LIMIT, 1);
+  assert.deepEqual(C.CHANNEL_MIXER_KEYS, ['rr', 'rg', 'rb', 'gr', 'gg', 'gb', 'br', 'bg', 'bb']);
+  assert.equal(C.CHANNEL_MIXER_LIMIT, 2);
+  assert.deepEqual(C.CHANNEL_MIXER_DEFAULTS, { rr: 1, rg: 0, rb: 0, gr: 0, gg: 1, gb: 0, br: 0, bg: 0, bb: 1 });
+  assert.deepEqual(C.ADVANCED_COLOR_KEYS, ['curves', 'colorBalance', 'channelMixer']);
+  // alpha gains are NOT part of the mixer model (the opacity stage owns aa)
+  assert.ok(!C.CHANNEL_MIXER_KEYS.some(k => k.endsWith('a')), 'no alpha keys in the mixer model');
+});
+
+test('S72-A: normalizeCurves component rules (probed ffmpeg constraints)', () => {
+  const w = [];
+  const warn = m => w.push(m);
+  // valid points are kept as-is
+  assert.deepEqual(C.normalizeCurves({ master: [[0, 0], [0.5, 0.6], [1, 1]] }),
+    { master: [[0, 0], [0.5, 0.6], [1, 1]] });
+  // unsorted input sorts by x (ffmpeg requires strictly increasing x)
+  assert.deepEqual(C.normalizeCurves({ red: [[1, 1], [0, 0]] }), { red: [[0, 0], [1, 1]] });
+  // numeric strings coerce (toNum semantics)
+  assert.deepEqual(C.normalizeCurves({ green: [['0', '0.25'], ['1', '1']] }), { green: [[0, 0.25], [1, 1]] });
+  // out-of-range clamps (ffmpeg REJECTS these - probed: the graph fails)
+  w.length = 0;
+  assert.deepEqual(C.normalizeCurves({ blue: [[-0.2, 0], [1.5, 2]] }, warn), { blue: [[0, 0], [1, 1]] });
+  assert.ok(w.some(m => /clamped/.test(m)), 'clamp must warn');
+  // junk entries drop with warnings
+  w.length = 0;
+  assert.deepEqual(C.normalizeCurves({ master: [[0, 0], 'x', [1], null, [1, 1]] }, warn),
+    { master: [[0, 0], [1, 1]] });
+  assert.ok(w.length >= 3, 'each junk entry must warn');
+  // min-x-gap dedupe (probed: gaps < 0.005 fail ffmpeg's (int)(x*255) rule)
+  w.length = 0;
+  assert.deepEqual(
+    C.normalizeCurves({ master: [[0, 0], [0.5, 0.4], [0.5001, 0.6], [1, 1]] }, warn),
+    { master: [[0, 0], [0.5, 0.4], [1, 1]] });
+  assert.ok(w.some(m => /closer than/.test(m)), 'gap drop must warn');
+  // a single usable point -> component skipped (flat color is never the intent)
+  w.length = 0;
+  assert.deepEqual(C.normalizeCurves({ master: [[0.5, 0.5]] }, warn), {});
+  assert.ok(w.some(m => /fewer than 2/.test(m)));
+  // an empty array drops silently
+  w.length = 0;
+  assert.deepEqual(C.normalizeCurves({ master: [] }, warn), {});
+  assert.equal(w.length, 0, 'empty array must not warn');
+  // non-array component -> warning + skip; unknown key -> warning + ignore
+  w.length = 0;
+  assert.deepEqual(C.normalizeCurves({ red: 'junk', bogus: [[0, 0], [1, 1]] }, warn), {});
+  assert.ok(w.some(m => /not a point array/.test(m)) && w.some(m => /unknown key/.test(m)));
+  // non-object value -> null + warning (the caller drops the key)
+  w.length = 0;
+  assert.equal(C.normalizeCurves('junk', warn), null);
+  assert.equal(C.normalizeCurves(42, warn), null);
+  assert.equal(C.normalizeCurves([], warn), null);
+  assert.ok(w.length >= 3);
+  // truncation bound (ffmpeg has NO cap - probed 64 points OK; 32 is a product bound)
+  w.length = 0;
+  const many = Array.from({ length: 40 }, (_, i) => [i / 39, i / 39]);
+  const t = C.normalizeCurves({ master: many }, warn);
+  assert.equal(t.master.length, C.CURVES_MAX_POINTS);
+  assert.ok(w.some(m => /truncated/.test(m)));
+  // explicit empty object stays explicit (it emits nothing downstream)
+  assert.deepEqual(C.normalizeCurves({}), {});
+});
+
+test('S72-A: normalizeColorBalance + normalizeChannelMixer knob rules', () => {
+  const w = [];
+  const warn = m => w.push(m);
+  assert.deepEqual(C.normalizeColorBalance({ rs: 0.5, bm: -0.25 }), { rs: 0.5, bm: -0.25 });
+  // absent knobs stay absent (the filter's own 0 defaults apply at render)
+  assert.deepEqual(C.normalizeColorBalance({}), {});
+  // clamp -1..1 (probed: out-of-range FAILS the whole graph)
+  w.length = 0;
+  assert.deepEqual(C.normalizeColorBalance({ rs: 5, bh: -7 }, warn), { rs: 1, bh: -1 });
+  assert.equal(w.filter(m => /clamped/.test(m)).length, 2);
+  // junk -> 0 + warning (the slider precedent)
+  w.length = 0;
+  assert.deepEqual(C.normalizeColorBalance({ rs: 'abc', gs: {} }, warn), { rs: 0, gs: 0 });
+  assert.ok(w.length >= 2);
+  // numeric strings coerce
+  assert.deepEqual(C.normalizeColorBalance({ rm: '0.25' }), { rm: 0.25 });
+  // unknown key -> warning + ignore; non-object -> null
+  w.length = 0;
+  assert.deepEqual(C.normalizeColorBalance({ rs: 0.1, xx: 1 }, warn), { rs: 0.1 });
+  assert.ok(w.some(m => /unknown key/.test(m)));
+  assert.equal(C.normalizeColorBalance('junk', warn), null);
+  assert.equal(C.normalizeColorBalance(null, warn), null);
+  // channelMixer: -2..2 clamp, junk falls back to the key's filter default
+  w.length = 0;
+  assert.deepEqual(C.normalizeChannelMixer({ rr: 9, bb: -9, gb: 0.5 }, warn), { rr: 2, bb: -2, gb: 0.5 });
+  assert.deepEqual(C.normalizeChannelMixer({ rg: 'abc' }, warn), { rg: 0 });
+  assert.deepEqual(C.normalizeChannelMixer({ gg: {} }, warn), { gg: 1 }, 'junk diagonal falls back to its default 1');
+  assert.equal(C.normalizeChannelMixer([], warn), null);
+  // alpha gains are not model keys - they are ignored like unknown keys
+  w.length = 0;
+  assert.deepEqual(C.normalizeChannelMixer({ aa: 0.5 }, warn), {});
+  assert.ok(w.some(m => /unknown key/.test(m)));
+});
+
+test('S72-A: normalizeClipColor repairs explicit new keys, absent stays absent', () => {
+  // legacy input: NO new key materialises (byte-stable round-trips)
+  const legacy = C.normalizeClipColor({ on: true, exposure: 0.5 });
+  assert.deepEqual(legacy, { ...C.COLOR_DEFAULTS, on: true, exposure: 0.5 });
+  assert.deepEqual(Object.keys(legacy), ['on', 'exposure', 'contrast', 'saturation', 'temperature', 'lut']);
+  // explicit curves repaired + kept
+  const w1 = [];
+  const c1 = C.normalizeClipColor({ curves: { master: [[0, 0], [1.5, 2]] } }, m => w1.push(m));
+  assert.deepEqual(c1.curves, { master: [[0, 0], [1, 1]] });
+  assert.ok(w1.some(m => /clamped/.test(m)));
+  // junk drops the key with a warning (all three keys)
+  for (const junk of ['x', 42, true, []]) {
+    for (const key of C.ADVANCED_COLOR_KEYS) {
+      const w = [];
+      const out = C.normalizeClipColor({ [key]: junk }, m => w.push(m));
+      assert.equal(key in out, false, `junk ${JSON.stringify(junk)} on ${key} must drop the key`);
+      assert.ok(w.length >= 1, `junk ${key} must warn`);
+    }
+  }
+  // the three keys together
+  const w2 = [];
+  const c2 = C.normalizeClipColor(
+    { colorBalance: { rs: 5, bm: 'abc' }, channelMixer: { rr: -9 } }, m => w2.push(m));
+  assert.equal(c2.colorBalance.rs, 1);
+  assert.equal(c2.colorBalance.bm, 0);
+  assert.equal(c2.channelMixer.rr, -2);
+  assert.ok(w2.length >= 3);
+  // double normalization is byte-stable (JSON round-trip)
+  const once = C.normalizeClipColor({ curves: { red: [[0, 0], [0.5, 0.4], [0.5001, 0.6]] } });
+  const twice = C.normalizeClipColor(once);
+  assert.equal(JSON.stringify(twice), JSON.stringify(once));
+  // explicit empty objects stay explicit and emit nothing downstream
+  assert.deepEqual(C.normalizeClipColor({ curves: {}, colorBalance: {}, channelMixer: {} })
+    .curves, {});
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ curves: {}, colorBalance: {}, channelMixer: {} })).filters, []);
+});
+
+test('S72-A: byte-stability - absent new keys emit the exact pre-S72 fragments', () => {
+  // the legacy mappings are untouched (re-pinned with the new keys absent)
+  assert.deepEqual(C.buildColorFilters(colorOf({ exposure: 0.4 })).filters, ['eq=brightness=0.2000']);
+  assert.deepEqual(C.buildColorFilters(colorOf({ contrast: -0.2, saturation: 0.3 })).filters,
+    ['eq=contrast=0.8000:saturation=1.3000']);
+  assert.deepEqual(C.buildColorFilters(colorOf({ temperature: 0.5 })).filters,
+    ['colortemperature=temperature=4750']);
+  assert.deepEqual(C.buildColorFilters(colorOf({})).filters, []);
+  // new keys present but grading OFF -> nothing (the on gate covers them too)
+  assert.deepEqual(C.buildColorFilters({
+    on: false,
+    curves: { master: [[0, 0], [1, 1]] },
+    colorBalance: { rs: 1, gs: -1 },
+    channelMixer: { rr: 2, bb: 0.5 }
+  }).filters, []);
+  // non-object color still emits nothing
+  for (const st of [undefined, null, 'junk', 42]) {
+    assert.deepEqual(C.buildColorFilters(st).filters, []);
+  }
+});
+
+test('S72-A: fragment order is eq, colortemperature, lut3d, curves, colorbalance, colorchannelmixer', () => {
+  const r = C.buildColorFilters(
+    colorOf({
+      exposure: 0.2, temperature: 0.4, lut: 'teal-orange',
+      curves: { master: [[0, 0], [1, 1]] },
+      colorBalance: { bm: 0.2 },
+      channelMixer: { bb: 0.8 }
+    }),
+    { textFiles: { 'lut:teal-orange': 'C:\\temp\\lut_teal-orange.cube' } }
+  );
+  assert.equal(r.filters.length, 6);
+  assert.match(r.filters[0], /^eq=/);
+  assert.match(r.filters[1], /^colortemperature=/);
+  assert.match(r.filters[2], /^lut3d=/);
+  assert.match(r.filters[3], /^curves=/);
+  assert.match(r.filters[4], /^colorbalance=/);
+  assert.match(r.filters[5], /^colorchannelmixer=/);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('S72-A: curves fragment shapes (empirical - probed against bundled 6.1.1)', () => {
+  // single component: "x/y" pairs, single spaces, single-quoted
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ curves: { master: [[0, 0], [0.5, 0.6], [1, 1]] } })).filters,
+    ["curves=master='0/0 0.5/0.6 1/1'"]
+  );
+  // emission order is CURVES_COMPONENTS (master, red, green, blue), NOT input key order
+  const multi = C.buildColorFilters(colorOf({
+    curves: { blue: [[0, 0], [1, 1]], master: [[0, 0], [1, 1]], red: [[0, 0], [1, 1]] }
+  }));
+  assert.deepEqual(multi.filters, ["curves=master='0/0 1/1':red='0/0 1/1':blue='0/0 1/1'"]);
+  // coordinate formatting: r4, compact literals, -0-safe
+  const fmt = C.buildColorFilters(colorOf({
+    curves: { master: [[0, 0], [0.333333333, 0.666666666], [1, 1]] }
+  }));
+  assert.equal(fmt.filters[0], "curves=master='0/0 0.3333/0.6667 1/1'");
+  // unsorted input is sorted, out-of-range clamped (the probed ffmpeg rules)
+  const repaired = C.buildColorFilters(colorOf({
+    curves: { master: [[1, 1], [-0.5, 0], [0.5, 1.9]] }
+  }));
+  assert.equal(repaired.filters[0], "curves=master='0/0 0.5/1 1/1'");
+  // a component with < 2 usable points is skipped; junk warns + skips
+  const single = C.buildColorFilters(colorOf({ curves: { master: [[0.5, 0.5]] } }));
+  assert.deepEqual(single.filters, []);
+  assert.ok(single.warnings.length >= 1);
+  const junkComp = C.buildColorFilters(colorOf({ curves: { red: 'nope' } }));
+  assert.deepEqual(junkComp.filters, []);
+  assert.ok(junkComp.warnings.some(m => /not a point array/.test(m)));
+  // a non-object curves value warns + skips the stage
+  const junk = C.buildColorFilters(colorOf({ curves: 42 }));
+  assert.deepEqual(junk.filters, []);
+  assert.ok(junk.warnings.some(m => /not an object/.test(m)));
+});
+
+test('S72-A: colorbalance fragment shapes (empirical; S71-A mask documented in color.js)', () => {
+  // only non-zero knobs, fixed rs..bh order, toFixed(4) literals
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ colorBalance: { rm: 0.3, rs: -0.5, gh: 0 } })).filters,
+    ['colorbalance=rs=-0.5000:rm=0.3000']
+  );
+  // all-zero / empty -> no filter
+  assert.deepEqual(C.buildColorFilters(colorOf({ colorBalance: { rs: 0, gs: 0 } })).filters, []);
+  assert.deepEqual(C.buildColorFilters(colorOf({ colorBalance: {} })).filters, []);
+  // clamping is REQUIRED (probed: rs=1.5 fails the whole graph)
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ colorBalance: { rs: 9, bh: -12 } })).filters,
+    ['colorbalance=rs=1.0000:bh=-1.0000']
+  );
+  // junk knobs neutralise silently (slider precedent)
+  assert.deepEqual(C.buildColorFilters(colorOf({ colorBalance: { rs: 'abc', gs: {} } })).filters, []);
+  // a non-object value warns + skips the stage
+  const junk = C.buildColorFilters(colorOf({ colorBalance: 'nope' }));
+  assert.deepEqual(junk.filters, []);
+  assert.ok(junk.warnings.some(m => /not an object/.test(m)));
+});
+
+test('S72-A: channelMixer fragment shapes (empirical; alpha never emitted)', () => {
+  // only non-default knobs (diagonal 1, off-diagonal 0), fixed rr..bb order
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ channelMixer: { gg: 0.5, rg: 0.1, rr: 1 } })).filters,
+    ['colorchannelmixer=rg=0.1000:gg=0.5000']
+  );
+  // identity diagonal -> no filter
+  assert.deepEqual(C.buildColorFilters(colorOf({ channelMixer: { rr: 1, gg: 1, bb: 1 } })).filters, []);
+  assert.deepEqual(C.buildColorFilters(colorOf({ channelMixer: {} })).filters, []);
+  // clamping is REQUIRED (probed: rr=3.0 fails the graph)
+  assert.deepEqual(
+    C.buildColorFilters(colorOf({ channelMixer: { rr: 9, bb: -12 } })).filters,
+    ['colorchannelmixer=rr=2.0000:bb=-2.0000']
+  );
+  // ALPHA keys are not model keys: aa/ra junk can never reach the graph
+  // (the exporter's opacity stage owns colorchannelmixer=aa)
+  const alpha = C.buildColorFilters(colorOf({ channelMixer: { aa: 0.5, ra: 0.2, rr: 1.1 } }));
+  assert.deepEqual(alpha.filters, ['colorchannelmixer=rr=1.1000']);
+  assert.ok(!/aa=|ra=/.test(alpha.filters[0]), 'alpha options must never be emitted');
+  // junk knobs fall back to the filter defaults (neutral)
+  assert.deepEqual(C.buildColorFilters(colorOf({ channelMixer: { rg: 'abc' } })).filters, []);
+  // a non-object value warns + skips the stage
+  const junk = C.buildColorFilters(colorOf({ channelMixer: 42 }));
+  assert.deepEqual(junk.filters, []);
+  assert.ok(junk.warnings.some(m => /not an object/.test(m)));
+});
+
+test('S72-A: injection safety - user text never reaches the advanced fragments', () => {
+  const evil = "0/0':eq=bogus=x:y";
+  // point coordinates / knobs that are not finite numbers neutralise instead
+  // of interpolating (toNum + clamp + r4/toFixed - validated literals only)
+  const r = C.buildColorFilters(colorOf({
+    curves: { master: [[0, evil], [1, 1]] },
+    colorBalance: { rs: evil },
+    channelMixer: { rr: evil }
+  }));
+  assert.deepEqual(r.filters, [], `evil input must emit nothing, got ${JSON.stringify(r.filters)}`);
+  for (const e of ["1,eq=bogus=x", "0.5);destroy=1", {}, [], true, null, NaN, Infinity]) {
+    const rr = C.buildColorFilters(colorOf({
+      colorBalance: { rs: e }, channelMixer: { rr: e }, curves: { master: e }
+    }));
+    assert.deepEqual(rr.filters, [], `evil ${String(e)} must emit nothing`);
+    for (const f of rr.filters) assert.ok(!/destroy|bogus/.test(f));
+  }
+  // the emitted literal shapes are exactly the probed ones
+  const ok = C.buildColorFilters(colorOf({
+    curves: { master: [[0, 0], [0.3333333, 0.6666667], [1, 1]] },
+    colorBalance: { rs: 0.123456789 },
+    channelMixer: { rg: -0.987654321 }
+  }));
+  assert.equal(ok.filters[0], "curves=master='0/0 0.3333/0.6667 1/1'");
+  assert.equal(ok.filters[1], 'colorbalance=rs=0.1235');
+  assert.equal(ok.filters[2], 'colorchannelmixer=rg=-0.9877');
+});
+
+test('S72-A: determinism + frozen-input purity', () => {
+  const state = Object.freeze({
+    on: true, exposure: 0.25, contrast: 0, saturation: 0, temperature: 0, lut: 'none',
+    curves: Object.freeze({ master: Object.freeze([[0, 0], [0.5, 0.75], [1, 1]]) }),
+    colorBalance: Object.freeze({ rs: 0.5, bm: -0.5 }),
+    channelMixer: Object.freeze({ rr: 1.5, gb: 0.25 })
+  });
+  // repeated builds are identical; the frozen input is never touched
+  const a = C.buildColorFilters(state);
+  const b = C.buildColorFilters(state);
+  assert.deepEqual(a, b, 'repeated builds must be identical');
+  assert.equal(a.filters.length, 4, 'eq + curves + colorbalance + colorchannelmixer');
+  const n1 = C.normalizeClipColor(state);
+  const n2 = C.normalizeClipColor(state);
+  assert.deepEqual(n1, n2);
+  assert.equal(JSON.stringify(n1), JSON.stringify(n2));
+  assert.deepEqual(state.curves.master, [[0, 0], [0.5, 0.75], [1, 1]], 'frozen input untouched');
+  // normalizeCurves returns fresh arrays, never aliases the input
+  const pts = Object.freeze([[0, 0], [0.5, 0.6], [1, 1]]);
+  const out = C.normalizeCurves(Object.freeze({ master: Object.freeze(pts) }));
+  assert.notEqual(out.master, pts);
+  assert.notEqual(out.master[0], pts[0]);
+  assert.deepEqual(out.master, [[0, 0], [0.5, 0.6], [1, 1]]);
+  // buildAdvancedColorFilters standalone: off gate + empty shapes
+  assert.deepEqual(C.buildAdvancedColorFilters({ on: false, curves: { master: [[0, 0], [1, 1]] } }).filters, []);
+  assert.deepEqual(C.buildAdvancedColorFilters(undefined).filters, []);
+  assert.deepEqual(C.buildAdvancedColorFilters('junk').filters, []);
+});
+
+// ---------------------------------------------------------------------------
+// 12. S72-A real-ffmpeg smoke (bundled 6.1.1): the builder's advanced
+// fragments render through the exporter's yuva444p chain shape, move pixels
+// the probed way (curves lift, the S71-A colorbalance mask, mixer gains),
+// PRESERVE alpha through the RGB-only auto-conversions, and the probed
+// curves x-gap boundary is pinned (0.002 fails, 0.005 passes).
+// ---------------------------------------------------------------------------
+
+const s72aSmoke = { skip: !fs.existsSync(FFMPEG) ? 'bundled ffmpeg not available' : false };
+const S72A_TMP = nodePath.join(ROOT, 'tests', '.tmp', 'color-s72a');
+fs.mkdirSync(S72A_TMP, { recursive: true });
+let s72aSeq = 0;
+
+// Renders through -vf to rawvideo and returns per-channel means (rgb24) or
+// the [r,g,b,a] means (rgba). { fail } on a non-zero exit.
+function s72aRender(srcSpec, filter, pixFmt) {
+  const out = nodePath.join(S72A_TMP, `f${++s72aSeq}.raw`);
+  const args = ['-hide_banner', '-f', 'lavfi', '-i', srcSpec];
+  if (filter) args.push('-vf', filter);
+  args.push('-f', 'rawvideo', '-pix_fmt', pixFmt, out, '-y');
+  const r = spawnSync(FFMPEG, args, { encoding: 'utf8' });
+  if (r.status !== 0) return { fail: (r.stderr || '').slice(-600) };
+  const buf = fs.readFileSync(out);
+  fs.rmSync(out, { force: true });
+  const bpp = pixFmt === 'rgba' ? 4 : 3;
+  const n = buf.length / bpp;
+  const sums = new Array(bpp).fill(0);
+  for (let i = 0; i < buf.length; i += bpp) for (let j = 0; j < bpp; j++) sums[j] += buf[i + j];
+  return sums.map(s => s / n);
+}
+
+test('real ffmpeg: S72-A builder fragments render through the exporter chain shape', s72aSmoke, () => {
+  const state = {
+    on: true, exposure: 0.5, contrast: 0, saturation: 0, temperature: 0, lut: 'none',
+    curves: { master: [[0, 0], [0.5, 1], [1, 1]], red: [[0, 0], [1, 1]] },
+    colorBalance: { rs: 0.5, rh: -0.25 },
+    channelMixer: { rr: 1.2, gg: 0.9 }
+  };
+  const cf = C.buildColorFilters(state);
+  assert.deepEqual(cf.warnings, []);
+  assert.equal(cf.filters.length, 4, 'eq + the three advanced stages');
+  assert.equal(cf.filters[0], 'eq=brightness=0.2500');
+  assert.equal(cf.filters[1], "curves=master='0/0 0.5/1 1/1':red='0/0 1/1'");
+  assert.equal(cf.filters[2], 'colorbalance=rs=0.5000:rh=-0.2500');
+  assert.equal(cf.filters[3], 'colorchannelmixer=rr=1.2000:gg=0.9000');
+  // the exporter shape: filter_complex_script file, yuva444p in / yuva420p out
+  const script = `[0:v]format=yuva444p,${cf.filters.join(',')},format=yuva420p,settb=AVTB[v]`;
+  const scriptPath = nodePath.join(S72A_TMP, 'chain.txt');
+  fs.writeFileSync(scriptPath, script, 'utf8');
+  const r = spawnSync(FFMPEG, [
+    '-hide_banner', '-f', 'lavfi', '-i', 'color=0x808080:s=64x64:d=0.2:r=10',
+    '-filter_complex_script', scriptPath, '-map', '[v]', '-f', 'null', '-'
+  ], { encoding: 'utf8' });
+  assert.equal(r.status, 0, `exporter-shape render failed:\n${(r.stderr || '').slice(-1200)}`);
+});
+
+test('real ffmpeg: S72-A stage behavior matches the probed mappings', s72aSmoke, () => {
+  const GRAY = 'color=0x808080:s=64x64:d=0.1:r=10';
+  const RED = 'color=0xff0000:s=64x64:d=0.1:r=10';
+  // curves: master 0.5->1.0 lifts mid gray to white (probed: 255)
+  const curvesFrag = C.buildColorFilters(colorOf({ curves: { master: [[0, 0], [0.5, 1], [1, 1]] } })).filters[0];
+  assert.equal(curvesFrag, "curves=master='0/0 0.5/1 1/1'");
+  const lifted = s72aRender(GRAY, curvesFrag, 'rgb24');
+  assert.ok(!lifted.fail, lifted.fail);
+  assert.ok(lifted[0] > 200 && lifted[1] > 200 && lifted[2] > 200, `curves lift expected, got ${lifted}`);
+  // colorbalance: mid gray rides the HIGHLIGHT mask (S71-A): rh warms, rm is a no-op
+  const cbWarm = C.buildColorFilters(colorOf({ colorBalance: { rh: 0.5 } })).filters[0];
+  assert.equal(cbWarm, 'colorbalance=rh=0.5000');
+  const warm = s72aRender(GRAY, cbWarm, 'rgb24');
+  assert.ok(!warm.fail, warm.fail);
+  assert.ok(warm[0] > warm[1] + 40 && Math.abs(warm[1] - warm[2]) < 2, `rh must warm mid gray: ${warm}`);
+  const cbMid = C.buildColorFilters(colorOf({ colorBalance: { rm: 0.5 } })).filters[0];
+  const midNoop = s72aRender(GRAY, cbMid, 'rgb24');
+  assert.ok(!midNoop.fail, midNoop.fail);
+  assert.ok(Math.abs(midNoop[0] - 128) < 3, `rm must be a no-op on mid gray (S71-A mask): ${midNoop}`);
+  // channelMixer: rr=0.5 halves red (probed: 253 -> ~126)
+  const mixFrag = C.buildColorFilters(colorOf({ channelMixer: { rr: 0.5 } })).filters[0];
+  assert.equal(mixFrag, 'colorchannelmixer=rr=0.5000');
+  const halved = s72aRender(RED, mixFrag, 'rgb24');
+  assert.ok(!halved.fail, halved.fail);
+  assert.ok(halved[0] > 100 && halved[0] < 150 && halved[1] < 5, `rr=0.5 must halve red: ${halved}`);
+});
+
+test('real ffmpeg: S72-A stages preserve alpha through the yuva444p chain', s72aSmoke, () => {
+  // The three filters are RGB-only (no YUV formats); the exporter's chain is
+  // yuva444p, so ffmpeg auto-inserts conversions. Probed: an alpha plane of
+  // 128 (made here with colorchannelmixer=aa=0.5 over an opaque source)
+  // survives each advanced stage alone AND all three combined - the
+  // chromakey/overlay alpha and the downstream fade alpha=1 stay intact.
+  const frags = [
+    C.buildColorFilters(colorOf({ curves: { master: [[0, 0], [0.5, 1], [1, 1]] } })).filters[0],
+    C.buildColorFilters(colorOf({ colorBalance: { rs: 0.5, bm: -0.5 } })).filters[0],
+    C.buildColorFilters(colorOf({ channelMixer: { rr: 1.2, bb: 0.8 } })).filters[0]
+  ];
+  const chain = `format=yuva444p,colorchannelmixer=aa=0.5,${frags.join(',')},format=rgba`;
+  const res = s72aRender('color=0xff0000:s=64x64:d=0.1:r=10', chain, 'rgba');
+  assert.ok(!res.fail, res.fail);
+  const a = res[3];
+  assert.ok(a >= 120 && a <= 136, `alpha must survive the advanced stages (probed 128), got ${a}`);
+});
+
+test('real ffmpeg: S72-A curves x-gap boundary (why CURVES_MIN_X_GAP = 0.005)', s72aSmoke, () => {
+  // probed: ffmpeg requires (int)(x*255) to strictly increase - a 0.002 gap
+  // fails ("too close ... not strictly increasing"), 0.005 renders. The
+  // builder can never emit a gap below the constant by construction.
+  const GRAY = 'color=0x808080:s=64x64:d=0.1:r=10';
+  const runNull = (filter) => spawnSync(FFMPEG, [
+    '-hide_banner', '-f', 'lavfi', '-i', GRAY, '-vf', filter, '-f', 'null', '-'
+  ], { encoding: 'utf8' });
+  assert.notEqual(runNull("curves=master='0/0 0.002/0.5 1/1'").status, 0, '0.002 gap must be rejected');
+  assert.equal(runNull("curves=master='0/0 0.005/0.5 1/1'").status, 0, '0.005 gap must render');
+  // builder output at the minimum gap renders
+  const f = C.buildColorFilters(colorOf({
+    curves: { master: [[0, 0], [0.005, 0.1], [0.01, 0.2], [1, 1]] }
+  })).filters[0];
+  assert.equal(f, "curves=master='0/0 0.005/0.1 0.01/0.2 1/1'");
+  assert.equal(runNull(f).status, 0, `builder output must render: ${f}`);
+});
