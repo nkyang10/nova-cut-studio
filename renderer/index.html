@@ -1160,7 +1160,7 @@
             <div class="tly-block">
               <div class="tly-block-head" data-i18n="tly.preview.head">Layout preview</div>
               <canvas id="tly-preview" class="tly-canvas" width="1920" height="1080" role="img" data-i18n-aria="tly.preview.aria" aria-label="Live layout preview of the selected clip's title box on the project frame"></canvas>
-              <div id="tly-clamped" class="tly-clamped hidden" data-i18n="tly.preview.clamped">The margins / safe zone moved the text block — they win over the anchor.</div>
+              <div id="tly-clamped" class="tly-clamped hidden" aria-live="polite" data-i18n="tly.preview.clamped">The margins / safe zone moved the text block — they win over the anchor.</div>
               <div class="tly-note" data-i18n="tly.preview.note">The preview rides the project frame 1:1 through the engine's own layout geometry (anchor crosshair, safe-zone rect, margin-shrunk content rect, wrapped lines) — WYSIWYG-ish and UI-only; the exporter stays untouched (a documented seam for a later sprint).</div>
             </div>
           </div>
@@ -1204,7 +1204,7 @@
           </div>
 
           <div id="txe-empty" class="txe-empty hidden" data-i18n="txe.empty">Select a clip with its title switched on to dress its effects — this card never creates a title implicitly.</div>
-          <div id="txe-kinetic-note" class="txe-kinetic-note hidden" data-i18n="txe.kinetic.note">This clip carries a kinetic animation — the effects slots do not render alongside it (the carrier rides untouched; composing the two is a later sprint).</div>
+          <div id="txe-kinetic-note" class="txe-kinetic-note hidden" aria-live="polite" data-i18n="txe.kinetic.note">This clip carries a kinetic animation — the effects slots do not render alongside it (the carrier rides untouched; composing the two is a later sprint).</div>
 
           <div id="txe-controls">
             <div class="txe-block">
@@ -1335,8 +1335,8 @@
           <div class="tp-block">
             <div class="tp-block-head" data-i18n="tp.preview.head">What this preset changes</div>
             <div id="tp-preview-body" class="tp-preview-body"></div>
-            <div id="tp-kinetic-note" class="tp-note tp-note-alert hidden" data-i18n="tp.kinetic.fx">This preset pairs a kinetic animation with title effects — the effects ride the additive title.effects key but do not render alongside the kinetic title (the exporter warns at render too).</div>
-            <div id="tp-cue-note" class="tp-note hidden" data-i18n="tp.cue.seam">Per-cue styling persists on the targeted cues (the additive stylePatch key); today's caption renderers consume the project caption style — per-cue rendering is a documented seam for a later export sprint.</div>
+            <div id="tp-kinetic-note" class="tp-note tp-note-alert hidden" aria-live="polite" data-i18n="tp.kinetic.fx">This preset pairs a kinetic animation with title effects — the effects ride the additive title.effects key but do not render alongside the kinetic title (the exporter warns at render too).</div>
+            <div id="tp-cue-note" class="tp-note hidden" aria-live="polite" data-i18n="tp.cue.seam">Per-cue styling persists on the targeted cues (the additive stylePatch key); today's caption renderers consume the project caption style — per-cue rendering is a documented seam for a later export sprint.</div>
             <div class="tp-note" data-i18n="tp.preview.note">The preview rides the SAME engine call the apply does — the composed patch, frame-scaled to your project format. A knob a surface does not carry keeps the target's current value; titles switch on when a preset touches them.</div>
           </div>
 

@@ -22807,6 +22807,17 @@ function tpSelectRow(r) {
 function tpApplyRow(r) {
   tpSelected = r;
   tpApplyNow();
+  // S83 audit: the successful apply rebuilds every row (renderTpAll) - the
+  // ▶ button the keyboard user activated is destroyed, so hand focus back
+  // to the same row (the S75 round-6 / tpSelectRow focus-survival stance).
+  // The early-refusal paths leave the list intact; focusing the row keeps
+  // the keyboard flow inside the browser either way.
+  const host = $('tp-list');
+  if (host) {
+    const key = tpRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.tp === key);
+    if (again) again.focus();
+  }
 }
 
 // ---------- preview (the WYSIWYG composed patch) ----------
@@ -22894,8 +22905,12 @@ function renderTpPreview() {
   if (patches.layout !== undefined) {
     const L = patches.layout;
     mkLine(patches.title !== undefined ? t('tp.preview.surf.layout.titles') : t('tp.preview.surf.layout.cues'), 'tp-preview-line tp-preview-head');
+    // S83 audit: the alignment pair rides the S80B card's localized label
+    // maps (the tly.status.ready stance) instead of the raw engine ids -
+    // a zh locale reads 左 × 上, not "left × top" inside a Chinese line.
     mkLine(t('tp.preview.layout.detail', {
-      hAlign: L.hAlign, vAlign: L.vAlign,
+      hAlign: t(TLY_H_LABEL_KEYS[L.hAlign] || 'tly.halign.center'),
+      vAlign: t(TLY_V_LABEL_KEYS[L.vAlign] || 'tly.valign.middle'),
       top: L.margin.top, right: L.margin.right, bottom: L.margin.bottom, left: L.margin.left
     }));
   }
@@ -24605,6 +24620,17 @@ function ttSelectRow(r) {
 function ttApplyRow(r) {
   ttSelected = r;
   ttApplyNow();
+  // S83 audit: the successful apply rebuilds every row (renderTtAll) - the
+  // ▶ button the keyboard user activated is destroyed, so hand focus back
+  // to the same row (the S75 round-6 / ttSelectRow focus-survival stance).
+  // The early-refusal paths leave the list intact; focusing the row keeps
+  // the keyboard flow inside the browser either way.
+  const host = $('tt-list');
+  if (host) {
+    const key = ttRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.tt === key);
+    if (again) again.focus();
+  }
 }
 
 // ---------- preview ----------

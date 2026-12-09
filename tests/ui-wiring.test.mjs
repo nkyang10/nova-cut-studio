@@ -9694,3 +9694,172 @@ test('S82-B: the text-presets CSS block is token-riding, motion-free and collisi
   assert.ok(!/animation\s*:/.test(stripped), 'S82-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S82-B CSS must not introduce keyframes');
 });
+
+// ---------- Sprint 83 (task-141): phase-10 polish + a11y/i18n audit round 7 ----------
+// The audit-round pins (the round-7 table lives in docs/product/AUDIT-S83.md).
+// Every test rides the two-arg test(name, fn) shape (the four-arg test()
+// passes VACUOUSLY - the S75 lesson). No existing pin was edited.
+
+test('S83: the two 3x3 position grids ride plain Tab-reachable buttons with aria-pressed (the S75 stance)', () => {
+  // the audit's judgment call, documented: arrow-key navigation over the
+  // grids was the ideal but the house precedent (the S75 browser rows + the
+  // loudness platform chips) is plain buttons in DOM order - Tab-reachable,
+  // Enter/Space-operable natively, aria-pressed as the selected state. The
+  // grids ride that precedent; the audit records arrow-key nav as deferred.
+  const csStart = appJs.indexOf('// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------');
+  const csEnd = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------', csStart);
+  const csSection = appJs.slice(csStart, csEnd);
+  assert.match(csSection, /const b = document\.createElement\('button'\);\s*\n\s*b\.type = 'button';\s*\n\s*b\.className = 'cs-align-btn';/,
+    'the cs \\an grid builds plain buttons (the S75 row precedent)');
+  assert.match(csSection, /b\.setAttribute\('aria-pressed', 'false'\);/, 'the cs grid buttons carry aria-pressed');
+  assert.match(csSection, /for \(const b of grid\.children\) b\.setAttribute\('aria-pressed', String\(Number\(b\.dataset\.an\) === st\.alignment\)\);/,
+    'the cs grid re-syncs aria-pressed without rebuilding (focus survives)');
+  const tlyStart = appJs.indexOf('// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------');
+  const tlyEnd = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------', tlyStart);
+  const tlySection = appJs.slice(tlyStart, tlyEnd);
+  assert.match(tlySection, /const b = document\.createElement\('button'\);\s*\n\s*b\.type = 'button';\s*\n\s*b\.className = 'tly-align-btn';/,
+    'the tly placement grid builds plain buttons (the S75 row precedent)');
+  assert.match(tlySection, /b\.setAttribute\('aria-pressed', 'false'\);/, 'the tly grid buttons carry aria-pressed');
+  assert.match(tlySection, /b\.setAttribute\('aria-pressed', String\(b\.dataset\.h === L\.hAlign && b\.dataset\.v === L\.vAlign\)\);/,
+    'the tly grid re-syncs aria-pressed without rebuilding (focus survives)');
+  // the browser rows keep the S75 round-6 shape (tabIndex + Enter/Space +
+  // focus hand-back) on BOTH browsers
+  for (const [fn, ds] of [['buildTtRow', 'tt'], ['buildTpRow', 'tp']]) {
+    const m = appJs.match(new RegExp('function ' + fn + '\\(r\\) \\{[\\s\\S]*?\\n\\}'));
+    assert.ok(m, fn + ' must exist');
+    assert.ok(m[0].includes('row.tabIndex = 0;'), fn + ' rows are Tab-discoverable');
+    assert.ok(new RegExp("dataset\\." + ds + " = ").test(m[0]), fn + ' rows carry the focus-hand-back dataset key');
+    assert.ok(m[0].includes("e.key === 'Enter' || e.key === ' '"), fn + ' rows ride Enter/Space');
+  }
+});
+
+test('S83: the row-apply paths hand focus back after the re-render (the S75 focus-survival stance)', () => {
+  // the audit fix: activating a row's ▶ button applies + rebuilds every row
+  // (the ▶ button is destroyed) - ttApplyRow/tpApplyNow now hand focus back
+  // to the same row (the ttSelectRow/tpSelectRow precedent) so the keyboard
+  // flow survives the apply.
+  for (const [fn, host, ds] of [['ttApplyRow', 'tt-list', 'tt'], ['tpApplyRow', 'tp-list', 'tp']]) {
+    const m = appJs.match(new RegExp('function ' + fn + '\\(r\\) \\{[\\s\\S]*?\\n\\}'));
+    assert.ok(m, fn + ' must exist');
+    assert.ok(m[0].includes("$('" + host + "')"), fn + ' reads the list host');
+    assert.ok(m[0].includes('again.focus();'), fn + ' hands focus back to the row after the re-render');
+    assert.ok(new RegExp('el\\.dataset && el\\.dataset\\.' + ds + ' === key').test(m[0]), fn + ' finds the row by its dataset key');
+  }
+});
+
+test('S83: the dynamic caveat/note lines announce (aria-live polite; the status-line contract extends to them)', () => {
+  // the audit fix: the four DYNAMIC caveat lines toggle on explicit actions
+  // only (selection change / apply / gesture - never the 60 Hz playhead
+  // path), so they ride aria-live="polite" like the status/warn rows. The
+  // static note lines (.kt-note/.tt-note/.tly-note/.txe-note/.tp-note) and
+  // the playhead-adjacent cs-karaoke-warn deliberately stay silent (the
+  // audit table documents the cs-karaoke-warn 60 Hz judgment call).
+  for (const id of ['tly-clamped', 'txe-kinetic-note', 'tp-kinetic-note', 'tp-cue-note']) {
+    assert.match(html, new RegExp('<div id="' + id + '"[^>]*aria-live="polite"'), '#' + id + ' announces on its explicit-action toggle');
+  }
+  // the cs-karaoke-warn stays aria-live-free (the playhead re-renders it -
+  // a live region there would spam at 60 Hz; documented deferral)
+  assert.ok(!/<div id="cs-karaoke-warn"[^>]*aria-live/.test(html), 'the karaoke warn line must NOT ride aria-live (60 Hz playhead path)');
+});
+
+test('S83: the tp layout-detail line localizes its alignment pair (the tly label-map stance)', () => {
+  // the audit fix: tp.preview.layout.detail rode the RAW engine ids (a zh
+  // locale read "left × top" inside a Chinese line) - it now rides the S80B
+  // card's TLY_H_LABEL_KEYS / TLY_V_LABEL_KEYS literal maps (the
+  // tly.status.ready stance; runtime refs resolve fine from the S82B
+  // section above - the module is fully evaluated before any render).
+  assert.match(appJs, /hAlign: t\(TLY_H_LABEL_KEYS\[L\.hAlign\] \|\| 'tly\.halign\.center'\),/);
+  assert.match(appJs, /vAlign: t\(TLY_V_LABEL_KEYS\[L\.vAlign\] \|\| 'tly\.valign\.middle'\),/);
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  assert.equal(zh['tly.halign.left'], '左');
+  assert.equal(zh['tly.valign.top'], '上');
+  assert.equal(en['tly.halign.left'], 'left'); // the en output is byte-identical (the ids were already lowercase)
+});
+
+test('S83: the phase-10 zh-CN terminology is unified (kinetic = 动态文字, surface = 层面, no sprint tokens)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  // the audit fixes: the kinetic concept rode THREE terms across the wave
+  // (动态文字 in ✨/🔤, 动感文字 in ✦, 动力学/动效 in 🎴) - the originating
+  // ✨ card's term (动态文字) wins everywhere. "surface" rode 界面 (UI
+  // interface - a machine-translation smell) in the 🎴 family - 层面 wins.
+  const fixedKeys = ['tp.hint', 'tp.filter.ph', 'tp.apply.nothings', 'tp.apply.title',
+    'tp.save.kinetic', 'tp.kinetic.fx', 'tp.preview.surf.anim', 'txe.hint', 'txe.kinetic.note',
+    'help.row.textpresets'];
+  for (const k of fixedKeys) {
+    assert.ok(!/动力学|动感文字|动效/.test(zh[k]), `zh.${k} must not carry the pre-audit kinetic terminology`);
+  }
+  // the 界面-as-surface mistranslation is banned in the 🎴 family + its help
+  // row (txe.hint's 界面 is the legitimate "the UI shows" sense - it stays)
+  for (const k of ['tp.hint', 'tp.filter.ph', 'tp.apply.nothings', 'tp.apply.title',
+    'tp.save.kinetic', 'help.row.textpresets']) {
+    assert.ok(!zh[k].includes('界面'), `zh.${k} must not ride 界面 for "surface" (层面 won)`);
+  }
+  // the pinned exception stands (the S82-B pin): tp.preview.surf.anim keeps
+  // 传统旋钮 + kinetic 载体 (pre-existing pin - the audit table documents
+  // the one-line residual inconsistency as pin-locked)
+  assert.ok(zh['tp.preview.surf.anim'].includes('传统旋钮') && zh['tp.preview.surf.anim'].includes('kinetic 载体'));
+  // the unified terms ride the fixed values
+  assert.ok(zh['txe.kinetic.note'].includes('动态文字动画'));
+  assert.ok(zh['tp.kinetic.fx'].includes('动态文字动画'));
+  assert.ok(zh['tp.save.kinetic'].includes('动态文字动画'));
+  assert.ok(zh['tp.hint'].includes('五个文字层面'));
+  // no sprint/scope token leaks in ANY of the six families' zh values
+  const fams = ['kt.', 'tt.', 'cs.', 'tly.', 'txe.', 'tp.'];
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  for (const k of Object.keys(I18N.CATALOGS.en)) {
+    if (!fams.some((f) => k.startsWith(f))) continue;
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry sprint/task tokens or 冲刺`);
+  }
+  // the en help .keys lines ride the uniform "Studio panel ·" shape (the
+  // audit fix: S77-B/S78-B shipped "Studio ·" while S80-B/.../S82-B shipped
+  // "Studio panel ·")
+  assert.equal(I18N.CATALOGS.en['help.row.kinetic.keys'], 'Studio panel · ✨ Text animation');
+  assert.equal(I18N.CATALOGS.en['help.row.texttemplates.keys'], 'Studio panel · 🔤 Text templates');
+  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字动画'); // the S77-B pin stands
+});
+
+test('S83: the golden census bands stand unchanged after the audit round', () => {
+  // the audit fix discipline: the round-7 edits (focus hand-back + the
+  // localized layout-detail line + the aria-live attributes) added NO
+  // setClipProp/pushHistory call sites and moved NO marker string. This is
+  // the census re-run the audit report carries.
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M81 = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const M80 = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const M78 = '// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------';
+  const M79 = '// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------';
+  const M77 = '// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s81 = appJs.indexOf(M81);
+  const s80 = appJs.indexOf(M80);
+  const s78 = appJs.indexOf(M78);
+  const s79 = appJs.indexOf(M79);
+  const s77 = appJs.indexOf(M77);
+  const s69 = appJs.indexOf('// ---------- Sprint 69B (task-119): Color Scopes GUI ----------');
+  const s71 = appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------');
+  assert.ok([s82, s81, s80, s78, s79, s77, s69, s71].every((i) => i > 0), 'every marker still exists');
+  assert.ok(s82 < s81 && s81 < s80 && s80 < s78 && s78 < s79 && s79 < s77 && s77 < s69 && s69 < s71,
+    'the marker order stands (the section rides documented above each census band)');
+  const census = (a, b) => (strip(appJs.slice(a, b)).match(/setClipProp\(/g) || []).length;
+  assert.equal(census(s82, s81), 1, 'S81B -> S80B band = 1 (the S82-B slice pin)');
+  assert.equal(census(s81, s80), 1, 'S81B -> S80B slice = 1 (the S81-B pin)');
+  assert.equal(census(s80, s78), 1, 'S80B -> S78B band = 1 (the S80-B pin)');
+  assert.equal(census(s78, s77), 1, 'S78B -> S77B band = 1 (the S78-B pin; holds the zero-site S79B section)');
+  assert.equal(census(s77, s69), 2, 'S77B -> S69B band = 2 (the S77-B pin)');
+  assert.equal(census(s71, appJs.length), 2, 'S71B -> EOF = 2 (the S71-B pin)');
+  // the decorated markers stay unique (the full marker string, the
+  // existing pins' uniqueness stance - a bare "S82B" label legitimately
+  // rides comments elsewhere in the file)
+  for (const [name, markerStr] of [['S82B', M82], ['S81B', M81], ['S80B', M80], ['S78B', M78], ['S79B', M79], ['S77B', M77]]) {
+    assert.equal(appJs.split(markerStr).length - 1, 1, `the ${name} decorated marker stays unique`);
+  }
+});
+
+test('S83: the coverage bar stands at 100% after the audit round', () => {
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.equal(rep.translated + rep.missing.length, rep.total);
+  assert.ok(rep.total >= 3236, `the phase-10 catalog stands at ${rep.total} keys`);
+});

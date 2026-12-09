@@ -3189,7 +3189,7 @@ export const CATALOGS = {
     'kt.status.noclip': 'No clip selected — pick a clip on the timeline first',
     'kt.status.ready': '{name} · {anim} — applies in ONE undo step',
     'help.row.kinetic': 'Kinetic typography — the 2026 text-animation category (research N45): the Studio panel grows a ✨ Text animation card offering the FULL kinetic set (the four legacy title animations plus sixteen kinetic ids — kinetic slides, hard-edge wipes, scale bounces and zoom-in, pulse and flicker oscillations, an exit-only fade, and the typewriter / word-stagger / line-stagger families) grouped seven ways, a live canvas preview looping the pick on a sample title, and a 💧 Apply to clip commit in ONE undo step. A kinetic pick rides the additive title.kinetic carrier key and renders through the exporter’s additive drawtext cases (the engine’s generated alpha/x/y + fontsize expressions, chained per-step drawtext for the step families); a legacy pick clears the carrier and rides the untouched legacy path byte-for-byte, and an unknown id still falls back to fade',
-    'help.row.kinetic.keys': 'Studio · ✨ Text animation',
+    'help.row.kinetic.keys': 'Studio panel · ✨ Text animation',
 
     // ----- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI (tt.*) -----
     'tt.title': '🔤 Text templates',
@@ -3247,7 +3247,7 @@ export const CATALOGS = {
     'tt.status.noselect': 'Select a template in the browser — 💧 Apply commits it to the clip’s title in ONE undo step',
     'tt.status.ready': '“{name}” selected — 💧 Apply commits it to the clip’s title in ONE undo step',
     'help.row.texttemplates': 'Text templates — the lower-thirds / text-template category (research N47): the Studio panel grows a 🔤 Text templates card offering the eleven built-in templates grouped by category (lower thirds / title cards / quote / social overlays) plus your saved custom templates, a patch preview (position / size / colour / animation / background) and a 💧 Apply to clip commit in ONE undo step — a knob the patch mentions overrides the clip’s title, one it does not keeps it; the title switches on and positions scale from the 1920×1080 reference frame to your project format. A template’s animation field carries the four legacy ids only — kinetic animations ride the additive title.kinetic carrier (the ✨ card), and applying a template that mentions animation clears the carrier so its own animation renders. 💾 Save from clip captures the selected clip’s title style (never its text) as a reusable template (persisted, all-or-nothing)',
-    'help.row.texttemplates.keys': 'Studio · 🔤 Text templates',
+    'help.row.texttemplates.keys': 'Studio panel · 🔤 Text templates',
 
     // ----- Sprint 79B (task-137): Caption style & burn-in GUI -----
     'cs.title': '🎨 Caption style & burn-in',
@@ -6704,7 +6704,7 @@ export const CATALOGS = {
 
     // ----- 第 79-B 冲刺（task-137）：字幕样式与烧录界面 -----
     'cs.title': '🎨 字幕样式与烧录',
-    'cs.hint': '为字幕设定样式、选择上屏方式：基础预设保持经典字幕样式契约，新增参数（字族名称、描边宽度与颜色、左右边距、位置、斜体、卡拉OK逐词填充）走烧录引擎消费的同一套加法样式模型。烧录把像素画进视频；软字幕轨则在视频旁复用一条独立、播放器可选的字幕流 —— 容器规则如实呈现。预览仅为界面示意（HTML），不是导出器的渲染。',
+    'cs.hint': '为字幕设定样式、选择上屏方式：基础预设保持经典字幕样式契约，新增参数（字族名称、描边宽度与颜色、左右边距、位置、斜体、卡拉OK逐词填充）则走烧录引擎消费的同一套加法样式模型。烧录把像素画进视频；软字幕轨则在视频旁复用一条独立、播放器可选的字幕流 —— 容器规则如实呈现。预览仅为界面示意（HTML），不是导出器的渲染。',
     'cs.base': '基础样式',
     'cs.base.aria': '基础字幕样式预设',
     'cs.base.title': '经典字幕样式预设 —— 选择一个即以单条撤销步骤应用其补丁，上方样式芯片保持同步',
@@ -6817,7 +6817,7 @@ export const CATALOGS = {
     'tly.preview.head': '排版预览',
     'tly.preview.aria': '所选片段标题文字框在项目画面上的实时排版预览',
     'tly.preview.clamped': '边距 / 安全区移动了文本块 —— 它们优先于锚点。',
-    'tly.preview.note': '预览以项目画面 1:1 经引擎自身的排版几何绘制（锚点十字、安全区矩形、边距扣除后的内容矩形、换行后的文本行）—— 大致所见即所得、仅限界面；导出器保持原样，留给后续的导出接线冲刺。',
+    'tly.preview.note': '预览以项目画面 1:1 经引擎自身的排版几何绘制（锚点十字、安全区矩形、边距扣除后的内容矩形、换行后的文本行）—— 大致所见即所得、仅限界面；导出器保持原样 —— 这是留给后续版本的文档化接缝。',
     'tly.preview.sample': 'NovaCut 排版预览 —— 标题排版',
     'tly.warnline': '排版已修复：{message}',
     'tly.repair.warn': '排版修复：{message}',
@@ -6835,10 +6835,10 @@ export const CATALOGS = {
     'help.row.textlayout.keys': '工作室面板 → 📐 标题排版',
     // ----- Sprint 81B (task-139): 文字特效 GUI（✦ 卡片，工作室文字集群）-----
     'txe.title': '✦ 文字特效',
-    'txe.hint': '为标题文字添加四种特效槽位 —— 阴影、渐变填充、描边与背景形状 —— 并在其自身文字的实时样例上预览。每个旋钮即时提交，一次手势一步撤销，写入附加的 title.effects 键（首次编辑前保持缺失 —— 旧项目字节稳定往返）。卡片仅在片段开启标题时激活（✨/🔤 卡片与检查器负责开启标题 —— 本卡片绝不隐式创建标题）。动感文字标题不渲染特效载体（界面会实时提示，导出时也会给出警告）。预览是诚实的 CSS 近似，并非像素级镜像 —— 特效在导出时渲染。',
+    'txe.hint': '为标题文字添加四种特效槽位 —— 阴影、渐变填充、描边与背景形状 —— 并在其自身文字的实时样例上预览。每个旋钮即时提交，一次手势一步撤销，写入附加的 title.effects 键（首次编辑前保持缺失 —— 旧项目字节稳定往返）。卡片仅在片段开启标题时激活（✨/🔤 卡片与检查器负责开启标题 —— 本卡片绝不隐式创建标题）。动态文字标题不渲染特效载体（界面会实时提示，导出时也会给出警告）。预览是诚实的 CSS 近似，并非像素级镜像 —— 特效在导出时渲染。',
     'txe.target.label': '目标片段',
     'txe.empty': '请先选中一个已开启标题的片段再为其添加特效 —— 本卡片绝不隐式创建标题。',
-    'txe.kinetic.note': '此片段带有动感文字动画 —— 特效槽位不会与其同时渲染（载体保持不变；两者的组合留待后续版本）。',
+    'txe.kinetic.note': '此片段带有动态文字动画 —— 特效槽位不会与其同时渲染（载体保持不变；两者的组合留待后续版本）。',
     'txe.shadow.head': '阴影',
     'txe.shadow.on': '添加阴影',
     'txe.shadow.on.title': '开启阴影槽位（导出路径为硬偏移副本 —— 不存在模糊）',
@@ -6894,14 +6894,14 @@ export const CATALOGS = {
 
     // ----- Sprint 82B (task-140): 文字预设浏览器 GUI -----
     'tp.title': '🎴 文字预设',
-    'tp.hint': '文字预设是五个文字界面（动画、标题、字幕样式、排版、特效）的具名组合 —— 过去要动五个面板，现在一键搞定。浏览八款内置预设（按作用目标分组：标题 / 标题 + 字幕 / 字幕），从当前选区保存你自己的预设，并把它们应用到一组目标（当前选区、某条轨道的片段或整个序列），单条撤销步骤完成。预设的界面决定作用位置：标题侧的界面落在片段标题上，字幕样式界面落在目标字幕上（每句字幕的样式持久保存在附加的 stylePatch 键上 —— 当前的字幕渲染路径消费的是项目级字幕样式，因此逐句字幕的渲染是文档化的接缝，绝不静默丢弃）。动效按文档化映射走传统动画旋钮或附加的 kinetic 载体；动力学标题不会同时渲染特效（提示行会实时说明）。',
+    'tp.hint': '文字预设是五个文字层面（动画、标题、字幕样式、排版、特效）的具名组合 —— 过去要动五个面板，现在一键搞定。浏览八款内置预设（按作用目标分组：标题 / 标题 + 字幕 / 字幕），从当前选区保存你自己的预设，并把它们应用到一组目标（当前选区、某条轨道的片段或整个序列），单条撤销步骤完成。预设的层面决定作用位置：标题侧的层面落在片段标题上，字幕样式层面落在目标字幕上（每句字幕的样式持久保存在附加的 stylePatch 键上 —— 当前的字幕渲染路径消费的是项目级字幕样式，因此逐句字幕的渲染是文档化的接缝，绝不静默丢弃）。动画按文档化映射走经典动画旋钮或附加的 kinetic 载体；动态文字标题不会同时渲染特效（提示行会实时说明）。',
     'tp.group.label': '分组',
     'tp.group.title': '哪些片段构成分组：当前选区、某条轨道的片段或整个序列（字幕分组跟随分组的片段）',
     'tp.track.label': '轨道',
     'tp.track.title': '构成分组的轨道（仅在「某条轨道的片段」模式下生效）',
     'tp.group.custom': '我的预设',
     'tp.filter': '筛选',
-    'tp.filter.ph': '按名称、描述或界面筛选',
+    'tp.filter.ph': '按名称、描述或层面筛选',
     'tp.list.aria': '可用的文字预设',
     'tp.empty': '没有预设符合此筛选。',
     'tp.state': '已保存 {n} 个自定义预设',
@@ -6919,7 +6919,7 @@ export const CATALOGS = {
     'tp.preview.head': '这个预设会改变什么',
     'tp.preview.none': '选择一个预设，预览它组合的补丁。',
     'tp.preview.surf.title': '标题补丁 —— 落在目标片段的标题上',
-    'tp.preview.surf.anim': '动画 —— 落在标题动效上（传统旋钮或 kinetic 载体）',
+    'tp.preview.surf.anim': '动画 —— 落在标题动画上（传统旋钮或 kinetic 载体）',
     'tp.preview.anim.detail': '{id} · 入场 {entrance} 秒 · 时长 {duration} 秒 · 退场 {exit}',
     'tp.preview.anim.type': '打字窗口 {value} 秒',
     'tp.preview.surf.style': '字幕样式 —— 落在目标字幕上（逐句 stylePatch）',
@@ -6930,7 +6930,7 @@ export const CATALOGS = {
     'tp.preview.surf.fx': '特效 —— 落在标题特效载体上（title.effects）',
     'tp.preview.fx.detail': '开启的槽位：{slots}',
     'tp.preview.note': '预览与「应用」走同一个引擎调用 —— 组合后的补丁，按你的项目格式缩放。界面未携带的参数保持目标当前值；预设触碰到标题时标题会开启。',
-    'tp.kinetic.fx': '这个预设把动力学动画与标题特效组合在一起 —— 特效会写入附加的 title.effects 键，但不会随动力学标题同时渲染（导出时也会给出警告）。',
+    'tp.kinetic.fx': '这个预设把动态文字动画与标题特效组合在一起 —— 特效会写入附加的 title.effects 键，但不会随动态文字标题同时渲染（导出时也会给出警告）。',
     'tp.cue.seam': '逐句字幕样式持久保存在目标字幕上（附加的 stylePatch 键）；当前的字幕渲染路径消费的是项目级字幕样式 —— 逐句字幕的渲染是留给后续导出接线的文档化接缝。',
     'tp.count.titles': '{n} 个标题',
     'tp.count.cues': '{n} 句字幕',
@@ -6939,11 +6939,11 @@ export const CATALOGS = {
     'tp.status.noselect': '请选择一个预设。',
     'tp.warnline': '预设已修复：{message}',
     'tp.apply.noselect': '请先选择一个预设。',
-    'tp.apply.nothings': '这个预设没有可应用的界面 —— 未做任何更改。',
+    'tp.apply.nothings': '这个预设没有可应用的层面 —— 未做任何更改。',
     'tp.apply.nogroup': '分组为空 —— 没有可应用的目标（请选择片段、指定轨道或切换到整个序列）。',
     'tp.apply.unknown': '预设「{name}」未知 —— 未应用任何内容。',
     'tp.apply.refused': '引擎拒绝了：{message}',
-    'tp.apply.done': '已应用「{name}」—— {targets}',
+    'tp.apply.done': '已应用「{name}」 —— {targets}',
     'tp.apply.warn': '预设：{message}',
     'tp.save': '💾 从选区保存',
     'tp.save.title': '把所选片段当前的标题样式 + 项目当前的字幕样式（以及片段上的排版/特效载体）保存为自定义预设（持久化在应用数据文件夹）',
@@ -6951,7 +6951,7 @@ export const CATALOGS = {
     'tp.save.noname': '请先给预设起个名字。',
     'tp.save.cap': '预设库已满（{n}）—— 请先移除一个。',
     'tp.save.fail': '预设保存失败：{message}',
-    'tp.save.kinetic': '片段带有动力学动画（{id}）—— 它会作为预设的动画界面被捕获；载体只保存 id，因此时间参数走引擎默认值。',
+    'tp.save.kinetic': '片段带有动态文字动画（{id}）—— 它会作为预设的动画层面被捕获；载体只保存 id，因此时间参数走引擎默认值。',
     'tp.save.done': '已把「{name}」保存到我的预设。',
     'tp.save.badentry': '无法组合这个预设条目 —— 未保存任何内容。',
     'tp.delete.done': '已从我的预设中移除「{name}」。',
@@ -6959,8 +6959,8 @@ export const CATALOGS = {
     'tp.entryname': '预设名称',
     'tp.entryname.ph': '保存预设的名称',
     'tp.apply': '💧 应用到分组',
-    'tp.apply.title': '把选中的预设以单条撤销步骤应用到分组 —— 预设的界面决定片段与字幕的目标划分；界面未携带的参数保持目标当前值',
-    'help.row.textpresets': '文字预设 —— 工作室面板文字集群新增「🎴 文字预设」卡片：八款内置组合预设（按目标家族分组）+ 你的自定义库、所见即所得的组合补丁预览，以及单条撤销步骤的分组应用（选区 / 轨道 / 序列），界面决定片段与字幕的目标划分；动效走传统旋钮或 title.kinetic 载体，逐句字幕样式持久保存在附加的 stylePatch 键上（文档化接缝）',
+    'tp.apply.title': '把选中的预设以单条撤销步骤应用到分组 —— 预设的层面决定片段与字幕的目标划分；层面未携带的参数保持目标当前值',
+    'help.row.textpresets': '文字预设 —— 工作室面板文字集群新增「🎴 文字预设」卡片：八款内置组合预设（按目标家族分组）+ 你的自定义库、所见即所得的组合补丁预览，以及单条撤销步骤的分组应用（选区 / 轨道 / 序列），层面决定片段与字幕的目标划分；动画走经典旋钮或 title.kinetic 载体，逐句字幕样式持久保存在附加的 stylePatch 键上（文档化接缝）',
     'help.row.textpresets.keys': '工作室面板 → 🎴 文字预设'
   }
 };
