@@ -63,9 +63,9 @@
 | 69 | Color scopes (histogram/waveform/vectorscope) | ✅ done — engine ✅ (task-116: 8e1e6ce, 17 tests) + GUI ✅ (task-119: Studio-card histogram + waveform + vectorscope (canvas), bounded canvas-preview sampling feed (≤192px/120ms/6-frame ring/stride 2), visibility-aware clip mirror, role=img a11y; 12 i18n keys; 235/235; commit 7c15fdf) |
 | 70 | LUT management (library/validation/intensity) | 🟡 engine ✅ (task-117: lutmanager.js NEW — .cube validation empirically mirrored to FFmpeg (error=fails/warning=tolerates) + bit-exact intensity blend (split→lut3d→mix=weights, all_opacity rejected) + all-or-nothing library; 32 tests; commit 92d3348); GUI queued (S70-B) |
 | 71 | Color / shot matching | 🟡 engine ✅ (task-118: colormatch.js NEW — frame stats + reference→correction byte-identical to color.js eq mapping + empirically-designed colorbalance shape (midtone-mask quirk), closed-loop render-verified; 32 tests; commit 722a672); GUI queued (S71-B) |
-| 72 | Advanced grading controls (curves/colorbalance) | ⚪ planned (color.js append) |
+| 72 | Advanced grading controls (curves/colorbalance) | 🟡 engine ✅ (task-120: color.js APPEND +355/−0 pure insertions — curves (min-x-gap 0.005) + colorbalance (midtone-mask documented) + colorchannelmixer (alpha-preserving), absent-stays-absent byte-stability, stage order eq→temp→lut→curves→balance→mixer; 55 tests (17 new); commit f981fff); GUI queued (S72-B) |
 | 73 | Grading presets / looks | 🟡 engine ✅ (task-121: looks.js NEW — 9 built-in looks (cinematic/conversion/creative) as clip.color patches, look library (all-or-nothing, lutmanager envelope), applyLooksToGroup (on:true forced, group never half-applies), composes color.js stable surface + lutmanager; 28 tests; commit 275daf3); GUI queued (S73-B) |
-| 74 | Color workflow / group grading | ⚪ planned (after S71) |
+| 74 | Color workflow / group grading | 🟡 engine ✅ (task-122: colorworkflow.js NEW — groupGrade (patch-overlay + look-id priority chain w/ LUT-pack fallback) + autoMatchBRoll (composes colormatch) + serializeGrade/parseGradeRecipe recipe, one-undo-step updates contract, composed with mid-task-landed looks.js; 39 tests; commit 122abce); GUI queued (S74-B) |
 | 75 | Phase-9 polish + audit | ⚪ planned |
 | 76 | v2.7.0 release gate | ⚪ planned |
 
