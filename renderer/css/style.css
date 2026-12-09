@@ -3329,3 +3329,41 @@ input[type=checkbox]:checked::after { transform: scale(1); }
    line and the resolved-target readout. */
 .mst-order { font-size: 11px; color: var(--nc-text-muted); margin-top: 8px; }
 .mst-target-sum { font-size: 11px; color: var(--nc-text-soft); margin-top: 6px; }
+
+/* ===== Sprint 65B (task-113): Audio Metering GUI ===== */
+/* Namespaced .met-* and appended at the END of this file (the S47
+   collision-guard convention). No new @keyframes (the reduced-motion
+   roster stands) and NO width transition on the bar fill: the reading
+   updates discretely on ingest, so the bar simply repaints (the S43 motion
+   stance). The card reuses the house blocks (.card / .card-head /
+   .beats-info / .fld / .acb-preview-head / .acb-preview / .acb-actions /
+   .tb-spacer); only the meter rows + bars + scale/notes are new. */
+.met-readout { margin-top: 8px; }
+.met-row { margin-top: 8px; }
+.met-row-head {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+}
+.met-row-label { font-size: 11px; font-weight: 700; color: var(--nc-text-soft); }
+.met-row-val {
+  font-size: 12px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.met-bar {
+  height: 8px; margin-top: 4px; overflow: hidden;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.met-bar-fill { height: 100%; width: 0%; background: var(--nc-accent); }
+.met-scale {
+  display: flex; justify-content: space-between; margin-top: 2px;
+  font-size: 9.5px; color: var(--nc-text-muted);
+}
+.met-row-rms {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+  border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.met-row-note { font-size: 10px; color: var(--nc-text-muted); }
+.met-source { font-size: 11px; color: var(--nc-text-muted); margin-top: 8px; }
+/* The muted state: readMeter's null contract (a missing reading) dims the
+   row - the dash + empty bar already say "no reading"; never a fake zero. */
+.met-row.met-off .met-row-label, .met-row.met-off .met-row-val { color: var(--nc-text-muted); }

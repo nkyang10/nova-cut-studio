@@ -4911,3 +4911,235 @@ test('S64-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S65-B
+   Audio Metering GUI (task-113, research phase-8 deep audio): the Studio-panel
+   LUFS + peak meter on top of the S65-A engine (renderer/js/metering.js -
+   READ-ONLY). Static contract checks over index.html / app.js / style.css /
+   the catalogs / README, plus the engine behavior pins (the pure ESM engine
+   is imported directly). Documented decisions the pins enforce:
+     - SURFACE: a dedicated 📊 Audio meter card in the Studio panel's audio
+       surface, directly under the 🎚 Mastering chain card - the audio surface
+       reads Sound -> Ducking -> chain -> repair -> mastering -> METER (the
+       measurement capstone: every card above shapes the mix, this one
+       measures it; the house's other candidate was the transport bar).
+     - CONTRACT: the bars + readouts render readMeter(kind, text) over the
+       session measure text - { kind, lufs, peak, rms }, every value
+       number|null. NULL NEVER MEANS ZERO: a null field renders as a muted
+       dash + an empty bar (the LUFS row is ebur128-only by contract -
+       astats/volumedetect measure raw dBFS, never a fake LUFS; the RMS row
+       carries the per-kind note). Display scales (the GUI's own): LUFS bar
+       -40..-5 (the loudness.js product range), peak bar -60..0 dBFS.
+     - KIND: the picker offers METER_KINDS in registry order (runtime-built -
+       the registry is the single source of truth, the acb precedent).
+     - FEED SEAM: main.js has NO generic ffmpeg-analysis IPC (the
+       media:silences / media:scenes / media:colorstats handlers are
+       filter-specific with pre-parsed results - the S61-B measure seam found
+       the same; main.js/preload.js are out of this sprint's write scope), so
+       the meter ships with its OWN ?dev=1 ingest hook (ingestMeterReading -
+       the ingestLoudnessMeasure precedent) + the copyable meterArgs measure
+       contract. A dedicated meter IPC would run meterArgs via runProcess
+       (the media:silences pattern), return the raw stderr and feed the same
+       hook.
+     - STATE: session-local (metKind + metText + metSource), NOT project
+       state - no lifecycle reset, no store subscription, nothing persisted
+       (the loudMeasureText precedent). */
+
+const MET = await import('../renderer/js/metering.js');
+
+test('S65-B: the meter card exists, is labelled, and binds the METER_KINDS registry', () => {
+  // the fixed containers live in the Studio panel's audio surface (the
+  // documented placement); only these ids are declared (the kind options
+  // are runtime-built from the registry)
+  for (const id of ['met-card', 'met-kind', 'met-readout',
+    'met-lufs-row', 'met-lufs-val', 'met-lufs-fill', 'met-lufs-note',
+    'met-peak-row', 'met-peak-val', 'met-peak-fill',
+    'met-rms-row', 'met-rms-val', 'met-rms-note',
+    'met-source', 'met-contract', 'met-copy', 'met-clear']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // house placement: between the mastering card and the beat-sync card (the
+  // audio surface now reads Sound -> Ducking -> chain -> repair -> mastering
+  // -> meter; the S63-B/S64-B placement pins keep standing)
+  const iMst = html.indexOf('id="mst-card"');
+  const iMet = html.indexOf('id="met-card"');
+  const iBeats = html.indexOf('data-i18n="studio.beats"');
+  assert.ok(iMst > -1 && iMet > iMst && iBeats > iMet,
+    'the meter card rides between the mastering card and the beat-sync card');
+  // a11y: the readout region announces (the S59-B precedent); the kind
+  // picker is labelled + titled
+  assert.match(html, /id="met-readout" class="met-readout" aria-live="polite"/);
+  assert.match(html, /id="met-kind"[^>]*data-i18n-title="met\.kind\.title"/);
+  // the bars + scales are decorative (the numeric readouts carry the value)
+  assert.equal((html.match(/class="met-bar" aria-hidden="true"/g) || []).length, 2);
+  // the app imports the engine symbols (metering.js READ-ONLY): the
+  // registry + the argv shaper on a SECOND import statement (the S61-B pin
+  // owns the readMeter line byte-identically - the recipes.js precedent)
+  assert.match(appJs, /import \{ METER_KINDS, meterArgs \} from '\.\/metering\.js';/);
+  assert.match(appJs, /import \{ readMeter \} from '\.\/metering\.js';/);
+  // the wiring rides boot + one listener per control family
+  assert.match(appJs, /wireAudioMeter\(\);/);
+  assert.match(appJs, /\$\('met-kind'\)\.addEventListener\('change', e => \{ setMeterKind\(e\.target\.value\); \}\);/);
+  assert.match(appJs, /\$\('met-clear'\)\.addEventListener\('click', metClearNow\);/);
+  assert.match(appJs, /\$\('met-copy'\)\.addEventListener\('click', \(\) => \{ void metCopyContract\(\); \}\);/);
+  // the kind options come FROM the registry (METER_KINDS in registry order,
+  // built once per app session - the renderLoudChips precedent)
+  assert.match(appJs, /for \(const kind of METER_KINDS\) \{\s+const o = document\.createElement\('option'\);\s+o\.value = kind;/);
+  // the session starts at the first registry kind + the display scales are
+  // the documented constants (LUFS -40..-5 the loudness.js product range,
+  // peak -60..0 the conventional meter scale)
+  assert.match(appJs, /let metKind = METER_KINDS\[0\];/);
+  assert.match(appJs, /const MET_LUFS_SCALE = Object\.freeze\(\{ min: -40, max: -5 \}\);/);
+  assert.match(appJs, /const MET_PEAK_SCALE = Object\.freeze\(\{ min: -60, max: 0 \}\);/);
+  // the CSS rides the house tokens; no new keyframes + NO width transition
+  // on the bar fill (the reading updates discretely on ingest - the S43
+  // motion stance)
+  assert.match(css, /\.met-row \{/);
+  assert.match(css, /\.met-bar \{/);
+  assert.match(css, /\.met-bar-fill \{/);
+  const metCssSlice = css.slice(css.indexOf('/* ===== Sprint 65B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(metCssSlice.length > 0 && !metCssSlice.includes('@keyframes'),
+    'the meter card CSS adds no keyframes');
+  assert.ok(!metCssSlice.includes('transition'),
+    'the meter card CSS adds no transitions (discrete repaint on ingest)');
+});
+
+test('S65-B: the readout renders the readMeter contract - null never means zero', () => {
+  // the render reads the engine contract over the session text
+  assert.match(appJs, /const reading = metText !== null \? readMeter\(metKind, metText\) : null;/);
+  // the row renderer: null -> dash + empty bar + the muted class (the
+  // null-handling contract - a missing reading is never a zero)
+  assert.match(appJs, /val\.textContent = has \? `\$\{metDbText\(value\)\} \$\{unit\}` : metDash;/);
+  assert.match(appJs, /fill\.style\.width = \(has \? metBarPct\(value, scale\) : 0\) \+ '%';/);
+  assert.match(appJs, /row\.classList\.toggle\('met-off', !has\);/);
+  // the bar % clamps into the scale (out-of-range readings keep their exact
+  // numeric readout while the bar pins to the end)
+  assert.match(appJs, /const clamped = Math\.min\(scale\.max, Math\.max\(scale\.min, value\)\);/);
+  // the LUFS note rides the engine's unit split: shown only when a reading
+  // exists, the field is null and the kind is a raw-dBFS one (never a fake
+  // LUFS - astats/volumedetect carry no K-weighting)
+  assert.match(appJs, /lufsNote\.classList\.toggle\('hidden',\s+!\(reading && reading\.lufs === null && metKind !== 'ebur128'\)\);/);
+  // the RMS note is per-kind: ebur128 has no RMS at all, volumedetect's
+  // mean_volume is the documented time-averaged surrogate, astats is plain
+  assert.match(appJs, /reading && metKind === 'ebur128' \? t\('met\.note\.rms\.ebur128'\)/);
+  assert.match(appJs, /reading && metKind === 'volumedetect' \? t\('met\.note\.rms\.volumedetect'\)/);
+  // the typographic-minus readout (the loudDb house style)
+  assert.match(appJs, /return \(n < 0 \? '−' \+ Math\.abs\(n\) : String\(n\)\);/);
+  // the contract line is meterArgs over the session source (the GUI never
+  // hand-shapes a command and never runs a process)
+  assert.match(appJs, /contract\.textContent = `ffmpeg \$\{meterArgs\(metKind, metSource \|\| '<source>'\)\.join\(' '\)\}`;/);
+});
+
+test('S65-B: the feed seam + the dev hooks (ingestLoudnessMeasure stays last)', () => {
+  // the ingest seam: junk/empty text degrades to null (the meter's
+  // no-reading state), a source label is optional, and the hook reports
+  // whether the session now carries a reading
+  assert.match(appJs, /metText = \(typeof text === 'string' && text\.trim\(\) !== ''\) \? text : null;/);
+  assert.match(appJs, /metSource = \(typeof source === 'string' && source\.trim\(\) !== ''\) \? source\.trim\(\) : null;/);
+  assert.match(appJs, /function ingestMeterReading\(text, source\) \{/);
+  assert.match(appJs, /return metText !== null;\s*\}\s*\n\s*\/\/ The kind setter/);
+  // the kind setter is registry-validated (junk leaves the state untouched)
+  assert.match(appJs, /function setMeterKind\(kind\) \{\s+if \(typeof kind !== 'string' \|\| !METER_KINDS\.includes\(kind\)\) return false;/);
+  // the clear action: the noop stance when already empty, the toast after
+  assert.match(appJs, /if \(metText === null && metSource === null\) \{ toast\(t\('acb\.noop'\), 'info'\); return; \}/);
+  assert.match(appJs, /toast\(t\('met\.cleared'\), 'info', 2600\);/);
+  // ?dev=1 hooks: session inspection + the kind setter + the clear entry
+  // point + the meter ingest seam (automation parity)
+  assert.match(appJs, /getMeterSession: \(\) => \(\{/);
+  assert.match(appJs, /reading: metText !== null \? readMeter\(metKind, metText\) : null,/);
+  assert.match(appJs, /contract: meterArgs\(metKind, metSource \|\| '<source>'\)/);
+  assert.match(appJs, /setMeterKind,/);
+  assert.match(appJs, /clearMeterClick: metClearNow,/);
+  assert.match(appJs, /ingestMeterReading,/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S62-B/S63-B/S64-B pins ride it too)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  // the session is feed-driven, NOT project state: no store subscription +
+  // no lifecycle reset rides the meter (the loudMeasureText precedent)
+  assert.ok(!/metResetSession/.test(appJs), 'the meter session is not project state');
+  assert.match(appJs, /onLocaleChange\(\(\) => \{ renderMeterUI\(\); \}\);/);
+  // ENGINE behavior pins - the contract the UI renders (samples ride the
+  // metering.js header's documented capture format; the full parser suite
+  // lives in tests/metering.test.mjs)
+  assert.deepEqual([...MET.METER_KINDS], ['ebur128', 'astats', 'volumedetect']);
+  assert.deepEqual(Object.keys(MET.readMeter('ebur128', '')), ['kind', 'lufs', 'peak', 'rms']);
+  const ebSample = 't: 0.4  TARGET:-23 LUFS  M: -21.8 S: -21.7  I: -21.8 LUFS  FTPK: -18.1 dBFS TPK: -18.0 dBFS\n'
+    + 'Summary:\n  Integrated loudness:\n    I:          -21.8 LUFS\n  True peak:\n    Peak:      -18.0 dBFS\n';
+  assert.deepEqual(MET.readMeter('ebur128', ebSample),
+    { kind: 'ebur128', lufs: -21.8, peak: -18.0, rms: null }); // ebur128: no RMS, ever
+  const asSample = '[Parsed_astats_0 @ 000001c0e4bfa000] Channel: 1\n'
+    + '[Parsed_astats_0 @ 000001c0e4bfa000] Peak level dB: -3.2\n'
+    + '[Parsed_astats_0 @ 000001c0e4bfa000] RMS level dB: -12.5\n';
+  assert.deepEqual(MET.readMeter('astats', asSample),
+    { kind: 'astats', lufs: null, peak: -3.2, rms: -12.5 }); // never a fake LUFS
+  const vdSample = '[Parsed_volumedetect_0 @ 000001a2b5cfd000] n_samples: 44100\n'
+    + '[Parsed_volumedetect_0 @ 000001a2b5cfd000] max_volume: -3.2 dB\n'
+    + '[Parsed_volumedetect_0 @ 000001a2b5cfd000] mean_volume: -12.5 dB\n';
+  assert.deepEqual(MET.readMeter('volumedetect', vdSample),
+    { kind: 'volumedetect', lufs: null, peak: -3.2, rms: -12.5 }); // mean = the RMS surrogate
+  // junk never throws: every field null (the muted-dash path)
+  assert.deepEqual(MET.readMeter('ebur128', 'garbage'),
+    { kind: 'ebur128', lufs: null, peak: null, rms: null });
+  assert.equal(MET.readMeter('astats', 'garbage').lufs, null);
+  assert.equal(MET.readMeter('volumedetect', 'garbage').lufs, null);
+  // the argv shaper: the house analysis shape, frozen; with src it embeds
+  // the input pair (the media:silences order); unknown kind throws
+  assert.ok(Object.isFrozen(MET.meterArgs('ebur128')));
+  assert.deepEqual([...MET.meterArgs('ebur128')],
+    ['-hide_banner', '-af', 'ebur128=peak=true', '-f', 'null', '-']);
+  assert.deepEqual([...MET.meterArgs('volumedetect', 'x.mp4')],
+    ['-hide_banner', '-i', 'x.mp4', '-af', 'volumedetect', '-f', 'null', '-']);
+  assert.throws(() => MET.readMeter('nope', ''), /unknown meter kind/);
+});
+
+test('S65-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const metKeys = [
+    'met.title', 'met.hint', 'met.kind', 'met.kind.title',
+    'met.kind.ebur128', 'met.kind.astats', 'met.kind.volumedetect',
+    'met.lufs', 'met.peak', 'met.rms',
+    'met.note.nolufs', 'met.note.rms.ebur128', 'met.note.rms.volumedetect',
+    'met.source.line', 'met.contract',
+    'met.copy', 'met.copy.aria', 'met.copy.title',
+    'met.clear', 'met.clear.title', 'met.cleared',
+    'help.row.met', 'help.row.met.keys'
+  ];
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of metKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product terms (响度/峰值/电平表 - not
+  // transliterations; the FFmpeg filter names stay verbatim - locale-neutral
+  // like codec tokens) + the S43/S59 house quote style (no ASCII quotes) +
+  // no sprint tokens (the S43 whole-catalog gate)
+  const zh = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh['met.title'], '📊 音频电平表');
+  assert.ok(zh['met.kind.ebur128'].includes('响度'));
+  assert.ok(zh['met.peak'].includes('峰值'));
+  assert.ok(zh['met.rms'].includes('RMS'));
+  assert.ok(zh['met.note.nolufs'].includes('K 加权'));
+  assert.equal(zh['help.row.met.keys'], '工作室面板 → 📊 音频电平表');
+  const SQ = String.fromCharCode(34);
+  for (const k of metKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of metKeys) {
+    assert.ok(!tokenRe.test(I18N.CATALOGS.en[k]) && !tokenRe.test(zh[k]),
+      `no sprint tokens may leak into ${k}`);
+  }
+  // the source line interpolates the feed label (single-pass {source})
+  assert.ok(I18N.CATALOGS.en['met.source.line'].includes('{source}'));
+  assert.ok(zh['met.source.line'].includes('{source}'));
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.met'\), t\('help\.row\.met\.keys'\)\],/);
+  // the README grows the metering bullet (the feature list is the product
+  // surface record) + names the engine contract + the documented feed seam
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Audio metering GUI \(S65-B\)/);
+  assert.match(readme, /readMeter\(kind, text\)/);
+  assert.match(readme, /ingestMeterReading/);
+  assert.match(readme, /meterArgs/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});

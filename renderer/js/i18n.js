@@ -2765,7 +2765,40 @@ export const CATALOGS = {
     'mst.clear.title': 'Remove the applied master from the track (ONE undo step)',
     'export.mastering': 'mastering ×{tracks}',
     'help.row.mst': 'Mastering chain — the four named presets (podcast / music / voice / broadcast master) over the documented EQ → compressor → limiter → loudness workflow, with the composed masteringChainToFilters filter preview, the resolved target LUFS readout and an export-dialog target compose; 💾 Apply mastering persists the master on the track in ONE undo step',
-    'help.row.mst.keys': 'Studio · 🎚 Mastering chain'
+    'help.row.mst.keys': 'Studio · 🎚 Mastering chain',
+
+    // ----- Sprint 65B (task-113): Audio Metering GUI -----
+    // The Studio-panel measurement capstone on top of the S65-A metering
+    // engine (metering.js — READ-ONLY this sprint): the LUFS + peak bars and
+    // the RMS readout render readMeter(kind, text)'s { kind, lufs, peak, rms }
+    // contract over the raw FFmpeg measure output fed through the ?dev=1
+    // ingestMeterReading hook (no generic ffmpeg-analysis IPC exists — a
+    // dedicated meter IPC would feed the same hook). Null never means zero:
+    // a missing reading renders as a muted dash, and the raw-dBFS kinds
+    // never carry a LUFS (no K-weighting — never a fake one).
+    'met.title': '📊 Audio meter',
+    'met.hint': 'The measurement capstone of the audio surface: the LUFS and peak bars plus the RMS readout render the metering engine\'s readMeter(kind, text) contract over the raw FFmpeg measure output you feed in. Pick the kind that matches the capture — ebur128=peak=true for integrated LUFS + true peak, astats for sample peak + RMS level, volumedetect for the max/mean volume pair — and the card shows the exact meterArgs measure contract to run. Null never means zero: a missing reading renders as a muted dash (and astats/volumedetect never carry a LUFS — no K-weighting, never a fake one).',
+    'met.kind': 'Measure kind',
+    'met.kind.title': 'The FFmpeg filter the measure text comes from — ebur128 (integrated LUFS + true peak), astats (sample peak + RMS level) or volumedetect (max/mean volume)',
+    'met.kind.ebur128': 'EBU R128 loudness (ebur128)',
+    'met.kind.astats': 'Audio statistics (astats)',
+    'met.kind.volumedetect': 'Volume detect (volumedetect)',
+    'met.lufs': 'LUFS — integrated loudness',
+    'met.peak': 'Peak — true peak / sample peak',
+    'met.rms': 'RMS level',
+    'met.note.nolufs': 'ebur128 only: astats / volumedetect measure raw dBFS with no K-weighting, so this kind never carries a LUFS reading (the engine never fakes one).',
+    'met.note.rms.ebur128': 'ebur128 carries no RMS reading.',
+    'met.note.rms.volumedetect': 'volumedetect mean_volume is a time-averaged RMS-like surrogate — not K-weighted.',
+    'met.source.line': 'Reading source: {source}',
+    'met.contract': 'FFmpeg measure contract',
+    'met.copy': '⧉ Copy',
+    'met.copy.aria': 'Copy the measure contract',
+    'met.copy.title': 'Copy the exact FFmpeg measure command for the chosen kind to the clipboard',
+    'met.clear': '↺ Clear reading',
+    'met.clear.title': 'Drop the session reading and return the meter to its no-reading state',
+    'met.cleared': 'Meter reading cleared',
+    'help.row.met': 'Audio meter — the LUFS + peak bars and the RMS readout over the metering engine\'s readMeter(kind, text) contract (ebur128 / astats / volumedetect), with null → muted dash handling, per-kind unit notes and the exact meterArgs FFmpeg measure contract shown for the chosen kind; the feed is the ?dev=1 ingestMeterReading hook until a dedicated meter IPC lands (documented boundary)',
+    'help.row.met.keys': 'Studio · 📊 Audio meter'
   },
 
   'zh-CN': {
@@ -5480,7 +5513,38 @@ export const CATALOGS = {
     'mst.clear.title': '移除轨道上已应用的母带（单条撤销步骤）',
     'export.mastering': '母带 ×{tracks}',
     'help.row.mst': '母带链路 —— 四个命名预设（播客 / 音乐 / 配音 / 广播母带）走文档化的 EQ → 压缩器 → 限制器 → 响度工作流，带合成 masteringChainToFilters 滤镜预览、目标 LUFS 读数与导出响度目标合成；💾 应用母带把母带模型写入轨道（单条撤销步骤）',
-    'help.row.mst.keys': '工作室面板 → 🎚 母带链路'
+    'help.row.mst.keys': '工作室面板 → 🎚 母带链路',
+
+    // ----- Sprint 65B（task-113）：音频电平表 GUI -----
+    // 音频表面的测量收尾，构建在 S65-A 电平引擎（metering.js —— 本冲刺
+    // 只读）之上：LUFS + 峰值两条表针与 RMS 读数按 readMeter(kind, text)
+    // 的契约渲染喂入的原始 FFmpeg 测量输出，馈入走 ?dev=1 的
+    // ingestMeterReading 钩子（没有通用的 ffmpeg 分析 IPC —— 专用的电平表
+    // IPC 落地后也会喂同一个钩子）。空读数绝不是零：缺失的读数渲染为
+    // 灰色短横线，原始 dBFS 的类型永远不带 LUFS（无 K 加权 —— 绝不伪造）。
+    'met.title': '📊 音频电平表',
+    'met.hint': '音频表面的测量收尾：LUFS 与峰值两条表针加 RMS 读数，按电平引擎 readMeter(kind, text) 的契约渲染你喂入的原始 FFmpeg 测量输出。选好与采集对应的类型 —— ebur128=peak=true 给综合响度 + 真实峰值，astats 给采样峰值 + RMS 电平，volumedetect 给最大 / 平均音量 —— 卡片会列出要运行的 meterArgs 测量命令。空读数绝不是零：缺失的读数渲染为灰色短横线（astats / volumedetect 永远不带 LUFS —— 无 K 加权，绝不伪造）。',
+    'met.kind': '测量类型',
+    'met.kind.title': '测量文本来自哪个 FFmpeg 滤镜 —— ebur128（综合响度 + 真实峰值）、astats（采样峰值 + RMS 电平）或 volumedetect（最大 / 平均音量）',
+    'met.kind.ebur128': 'EBU R128 响度（ebur128）',
+    'met.kind.astats': '音频统计（astats）',
+    'met.kind.volumedetect': '音量检测（volumedetect）',
+    'met.lufs': 'LUFS —— 综合响度',
+    'met.peak': '峰值 —— 真实峰值 / 采样峰值',
+    'met.rms': 'RMS 电平',
+    'met.note.nolufs': '仅 ebur128：astats / volumedetect 测量的是无 K 加权的原始 dBFS，因此该类型永远不带 LUFS 读数（引擎绝不伪造）。',
+    'met.note.rms.ebur128': 'ebur128 不带 RMS 读数。',
+    'met.note.rms.volumedetect': 'volumedetect 的 mean_volume 是时间平均的 RMS 近似替代 —— 无 K 加权。',
+    'met.source.line': '读数来源：{source}',
+    'met.contract': 'FFmpeg 测量命令契约',
+    'met.copy': '⧉ 复制',
+    'met.copy.aria': '复制测量命令契约',
+    'met.copy.title': '把所选类型的精确 FFmpeg 测量命令复制到剪贴板',
+    'met.clear': '↺ 清除读数',
+    'met.clear.title': '丢弃会话读数，让电平表回到无读数状态',
+    'met.cleared': '电平表读数已清除',
+    'help.row.met': '音频电平表 —— 电平引擎 readMeter(kind, text) 契约之上的 LUFS + 峰值表针与 RMS 读数（ebur128 / astats / volumedetect），空读数 → 灰色短横线、按类型标注单位说明，并列出所选类型的 meterArgs FFmpeg 测量命令契约；在专用电平表 IPC 落地之前，馈入走 ?dev=1 的 ingestMeterReading 钩子（文档化边界）',
+    'help.row.met.keys': '工作室面板 → 📊 音频电平表'
   }
 };
 

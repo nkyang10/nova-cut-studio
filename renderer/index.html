@@ -476,6 +476,80 @@
           </div>
         </div>
 
+        <!-- Sprint 65B (task-113): Audio Metering GUI on top of the S65-A
+             engine (renderer/js/metering.js - READ-ONLY: METER_KINDS,
+             METER_FILTERS, meterArgs, readMeter, parseEbur128/parseAstats/
+             parseVolumedetect). SURFACE DECISION (documented): the meter
+             rides the Studio panel's audio surface as its own card, directly
+             under the 🎚 Mastering chain card - the audio surface reads
+             Sound -> Ducking -> chain -> repair -> mastering -> METER (the
+             measurement capstone: every card above shapes the mix, this one
+             measures it; the house's other candidate was the transport bar,
+             and the card wins because the meter needs the kind picker + the
+             bars + the contract + the source lines). The three readout rows
+             render readMeter(kind, text)'s { kind, lufs, peak, rms }
+             contract - NULL NEVER MEANS ZERO: a null field renders as a
+             muted dash + an empty bar (the LUFS row is ebur128-only by
+             contract - astats/volumedetect measure raw dBFS, no
+             K-weighting, never a fake LUFS; the RMS row carries the
+             per-kind note). The kind options are runtime-built from
+             METER_KINDS (the registry is the single source of truth, the
+             acb precedent); the contract line is meterArgs(kind, source) -
+             the exact FFmpeg argv a future measure IPC would splice (the
+             GUI never runs a process; the line is copyable so the user can
+             run it and feed the stderr back through the ingest seam).
+             FEED SEAM (documented loudly): main.js has NO generic
+             ffmpeg-analysis IPC - media:silences / media:scenes /
+             media:colorstats are filter-specific handlers with pre-parsed
+             results (the S61-B measure seam found the same) - so the
+             ?dev=1 ingestMeterReading hook feeds the meter (the
+             ingestLoudnessMeasure precedent) until a dedicated meter IPC
+             lands; main.js/preload.js are out of this sprint's write scope.
+             The session is feed-driven (NOT project state - no lifecycle
+             reset, no store subscription, nothing persisted, the
+             loudMeasureText precedent). -->
+        <div class="card" id="met-card">
+          <div class="card-head" data-i18n="met.title">📊 Audio meter</div>
+          <div class="beats-info" data-i18n="met.hint">The measurement capstone of the audio surface: the LUFS and peak bars plus the RMS readout render the metering engine's readMeter(kind, text) contract over the raw FFmpeg measure output you feed in. Pick the kind that matches the capture - ebur128=peak=true for integrated LUFS + true peak, astats for sample peak + RMS level, volumedetect for the max/mean volume pair - and the card shows the exact meterArgs measure contract to run. Null never means zero: a missing reading renders as a muted dash (and astats/volumedetect never carry a LUFS - no K-weighting, never a fake one).</div>
+          <label class="fld"><span data-i18n="met.kind">Measure kind</span>
+            <select id="met-kind" data-i18n-title="met.kind.title" title="The FFmpeg filter the measure text comes from — ebur128 (integrated LUFS + true peak), astats (sample peak + RMS level) or volumedetect (max/mean volume)"></select>
+          </label>
+          <div id="met-readout" class="met-readout" aria-live="polite">
+            <div class="met-row" id="met-lufs-row">
+              <div class="met-row-head">
+                <span class="met-row-label" data-i18n="met.lufs">LUFS — integrated loudness</span>
+                <b class="met-row-val" id="met-lufs-val">—</b>
+              </div>
+              <div class="met-bar" aria-hidden="true"><div class="met-bar-fill" id="met-lufs-fill"></div></div>
+              <div class="met-scale" aria-hidden="true"><span>−40</span><span>−5 LUFS</span></div>
+              <div id="met-lufs-note" class="met-row-note hidden" data-i18n="met.note.nolufs"></div>
+            </div>
+            <div class="met-row" id="met-peak-row">
+              <div class="met-row-head">
+                <span class="met-row-label" data-i18n="met.peak">Peak — true peak / sample peak</span>
+                <b class="met-row-val" id="met-peak-val">—</b>
+              </div>
+              <div class="met-bar" aria-hidden="true"><div class="met-bar-fill" id="met-peak-fill"></div></div>
+              <div class="met-scale" aria-hidden="true"><span>−60</span><span>0 dBFS</span></div>
+            </div>
+            <div class="met-row met-row-rms" id="met-rms-row">
+              <span class="met-row-label" data-i18n="met.rms">RMS level</span>
+              <b class="met-row-val" id="met-rms-val">—</b>
+              <span id="met-rms-note" class="met-row-note"></span>
+            </div>
+          </div>
+          <div id="met-source" class="met-source"></div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="met.contract">FFmpeg measure contract</span>
+            <button id="met-copy" class="mini" data-i18n="met.copy" data-i18n-aria="met.copy.aria" data-i18n-title="met.copy.title" title="Copy the exact FFmpeg measure command for the chosen kind to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="met-contract" class="acb-preview"></code>
+          <div class="acb-actions">
+            <span class="tb-spacer"></span>
+            <button id="met-clear" class="mini pill" data-i18n="met.clear" data-i18n-title="met.clear.title" title="Drop the session reading and return the meter to its no-reading state">↺ Clear reading</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
           <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>

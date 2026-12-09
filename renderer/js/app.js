@@ -302,6 +302,19 @@ import {
   MASTERING_PRESETS, MASTERING_PRESET_IDS, applyMasteringTarget,
   masteringChainToFilters
 } from './mastering.js';
+// Sprint 65B (task-113): the S65-A Audio Metering engine
+// (renderer/js/metering.js - READ-ONLY this sprint; dependency-free pure
+// ESM, commit 7d79ef3). METER_KINDS is the frozen registry the kind picker
+// offers (ebur128 / astats / volumedetect - the single source of truth, the
+// acb precedent); meterArgs(kind, src?) shapes the exact FFmpeg argv that
+// produces each reading (the house -hide_banner -i src -af filter -f null -
+// shape - the measure-contract line renders it and a future measure IPC
+// would splice it; the GUI never runs a process). readMeter (the S61-B
+// import above, untouched) stays the ONE display contract the meter rows
+// render: { kind, lufs, peak, rms }, every value number|null. (A second
+// import statement on purpose: the S61-B pin owns the readMeter line above
+// byte-identically - the recipes.js precedent.)
+import { METER_KINDS, meterArgs } from './metering.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -8429,6 +8442,221 @@ function wireMasteringChain() {
   onLocaleChange(() => { renderMstAll(); });
 }
 
+// ---------- audio meter (Sprint 65B, task-113) ----------
+// The Audio Metering GUI on top of the S65-A engine (renderer/js/metering.js
+// - READ-ONLY). DESIGN DECISIONS (documented):
+//   - SURFACE (house placement): the meter rides the Studio panel's audio
+//     surface as its own 📊 Audio meter card, directly under the 🎚
+//     Mastering chain card - the audio surface reads Sound -> Ducking ->
+//     chain -> repair -> mastering -> METER: every card above shapes the
+//     mix, this one measures it (the measurement capstone). The house's two
+//     candidates were this or the transport bar; the Studio card wins
+//     because the meter needs the kind picker + the bars + the contract
+//     line + the source line, and the transport bar is a playback strip.
+//   - CONTRACT: the bars + readouts render readMeter(kind, text) over the
+//     session measure text - { kind, lufs, peak, rms }, every value
+//     number|null. NULL NEVER MEANS ZERO: a null field renders as a muted
+//     dash + an empty bar. The LUFS row is ebur128-only BY CONTRACT
+//     (astats/volumedetect measure raw dBFS, no K-weighting - the engine
+//     never fakes a LUFS, so those kinds render a muted LUFS row + the
+//     documented note); the RMS row carries the per-kind note too
+//     (volumedetect's mean_volume is a time-averaged RMS-like surrogate,
+//     ebur128 has no RMS at all). Display scales (the GUI's own - the
+//     engine values stay plain numbers everywhere): LUFS bar -40..-5 (the
+//     loudness.js product range), peak bar -60..0 dBFS (the conventional
+//     meter scale); out-of-range readings clamp to the bar ends while the
+//     numeric readout keeps the exact value.
+//   - KIND: the picker offers METER_KINDS in registry order (runtime-built
+//     - the registry is the single source of truth, the acb precedent);
+//     the contract line shows meterArgs(kind, source) - the exact FFmpeg
+//     argv a future measure IPC would splice (the GUI NEVER runs a
+//     process; the line is copyable so the user can run it and feed the
+//     stderr back through the ingest seam).
+//   - FEED SEAM (documented loudly - main.js/preload.js are OUT of this
+//     sprint's write scope): main.js has NO generic ffmpeg-analysis IPC -
+//     media:silences / media:scenes / media:colorstats are filter-specific
+//     handlers with pre-parsed results (the S61-B measure seam found the
+//     same), so the meter ships with its OWN ?dev=1 ingest hook
+//     (ingestMeterReading(text, source?), the ingestLoudnessMeasure
+//     precedent). A dedicated meter IPC would (a) run meterArgs(kind, src)
+//     via runProcess (the media:silences pattern), (b) return the raw
+//     stderr and (c) feed this same hook. The S61-B loudness-measure text
+//     (ingestLoudnessMeasure) is the SAME ebur128 stderr a future measure
+//     IPC runs - the two hooks stay independent surfaces (a self-contained
+//     diff); feed both when both readouts should show.
+//   - STATE: session-local (metKind + metText + metSource), NOT project
+//     state - the measurement describes a captured file, not the project
+//     (the loudMeasureText precedent: no project-lifecycle reset, no store
+//     subscription, nothing persisted).
+let metKind = METER_KINDS[0];   // the selected measure kind (session-local)
+let metText = null;             // the raw FFmpeg measure text (the dev ingest hook feeds it)
+let metSource = null;           // the display label for what the reading was captured from
+
+// Display scales (documented above): the LUFS bar rides the loudness.js
+// product range, the peak bar the conventional -60..0 dBFS meter scale.
+const MET_LUFS_SCALE = Object.freeze({ min: -40, max: -5 });
+const MET_PEAK_SCALE = Object.freeze({ min: -60, max: 0 });
+
+// Literal key map (the i18n.test t() scan reads literal keys only - the
+// LOUD_PLATFORM_KEYS precedent): registry kind -> catalog key. A kind
+// outside the map can only arrive through junk input the picker never
+// sends; it falls back to the first registry kind's label.
+const MET_KIND_KEYS = Object.freeze({
+  ebur128: 'met.kind.ebur128', astats: 'met.kind.astats',
+  volumedetect: 'met.kind.volumedetect'
+});
+const metKindLabel = (kind) => t(MET_KIND_KEYS[kind] || MET_KIND_KEYS.ebur128);
+
+// The readout formatting: typographic-minus dB (the loudDb house style) +
+// the null dash. A null/non-finite value is NEVER a zero reading.
+const metDash = '—';
+function metDbText(n) {
+  if (!Number.isFinite(n)) return metDash;
+  return (n < 0 ? '−' + Math.abs(n) : String(n));
+}
+// Bar fill % for a reading over a scale (clamped; null -> 0).
+function metBarPct(value, scale) {
+  if (!Number.isFinite(value)) return 0;
+  const span = scale.max - scale.min;
+  const clamped = Math.min(scale.max, Math.max(scale.min, value));
+  return Math.round(((clamped - scale.min) / span) * 1000) / 10;
+}
+
+// One meter row: the numeric readout + the bar fill + the muted state (the
+// null-handling contract - a missing reading dims the row, never zeroes it).
+function metSetRow(rowId, valId, fillId, value, scale, unit) {
+  const row = $(rowId), val = $(valId), fill = $(fillId);
+  if (!row || !val || !fill) return;
+  const has = Number.isFinite(value);
+  val.textContent = has ? `${metDbText(value)} ${unit}` : metDash;
+  fill.style.width = (has ? metBarPct(value, scale) : 0) + '%';
+  row.classList.toggle('met-off', !has);
+}
+
+// The kind picker: runtime-built from the frozen registry (built once per
+// app session - the renderLoudChips precedent).
+function renderMetKindOptions() {
+  const sel = $('met-kind');
+  if (!sel || sel.childElementCount) return;
+  for (const kind of METER_KINDS) {
+    const o = document.createElement('option');
+    o.value = kind;
+    o.textContent = metKindLabel(kind);
+    sel.appendChild(o);
+  }
+  sel.value = metKind;
+}
+
+// Session state -> DOM: the three readout rows over readMeter's contract,
+// the per-kind notes, the source line and the measure contract. The notes
+// ride the engine's documented unit split (met.note.nolufs for the raw-dBFS
+// kinds, met.note.rms.* for the RMS surrogates).
+function renderMeterUI() {
+  renderMetKindOptions();
+  const sel = $('met-kind');
+  if (sel && sel.value !== metKind) sel.value = metKind;
+  const reading = metText !== null ? readMeter(metKind, metText) : null;
+  metSetRow('met-lufs-row', 'met-lufs-val', 'met-lufs-fill',
+    reading ? reading.lufs : null, MET_LUFS_SCALE, 'LUFS');
+  metSetRow('met-peak-row', 'met-peak-val', 'met-peak-fill',
+    reading ? reading.peak : null, MET_PEAK_SCALE, 'dBFS');
+  const rmsRow = $('met-rms-row');
+  const rmsVal = $('met-rms-val');
+  const rmsNote = $('met-rms-note');
+  const hasRms = !!(reading && Number.isFinite(reading.rms));
+  if (rmsVal) rmsVal.textContent = hasRms ? `${metDbText(reading.rms)} dBFS` : metDash;
+  if (rmsRow) rmsRow.classList.toggle('met-off', !hasRms);
+  if (rmsNote) {
+    rmsNote.textContent = reading && metKind === 'ebur128' ? t('met.note.rms.ebur128')
+      : (reading && metKind === 'volumedetect' ? t('met.note.rms.volumedetect') : '');
+  }
+  const lufsNote = $('met-lufs-note');
+  if (lufsNote) {
+    lufsNote.classList.toggle('hidden',
+      !(reading && reading.lufs === null && metKind !== 'ebur128'));
+  }
+  const src = $('met-source');
+  if (src) src.textContent = metSource ? t('met.source.line', { source: metSource }) : '';
+  const contract = $('met-contract');
+  if (contract) {
+    // meterArgs shapes the argv (the GUI never hand-shapes a command); the
+    // source placeholder keeps the line runnable-looking without a capture.
+    contract.textContent = `ffmpeg ${meterArgs(metKind, metSource || '<source>').join(' ')}`;
+  }
+}
+
+// ↺ Clear: drops the session reading (the kind selection stays - it is a UI
+// preference, not a reading; already empty -> the acb.noop stance).
+function metClearNow() {
+  if (metText === null && metSource === null) { toast(t('acb.noop'), 'info'); return; }
+  metText = null;
+  metSource = null;
+  renderMeterUI();
+  toast(t('met.cleared'), 'info', 2600);
+}
+
+// Copy: the contract is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C
+// (the mstCopyPreview pattern).
+async function metCopyContract() {
+  const el = $('met-contract');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2200);
+  } catch (e) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast(t('acb.copy.select'), 'info', 3200);
+    } catch (e2) {
+      toast(t('acb.copy.fail'), 'warn');
+    }
+  }
+}
+
+// ?dev=1 ingest seam (THE documented feed): feed raw FFmpeg measure output
+// (the stderr of meterArgs(kind, src) - ebur128 / astats / volumedetect)
+// and the meter renders the reading immediately; source is an optional
+// display label for what the reading was captured from (a media name, an
+// export path...). Returns true when the session now carries a reading.
+// A dedicated meter IPC (main.js/preload.js - out of this sprint's write
+// scope) will feed the same hook: it runs meterArgs over runProcess (the
+// media:silences pattern) and hands the raw stderr here.
+function ingestMeterReading(text, source) {
+  metText = (typeof text === 'string' && text.trim() !== '') ? text : null;
+  metSource = (typeof source === 'string' && source.trim() !== '') ? source.trim() : null;
+  renderMeterUI();
+  return metText !== null;
+}
+
+// The kind setter (registry-validated - the dev hook and the select ride
+// the same path; junk leaves the state untouched).
+function setMeterKind(kind) {
+  if (typeof kind !== 'string' || !METER_KINDS.includes(kind)) return false;
+  metKind = kind;
+  renderMeterUI();
+  return true;
+}
+
+function wireAudioMeter() {
+  if (!$('met-card')) return; // the card ships with the Studio panel; guard
+  renderMetKindOptions();
+  $('met-kind').addEventListener('change', e => { setMeterKind(e.target.value); });
+  $('met-clear').addEventListener('click', metClearNow);
+  $('met-copy').addEventListener('click', () => { void metCopyContract(); });
+  // the session is feed-driven (NO store subscription - it is not project
+  // state, the loudMeasureText precedent) + locale switches (the
+  // t()-driven DOM)
+  onLocaleChange(() => { renderMeterUI(); });
+  renderMeterUI();
+}
+
 // ---------- auto cut (silence / dead air removal) ----------
 // Sprint 29B (task-64): Auto Cut Review Flow. The dialog is a two-pane review
 // surface on top of the S29-A engine:
@@ -16149,6 +16377,8 @@ function openHelp() {
       [t('help.row.arp'), t('help.row.arp.keys')],
       // Sprint 64B (task-112): Mastering Chain GUI (N40 workflow + composed filter preview + target compose)
       [t('help.row.mst'), t('help.row.mst.keys')],
+      // Sprint 65B (task-113): Audio Metering GUI (LUFS + peak meters over the readMeter contract)
+      [t('help.row.met'), t('help.row.met.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -21502,6 +21732,7 @@ async function boot() {
   wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
   wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
   wireMasteringChain();  // Sprint 64B (task-112): Mastering chain card (preset picker + S61 target compose + live filter preview + apply/clear)
+  wireAudioMeter();      // Sprint 65B (task-113): Audio meter card (LUFS + peak bars + RMS readout over readMeter's contract + the meterArgs measure contract + the ingest seam)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
@@ -21908,6 +22139,22 @@ async function boot() {
       },
       applyMasteringClick: mstApplyNow,
       clearMasteringClick: mstClearNow,
+      // Sprint 65B (task-113): audio meter GUI - session inspection + the
+      // registry-validated kind setter + the clear entry point + the meter
+      // ingest seam (the meter's feed until a dedicated meter IPC lands -
+      // main.js/preload.js are out of this sprint's write scope; the
+      // contract key mirrors the card's contract line). ingestLoudnessMeasure
+      // below stays the last key - its pin stands.
+      getMeterSession: () => ({
+        kind: metKind,
+        source: metSource,
+        hasText: metText !== null,
+        reading: metText !== null ? readMeter(metKind, metText) : null,
+        contract: meterArgs(metKind, metSource || '<source>')
+      }),
+      setMeterKind,
+      clearMeterClick: metClearNow,
+      ingestMeterReading,
       ingestLoudnessMeasure
     };
   }
