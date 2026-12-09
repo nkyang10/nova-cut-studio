@@ -7,9 +7,9 @@
 //     name: string, description?: string,
 //     steps: [ { op: string, args: object }, ... ] }
 //
-// Pure ESM: no DOM, no node: imports (only ./util.js, ./presets.js and
-// ./validate.js, which are themselves dependency-free). The executor is
-// host-injected: executeRecipe(projectApi, recipe) calls projectApi.run(op,
+// Pure ESM: no DOM, no node: imports (only ./util.js, ./presets.js,
+// ./validate.js and ./covers.js - all dependency-free themselves). The
+// executor is host-injected: executeRecipe(projectApi, recipe) calls projectApi.run(op,
 // args) once per step; the CLI maps ops onto its existing command handlers, so
 // a recipe step behaves exactly like running the matching command by hand.
 //
@@ -19,8 +19,11 @@
 // range-checked against the CLI flag contract it mirrors.
 
 import { TRANSITION_LIST, FIT_IDS } from './util.js';
-import { PRESET_IDS, CAPTION_STYLE_IDS } from './presets.js';
+import { PRESET_IDS, CAPTION_STYLE_IDS, BRAND_PALETTE_IDS } from './presets.js';
 import { MAX_TIME, BRAND_CORNERS, VOICE_PRESETS, CAPTION_ANIMATIONS } from './validate.js';
+// Sprint 25: the cover-generate op validates against the Cover Studio engine's
+// real catalogues (covers.js is pure ESM and dependency-free like the others).
+import { COVER_TEMPLATE_IDS, COVER_SIZE_IDS } from './covers.js';
 
 export const RECIPE_FORMAT = 'novacut-recipe';
 export const RECIPE_VERSION = 1;
@@ -242,6 +245,50 @@ const OP_SPECS = {
       'max-cut': { type: 'number', min: 0, exclusiveMin: true, doc: 'maximum cut length (s)' }
     }
   },
+  // ---- Sprint 25 engine ops (filler-clean / shorts-materialize / cover-generate / broll-suggest) ----
+  'filler-clean': {
+    doc: 'Transcript filler cleanup (transcript-clean command, Sprint 21A engine): build the transcript model from the caption cues, detect filler words and long pauses, and cut them out of the timeline like autocut cuts silences. FFmpeg-free. Needs cues with words (exit 2 otherwise); locked tracks stay untouched.',
+    args: {
+      fillers: { type: 'string', doc: '"en,zh" language ids or a csv list of literal filler words (default: both built-in lists)' },
+      'min-pause': { type: 'number', min: 0, doc: 'flag same-cue silence gaps >= S seconds as pause candidates (default 0.4)' },
+      pad: { type: 'number', min: 0, doc: 'seconds of audio kept around each cut (default 0.05)' }
+    }
+  },
+  'shorts-materialize': {
+    doc: 'Apply the planned Shorts to the project as new video tracks (shorts --materialize semantics, Sprint 24A pipeline): one track per short named after its suggested title, clips contiguous from 0, 9:16 reframe fit per clip (blur by default when the project aspect differs from 1080x1920). Planning flags mirror the shorts command; a project with no plannable highlights simply creates no tracks.',
+    args: {
+      count: { type: 'integer', min: 1, max: 64, doc: 'number of shorts to plan (default 3)' },
+      'target-sec': { type: 'number', min: 0, exclusiveMin: true, doc: 'target short length in seconds (default 50)' },
+      'min-sec': { type: 'number', min: 0, doc: 'minimum short length in seconds (default 15)' },
+      'max-sec': { type: 'number', min: 0, exclusiveMin: true, doc: 'maximum short length in seconds (default 90)' },
+      fit: { type: 'string', enum: ['blur', 'cover'], doc: 'reframe fit override (default: blur when the aspects differ)' }
+    }
+  },
+  'cover-generate': {
+    doc: 'Build a cover plan (covers command, Sprint 14A engine). Covers are DELIVERABLES, not project state: this op validates the options and returns the buildCoverPlan JSON in the step result (data.plan / data.variants); it never writes the project. "variants" (1..5) returns a deterministic A/B variant set instead of one plan.',
+    args: {
+      template: { type: 'string', enum: COVER_TEMPLATE_IDS, doc: `cover template (${COVER_TEMPLATE_IDS.join('|')})` },
+      size: { type: 'string', enum: COVER_SIZE_IDS, doc: `platform size (${COVER_SIZE_IDS.join('|')})` },
+      headline: { type: 'string', maxLen: 60, doc: 'headline text (<= 60 code points; the engine caps it)' },
+      subtext: { type: 'string', maxLen: 48, doc: 'supporting line (<= 48 code points)' },
+      number: { type: 'string', maxLen: 24, doc: 'big-number numeral (digits/%/./+; the engine sanitizes + caps it)' },
+      palette: { type: 'string', enum: BRAND_PALETTE_IDS, doc: `brand palette id (${BRAND_PALETTE_IDS.join('|')})` },
+      variant: { type: 'integer', min: 0, max: 1e6, doc: 'single-plan A/B variant index (odd -> mirrored layout + accent above)' },
+      before: { type: 'string', maxLen: 24, doc: 'split-compare left panel label' },
+      after: { type: 'string', maxLen: 24, doc: 'split-compare right panel label' },
+      caption: { type: 'string', maxLen: 48, doc: 'big-number caption line' },
+      variants: { type: 'integer', min: 1, max: 5, doc: 'emit a deterministic A/B variant set of this many plans instead of one' }
+    }
+  },
+  'broll-suggest': {
+    doc: 'Read-only B-roll suggestion (mediaorg suggestBroll, Sprint 18B engine): rated video/image media candidates for covering short shots/gaps, sorted rating desc + name asc. Never writes the project - the candidates ride in the step result (data.candidates).',
+    args: {
+      'rating-min': { type: 'number', min: 0, max: 5, doc: 'quality floor 0..5 (default 3; unrated media never matches)' },
+      limit: { type: 'integer', min: 1, max: 100, doc: 'max candidates (default 5)' },
+      kinds: { type: 'string[]', enum: ['video', 'image'], doc: 'media kinds to consider (default video+image - the B-roll lane is visual)' },
+      'exclude-media-ids': { type: 'string[]', doc: 'media ids to leave out (e.g. the gap\'s own source media)' }
+    }
+  },
   'template-insert': {
     doc: 'v1 placeholder (not yet executable): insert a title-card/template pack.',
     noop: true,
@@ -257,6 +304,7 @@ const OP_SPECS = {
 const OP_ORDER = [
   'preset', 'import', 'add', 'split', 'trim', 'move', 'props', 'transition', 'delete',
   'subtitle-add', 'subtitle-import', 'subtitle-style', 'marker', 'brand', 'mix', 'autocut',
+  'filler-clean', 'shorts-materialize', 'cover-generate', 'broll-suggest',
   'template-insert', 'scenes-info'
 ];
 
@@ -505,6 +553,21 @@ export const BUILTIN_RECIPES = {
     description: 'Ducking + loudness normalisation + noise removal for a clean voice-over bed.',
     steps: [
       { op: 'mix', args: { ducking: true, loudnorm: true, 'noise-remove': true } }
+    ]
+  },
+  // Sprint 25: the content-free half of the repurposing workflow. Content-
+  // dependent packs (e.g. a filler-clean talking-head pack) deliberately stay
+  // OUT of the built-in set - they are documented as copy-pasteable .ncrecipe
+  // files in docs/AGENT-MCP.md instead, because the built-ins must run on ANY
+  // project (empty included): planShorts on an empty timeline yields 0 shorts,
+  // so materializing is a no-op and the pack still exits 0.
+  'shorts-repurpose-pack': {
+    format: RECIPE_FORMAT,
+    version: RECIPE_VERSION,
+    name: 'Shorts Repurpose Pack',
+    description: 'Plans highlight Shorts from the timeline and materializes each one as its own 9:16 reframe video track (shorts --materialize semantics). Runs on any project: no clip ids, no ffmpeg - a project with no plannable highlights simply creates no tracks.',
+    steps: [
+      { op: 'shorts-materialize', args: { count: 3, 'target-sec': 50, 'min-sec': 15, 'max-sec': 90 } }
     ]
   }
 };

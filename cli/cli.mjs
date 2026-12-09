@@ -145,6 +145,27 @@ try {
   feedbackLib = await import(pathToFileURL(CORE + 'feedback.js').href);
 } catch { /* optional module */ }
 
+// Cover Studio engine (renderer/js/covers.js, Sprint 14A; headless surface
+// added in Sprint 25). Loaded optionally like the engines above: `covers` then
+// reports "cover module unavailable" (exit 2) instead of taking down every
+// other command at startup. Pure + deterministic; the recipe cover-generate
+// step dispatches through the same command.
+let coversLib = null;
+try {
+  coversLib = await import(pathToFileURL(CORE + 'covers.js').href);
+} catch { /* optional module */ }
+
+// Media & Project Organization engine (renderer/js/mediaorg.js, Sprint 18A;
+// recipe surface added in Sprint 25). Loaded optionally like the engines
+// above: the recipe broll-suggest step then reports "media-organization module
+// unavailable" (exit 2). There is deliberately NO `mediaorg` CLI command (the
+// agent-facing gap is documented in docs/AGENT-MCP.md): the engine's query
+// helpers are consumed by the GUI and by the read-only recipe step.
+let mediaorgLib = null;
+try {
+  mediaorgLib = await import(pathToFileURL(CORE + 'mediaorg.js').href);
+} catch { /* optional module */ }
+
 // Encoder catalog engine (renderer/js/encoders.js, Sprint 11A; wired into the
 // export surface by Sprint 15B task-32). exporter.js imports it statically, so
 // a working install always has it; loaded optionally here anyway so an older
@@ -185,7 +206,7 @@ const COMMANDS = [
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'transcript-import', 'transcript-clean', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
-  'sfx', 'tts', 'shorts', 'recipe'
+  'sfx', 'tts', 'shorts', 'recipe', 'covers'
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -614,7 +635,9 @@ function cmdHelp() {
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --encoder hevc --encoder-preset fast',
       'node cli/cli.mjs recipe --list',
       'node cli/cli.mjs recipe --check my-pack.ncrecipe',
-      'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run'
+      'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run',
+      'node cli/cli.mjs covers --template bold-banner --size youtube --headline "10 Tips Tonight" --palette candy',
+      'node cli/cli.mjs covers --headline "10 Tips Tonight" --variants 3'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
@@ -632,7 +655,8 @@ function cmdHelp() {
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; plain planning is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
       'shorts Sprint 24A (Repurposing Pipeline): --materialize applies each planned short to the project as its own new video track (GUI semantics mirrored: track named after the suggested title, clips contiguous from 0, speed/volume/opacity/muted/transform copied from the source clip, duration clamped to the remaining media source, missing media skips the sub-range with a warning); each materialized clip gets its 9:16 reframe fit from the pipeline plan - blur by default when the project aspect differs from the 1080x1920 target, cover crops, --fit blur|cover overrides. Saves unless --no-save; --dry-run previews the counts (materialized.applied=false) without writing. --export-queue emits per-short export job specs into data.jobs ({order,targetName,score,start,end,duration,suggestedTitle,captionStyle,clips:[{clipId,start,duration,inPoint,fit,transform?}],exportSpec:{targetName,width,height,fps,codec:"auto"},warnings}) - actual queue execution is GUI-side (the export queue owns rendering; the CLI never renders jobs). data shape: { shorts, summary, materialized?, jobs?, warnings }.',
       'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
-      'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip.'
+      'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip. Sprint 25 added four engine ops: filler-clean (the transcript-clean command: filler/pause cuts planned from the caption transcript; args fillers/min-pause/pad), shorts-materialize (shorts --materialize: apply the planned shorts as 9:16 reframe tracks; args count/target-sec/min-sec/max-sec/fit), cover-generate (the covers command: the cover plan rides in the STEP RESULT - covers are deliverables, not project state, and nothing is written; args template/size/headline/subtext/number/palette/variant/before/after/caption/variants) and broll-suggest (mediaorg suggestBroll: read-only rated B-roll candidates from the media library; args rating-min/limit/kinds/exclude-media-ids).',
+      'covers plans cover/thumbnail layouts with the Cover Studio engine (renderer/js/covers.js): pure + deterministic, no --project needed and nothing is ever written (covers are deliverables, not project state). --template bold-banner|face-circle|arrow-callout|split-compare|big-number and --size youtube|shorts|igSquare|igPortrait are strict (exit 2 on typos); --headline/--subtext/--caption/--before/--after/--number are text the engine caps/repairs with warnings; --palette takes a brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {from,to,accent,ink} JSON object; --variant N is the single-plan A/B index (odd -> mirrored layout); --variants N (1..5) emits the deterministic A/B variant set instead. data { mode, plan, fileName, warnings } or { mode:"variants", count, variants:[{name,fileName,plan}], warnings }.'
     ]
   };
 }
@@ -3410,6 +3434,57 @@ async function runRecipeStep(op, args, projectPath) {
       return run('mix', { ...base, ...pick(args, ['ducking', 'loudnorm', 'music', 'voice', 'noise-remove', 'voice-preset']) });
     case 'autocut':
       return run('autocut', { ...base, ...pick(args, ['track', 'threshold-db', 'min-silence', 'pad', 'max-cut']) });
+    // ---- Sprint 25 engine ops ----
+    case 'filler-clean':
+      // Transcript filler cleanup = the transcript-clean command (same plan +
+      // applier, same exit-code contract: exit 2 when the project has no
+      // transcript words yet).
+      return run('transcript-clean', { ...base, ...pick(args, ['fillers', 'min-pause', 'pad']) });
+    case 'shorts-materialize': {
+      // shorts --materialize semantics: one 9:16 reframe track per planned
+      // short (shorts is a strict command - only its declared flags pass).
+      const o = { ...base, materialize: true };
+      if (args.count !== undefined) o.count = args.count;
+      if (args['target-sec'] !== undefined) o['target-sec'] = args['target-sec'];
+      if (args['min-sec'] !== undefined) o['min-sec'] = args['min-sec'];
+      if (args['max-sec'] !== undefined) o['max-sec'] = args['max-sec'];
+      if (args.fit !== undefined) o.fit = args.fit;
+      return run('shorts', o);
+    }
+    case 'cover-generate': {
+      // Covers are DELIVERABLES, not project state: the covers command takes
+      // no --project (it would be an unknown flag there) and writes nothing -
+      // the plan JSON rides in the step result.
+      const o = {};
+      for (const key of ['template', 'size', 'headline', 'subtext', 'number', 'palette',
+        'before', 'after', 'caption', 'variant', 'variants']) {
+        if (args[key] !== undefined) o[key] = args[key];
+      }
+      return run('covers', o);
+    }
+    case 'broll-suggest': {
+      // Read-only suggestion (mediaorg suggestBroll): the project is only
+      // loaded for its media list; nothing is ever written.
+      if (!mediaorgLib || typeof mediaorgLib.suggestBroll !== 'function') {
+        throw new CliError('media-organization module unavailable (renderer/js/mediaorg.js)');
+      }
+      loadProject({ project: projectPath }, 'broll-suggest');
+      const opts = {};
+      if (args['rating-min'] !== undefined) opts.ratingMin = args['rating-min'];
+      if (args.limit !== undefined) opts.limit = args.limit;
+      if (args.kinds !== undefined) opts.kinds = args.kinds;
+      if (args['exclude-media-ids'] !== undefined) opts.excludeMediaIds = args['exclude-media-ids'];
+      const candidates = mediaorgLib.suggestBroll(store.state.project.media, opts);
+      return {
+        candidates: candidates.map(m => ({
+          id: m.id, name: m.name, kind: m.kind,
+          rating: Number.isFinite(m.rating) ? m.rating : null,
+          tags: Array.isArray(m.tags) ? m.tags.slice() : []
+        })),
+        count: candidates.length,
+        warnings: []
+      };
+    }
     default:
       // executeRecipe already filtered noops; anything else never validated.
       throw new CliError(`unknown recipe op "${op}"`);
@@ -3511,6 +3586,117 @@ async function cmdRecipe(args, command) {
   throw new CliError('recipe needs --list, --check <file.ncrecipe>, or --run <file.ncrecipe> --project <project.ncproj> [--dry-run] [--no-save]');
 }
 
+// ---------- cover plans (covers) - Sprint 14A engine, headless surface (Sprint 25) ----------
+// Core engine: renderer/js/covers.js (buildCoverPlan, buildVariantSet,
+// COVER_TEMPLATE_IDS, COVER_SIZE_IDS, coverFileName, coverVariantFileName),
+// loaded optionally at startup as coversLib. Pure + deterministic: same flags
+// -> deep-equal plans (no Math.random, no Date; junk TEXT is capped/repainted
+// by the ENGINE with warnings, never thrown). Covers are DELIVERABLES, not
+// project state: like sfx/tts the command needs no --project and writes
+// nothing - the plan JSON (and, with --variants, the deterministic A/B set)
+// rides in data for the agent/GUI to render.
+const COVERS_FLAGS = new Set([
+  'template', 'size', 'headline', 'subtext', 'number', 'palette',
+  'variant', 'variants', 'before', 'after', 'caption'
+]);
+
+function requireCovers() {
+  if (!coversLib || typeof coversLib.buildCoverPlan !== 'function'
+    || typeof coversLib.buildVariantSet !== 'function') {
+    throw new CliError('cover module unavailable (renderer/js/covers.js)');
+  }
+  return coversLib;
+}
+
+async function cmdCovers(args, command) {
+  const lib = requireCovers();
+  // Strict flag set (house convention for strict commands: shorts/sfx/tts/recipe).
+  const unknown = Object.keys(args).filter(k => !COVERS_FLAGS.has(k));
+  if (unknown.length) {
+    throw new CliError(`unknown flag${unknown.length === 1 ? '' : 's'} for covers: ${unknown.map(k => '--' + k).join(', ')} (expected ${[...COVERS_FLAGS].map(k => '--' + k).join(', ')})`);
+  }
+  // template / size: strict ids. The engine would repair junk with a warning,
+  // but a typo'd template must not silently plan the WRONG cover for an agent.
+  const templateIds = Array.isArray(lib.COVER_TEMPLATE_IDS) ? lib.COVER_TEMPLATE_IDS : [];
+  const sizeIds = Array.isArray(lib.COVER_SIZE_IDS) ? lib.COVER_SIZE_IDS : [];
+  let template = null;
+  if (args.template !== undefined && args.template !== true) {
+    template = String(args.template);
+    if (!templateIds.includes(template)) {
+      throw new CliError(`invalid --template "${template}" (expected ${templateIds.join('|')})`);
+    }
+  }
+  let size = null;
+  if (args.size !== undefined && args.size !== true) {
+    size = String(args.size);
+    if (!sizeIds.includes(size)) {
+      throw new CliError(`invalid --size "${size}" (expected ${sizeIds.join('|')})`);
+    }
+  }
+  // palette: brand palette id, or a {from,to,accent,ink} JSON object.
+  let palette;
+  if (args.palette !== undefined && args.palette !== true) {
+    const raw = String(args.palette).trim();
+    if (raw.startsWith('{')) {
+      try {
+        palette = JSON.parse(raw);
+      } catch (e) {
+        throw new CliError(`invalid --palette JSON: ${e.message}`);
+      }
+    } else {
+      const ids = presets && Array.isArray(presets.BRAND_PALETTE_IDS) ? presets.BRAND_PALETTE_IDS : [];
+      if (ids.length && !ids.includes(raw)) {
+        throw new CliError(`invalid --palette "${raw}" (expected ${ids.join('|')} or a {from,to,accent,ink} JSON object)`);
+      }
+      palette = raw;
+    }
+  }
+  // A/B indices: --variant is the single-plan index (odd -> mirrored layout +
+  // accent bar above), --variants emits a whole deterministic variant set (1..5).
+  let variant = null;
+  if (args.variant !== undefined) {
+    const n = num(args.variant, '--variant');
+    if (!Number.isInteger(n) || n < 0) throw new CliError(`--variant must be a whole number >= 0 (got ${args.variant})`);
+    variant = n;
+  }
+  let variants = null;
+  if (args.variants !== undefined) {
+    const n = num(args.variants, '--variants');
+    if (!Number.isInteger(n) || n < 1 || n > 5) throw new CliError(`--variants must be a whole number within 1..5 (got ${args.variants})`);
+    variants = n;
+  }
+  // Text flags pass through untouched: the engine caps/repairs them with
+  // warnings (its documented junk policy), so the command never throws on text.
+  const base = {};
+  if (template !== null) base.template = template;
+  if (size !== null) base.size = size;
+  if (palette !== undefined) base.palette = palette;
+  for (const key of ['headline', 'subtext', 'number', 'before', 'after', 'caption']) {
+    if (args[key] !== undefined && args[key] !== true) base[key] = String(args[key]);
+  }
+  if (variant !== null) base.variant = variant;
+
+  if (variants !== null) {
+    const set = lib.buildVariantSet(variants, base);
+    const entries = set.map(entry => ({
+      name: entry.name,
+      fileName: lib.coverVariantFileName(entry, base.size),
+      plan: entry.plan
+    }));
+    // Top-level warnings = the deduped union of the per-plan engine warnings.
+    const warnings = [];
+    for (const e of entries) for (const w of e.plan.warnings) if (!warnings.includes(w)) warnings.push(w);
+    return { mode: 'variants', count: entries.length, variants: entries, warnings };
+  }
+  const plan = lib.buildCoverPlan(base);
+  return {
+    mode: 'plan',
+    fileName: lib.coverFileName(plan, base.size),
+    plan,
+    warnings: plan.warnings
+  };
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -3547,6 +3733,7 @@ async function run(command, args) {
     case 'tts': return cmdTts(args, command);
     case 'shorts': return cmdShorts(args, command);
     case 'recipe': return cmdRecipe(args, command);
+    case 'covers': return cmdCovers(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

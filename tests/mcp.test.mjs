@@ -314,3 +314,146 @@ test('CLI usage errors (exit 2) surface as isError results', async () => {
   assert.equal(typeof payload.error, 'string');
   assert.ok(payload.error.length > 0);
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 25 (task-54): the deepened agent surface - the transcript-clean,
+// feedback-import and covers tools plus the Sprint 24A shorts flags
+// (materialize/exportQueue/fit/noSave). Hermetic + FFmpeg-free: covers is
+// project-free, and the project-bound tools are exercised on temp projects
+// created through the server's own `new` tool.
+// ---------------------------------------------------------------------------
+
+test('tools/list exposes the Sprint 25 tools and the shorts materialize flags', async () => {
+  const result = await srv.request('tools/list');
+  const names = result.tools.map((t) => t.name);
+  for (const name of ['transcript-clean', 'feedback-import', 'covers']) {
+    assert.ok(names.includes(name), `missing tool "${name}" (got ${names.join(', ')})`);
+  }
+  const shorts = result.tools.find((t) => t.name === 'shorts');
+  assert.ok(shorts, 'the shorts tool must still exist');
+  for (const prop of ['materialize', 'exportQueue', 'fit', 'noSave']) {
+    assert.ok(shorts.inputSchema.properties[prop], `shorts schema must expose "${prop}"`);
+  }
+});
+
+test('covers builds a plan and an A/B variant set (project-free, no writes)', async () => {
+  const plan = await srv.request('tools/call', {
+    name: 'covers',
+    arguments: { template: 'bold-banner', size: 'youtube', headline: '10 Tips Tonight', palette: 'candy' }
+  });
+  assert.notEqual(plan.isError, true, JSON.stringify(cliPayload(plan)));
+  const p = cliPayload(plan);
+  assert.equal(p.ok, true);
+  assert.equal(p.command, 'covers');
+  assert.equal(p.data.mode, 'plan');
+  assert.equal(p.data.plan.template, 'bold-banner');
+  assert.ok(Array.isArray(p.data.plan.blocks) && p.data.plan.blocks.length >= 1);
+  assert.equal(p.data.fileName, '10-tips-tonight-cover-youtube');
+
+  const vars = await srv.request('tools/call', {
+    name: 'covers',
+    arguments: { headline: 'Hello World', variants: 2 }
+  });
+  assert.notEqual(vars.isError, true, JSON.stringify(cliPayload(vars)));
+  const vp = cliPayload(vars);
+  assert.equal(vp.data.mode, 'variants');
+  assert.equal(vp.data.count, 2);
+  assert.deepEqual(vp.data.variants.map((v) => v.name), ['Cover A', 'Cover B']);
+  assert.equal(vp.data.variants[1].plan.headline, 'HELLO WORLD', 'odd variants uppercase the headline');
+});
+
+test('covers rejects schema violations without spawning the CLI', async () => {
+  const bad = await srv.request('tools/call', {
+    name: 'covers',
+    arguments: { variants: 9 } // maximum 5
+  });
+  assert.equal(bad.isError, true);
+  const payload = cliPayload(bad);
+  assert.equal(payload.errorKind, 'invalid-arguments');
+  assert.match(payload.error, /"variants" must be <= 5/);
+});
+
+test('transcript-clean wiring: exit-2 usage error on a project without cues', async () => {
+  const p = nodePath.join(tmpDir, 'mcp-s25-tc.ncproj');
+  const created = await srv.request('tools/call', { name: 'new', arguments: { out: p } });
+  assert.notEqual(created.isError, true);
+  const before = fs.readFileSync(p, 'utf8');
+  const r = await srv.request('tools/call', {
+    name: 'transcript-clean',
+    arguments: { project: p }
+  });
+  assert.equal(r.isError, true, 'a cue-less project must be a usage error');
+  const payload = cliPayload(r);
+  assert.equal(payload.exitCode, 2);
+  assert.equal(payload.errorKind, 'usage-error');
+  assert.match(payload.error, /transcript words|subtitle cues/i);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'a rejected transcript-clean must not write');
+  // schema range check: minPause must be >= 0 (rejected before any spawn)
+  const bad = await srv.request('tools/call', {
+    name: 'transcript-clean',
+    arguments: { project: p, minPause: -1 }
+  });
+  assert.equal(bad.isError, true);
+  assert.equal(cliPayload(bad).errorKind, 'invalid-arguments');
+});
+
+test('feedback-import wiring: comments land as markers + comments on a temp project', async () => {
+  const p = nodePath.join(tmpDir, 'mcp-s25-fb.ncproj');
+  const created = await srv.request('tools/call', { name: 'new', arguments: { out: p } });
+  assert.notEqual(created.isError, true);
+  const review = nodePath.join(tmpDir, 'mcp-s25-review.json');
+  fs.writeFileSync(review, JSON.stringify({
+    format: 'novacut-review', version: 1,
+    comments: [{ time: 1.5, author: 'MCP Agent', text: 'punchier intro' }],
+    annotations: []
+  }));
+  const r = await srv.request('tools/call', {
+    name: 'feedback-import',
+    arguments: { project: p, file: review }
+  });
+  assert.notEqual(r.isError, true, JSON.stringify(cliPayload(r)));
+  const payload = cliPayload(r);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.command, 'feedback-import');
+  assert.equal(payload.data.imported, 1);
+  assert.equal(payload.data.markersAdded, 1);
+  assert.equal(payload.data.commentsAdded, 1);
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  assert.ok(saved.project.markers.some((m) => /punchier intro/.test(m.label || '')), 'the 💬 marker must exist');
+  // a missing review file is a usage error (exit 2)
+  const missing = await srv.request('tools/call', {
+    name: 'feedback-import',
+    arguments: { project: p, file: nodePath.join(tmpDir, 'no-such-review.json') }
+  });
+  assert.equal(missing.isError, true);
+  assert.equal(cliPayload(missing).exitCode, 2);
+  assert.equal(cliPayload(missing).errorKind, 'usage-error');
+});
+
+test('shorts materialize/exportQueue flags wire through (empty timeline = no-op)', async () => {
+  const p = nodePath.join(tmpDir, 'mcp-s25-shorts.ncproj');
+  const created = await srv.request('tools/call', { name: 'new', arguments: { out: p } });
+  assert.notEqual(created.isError, true);
+  const r = await srv.request('tools/call', {
+    name: 'shorts',
+    arguments: { project: p, count: 1, materialize: true, exportQueue: true }
+  });
+  assert.notEqual(r.isError, true, JSON.stringify(cliPayload(r)));
+  const payload = cliPayload(r);
+  assert.equal(payload.ok, true);
+  assert.equal(payload.command, 'shorts');
+  // empty timeline: 0 shorts planned, materialize is a no-op, jobs []
+  assert.equal(payload.data.shorts.length, 0);
+  assert.equal(payload.data.materialized.applied, true);
+  assert.equal(payload.data.materialized.tracks, 0);
+  assert.deepEqual(payload.data.jobs, []);
+  // the CLI's strict shorts validation still applies through the tool:
+  // only the two reframe ids are meaningful for --fit
+  const bad = await srv.request('tools/call', {
+    name: 'shorts',
+    arguments: { project: p, fit: 'stretch' }
+  });
+  assert.equal(bad.isError, true);
+  assert.equal(cliPayload(bad).exitCode, 2);
+  assert.equal(cliPayload(bad).errorKind, 'usage-error');
+});

@@ -436,6 +436,29 @@ const TOOLS = [
     }
   },
   {
+    name: 'transcript-clean',
+    description: 'Text-based transcript cleanup (Sprint 21A): build the transcript model from the caption cues, detect filler words and long pauses, and cut them out of the timeline like autocut cuts silences. FFmpeg-free. Needs subtitle cues with words (exit 2 otherwise); locked tracks stay untouched. dryRun:true previews the plan without writing.',
+    command: 'transcript-clean',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        fillers: { type: 'string', description: '"en,zh" language ids or a csv list of literal filler words (default: both built-in lists).' },
+        minPause: { type: 'number', minimum: 0, description: 'Flag same-cue silence gaps >= S seconds as pause candidates (default 0.4).' },
+        pad: { type: 'number', minimum: 0, description: 'Seconds of audio kept around each cut (default 0.05).' },
+        dryRun: { type: 'boolean', description: 'Preview the plan; never write the project.' },
+        noSave: { type: 'boolean', description: 'Skip saving even when not a dry run.' }
+      },
+      required: ['project'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], fillers: ['--fillers', 'str'],
+      minPause: ['--min-pause', 'num'], pad: ['--pad', 'num'],
+      dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
+    }
+  },
+  {
     name: 'scenes',
     description: 'Read-only scene-change detection over one media file (FFmpeg select scene scoring). time is source seconds; score may be null on FFmpeg builds without scene scores.',
     command: 'scenes',
@@ -480,7 +503,7 @@ const TOOLS = [
   },
   {
     name: 'shorts',
-    description: 'Read-only highlight scoring (markers, scene density, beat alignment, silence penalties) planning non-overlapping Shorts. Fast + FFmpeg-free by default; scenes/silences true re-run detection. Never writes the project unless out is given.',
+    description: 'Highlight scoring (markers, scene density, beat alignment, silence penalties) planning non-overlapping Shorts. Fast + FFmpeg-free by default; scenes/silences true re-run detection. materialize:true applies each planned short to the project as its own new 9:16 reframe video track (fit: blur|cover overrides the default); exportQueue:true emits per-short export job specs in data.jobs (queue execution stays GUI-side). Plain planning never writes the project; --out writes the plan JSON.',
     command: 'shorts',
     inputSchema: {
       type: 'object',
@@ -492,7 +515,11 @@ const TOOLS = [
         maxSec: { type: 'number', exclusiveMinimum: 0, description: 'Maximum short length in seconds (default 90).' },
         scenes: { type: 'boolean', description: 'Re-run FFmpeg scene detection per clip media (default false = use project cache).' },
         silences: { type: 'boolean', description: 'Re-run FFmpeg silence detection per clip media (default false).' },
-        dryRun: { type: 'boolean', description: 'Accepted for symmetry with autocut; suppresses the --out plan file.' },
+        materialize: { type: 'boolean', description: 'Apply each planned short as its own new 9:16 reframe video track (Sprint 24A pipeline). Saves unless noSave/dryRun.' },
+        exportQueue: { type: 'boolean', description: 'Emit per-short export job specs into data.jobs (the GUI export queue owns actual rendering).' },
+        fit: { type: 'string', description: 'Reframe fit override for materialized clips: blur | cover (default: blur when the project aspect differs from 1080x1920).' },
+        dryRun: { type: 'boolean', description: 'Preview; never write the project (with materialize, previews the counts only).' },
+        noSave: { type: 'boolean', description: 'Skip saving even when not a dry run.' },
         out: { type: 'string', description: 'Write the plan JSON here (path must end in .json).' }
       },
       required: ['project'],
@@ -502,7 +529,9 @@ const TOOLS = [
       project: ['--project', 'str'], count: ['--count', 'num'], targetSec: ['--target-sec', 'num'],
       minSec: ['--min-sec', 'num'], maxSec: ['--max-sec', 'num'],
       scenes: ['--scenes', 'bare'], silences: ['--silences', 'bare'],
-      dryRun: ['--dry-run', 'bare'], out: ['--out', 'str']
+      materialize: ['--materialize', 'bare'], exportQueue: ['--export-queue', 'bare'],
+      fit: ['--fit', 'str'], dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare'],
+      out: ['--out', 'str']
     }
   },
   {
@@ -562,6 +591,56 @@ const TOOLS = [
       if (modes.length > 1) return `recipe accepts only one mode at a time (got ${modes.join(', ')})`;
       if (args.run !== undefined && args.project === undefined) return 'recipe run requires "project"';
       return null;
+    }
+  },
+  {
+    name: 'feedback-import',
+    description: 'Ingest a Review & Feedback Lite file (JSON, format "novacut-review", version 1): comments are clamped to the timeline and attached twice - as jump markers labelled with the author/text AND as full-fidelity project.comments entries (deduped on re-import, skipped duplicates counted in data.commentsSkipped). dryRun previews without writing.',
+    command: 'feedback-import',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        file: { type: 'string', description: 'Path to the review .json file ({format:"novacut-review",version:1,comments:[{time,author,text}],annotations:[]}).' },
+        dryRun: { type: 'boolean', description: 'Preview without writing the project.' },
+        noSave: { type: 'boolean', description: 'Skip saving (same effect as dryRun).' }
+      },
+      required: ['project', 'file'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], file: ['--file', 'str'],
+      dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
+    }
+  },
+  {
+    name: 'covers',
+    description: 'Build cover/thumbnail plans with the Cover Studio engine - pure, deterministic and PROJECT-FREE (no project argument): a cover plan JSON (template layout blocks + safe zone + export filename), or a deterministic A/B variant set with variants (1..5). Covers are DELIVERABLES, not project state: nothing is ever written. template: bold-banner|face-circle|arrow-callout|split-compare|big-number; size: youtube|shorts|igSquare|igPortrait; palette: candy|mint|sunset|ocean|grape|midnight or a {from,to,accent,ink} JSON object.',
+    command: 'covers',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        template: { type: 'string', description: 'Cover template: bold-banner | face-circle | arrow-callout | split-compare | big-number (default bold-banner).' },
+        size: { type: 'string', description: 'Platform size: youtube (1280x720) | shorts (1080x1920) | igSquare (1080x1080) | igPortrait (1080x1350). Default youtube.' },
+        headline: { type: 'string', description: 'Headline text (engine caps at 60 code points).' },
+        subtext: { type: 'string', description: 'Supporting line (engine caps at 48 code points).' },
+        number: { type: 'string', description: 'big-number numeral (digits/%/./+; the engine sanitizes + caps it).' },
+        palette: { type: 'string', description: 'Brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {"from","to","accent","ink"} JSON object.' },
+        variant: { type: 'integer', minimum: 0, description: 'Single-plan A/B variant index: odd -> mirrored layout + accent bar above.' },
+        variants: { type: 'integer', minimum: 1, maximum: 5, description: 'Emit a deterministic A/B variant set of this many plans instead of one.' },
+        before: { type: 'string', description: 'split-compare left panel label.' },
+        after: { type: 'string', description: 'split-compare right panel label.' },
+        caption: { type: 'string', description: 'big-number caption line.' }
+      },
+      required: [],
+      additionalProperties: false
+    },
+    flags: {
+      template: ['--template', 'str'], size: ['--size', 'str'],
+      headline: ['--headline', 'str'], subtext: ['--subtext', 'str'],
+      number: ['--number', 'str'], palette: ['--palette', 'str'],
+      variant: ['--variant', 'num'], variants: ['--variants', 'num'],
+      before: ['--before', 'str'], after: ['--after', 'str'], caption: ['--caption', 'str']
     }
   }
 ];
@@ -758,8 +837,12 @@ function handleInitialize(params) {
     instructions:
       'NovaCut Studio video editing over MCP. Every tool maps to the headless CLI (docs/CLI.md): ' +
       'build a project with new, add media with import/add, refine with preset/marker/brand/mix, ' +
-      'analyze with silence/scenes/shorts/validate/status, clean up talking heads with autocut, ' +
-      'replay canned edits with recipe, and render with export (a real, minutes-long render - no dry run). ' +
+      'analyze with silence/scenes/shorts/validate/status, clean up talking heads with autocut or ' +
+      'transcript-clean (filler/pause cuts from the caption transcript), plan and materialize Shorts ' +
+      'with shorts, ingest review comments with feedback-import, design covers with covers ' +
+      '(deliverables - never project state), replay canned edits with recipe (its ops include ' +
+      'filler-clean, shorts-materialize, cover-generate and broll-suggest), and render with export ' +
+      '(a real, minutes-long render - no dry run). ' +
       'Tool results are the CLI\'s JSON contract: {ok,command,data} or {ok:false,command,error,warnings}.'
   };
 }

@@ -908,12 +908,12 @@ test('help lists recipe and documents its modes', () => {
   }
 });
 
-test('recipe --list returns the three built-in packs and the schema doc', () => {
+test('recipe --list returns the four built-in packs and the schema doc', () => {
   const r = run(['recipe', '--list']);
   assert.equal(r.code, 0, r.json && r.json.error);
-  assert.equal(r.json.data.recipes.length, 3, 'exactly three built-ins');
+  assert.equal(r.json.data.recipes.length, 4, 'exactly four built-ins');
   const ids = r.json.data.recipes.map(x => x.id).sort();
-  assert.deepEqual(ids, ['caption-punchy-pack', 'clean-audio-pack', 'vertical-reframe-pack']);
+  assert.deepEqual(ids, ['caption-punchy-pack', 'clean-audio-pack', 'shorts-repurpose-pack', 'vertical-reframe-pack']);
   for (const rec of r.json.data.recipes) {
     assert.equal(typeof rec.name, 'string');
     assert.equal(typeof rec.description, 'string');
@@ -2634,4 +2634,102 @@ test('shorts Sprint 24A usage errors exit 2 without writing', () => {
   const missing = run(['shorts', '--project', nodePath.join(TMP, 't-shorts-nope.ncproj'), '--materialize']);
   assert.equal(missing.code, 2);
   assert.equal(fs.readFileSync(p, 'utf8'), before, 'rejected shorts calls must not write anything');
+});
+
+// ---------------------------------------------------------------------------
+// Cover plan command (covers) - Sprint 14A engine, headless surface added in
+// Sprint 25 (task-54). Pure + deterministic (renderer/js/covers.js): no
+// --project, nothing is ever written (covers are deliverables, not project
+// state - the sfx/tts convention). Strict flags (shorts/sfx/tts convention):
+// template/size/palette/variant(s) are validated; text flags ride the
+// engine's cap-and-warn repair policy.
+// ---------------------------------------------------------------------------
+
+test('help lists covers and documents its flags', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(Array.isArray(cmds) && cmds.includes('covers'), 'help must list covers');
+  const blob = JSON.stringify(r.json.data);
+  for (const flag of ['--template', '--size', '--headline', '--palette', '--variant', '--variants']) {
+    assert.ok(blob.includes(flag), `help must mention ${flag}`);
+  }
+});
+
+test('covers builds a deterministic plan without touching any project', () => {
+  const args = ['covers', '--template', 'bold-banner', '--size', 'youtube', '--headline', '10 Tips Tonight', '--palette', 'candy'];
+  const r1 = run(args);
+  assert.equal(r1.code, 0, r1.json && r1.json.error);
+  assert.equal(r1.json.data.mode, 'plan');
+  const plan = r1.json.data.plan;
+  assert.equal(plan.template, 'bold-banner');
+  assert.equal(plan.size.id, 'youtube');
+  assert.ok(Array.isArray(plan.blocks) && plan.blocks.length >= 2);
+  assert.ok(plan.blocks.some(b => b.kind === 'text' && /10 Tips/.test(b.text || '')), 'the headline rides in a text block');
+  assert.ok(plan.zone && plan.zone.w > 0 && plan.zone.h > 0, 'the safe zone rides along');
+  assert.ok(Array.isArray(plan.warnings));
+  assert.equal(r1.json.data.fileName, '10-tips-tonight-cover-youtube');
+  // determinism: same flags -> deep-equal plan (no Math.random, no Date)
+  const r2 = run(args);
+  assert.equal(r2.code, 0);
+  assert.deepEqual(r2.json.data.plan, plan);
+});
+
+test('covers --variants emits the deterministic A/B set', () => {
+  const r = run(['covers', '--headline', '10 Tips Tonight', '--variants', '3']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.mode, 'variants');
+  assert.equal(r.json.data.count, 3);
+  const v = r.json.data.variants;
+  assert.deepEqual(v.map(x => x.name), ['Cover A', 'Cover B', 'Cover C']);
+  assert.deepEqual(v.map(x => x.fileName), [
+    '10-tips-tonight-cover-youtube-a', '10-tips-tonight-cover-youtube-b', '10-tips-tonight-cover-youtube-c'
+  ]);
+  // buildVariantSet policy: odd indices uppercase the headline + rotate palette
+  assert.equal(v[1].plan.headline, '10 TIPS TONIGHT');
+  assert.notDeepEqual(v[0].plan.blocks, v[1].plan.blocks);
+});
+
+test('covers text flags ride the engine repair policy (warnings, never throws)', () => {
+  // a missing headline is repaired with the template default + a warning
+  const r = run(['covers', '--template', 'bold-banner']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.ok(r.json.data.warnings.some(w => /headline/i.test(w)), 'the default-headline warning must ride in data.warnings');
+  // over-cap headline: the engine caps it (MAX_HEADLINE_CHARS = 60)
+  const r2 = run(['covers', '--headline', 'x'.repeat(120)]);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  assert.ok([...r2.json.data.plan.headline].length <= 60);
+});
+
+test('covers strict validation failures are usage errors (exit 2)', () => {
+  const cases = [
+    ['--template', 'nope'],          // unknown template
+    ['--size', 'tiktok'],            // unknown size
+    ['--palette', 'neon'],           // unknown palette id
+    ['--palette', '{not json'],      // broken palette JSON
+    ['--variants', '0'],             // below 1
+    ['--variants', '6'],             // above 5
+    ['--variants', 'abc'],           // not a number
+    ['--variant', '-1'],             // negative index
+    ['--variant', '1.5'],            // not whole
+    ['--nope', '1'],                 // unknown flag (strict command)
+    ['--project', 'x.ncproj']        // covers is project-free
+  ];
+  for (const args of cases) {
+    const r = run(['covers', ...args]);
+    assert.equal(r.code, 2, `${args.join(' ')} must exit 2, got ${r.code}: ${r.json && r.json.error}`);
+    assert.equal(r.json.ok, false);
+  }
+});
+
+test('covers template-specific options (big-number numeral, split-compare labels)', () => {
+  const r = run(['covers', '--template', 'big-number', '--number', '10+', '--caption', 'ways']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.plan.template, 'big-number');
+  assert.ok(r.json.data.plan.blocks.some(b => b.kind === 'text' && /10/.test(b.text || '')), 'the numeral rides in a text block');
+  const r2 = run(['covers', '--template', 'split-compare', '--before', 'Before', '--after', 'After']);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  const texts = r2.json.data.plan.blocks.filter(b => b.kind === 'text').map(b => b.text || '');
+  assert.ok(texts.some(t => /before/i.test(t)), 'the before label must ride in a text block');
+  assert.ok(texts.some(t => /after/i.test(t)), 'the after label must ride in a text block');
 });
