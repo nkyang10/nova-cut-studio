@@ -554,3 +554,154 @@ test('S24B: planShortsBatch jobs map 1:1 onto unique queue specs (deterministic)
   const paths2 = shortsBatchPaths(planShortsBatch(plan, { project: p }).jobs, { dir: 'O', base: 'show', ext: 'mp4' });
   assert.deepEqual(paths2, paths);
 });
+
+// ============================================================================
+// SPRINT 32A (task-65) - Shorts Factory v2 pipeline additions: opts.reframeBias
+// -> cropX per clip spec, and the per-short cover/title fields for the GUI
+// export integration. Same hermetic contract: inline fixtures, no DOM, no
+// files, no ffmpeg.
+// ============================================================================
+
+// ---------- buildShortExportPlan: reframe bias -> cropX ----------
+
+test('S32A reframeBias: cropX per clip spec for L/C/R (16:9 project -> 9:16 target)', () => {
+  // project 1920x1080, target 1080x1920: window = min(1920, 1080*9/16) = 607.5,
+  // maxX = 1312.5
+  const p = proj([srcClip('c1')]);
+  const left = buildShortExportPlan(shortOf(), p, { reframeBias: 'left' });
+  const center = buildShortExportPlan(shortOf(), p, { reframeBias: 'center' });
+  const right = buildShortExportPlan(shortOf(), p, { reframeBias: 'right' });
+  assert.equal(left.clips[0].cropX, 0);
+  assert.equal(center.clips[0].cropX, 656.25);
+  assert.equal(right.clips[0].cropX, 1312.5);
+  assert.deepEqual(left.warnings, []);
+  assert.deepEqual(center.warnings, []);
+  assert.deepEqual(right.warnings, []);
+  // every clip entry gets the cropX (one sub-range -> one entry here; two below)
+  const two = buildShortExportPlan(shortOf({
+    clips: [
+      { clipId: 'c1', mediaId: 'm1', start: 2, end: 5, inPoint: 2 },
+      { clipId: 'c1', mediaId: 'm1', start: 5, end: 8, inPoint: 5 }
+    ]
+  }), p, { reframeBias: 'right' });
+  assert.equal(two.clips.length, 2);
+  assert.ok(two.clips.every(c => c.cropX === 1312.5));
+});
+
+test('S32A reframeBias: absent -> no cropX field; case-insensitive valid bias', () => {
+  const p = proj([srcClip('c1')]);
+  const plain = buildShortExportPlan(shortOf(), p);
+  assert.ok(!('cropX' in plain.clips[0]), 'frozen 24-A clip shape stays untouched without reframeBias');
+  const upper = buildShortExportPlan(shortOf(), p, { reframeBias: '  RIGHT ' });
+  assert.equal(upper.clips[0].cropX, 1312.5);
+  assert.deepEqual(upper.warnings, []);
+});
+
+test('S32A reframeBias: junk bias warns and falls back to center', () => {
+  const p = proj([srcClip('c1')]);
+  for (const junk of ['up', 42, 'leftish']) {
+    const r = buildShortExportPlan(shortOf(), p, { reframeBias: junk });
+    assert.equal(r.clips[0].cropX, 656.25, `junk bias ${JSON.stringify(junk)} -> center`);
+    assert.ok(r.warnings.some(w => w.includes('invalid reframe bias')), JSON.stringify(r.warnings));
+  }
+});
+
+test('S32A reframeBias: honors project + target geometry (incl. unknown project size)', () => {
+  // 1:1 target (1080x1080): window = min(1920, 1080) = 1080 -> maxX 840
+  const p = proj([srcClip('c1')]);
+  const sq = buildShortExportPlan(shortOf(), p, { reframeBias: 'right', width: 1080, height: 1080 });
+  assert.equal(sq.clips[0].cropX, 840);
+  // unknown project size -> reframeCropX default geometry (1920x1080 -> 9:16)
+  const unknown = { tracks: [{ id: 't1', kind: 'video', clips: [srcClip('c1')] }] };
+  const r = buildShortExportPlan(shortOf(), unknown, { reframeBias: 'right' });
+  assert.equal(r.clips[0].cropX, 1312.5);
+  // cropX is advisory geometry: it rides alongside fit/transform, no warnings
+  assert.equal(r.clips[0].fit, 'blur');
+  assert.deepEqual(r.warnings, []);
+});
+
+// ---------- buildShortExportPlan: cover/title fields ----------
+
+test('S32A cover/title: defaults ride on the plan (frame cover, suggested title)', () => {
+  const p = proj([srcClip('c1')]);
+  const r = buildShortExportPlan(shortOf(), p);
+  assert.deepEqual(r.cover, { type: 'frame' });
+  assert.equal(r.title, 'Hook Time'); // short.suggestedTitle of the fixture
+  // exportSpec keeps its frozen 5-key shape even with the new fields around
+  assert.deepEqual(r.exportSpec, { targetName: 'hook-time', width: 1080, height: 1920, fps: 30, codec: 'auto' });
+});
+
+test('S32A cover/title: short.coverSource/titleText pass through; targetName keeps slugging suggestedTitle', () => {
+  const p = proj([srcClip('c1')]);
+  const s = shortOf({
+    suggestedTitle: 'Hook Time',
+    titleText: 'My Custom Title',
+    coverSource: { type: 'plan', planId: 'p9' }
+  });
+  const r = buildShortExportPlan(s, p);
+  assert.equal(r.title, 'My Custom Title');
+  assert.deepEqual(r.cover, { type: 'plan', planId: 'p9' });
+  assert.equal(r.exportSpec.targetName, 'hook-time', 'targetName still slugs the suggestedTitle (frozen behavior)');
+});
+
+test('S32A cover: junk short.coverSource falls back to frame with a warning', () => {
+  const p = proj([srcClip('c1')]);
+  const r = buildShortExportPlan(shortOf({ coverSource: { type: 'bogus' } }), p);
+  assert.deepEqual(r.cover, { type: 'frame' });
+  assert.ok(r.warnings.some(w => w.includes('coverSource')), JSON.stringify(r.warnings));
+  // junk titleText (non-string) silently falls back to the suggestedTitle
+  const r2 = buildShortExportPlan(shortOf({ titleText: 42 }), p);
+  assert.equal(r2.title, 'Hook Time');
+  // no titleText at all -> suggestedTitle
+  const r3 = buildShortExportPlan(shortOf({ suggestedTitle: 'Plain' }), p);
+  assert.equal(r3.title, 'Plain');
+});
+
+// ---------- planShortsBatch: new fields flow through ----------
+
+test('S32A planShortsBatch: reframeBias + cover/title flow onto every job', () => {
+  const p = proj([srcClip('c1')]);
+  const plan = {
+    shorts: [
+      { start: 0, end: 10, duration: 10, score: 15, suggestedTitle: 'First', titleText: 'First!', coverSource: { type: 'card', style: 'neon' }, clips: [{ clipId: 'c1', mediaId: 'm1', start: 0, end: 10, inPoint: 0 }] },
+      { start: 10, end: 20, duration: 10, score: 9, suggestedTitle: 'Second', clips: [{ clipId: 'c1', mediaId: 'm1', start: 10, end: 20, inPoint: 0 }] }
+    ],
+    warnings: []
+  };
+  const r = planShortsBatch(plan, { project: p, reframeBias: 'left' });
+  assert.equal(r.jobs.length, 2);
+  for (const j of r.jobs) {
+    assert.equal(j.clips[0].cropX, 0); // left bias -> x 0
+    assert.ok(Array.isArray(j.warnings));
+  }
+  assert.deepEqual(r.jobs[0].cover, { type: 'card', style: 'neon' });
+  assert.equal(r.jobs[0].title, 'First!');
+  // a short without cover/title fields still gets the defaults on its job
+  assert.deepEqual(r.jobs[1].cover, { type: 'frame' });
+  assert.equal(r.jobs[1].title, 'Second'); // falls back to suggestedTitle
+  // exportSpec shapes stay frozen
+  for (const j of r.jobs) {
+    assert.deepEqual(Object.keys(j.exportSpec), ['targetName', 'width', 'height', 'fps', 'codec']);
+  }
+});
+
+// ---------- determinism + purity for the S32-A additions ----------
+
+test('S32A determinism + purity: reframeBias/cover inputs never mutate, outputs are stable', () => {
+  const p = proj([srcClip('c1', { transform: { x: 1, y: 2, scale: 1, rotation: 0 } })]);
+  const s = shortOf({
+    titleText: 'Custom',
+    coverSource: { type: 'frame', time: 3.5 },
+    clips: [{ clipId: 'c1', mediaId: 'm1', start: 2, end: 8, inPoint: 2 }]
+  });
+  const sBefore = deep(s);
+  const pBefore = deep(p);
+  const a = buildShortExportPlan(s, p, { reframeBias: 'center' });
+  const b = buildShortExportPlan(s, p, { reframeBias: 'center' });
+  assert.deepEqual(a, b);
+  assert.deepEqual(s, sBefore, 'short mutated');
+  assert.deepEqual(p, pBefore, 'project mutated');
+  // the returned cover is a fresh object: mutating it cannot reach the input
+  a.cover.type = 'card';
+  assert.equal(s.coverSource.type, 'frame');
+});

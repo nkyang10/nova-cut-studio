@@ -303,6 +303,12 @@ function scoreWindow(c, ctx) {
   const dur = end - start;
   let score = 0;
   const reasons = [];
+  // S32-A (task-65): structured score breakdown - the ACTUAL signed contributions
+  // to `score` (no re-scoring; the arithmetic below is byte-identical to the
+  // frozen S7 one, the ledger just mirrors it). Invariant:
+  //   base + markerWeight + sceneDensity + beatAlignment + silencePenalty
+  //     + shortPenalty === total (up to the engine's r6 / 1e-6 numeric contract).
+  const bd = { base: 0, markerWeight: 0, sceneDensity: 0, beatAlignment: 0, silencePenalty: 0, shortPenalty: 0 };
 
   // markers inside the window (the anchor marker is always one of them)
   for (const m of markers) {
@@ -315,6 +321,7 @@ function scoreWindow(c, ctx) {
     }
     const total = o.markerWeight + extra;
     score += total;
+    bd.markerWeight += total;
     const labelPart = m.label ? ` "${m.label}"` : '';
     const matchPart = matched.length ? ` (${matched.join(', ')})` : '';
     reasons.push(`marker @ ${mmss(m.time)}${labelPart}${matchPart} +${fmt(total)}`);
@@ -326,8 +333,10 @@ function scoreWindow(c, ctx) {
     if (t >= start - EPS && t <= end + EPS) sceneCount++;
   }
   if (sceneCount > 0) {
-    score += o.sceneDensityWeight * sceneCount;
-    reasons.push(`scene density: ${sceneCount} change${sceneCount === 1 ? '' : 's'} +${fmt(o.sceneDensityWeight * sceneCount)}`);
+    const pts = o.sceneDensityWeight * sceneCount;
+    score += pts;
+    bd.sceneDensity = pts;
+    reasons.push(`scene density: ${sceneCount} change${sceneCount === 1 ? '' : 's'} +${fmt(pts)}`);
   }
 
   // beat alignment: beats near the window start or centre count once each
@@ -337,8 +346,10 @@ function scoreWindow(c, ctx) {
     if (Math.abs(b - start) <= o.beatAlignTolSec + EPS || Math.abs(b - center) <= o.beatAlignTolSec + EPS) beatCount++;
   }
   if (beatCount > 0) {
-    score += o.beatAlignWeight * beatCount;
-    reasons.push(`beat align: ${beatCount} near start/center +${fmt(o.beatAlignWeight * beatCount)}`);
+    const pts = o.beatAlignWeight * beatCount;
+    score += pts;
+    bd.beatAlignment = pts;
+    reasons.push(`beat align: ${beatCount} near start/center +${fmt(pts)}`);
   }
 
   // penalty: heavy silence overlap
@@ -347,6 +358,7 @@ function scoreWindow(c, ctx) {
     const share = silenceOverlapSec(c.clip, silences, start, end) / dur;
     if (share >= o.silenceShareMin - EPS) {
       score -= o.silencePenalty;
+      bd.silencePenalty = -o.silencePenalty;
       reasons.push(`heavy silence overlap ${Math.round(share * 100)}% -${fmt(o.silencePenalty)}`);
     }
   }
@@ -354,10 +366,23 @@ function scoreWindow(c, ctx) {
   // penalty: shorter than minSec (kept, not dropped)
   if (dur < o.minSec - EPS) {
     score -= o.shortPenalty;
+    bd.shortPenalty = -o.shortPenalty;
     reasons.push(`shorter than minSec (${fmt(dur)}s < ${fmt(o.minSec)}s) -${fmt(o.shortPenalty)}`);
   }
 
-  return { score: r6(score), reasons };
+  return {
+    score: r6(score),
+    reasons,
+    breakdown: {
+      base: r6(bd.base),                       // baseline slot: the S7 engine has no base term (always 0)
+      markerWeight: r6(bd.markerWeight),       // sum of marker points in the window (base weight + hook-label extras)
+      sceneDensity: r6(bd.sceneDensity),       // sceneDensityWeight * scene changes inside the window
+      beatAlignment: r6(bd.beatAlignment),     // beatAlignWeight * beats near start/centre
+      silencePenalty: r6(bd.silencePenalty),   // negative when heavy-silence fires, else 0
+      shortPenalty: r6(bd.shortPenalty),       // negative when the window is shorter than minSec, else 0
+      total: r6(score)
+    }
+  };
 }
 
 // Merge overlapping candidates: union span, highest score kept (no re-scoring),
@@ -404,7 +429,8 @@ function mergeCandidates(list, o) {
       duration: r6(end - start),
       score: g.best.score,
       reasons,
-      anchor: g.best.anchor
+      anchor: g.best.anchor,
+      breakdown: g.best.breakdown // S32-A: the ledger of the candidate the score came from (no re-scoring)
     });
   }
   out.sort((a, b) => (b.score - a.score) || (a.start - b.start));
@@ -424,10 +450,13 @@ function mergeCandidates(list, o) {
 //   (c) evenly spaced fallback windows over clips at least fallbackMinClipSec
 //       long - only when (a) and (b) yield nothing.
 //
-// Returns [{ start, end, duration, score, reasons: [string], anchor }] sorted by
-// score desc, ties broken by start asc. anchor is { type: 'marker', markerId,
-// time, label, clipId } | { type: 'scene', clipId, center, count } |
-// { type: 'window', clipId, index, count }.
+// Returns [{ start, end, duration, score, reasons: [string], anchor,
+//            breakdown }] sorted by score desc, ties broken by start asc.
+// anchor is { type: 'marker', markerId, time, label, clipId } |
+// { type: 'scene', clipId, center, count } | { type: 'window', clipId, index,
+// count }. breakdown (S32-A, additive) is the signed-component ledger
+// { base, markerWeight, sceneDensity, beatAlignment, silencePenalty,
+// shortPenalty, total } whose fields sum to total (=== score); see scoreWindow.
 export function scoreSegments(signals, opts = {}) {
   const o = normalizeOpts(opts);
   const raw = (signals && typeof signals === 'object') ? signals : {};
@@ -531,7 +560,8 @@ function snapSegment(start, end, boundaries, minSec) {
 
 // Plan the top non-overlapping shorts for a project. Pure: inputs never mutated.
 //
-// Returns { shorts: [{ start, end, duration, score, reasons, suggestedTitle,
+// Returns { shorts: [{ start, end, duration, score, reasons, breakdown,
+//            suggestedTitle, titleText, coverSource,
 //            clips: [{ clipId, mediaId, start, end, inPoint }] }], warnings: [] }
 //   - top opts.count (default 3) segments by score, greedily non-overlapping
 //     (scoreSegments already merges overlaps, so selection order is by score desc)
@@ -541,6 +571,10 @@ function snapSegment(start, end, boundaries, minSec) {
 //   - suggestedTitle: the marker label when the segment is marker-anchored (and
 //     the label is non-empty), else "Highlight @ mm:ss" of the segment start
 //   - opts.snapToClips !== false trims segment ends inward to clip boundaries
+//   - S32-A (additive): opts.coverSource (normalizeCoverSource-validated, applied
+//     to every short; junk -> default { type: 'frame' } + warning) and
+//     opts.titleText (non-empty string applied to every short; junk ->
+//     suggestedTitle + warning) override the per-short defaults
 export function planShorts(projectLike, rawOpts = {}) {
   const opts = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
   const o = normalizeOpts(opts);
@@ -555,6 +589,23 @@ export function planShorts(projectLike, rawOpts = {}) {
 
   const segments = scoreSegments(sig, opts);
   if (!segments.length && videoClips.length) warnings.push('no highlight candidates - clips may be too short');
+
+  // S32-A (task-65): per-short cover/title overrides (ADDITIVE model fields).
+  // opts.coverSource / opts.titleText apply to every planned short; junk values
+  // fall back to the defaults ({ type: 'frame' } / suggestedTitle) with a
+  // warning. Per-short variation is the GUI's job (it owns the plan objects).
+  let coverOverride = null;
+  if (opts.coverSource !== undefined && opts.coverSource !== null && opts.coverSource !== '') {
+    coverOverride = normalizeCoverSource(opts.coverSource, warnings);
+  }
+  let titleOverride = null;
+  if (opts.titleText !== undefined && opts.titleText !== null && opts.titleText !== '') {
+    if (typeof opts.titleText === 'string' && opts.titleText.trim()) {
+      titleOverride = String(opts.titleText);
+    } else {
+      warnings.push(`invalid titleText ${JSON.stringify(opts.titleText)} - using suggestedTitle`);
+    }
+  }
 
   const count = Math.max(0, Math.floor(num(opts.count, HIGHLIGHT_DEFAULTS.count)));
   const accepted = [];
@@ -596,18 +647,131 @@ export function planShorts(projectLike, rawOpts = {}) {
     }
     const label = (seg.anchor && seg.anchor.type === 'marker' && seg.anchor.label)
       ? String(seg.anchor.label).trim() : '';
+    const suggestedTitle = label || `Highlight @ ${mmss(seg.start)}`;
     return {
       start: r6(seg.start),
       end: r6(seg.end),
       duration: r6(seg.end - seg.start),
       score: seg.score,
       reasons: seg.reasons.slice(),
-      suggestedTitle: label || `Highlight @ ${mmss(seg.start)}`,
+      breakdown: seg.breakdown ? { ...seg.breakdown } : undefined, // S32-A: score ledger (additive)
+      suggestedTitle,
+      titleText: titleOverride || suggestedTitle, // S32-A: on-screen title text (additive)
+      coverSource: coverOverride ? { ...coverOverride } : { type: 'frame' }, // S32-A: cover source (additive, default frame)
       clips
     };
   });
 
   return { shorts, warnings };
+}
+
+// ============================================================================
+// SPRINT 32A (task-65) - Shorts Factory v2 engine helpers, appended. Same pure
+// contract as the module above (no DOM, no node:, no dependencies; inputs never
+// mutated; deterministic). The S32-A additions:
+//   - reframeCropX: deterministic 9:16 crop-window planner (reframe bias)
+//   - normalizeCoverSource: per-short cover-source model normaliser
+// ============================================================================
+
+// The reframe bias ids reframeCropX / buildShortExportPlan accept.
+export const REFRAME_BIAS_IDS = ['left', 'center', 'right'];
+
+// The per-short cover-source types normalizeCoverSource accepts:
+//   { type: 'frame', time? }  - grab a still frame (time: SOURCE seconds into
+//                              the media; omitted -> the consumer's default,
+//                              typically the short's start)
+//   { type: 'card', style? }  - a generated title/branded card (style: opaque
+//                              style reference, e.g. a preset id)
+//   { type: 'plan', planId? } - reuse another saved plan's cover
+export const COVER_SOURCE_TYPES = ['frame', 'card', 'plan'];
+
+// S32-A (task-65): per-short cover-source normaliser. Junk/unknown input -> the
+// default { type: 'frame' }; when a warnings array is supplied the fallback is
+// announced there (house convention). Optional fields ride only when valid:
+// time (finite number >= 0, r6-rounded), style / planId (non-empty, String-
+// coerced). Returns a FRESH object; the input is never mutated.
+export function normalizeCoverSource(raw, warnings) {
+  const warn = (msg) => { if (Array.isArray(warnings)) warnings.push(msg); };
+  const provided = raw !== undefined && raw !== null && raw !== '';
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : null;
+  if (provided && !src) {
+    warn(`invalid coverSource ${JSON.stringify(raw)} - using { type: "frame" }`);
+    return { type: 'frame' };
+  }
+  const type = src ? String(src.type === undefined || src.type === null ? '' : src.type).trim().toLowerCase() : '';
+  if (!COVER_SOURCE_TYPES.includes(type)) {
+    if (provided) warn(`unknown coverSource type ${JSON.stringify(src.type)} - using { type: "frame" }`);
+    return { type: 'frame' };
+  }
+  const out = { type };
+  if (type === 'frame') {
+    const t = Number(src.time);
+    if (src.time !== undefined && src.time !== null && src.time !== '' && Number.isFinite(t) && t >= 0) out.time = r6(t);
+  } else if (type === 'card') {
+    if (src.style !== undefined && src.style !== null && src.style !== '') out.style = String(src.style);
+  } else { // 'plan'
+    if (src.planId !== undefined && src.planId !== null && src.planId !== '') out.planId = String(src.planId);
+  }
+  return out;
+}
+
+// S32-A (task-65): deterministic crop-window planner for vertical reframes.
+//
+// Geometry: the crop window keeps the TARGET aspect ratio. Its width is
+//   windowWidth = min(sourceW, sourceH * (targetW / targetH))
+// (for the canonical 16:9 -> 9:16 case: min(sourceW, sourceH * 9 / 16); e.g.
+// 1920x1080 source -> a 607.5px-wide window). The bias picks where the window
+// sits horizontally, over the range [0, maxX] with maxX = max(0, sourceW -
+// windowWidth):
+//   left   -> x = 0
+//   center -> x = maxX / 2
+//   right  -> x = maxX
+// The result is clamped to [0, maxX] and r6-rounded. Junk bias (or no bias) ->
+// center; junk dims fall back to 1920x1080 -> 1080x1920 (the Shorts Factory
+// target shape). When a warnings array is supplied, junk provided dims / bias
+// are announced there (absent values are plain defaults, no warning - house
+// convention). Returns the crop x offset as a number. Pure + deterministic.
+//
+// motionHint (optional): RESERVED. True motion tracking is OUT OF SCOPE here -
+// the bias IS the user control (left/center/right). A future deterministic
+// motion analysis (e.g. a centroid trace over the detected scene changes) may
+// feed motionHint in to nudge the window; it is accepted and ignored for now,
+// and never affects the output.
+export function reframeCropX(rawIn, warnings) {
+  const warn = (msg) => { if (Array.isArray(warnings)) warnings.push(msg); };
+  const inObj = (rawIn && typeof rawIn === 'object' && !Array.isArray(rawIn)) ? rawIn : {};
+  const pos = (raw, dflt, key) => {
+    if (raw === undefined || raw === null || raw === '') return dflt;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || !(n > 0)) {
+      warn(`invalid reframe ${key} ${JSON.stringify(raw)} - using ${dflt}`);
+      return dflt;
+    }
+    return n;
+  };
+  const sourceW = pos(inObj.sourceW, 1920, 'sourceW');
+  const sourceH = pos(inObj.sourceH, 1080, 'sourceH');
+  const targetW = pos(inObj.targetW, 1080, 'targetW');
+  const targetH = pos(inObj.targetH, 1920, 'targetH');
+
+  const windowWidth = Math.min(sourceW, sourceH * (targetW / targetH));
+  const maxX = Math.max(0, sourceW - windowWidth);
+
+  const biasRaw = inObj.bias;
+  let bias = (biasRaw === undefined || biasRaw === null || biasRaw === '')
+    ? 'center' : String(biasRaw).trim().toLowerCase();
+  if (!REFRAME_BIAS_IDS.includes(bias)) {
+    warn(`invalid reframe bias ${JSON.stringify(biasRaw)} - using "center"`);
+    bias = 'center';
+  }
+
+  // motionHint: reserved (see the note above) - deliberately unused.
+  let x;
+  if (bias === 'left') x = 0;
+  else if (bias === 'right') x = maxX;
+  else x = maxX / 2;
+  x = Math.min(Math.max(x, 0), maxX); // defensive clamp (holds by construction)
+  return r6(x);
 }
 
 // ---------- summary ----------

@@ -501,3 +501,259 @@ test('purity: inputs are never mutated', () => {
   scoreSegments(sig);
   assert.equal(JSON.stringify(sig), sigBefore);
 });
+
+// ============================================================================
+// SPRINT 32A (task-65) - Shorts Factory v2 engine additions: score breakdown
+// ledger, reframe bias geometry (reframeCropX), per-short cover/title model.
+// Same hermetic contract: inline fixtures, no DOM, no files, no ffmpeg.
+// ============================================================================
+
+const { reframeCropX, normalizeCoverSource, REFRAME_BIAS_IDS, COVER_SOURCE_TYPES } = H;
+
+// The ledger invariant: every field is a SIGNED contribution and they sum to
+// total exactly (up to the engine's r6 / 1e-6 numeric contract).
+const sumBreakdown = (bd) => bd.base + bd.markerWeight + bd.sceneDensity
+  + bd.beatAlignment + bd.silencePenalty + bd.shortPenalty;
+const assertLedger = (bd, expectedScore) => {
+  assert.equal(typeof bd, 'object');
+  assert.equal(bd.total, expectedScore);
+  assert.ok(Math.abs(sumBreakdown(bd) - bd.total) <= 1e-9,
+    `ledger must sum to total: ${JSON.stringify(bd)}`);
+};
+
+// ---------- score breakdown ----------
+
+test('S32A breakdown: every component + both penalties, ledger sums to total', () => {
+  // marker 'GOLD best' at 100 on [0,200] -> window [73,127]:
+  //   markerWeight 10 + 3 + 2 = 15; scenes 80/100 inside -> 1.5 * 2 = 3;
+  //   beats 73 (start) + 100 (centre) -> 2 * 2 = 4; silence 80-120 covers
+  //   40/54 = 74% >= 35% -> -15. Total 7.
+  const p = project([clip('c1', 'm1', 0, 200)], {
+    markers: [marker('mk1', 100, 'GOLD best')],
+    beats: { bpm: 120, times: [73, 100] },
+    shortsScenes: { m1: [{ time: 80 }, { time: 100 }, { time: 130 }] }
+  });
+  const segs = scoreSegments(collectSignals(p, { silencesByMedia: { m1: [{ start: 80, end: 120 }] } }));
+  assert.equal(segs.length, 1);
+  const bd = segs[0].breakdown;
+  assert.deepEqual(bd, {
+    base: 0, markerWeight: 15, sceneDensity: 3, beatAlignment: 4,
+    silencePenalty: -15, shortPenalty: 0, total: 7
+  });
+  assert.equal(segs[0].score, 7);
+  assertLedger(bd, 7);
+  // reasons[] stays (display compat) and still describes the same signals
+  assert.equal(segs[0].reasons.length, 4);
+});
+
+test('S32A breakdown: shortPenalty fires on windows shorter than minSec', () => {
+  // clip [0,8], marker at 4 'HOOK': window [0,8] (8s < minSec 15) -> 13 - 8 = 5
+  const segs = scoreSegments(collectSignals(project(
+    [clip('c1', 'm1', 0, 8)], { markers: [marker('mk1', 4, 'HOOK')] }
+  )));
+  const bd = segs[0].breakdown;
+  assert.deepEqual(bd, {
+    base: 0, markerWeight: 13, sceneDensity: 0, beatAlignment: 0,
+    silencePenalty: 0, shortPenalty: -8, total: 5
+  });
+  assert.equal(segs[0].score, 5);
+  assertLedger(bd, 5);
+});
+
+test('S32A breakdown: every segment carries one; merged union keeps the best ledger', () => {
+  const p = project([clip('c1', 'm1', 0, 200)], {
+    markers: [marker('a', 50, 'HOOK'), marker('b', 110, 'meh')]
+  });
+  const segs = scoreSegments(collectSignals(p));
+  assert.equal(segs.length, 2);
+  for (const s of segs) assertLedger(s.breakdown, s.score);
+  // markers at 60 (plain, 10) and 95 ('GOLD', 13) merge into [33,122]; the
+  // union keeps the 13-score candidate's score AND its breakdown
+  const merged = scoreSegments(collectSignals(project(
+    [clip('c1', 'm1', 0, 200)], { markers: [marker('a', 60), marker('b', 95, 'GOLD')] }
+  )));
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].score, 13);
+  assert.deepEqual(merged[0].breakdown, {
+    base: 0, markerWeight: 13, sceneDensity: 0, beatAlignment: 0,
+    silencePenalty: 0, shortPenalty: 0, total: 13
+  });
+  assertLedger(merged[0].breakdown, 13);
+});
+
+test('S32A breakdown: planShorts shorts carry the ledger; total === score', () => {
+  const p = richProject();
+  const plan = planShorts(p, { silencesByMedia: { m1: [{ start: 10, end: 40 }] } });
+  assert.ok(plan.shorts.length >= 1);
+  for (const s of plan.shorts) {
+    assert.ok(s.breakdown, 'short must carry a breakdown');
+    assertLedger(s.breakdown, s.score);
+  }
+});
+
+// ---------- reframeCropX: bias geometry ----------
+
+test('S32A reframeCropX: 16:9 -> 9:16 geometry for L/C/R', () => {
+  // window width = min(1920, 1080 * 9/16) = 607.5; maxX = 1920 - 607.5 = 1312.5
+  const geo = { sourceW: 1920, sourceH: 1080, targetW: 1080, targetH: 1920 };
+  assert.equal(reframeCropX({ ...geo, bias: 'left' }), 0);
+  assert.equal(reframeCropX({ ...geo, bias: 'center' }), 656.25); // maxX / 2
+  assert.equal(reframeCropX({ ...geo, bias: 'right' }), 1312.5);  // maxX
+  // a narrower source: window still 607.5, maxX = 1000 - 607.5 = 392.5
+  const narrow = { sourceW: 1000, sourceH: 1080, targetW: 1080, targetH: 1920 };
+  assert.equal(reframeCropX({ ...narrow, bias: 'left' }), 0);
+  assert.equal(reframeCropX({ ...narrow, bias: 'center' }), 196.25);
+  assert.equal(reframeCropX({ ...narrow, bias: 'right' }), 392.5);
+  // the window can never exceed the source: already-vertical source -> maxX 0
+  const vert = { sourceW: 1080, sourceH: 1920, targetW: 1080, targetH: 1920 };
+  for (const bias of REFRAME_BIAS_IDS) assert.equal(reframeCropX({ ...vert, bias }), 0);
+  // matching aspects -> no horizontal travel either
+  const same = { sourceW: 1920, sourceH: 1080, targetW: 1920, targetH: 1080 };
+  for (const bias of REFRAME_BIAS_IDS) assert.equal(reframeCropX({ ...same, bias }), 0);
+});
+
+test('S32A reframeCropX: clamping keeps the window inside the source', () => {
+  // window width (500) > source width is impossible by min(), but a tiny
+  // source must still clamp: maxX floors at 0, never negative.
+  const tiny = { sourceW: 100, sourceH: 2000, targetW: 1080, targetH: 1920 };
+  // window = min(100, 2000 * 9/16 = 1125) = 100 -> maxX 0
+  for (const bias of REFRAME_BIAS_IDS) assert.equal(reframeCropX({ ...tiny, bias }), 0);
+  const geo = { sourceW: 1920, sourceH: 1080, targetW: 1080, targetH: 1920 };
+  const x = reframeCropX({ ...geo, bias: 'right' });
+  assert.ok(x >= 0 && x <= 1920 - 607.5 + 1e-9, 'crop x stays within [0, maxX]');
+  assert.equal(typeof x, 'number');
+});
+
+test('S32A reframeCropX: junk bias -> center + warning; case/whitespace tolerated', () => {
+  const geo = { sourceW: 1920, sourceH: 1080, targetW: 1080, targetH: 1920 };
+  for (const junk of ['up', 42, {}, 'leftish', true]) {
+    const warnings = [];
+    const x = reframeCropX({ ...geo, bias: junk }, warnings);
+    assert.equal(x, 656.25, `junk bias ${JSON.stringify(junk)} must resolve to center`);
+    assert.ok(warnings.some(w => w.includes('invalid reframe bias')), JSON.stringify(warnings));
+  }
+  // absent bias: plain center default, no warning (house convention)
+  const w2 = [];
+  assert.equal(reframeCropX(geo, w2), 656.25);
+  assert.deepEqual(w2, []);
+  // case-insensitive / padded valid biases do not warn
+  const w3 = [];
+  assert.equal(reframeCropX({ ...geo, bias: '  RIGHT ' }, w3), 1312.5);
+  assert.deepEqual(w3, []);
+});
+
+test('S32A reframeCropX: junk/absent dims fall back to 1920x1080 -> 9:16', () => {
+  // all dims absent -> the Shorts Factory target shape, no warnings
+  const w0 = [];
+  assert.equal(reframeCropX({ bias: 'right' }, w0), 1312.5);
+  assert.deepEqual(w0, []);
+  // junk supplied dims -> defaults + one warning each
+  const w = [];
+  const x = reframeCropX({ sourceW: 'x', sourceH: -2, targetW: 0, targetH: 1920, bias: 'right' }, w);
+  assert.equal(x, 1312.5);
+  assert.equal(w.length, 3, JSON.stringify(w));
+  // fully junk input object degrades without throwing
+  for (const junk of [null, undefined, {}, 'x', 42]) {
+    assert.equal(reframeCropX(junk), 656.25);
+  }
+});
+
+test('S32A reframeCropX: motionHint is reserved (ignored), deterministic + pure', () => {
+  const geo = { sourceW: 1920, sourceH: 1080, targetW: 1080, targetH: 1920, bias: 'center' };
+  const withHint = { ...geo, motionHint: { centroidX: 0.2 } };
+  assert.equal(reframeCropX(withHint), reframeCropX(geo));
+  // purity: the input object is never touched; repeated calls agree
+  const input = { ...geo, motionHint: [1, 2, 3] };
+  const before = JSON.stringify(input);
+  const a = reframeCropX(input);
+  const b = reframeCropX(input);
+  assert.equal(a, b);
+  assert.equal(JSON.stringify(input), before);
+});
+
+// ---------- normalizeCoverSource ----------
+
+test('S32A normalizeCoverSource: defaults, valid shapes, junk fallbacks', () => {
+  // absent -> the default frame cover, no warning
+  const w0 = [];
+  assert.deepEqual(normalizeCoverSource(undefined, w0), { type: 'frame' });
+  assert.deepEqual(normalizeCoverSource(null, w0), { type: 'frame' });
+  assert.deepEqual(w0, []);
+  // frame with a valid time (r6-rounded); junk time dropped
+  assert.deepEqual(normalizeCoverSource({ type: 'frame', time: 12.3456789 }), { type: 'frame', time: 12.345679 });
+  assert.deepEqual(normalizeCoverSource({ type: 'frame', time: 'x' }), { type: 'frame' });
+  assert.deepEqual(normalizeCoverSource({ type: 'frame', time: -1 }), { type: 'frame' });
+  // card style + plan planId ride when present (planId String-coerced)
+  assert.deepEqual(normalizeCoverSource({ type: 'card', style: 'neon' }), { type: 'card', style: 'neon' });
+  assert.deepEqual(normalizeCoverSource({ type: 'plan', planId: 42 }), { type: 'plan', planId: '42' });
+  // junk -> default + warning
+  const w = [];
+  assert.deepEqual(normalizeCoverSource({ type: 'bogus' }, w), { type: 'frame' });
+  assert.ok(w.some(x => x.includes('unknown coverSource type')), JSON.stringify(w));
+  assert.deepEqual(normalizeCoverSource('card', w), { type: 'frame' });
+  assert.ok(w.some(x => x.includes('invalid coverSource')), JSON.stringify(w));
+  assert.deepEqual(COVER_SOURCE_TYPES, ['frame', 'card', 'plan']);
+  // purity: the input object is untouched
+  const src = { type: 'frame', time: 5 };
+  const before = JSON.stringify(src);
+  normalizeCoverSource(src);
+  assert.equal(JSON.stringify(src), before);
+});
+
+// ---------- per-short cover/title pass-through ----------
+
+test('S32A planShorts: coverSource/titleText defaults on every short', () => {
+  const p = project([clip('c1', 'm1', 0, 200)], {
+    markers: [marker('a', 50, 'HOOK'), marker('b', 150)]
+  });
+  const plan = planShorts(p, { count: 2 });
+  assert.equal(plan.shorts.length, 2);
+  for (const s of plan.shorts) {
+    assert.deepEqual(s.coverSource, { type: 'frame' });
+    assert.equal(s.titleText, s.suggestedTitle);
+  }
+  // each short gets its OWN coverSource object (no aliasing)
+  assert.notStrictEqual(plan.shorts[0].coverSource, plan.shorts[1].coverSource);
+});
+
+test('S32A planShorts: opts.coverSource/titleText overrides apply to every short', () => {
+  const p = project([clip('c1', 'm1', 0, 200)], {
+    markers: [marker('a', 50, 'HOOK'), marker('b', 150)]
+  });
+  const plan = planShorts(p, {
+    count: 2,
+    titleText: 'My Custom Title',
+    coverSource: { type: 'plan', planId: 'p9' }
+  });
+  for (const s of plan.shorts) {
+    assert.equal(s.titleText, 'My Custom Title');
+    assert.notEqual(s.suggestedTitle, s.titleText, 'suggestedTitle stays untouched');
+    assert.deepEqual(s.coverSource, { type: 'plan', planId: 'p9' });
+  }
+  // suggestedTitle keeps its own rules: label for the marker-anchored short,
+  // mm:ss for the plain one (windows [23,77] and [123,177])
+  assert.equal(plan.shorts[0].suggestedTitle, 'HOOK');
+  assert.equal(plan.shorts[1].suggestedTitle, 'Highlight @ 2:03');
+  assert.notStrictEqual(plan.shorts[0].coverSource, plan.shorts[1].coverSource);
+  assert.deepEqual(plan.warnings, []);
+});
+
+test('S32A planShorts: junk cover/title opts fall back with warnings', () => {
+  const p = project([clip('c1', 'm1', 0, 200)], { markers: [marker('a', 50, 'HOOK')] });
+  const plan = planShorts(p, { count: 1, titleText: 42, coverSource: { type: 'nope' } });
+  const s = plan.shorts[0];
+  assert.equal(s.titleText, s.suggestedTitle);
+  assert.deepEqual(s.coverSource, { type: 'frame' });
+  assert.ok(plan.warnings.some(w => w.includes('invalid titleText')), JSON.stringify(plan.warnings));
+  assert.ok(plan.warnings.some(w => w.includes('unknown coverSource type')), JSON.stringify(plan.warnings));
+});
+
+test('S32A determinism: identical inputs produce identical ledgers/plans', () => {
+  const p = richProject();
+  const opts = { silencesByMedia: { m1: [{ start: 10, end: 40 }] }, titleText: 'T', coverSource: { type: 'card', style: 'neon' } };
+  assert.deepEqual(planShorts(p, opts), planShorts(p, opts));
+  const geo = { sourceW: 1920, sourceH: 1080, targetW: 1080, targetH: 1920 };
+  for (const bias of REFRAME_BIAS_IDS) {
+    assert.equal(reframeCropX({ ...geo, bias }), reframeCropX({ ...geo, bias }));
+  }
+});

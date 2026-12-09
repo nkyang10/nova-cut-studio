@@ -15,6 +15,16 @@
 // wordtiming.js/util.js the same way. Inputs are never mutated; every function
 // is deterministic.
 //
+// S32-A (task-65) additions (append-only, no behavior changes to the frozen
+// 24-A/24-B output beyond additive fields): opts.reframeBias -> cropX per clip
+// spec (via highlights.js reframeCropX - bias is the user control for the
+// crop window; motionHint is reserved for a future deterministic motion
+// analysis, see highlights.js), and per-short cover/title fields (planShorts
+// coverSource/titleText + normalizeCoverSource from highlights.js) riding on
+// buildShortExportPlan results and planShortsBatch jobs for the GUI export
+// integration. ./highlights.js is pure (same contract as this module), so the
+// import keeps the purity guarantee.
+//
 // Time bases (identical to highlights.js / autocut.js):
 //   short.start / short.end / short.duration  -> TIMELINE seconds
 //   short.clips[].start / .end                -> TIMELINE seconds (sub-range)
@@ -36,6 +46,9 @@
 // path). An unknown style id falls back to 'punchy' with a warning.
 
 import { CAPTION_STYLES } from './presets.js';
+// S32-A (task-65): pure geometry/model helpers from the Shorts Factory engine
+// (highlights.js is import-free itself, so this introduces no cycles).
+import { reframeCropX, normalizeCoverSource, REFRAME_BIAS_IDS } from './highlights.js';
 
 export const SHORT_PIPELINE_DEFAULTS = {
   width: 1080,
@@ -116,14 +129,27 @@ function normDims(rawOpts, warnings) {
 // clips: [{ clipId, mediaId, start, end, inPoint }] }. project is the
 // project-shaped object (used for the source-clip lookup + aspect comparison;
 // may be null/unknown - see the fit note in the header). Returns
-//   { clips: [{ clipId, start, duration, inPoint, fit, transform? }],
+//   { clips: [{ clipId, start, duration, inPoint, fit, transform?, cropX? }],
 //     captionStyle: string,               // style ID reference, never mutated
+//     cover: { type, ... },               // S32-A: normalized short.coverSource
+//     title: string,                      // S32-A: short.titleText || suggestedTitle
 //     exportSpec: { targetName, width, height, fps, codec: 'auto' },
 //     warnings: [string] }
 // where clips[].start/duration/inPoint are passed through from the sub-range
 // (timeline seconds / source seconds per the header), fit is the reframe mode
 // for that clip, and transform is a shallow copy of the source clip's
 // transform when one exists (omitted otherwise). Pure: inputs never mutated.
+//
+// S32-A (task-65) additive fields:
+//   - opts.reframeBias ('left'|'center'|'right') -> clips[].cropX: the
+//     reframeCropX crop-window offset computed from the project dims (unknown
+//     project size falls back to 1920x1080 -> 9:16 geometry) and the target
+//     dims. Junk bias -> warning + center. Absent bias -> no cropX field (the
+//     frozen 24-A clip shape is untouched).
+//   - cover/title: the short's coverSource (normalizeCoverSource-validated;
+//     junk/absent -> { type: 'frame' }) and title text. exportSpec deliberately
+//     keeps its frozen 5-key shape - the GUI reads cover/title from the plan
+//     result / batch job, not from exportSpec.
 export function buildShortExportPlan(short, projectLike, rawOpts = {}) {
   const warnings = [];
   const o = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
@@ -143,6 +169,18 @@ export function buildShortExportPlan(short, projectLike, rawOpts = {}) {
     if (!SHORT_REFIT_IDS.includes(fitOverride)) {
       warnings.push(`invalid fit "${fitOverride}" (expected ${SHORT_REFIT_IDS.join('|')}) - using the default reframe fit`);
       fitOverride = null;
+    }
+  }
+
+  // S32-A: reframe bias -> cropX per clip spec (ADDITIVE: clip entries only
+  // carry cropX when opts.reframeBias is supplied). The bias is resolved once
+  // here (case-insensitive); junk -> warning + center.
+  let bias = null;
+  if (o.reframeBias !== undefined && o.reframeBias !== null && o.reframeBias !== '') {
+    bias = String(o.reframeBias).trim().toLowerCase();
+    if (!REFRAME_BIAS_IDS.includes(bias)) {
+      warnings.push(`invalid reframe bias "${String(o.reframeBias)}" (expected ${REFRAME_BIAS_IDS.join('|')}) - using "center"`);
+      bias = 'center';
     }
   }
 
@@ -189,14 +227,36 @@ export function buildShortExportPlan(short, projectLike, rawOpts = {}) {
     if (src && src.transform && typeof src.transform === 'object') {
       entry.transform = { ...src.transform }; // shallow copy; inputs never mutated
     }
+    // S32-A: crop-window offset per clip when a reframe bias is requested.
+    // Project dims when known; an unknown project size falls back to the
+    // 1920x1080 -> 9:16 geometry inside reframeCropX (documented there).
+    if (bias) {
+      entry.cropX = reframeCropX({
+        sourceW: projW > 0 ? projW : undefined,
+        sourceH: projH > 0 ? projH : undefined,
+        targetW: width,
+        targetH: height,
+        bias
+      });
+    }
     if (!src) warnings.push(`source clip "${clipId}" not found in the project - fit/transform could not be inherited`);
     clips.push(entry);
   }
 
   const title = (short && typeof short === 'object' && short.suggestedTitle != null) ? String(short.suggestedTitle) : '';
+  // S32-A: per-short cover/title fields (additive top-level fields; exportSpec
+  // keeps its frozen 24-A shape - the GUI reads cover/title from the plan
+  // result / batch job). titleText wins over suggestedTitle; targetName keeps
+  // slugging the suggestedTitle (frozen behavior).
+  const cover = normalizeCoverSource(
+    (short && typeof short === 'object') ? short.coverSource : undefined, warnings);
+  const rawTitleText = (short && typeof short === 'object') ? short.titleText : undefined;
+  const titleText = (typeof rawTitleText === 'string' && rawTitleText.trim()) ? String(rawTitleText) : title;
   return {
     clips,
     captionStyle,
+    cover,
+    title: titleText,
     exportSpec: {
       targetName: slugify(title),
       width,
@@ -260,6 +320,8 @@ export function planShortsBatch(shortsPlan, rawOpts = {}) {
       duration: durOf(short),
       suggestedTitle: short && short.suggestedTitle != null ? String(short.suggestedTitle) : '',
       captionStyle: ep.captionStyle,
+      cover: ep.cover, // S32-A: normalized per-short cover source (additive)
+      title: ep.title, // S32-A: on-screen title text (additive)
       clips: ep.clips,
       exportSpec: ep.exportSpec,
       warnings: ep.warnings,
