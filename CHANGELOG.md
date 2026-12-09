@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.4.0 — the foundations release (sprints 45–51, phase 6)
+
+NovaCut Studio v2.4.0 pays down the cross-phase backlog and hardens the foundations: every deferred contrast item is now WCAG AA, the destructive voice-replace pair is complete, project/media management catches up with everyday NLE practice, and a post-phase-5 friction audit fixed a real queue data-loss path and restored the undo-depth promise phase 5 had eroded.
+
+### 🎨 Sprint 45 — Timeline Canvas Ink AA
+- Beat ticks and all four suggestion-diamond families darkened to WCAG against their *real painted* backgrounds (alpha-modeled ratios, not raw-hex approximations); the diamond inks are now the S43 badge inks by identity, with a ratio-recomputing test.
+
+### 🌫 Sprint 46 — Muted-Token Contrast Sprint
+- `--muted` darkened lightness-only (hue locked), lifting `--nc-text-muted` from 3.57–3.94 (all failing) to 4.84–5.34 (all AA) across the four real surfaces it rides; recomputing contrast pins + hue/tier stance locks.
+
+### 🔊 Sprint 47 — Destructive Overdub Replacement
+- The other half of the voice-replace pair: **🔊 Replace (destructive)** swaps a selected speech window *in place* — trim-mode (audio tracks, speed-aware source cut + ripple reconcile) or mute-mode (video tracks, picture stays, voice lands on the Overdub track) — behind an in-app confirm modal, as ONE undo step. New store `replaceSegmentWithAudio` + `wordRangeBounds`.
+
+### 🗂 Sprint 48 — Cover-Plans Cap UX + Sample-Reload Ergonomics
+- The cover-plans 64-cap is now visible (live count chip + disable/explain, with an overwrite escape so the cap never blocks a replace); the sample-project reload on a dirty project uses an in-app dialog instead of the native `confirm()` (which blocks under automation).
+
+### 🕘 Sprint 49 — Recent Projects + Switcher
+- A persisted recent-projects list (ui-prefs, cap 12) with quick-open on the welcome screen and a toolbar popover; switching off a dirty project prompts an in-app save/discard/cancel guard — zero native confirm on the path.
+
+### 🎨 Sprint 50 — Media-Bin Organization Polish
+- Color-coded collapsible groups over the media bin (by kind or tag, curated palette, count badges, collapse toggles), persisted in ui-prefs. Watch-folder auto-import considered and deferred (a different risk class — main-process `fs.watch` IPC).
+
+### 🔍 Sprint 51 — Friction Audit #2 (post-phase-5)
+- Status-chip inks tokenized + darkened to AA (ok/warn/fail ≥ 4.75, hue-locked) plus an in-family sweep.
+- **Queue-restart data-loss fixed**: an unacked *Interrupted* list now survives a clean app close instead of being overwritten with the empty live queue (pre-existing since S35; two-launch live proof).
+- Startup (614–635 ms, 4× under budget), memory (+5.4 MB / 5000 clips, no gap), autosave, and relink-from-recent re-verified live.
+- **Undo-depth regression resolved**: phase-5 word-timings inflated snapshots ~5×, so the 96 MB byte cap bound at ~20 of the promised 60 steps — the cap was raised to **288 MB**, restoring the full 60-step depth on the post-phase-5 reference fixture.
+
+### Quality gate
+- `npm test`: **1347/1347** across 33 suites; `tools/export-smoke.mjs` all scenarios; `tools/perf-probe.mjs` pass.
+- Live-app staged CDP smoke: media-bin grouping (8 kind-groups), recent-projects switcher, cover-plans cap verdict, destructive-overdub hooks, canvas/pacing surfaces — **zero native dialogs fired, zero page errors**.
+
 ## v2.3.0 — the find-it-fast release (sprints 37–43, phase 5)
 
 NovaCut Studio v2.3.0 makes the editing day faster at the moments that cost the most: find any spoken moment across all your footage, cut to the beat, see your pacing like an editor, build a real audio chain per track, estimate word timings in bulk, and replace a spoken word with your own voice — all local, deterministic, no subscription.
