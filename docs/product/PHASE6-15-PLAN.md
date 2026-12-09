@@ -1,0 +1,39 @@
+# NovaCut Studio — Master Plan, Phases 6–15 (sprints 45–124)
+
+**Standing owner directive (carried from phase 4, never rescinded): features, UI design, and flow only.** Business/GTM decisions (PHASE4-KICKOFF.md §5 D1–D10) stay parked until the owner rules. Everything built in these phases is deterministic/local — no ML models bundled (STANCE.md), no cloud, no subscriptions.
+
+## Release & sprint numbering
+
+| Phase | Sprints | Release | Theme (sketch — refined by that phase's research round) |
+|---|---|---|---|
+| 6 | 45–52 | **v2.4.0** | Foundations & deferred debt — pay down the cross-phase backlog (canvas-ink AA, muted-token sprint, destructive Overdub store surface, coverPlans UX) + research quick wins |
+| 7 | 53–60 | **v2.5.0** | Batch & automation — multi-project batch ops, render-queue v2 (priority/dependencies), macro recorder (deterministic action replay), project template library |
+| 8 | 61–68 | **v2.6.0** | Deep audio — ducking editor, sidechain routing UI, per-platform loudness targets, audio repair presets |
+| 9 | 69–76 | **v2.7.0** | Deep color — scopes (signalstats-based), LUT library manager, input color-tag handling, per-scene auto-color v2 |
+| 10 | 77–84 | **v2.8.0** | Text & layout — rich-text engine expansion, text-style library, caption/title auto-layout, local font manager |
+| 11 | 85–92 | **v2.9.0** | Performance & scale — large-project mode hardening, incremental preview rendering, memory hygiene, startup time |
+| 12 | 93–100 | **v2.10.0** | Extensibility — MCP server deepening, local scripting/macro API for batch, preset import/export |
+| 13 | 101–108 | **v2.11.0** | Global & accessible — locale expansion (research-driven), a11y round 4 (full WCAG audit), high-contrast support |
+| 14 | 109–116 | **v2.12.0** | Review & delivery — frame-accurate local review flow, per-platform delivery-spec presets, archive bundles |
+| 15 | 117–124 | **v3.0.0** | Maturity milestone — onboarding overhaul, sample gallery, docs, stability hardening, the 3.0.0 tag |
+
+Each phase's themes are a **sketch, not a commitment**: every phase opens with a fresh research round, and the ROADMAP-Sxx-yy.md written from it is authoritative. The arc above exists so the product has a coherent direction across ten phases, not so any single sprint is pre-destined.
+
+## Known backlog pool (carried forward; each phase may absorb what fits)
+- timeline.js canvas inks AA darkening (S43 deferral #1)
+- `--nc-text-muted` global token sprint (S43 deferral #3)
+- Destructive Overdub replacement — needs new store surface (S42 deferral)
+- coverPlans id-cap UX (S41 note)
+- loadSampleProject sequential-reload confirm() ergonomics (S41 note — concurrent re-entry fixed; sequential dirty-project reload still prompts, by design)
+- Phase-4 parked technical items: profiled VTT ✓ (done S41), motion-aware cropX ✓ (done S41), plan-cover registry ✓ (done S41), JPEG covers ✓ (done S41)
+
+## Discipline (unchanged from phases 2–5)
+- Engine-first agent waves with disjoint write scopes; GUI sprints sequential on `app.js`.
+- Every agent report independently re-verified by the lead (hermetic suites + check-syntax) before commit.
+- House patterns: pure-ESM engines, legacy byte-stability, one-history-step bulk APIs, i18n both catalogs, S19-B focus manager, LOD-gated timeline paint, `?dev=1` hooks, hermetic tests, agents never commit.
+- Release gate per phase: full `npm test` + `tools/export-smoke.mjs` + `tools/perf-probe.mjs` + staged live CDP smoke + CHANGELOG + version bump + tag.
+- Path-collision failures → wait 30s, retry once. No full `npm test` inside agent contracts.
+
+## Status
+- Phase 6 (S45–52 → v2.4.0): 🟡 research round in progress.
+- Phases 7–15: ⚪ not started (roadmaps written at phase start from fresh research).

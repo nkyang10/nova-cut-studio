@@ -1,0 +1,73 @@
+# NovaCut Studio — Phase 6 Roadmap (Sprints 45–52 → v2.4.0)
+
+**Theme: Foundations & Deferred Debt.** Phase 6 pays down the cross-phase backlog (the deferrals each phase honestly logged), then lands research-driven quality-of-life wins and a post-2.3 friction re-audit. Lane: features/UI/flow only; business/GTM parked. Everything deterministic/local.
+
+## 1. Research round 6 (2026-12-10) — signals
+
+| # | Signal | Evidence | Phase-6 response |
+|---|---|---|---|
+| N28 | **Batch editing is a productized category** — "select up to 50 videos, apply one style (silence removal, captions, zooms, cropping) to all" | [BatchEdits](https://batchedits.com/), [Creatomate batch guide](https://creatomate.com/how-to/batch-video-editing) | Seeds phase 7 (batch & automation); phase 6 lays groundwork only |
+| N29 | **Render queues with dependencies/priorities are documented post-production practice** — "prepare jobs, check dependencies, distinguish a queue from a cue" | [HTFS queue explainer](https://howtofilmschool.com/dictionary/queue/) | Seeds phase 7 render-queue v2 |
+| N30 | **FFmpeg sidechain compression / ducking is a known technique** + podcast ducking craft ("a duck applied before the edit goes wrong after it"; music should follow every cut) | [ffmpeglab sidechain](https://www.ffmpeglab.com/articles/ffmpeg-sidechain-compression.html), [mubert ducking](https://mubert.com/blog/audio-ducking-podcast-music-under-voice) | Seeds phase 8 (deep audio: ducking editor, sidechain routing) |
+| N31 | **Waveform + vectorscope monitoring is a grading staple** (VEGAS/FCP comparison: "timeline-based color adjustments with waveform and vectorscope monitoring") | [worldmetrics 2026 color grading](https://worldmetrics.org/best/color-grading-video-software/) | Seeds phase 9 (deep color: scopes via signalstats) |
+| N32 | **Media-bin organization + project management are everyday QoL pain** — color-coded bins, relink without breaking projects, automate imports, recent projects | [Premiere bins](https://helpx.adobe.com/premiere/desktop/organize-media/file-organization/bins-overview.html), [filmit.io 2026 guide](https://filmit.io/blog/manage-media-assets-in-premiere-pro-2026-guide), [post-production folder structure](https://thepostflow.com/post-production/take-your-efficiency-to-the-next-level-with-a-professional-post-production-folder-structure/) | S49 (recent projects/switcher) + S50 (media-bin polish) |
+
+## 2. The backlog pool being paid down (honest deferrals from phases 4–5)
+1. **timeline.js canvas inks below AA** (S43 deferral #1): beat ticks `#CDB4FF` (1.2–1.8:1), suggestion-diamond strokes (zoom-in 2.35, broll 3.01 on ruler) — non-text lane aids but text-adjacent. → **S45**
+2. **`--nc-text-muted` house token ~3.6:1 on white** (S43 deferral #3): used on hints/empty-states across all sprints; needs its own sprint. → **S46**
+3. **Destructive Overdub replacement** (S42 deferral): S42 shipped the non-destructive overlay; destructive in-place segment replacement needs a new store surface. → **S47**
+4. **coverPlans id-cap UX** (S41 note): the 64-cap is silent. → **S48**
+5. **loadSampleProject sequential-reload confirm ergonomics** (S41 note): concurrent re-entry fixed (S41); a sequential reload on a dirty project still hits the native `confirm()` — by design, but the ergonomics (in-app dialog / explicit "discard & reload") are worth polishing. → **S48**
+
+## 3. Sprint specs
+
+### Sprint 45 — Timeline Canvas Ink AA (backlog #1)
+- timeline.js paint ONLY: darken `COLORS.beat` (beat ticks) + the suggestion-diamond strokes (zoom-in/cut-in/broll/graphic) to WCAG AA (≥4.5:1 for text-adjacent, ≥3:1 graphical-object per WCAG 1.4.11) against their actual ruler/clip backgrounds. Preserve hue families (diamonds↔badges stay one family). A test recomputes the ratios from the shipped constants.
+- Acceptance: every canvas ink that is text-adjacent or a sole graphical indicator passes its AA threshold; hue families intact; LOD gating untouched.
+
+### Sprint 46 — Muted-Token Contrast Sprint (backlog #2)
+- style.css ONLY (house-wide): audit every use of `--nc-text-muted` (and sibling muted tokens); darken to AA (≥4.5:1 on their real backgrounds) where used as readable text; reclassify genuinely-decorative uses. Add contrast pins. Do NOT touch app.js/timeline.js logic — document any inline/hardcoded muted colors found elsewhere for a follow-up ticket.
+- Acceptance: coverageReport + contrast pins green; no visual regression on the Sugar Studio palette (hue preserved, lightness adjusted).
+
+### Sprint 47 — Destructive Overdub Replacement (backlog #3)
+- NEW store surface: an in-place segment-replacement API (one history step) — e.g. `replaceSegmentWithAudio(clipId, segStart, segEnd, audioPath)`: trims/mutes the original speech window and places the TTS wav aligned to it, reconciling neighbors (the deleteWordRange + clip-split precedents). wordtiming.js engine support for segment boundaries. GUI: a "🔊 Replace (destructive)" action beside the S42 overlay variant, with a confirm + undo hint.
+- Acceptance: destructive replace is one undo step; original track intact elsewhere; overlay variant unchanged; byte-stability preserved.
+
+### Sprint 48 — Cover-Plans Cap UX + Sample-Reload Ergonomics (backlog #4+#5)
+- coverPlans 64-cap: surface it (disable save + explain at cap, or list-and-replace flow) in the Cover Studio runtime-built section. loadSampleProject sequential dirty-project reload: replace/augment the native `confirm()` with an in-app dialog (house modal) offering "discard & reload sample" — keep the guard, improve the ergonomics.
+- Acceptance: cap is visible + actionable; sample reload never uses a blocking native dialog under automation; both pinned.
+
+### Sprint 49 — Recent Projects + Project Switcher (N32 QoL)
+- A recent-projects list (paths + last-opened, ui-prefs or a small store slice), quick-open from the welcome screen + a toolbar/switcher affordance, unsaved-changes guard on switch (in-app dialog, not native confirm). READ the openProjectPath/doNew flows first.
+- Acceptance: recent list persists; switching guards dirty state in-app; no native blocking dialogs.
+
+### Sprint 50 — Media-Bin Organization Polish (N32)
+- READ mediaorg.js first (tags/albums/smart-albums/findMedia). Candidates (pick after reading, document): color-coded bins/folders over the bin grid, watch-folder auto-import, or bin grouping improvements. Keep it deterministic/local.
+- Acceptance: the chosen improvement is shipped + pinned; mediaorg contract unchanged or extended additively.
+
+### Sprint 51 — Friction Audit #2 (post-2.3 re-measure)
+- The S35-style audit-table method, re-run post-phase-5: startup time, memory on large projects, undo depth on transcript-heavy sessions, autosave reliability, relink polish, queue-restart. Measure → fix real gaps within scope → document deferrals. AUDIT TABLE report (item → before → fixed/deferred+why → after).
+- Acceptance: audit table delivered; real gaps fixed; deferrals reasoned.
+
+### Sprint 52 — v2.4.0 Release Gate
+- Full QA sweep (all suites + export-smoke + perf-probe + staged live CDP smoke over phase-6 surfaces), CHANGELOG v2.4.0, version bump, tag.
+
+## 4. Dependencies & ordering
+- **Wave 1 (parallel, disjoint files):** S45 (timeline.js paint) ∥ S46 (style.css token).
+- **Wave 2 (sequential on app.js + store.js):** S47 → S48 → S49 → S50 → S51.
+- S52 gate after wave 2.
+
+## 5. Status board
+
+| Sprint | Theme | Status |
+|---|---|---|
+| 45 | Timeline canvas ink AA | ⚪ planned (wave 1) |
+| 46 | Muted-token contrast sprint | ⚪ planned (wave 1) |
+| 47 | Destructive Overdub replacement | ⚪ planned (wave 2) |
+| 48 | Cover-plans cap UX + sample-reload ergonomics | ⚪ planned (wave 2) |
+| 49 | Recent projects + switcher | ⚪ planned (wave 2) |
+| 50 | Media-bin organization polish | ⚪ planned (wave 2) |
+| 51 | Friction audit #2 | ⚪ planned (wave 2) |
+| 52 | v2.4.0 release gate | ⚪ planned |
+
+**Release plan:** v2.4.0 after S52. Phase-5 baseline: v2.3.0 tagged (2dc1a86), gate 1300/1300 tests. Parked business items: PHASE4-KICKOFF.md §5 D1–D10. Master arc: PHASE6-15-PLAN.md.
