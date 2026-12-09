@@ -7906,3 +7906,290 @@ test('S77-B: the kinetic CSS block is token-riding, motion-free and collision-fr
   assert.ok(!/animation\s*:/.test(stripped), 'S77-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S77-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 78B (task-136) - Text Templates / Lower Thirds Browser GUI: the 🔤
+// Studio card in the text cluster (directly under ✨ Text animation), the
+// category-grouped browse (the 11 built-in TEXT_TEMPLATES by lowerThird /
+// titleCard / quote / socialOverlay + the custom library), the frame-scaled
+// patch preview, the apply-one-undo-step seam (templateToTitlePatch ->
+// normalizeTitleState base -> patch merge -> on forced true -> the kinetic
+// caveat -> setClipProp('title')), the <userData>/text-templates.json library
+// persistence (the looks.json precedent) and the ?dev=1 hooks, on the S78-A
+// engine (texttemplates.js - READ-ONLY). Same hermetic static-assert pattern
+// as the S69-B/S70-B/S71-B/S72-B/S73-B/S74-B/S77-B blocks above.
+// =====================================================================
+
+test('S78-B: the text-templates browser ships as a Studio card with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel AFTER the ✨ text-animation card (the
+  // documented text cluster: ✨ animation -> 🔤 templates; the S69-B/S70-B/
+  // S74-B card precedent)
+  assert.match(html, /<div class="card" id="tt-card">/);
+  const ktIdx = html.indexOf('id="kt-card"');
+  const ttIdx = html.indexOf('id="tt-card"');
+  assert.ok(ktIdx > 0 && ttIdx > ktIdx, 'the 🔤 text-templates card must ride under the ✨ text-animation card');
+  // the fixed containers live in the markup (the rows are runtime-built in
+  // app.js - the renderLooksBrowser / renderLutBrowser precedent)
+  for (const id of ['tt-list', 'tt-empty', 'tt-state', 'tt-catfilter', 'tt-clip-name',
+    'tt-preview-body', 'tt-entry-name', 'tt-entry-cat', 'tt-status', 'tt-save', 'tt-apply']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the list is a role="list" (the S70-B lut-list / S73-B lk-list precedent)
+  assert.match(html, /<div id="tt-list" class="tt-list" role="list"/);
+  // the status line carries aria-live="polite" (the S59-B/S67 announce
+  // contract); the preview body deliberately carries NO aria-live
+  assert.match(html, /<div id="tt-status" class="tt-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="tt-preview-body"[^>]*aria-live/.test(html), 'the preview lines repaint per selection - no aria-live');
+  // the S78-A engine is imported (named imports - the texttemplates.js surface)
+  assert.match(appJs, /import \{\s*\n\s*TEXT_TEMPLATES, TEXT_TEMPLATE_CATEGORIES, TEXT_TEMPLATE_LIMITS,\s*\n\s*textTemplateById, templateToTitlePatch, normalizeTextTemplate,\s*\n\s*normalizeTitleState, serializeTextTemplateLibrary, deserializeTextTemplateLibrary\s*\n\} from '\.\/texttemplates\.js';/);
+  // boot wiring: wireTextTemplatesCard() rides AFTER wireKineticTextCard()
+  // (the card order follows), the library restores from text-templates.json
+  // BEFORE the first paint and the list paints at boot (the loadLooksLibrary
+  // / renderLooksBrowser precedent)
+  assert.match(appJs, /function wireTextTemplatesCard\(\) \{/);
+  const ktWire = appJs.indexOf('wireKineticTextCard(); // Sprint 77B');
+  const ttWire = appJs.indexOf('wireTextTemplatesCard(); // Sprint 78B');
+  assert.ok(ktWire > 0 && ttWire > ktWire, 'boot wires wireTextTemplatesCard() after wireKineticTextCard()');
+  assert.match(appJs, /try \{ await loadTextTemplateLibrary\(\); \} catch \(e\) \{ \/\* library restore must never block boot \*\/ \}/);
+  assert.match(appJs, /renderTextTemplateBrowser\(\); \/\/ Sprint 78B: the text-templates card's list \+ library state text/);
+});
+
+test('S78-B: the browse list groups the 11 built-in templates by category + the custom library', () => {
+  // the built-in rows are built FROM the frozen engine registry, grouped by
+  // the TEXT_TEMPLATE_CATEGORIES order (lowerThird / titleCard / quote /
+  // socialOverlay)
+  assert.match(appJs, /for \(const cat of TEXT_TEMPLATE_CATEGORIES\) \{/);
+  assert.match(appJs, /for \(const tpl of TEXT_TEMPLATES\) \{/);
+  // the category labels ride an EXPLICIT literal-key map (the i18n extraction
+  // scans literal t() keys - the S70-B LUT_KIND_KEYS / S73-B LK_CAT_KEYS precedent)
+  assert.match(appJs, /const TT_CAT_KEYS = \{\s*\n\s*lowerThird: 'tt\.cat\.lowerThird',\s*\n\s*titleCard: 'tt\.cat\.titleCard',\s*\n\s*quote: 'tt\.cat\.quote',\s*\n\s*socialOverlay: 'tt\.cat\.socialOverlay'\s*\n\};/);
+  // the custom library rides BELOW the built-in groups as its own group
+  // (cat null -> the 'Your templates' head)
+  assert.match(appJs, /if \(custom\.length\) groups\.push\(\{ cat: null, rows: custom \}\);/);
+  assert.match(appJs, /head\.textContent = g\.cat \? ttCatName\(g\.cat\) : t\('tt\.group\.custom'\);/);
+  // the category filter narrows BOTH groups ('all' passes everything)
+  assert.match(appJs, /ttCatFilter === 'all' \|\| ttCatFilter === cat/);
+  assert.match(appJs, /ttCatFilter === 'all' \|\| ttCatFilter === entry\.category/);
+  // the rows ride the S54-B macro-row chrome (the S70-B LUT browser / S73-B
+  // looks-browser precedent)
+  assert.match(appJs, /row\.className = 'macro-row tt-row';/);
+  // the built-in registry WINS over a same-id library entry: the custom
+  // library feeds templateToTitlePatch's opts.templates (the engine's
+  // documented lookup stance - a built-in id always wins)
+  assert.match(appJs, /templates: ttLibrary \|\| \[\],/);
+  // ▶ applies the row directly; 🗑 removes a CUSTOM entry only (the registry
+  // is frozen engine data)
+  assert.match(appJs, /if \(r\.kind === 'custom'\) \{\s*\n\s*actions\.appendChild\(mkBtn\('🗑'/);
+  assert.match(appJs, /function ttDeleteRow\(r\) \{\s*\n\s*if \(r\.kind !== 'custom'\) return; \/\/ built-ins are frozen engine data/);
+});
+
+test('S78-B: apply rides clip.title via templateToTitlePatch in ONE undo step (patch merge, on forced, kinetic caveat)', () => {
+  // the guards: a selected clip, a selected template (the house apply-guard shape)
+  assert.match(appJs, /if \(!clip\) \{ toast\(t\('tt\.apply\.noclip'\), 'warn'\); return; \}/);
+  assert.match(appJs, /if \(!ttSelected\) \{ toast\(t\('tt\.apply\.noselect'\), 'warn'\); return; \}/);
+  // the patch: templateToTitlePatch with the custom library + the PROJECT
+  // frame fed in (the engine's resolution contract); an unknown template is
+  // null (the engine's lookup-miss stance) and NOTHING is applied (never
+  // half-applies)
+  assert.match(appJs, /const patch = templateToTitlePatch\(ttSelected\.item\.id, \{/);
+  assert.match(appJs, /if \(!patch\) \{/);
+  // the base: normalizeTitleState repair (the engine stays the authority) +
+  // the PATCH MERGE over it (present keys override, absent keys keep - the
+  // applyTextTemplatesToGroup merge shape for the single selected clip) + on
+  // FORCED true (the engine's contract: applying a template means the title
+  // is on; templates never carry text - that is the creator's content).
+  assert.match(appJs, /const base = normalizeTitleState\(clip\.title, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /for \(const key of TT_PATCH_KEYS\) \{\s*\n\s*if \(patch\[key\] !== undefined\) next\[key\] = patch\[key\];\s*\n\s*\}/);
+  assert.match(appJs, /next\.on = true; \/\/ applying a template means the title is on/);
+  // the kinetic caveat (the S77-B carrier precedent): a patch MENTIONING
+  // animation makes the legacy decision and CLEARS the carrier (null =
+  // absent - the S77-B legacy-pick contract, so the template's own animation
+  // renders instead of being masked by a surviving kinetic carrier); a patch
+  // that does NOT mention animation keeps the clip's carrier (absent-
+  // stays-absent - the S72-B stance)
+  assert.match(appJs, /next\.kinetic = patch\.animation !== undefined \? null : kin;/);
+  // ONE undo step: the composed object commits through setClipProp('title')
+  // (the S70-B/S71-B/S72-B/S73-B apply precedent - the store deep-merges +
+  // re-sanitises, the export rides the untouched title burn path)
+  assert.match(appJs, /setClipProp\(clip\.id, 'title', next\); \/\/ ONE undo step/);
+  // the apply is the ONLY setClipProp call in the text-templates section's
+  // CODE (the row ▶ rides the same apply; the section header's prose mentions
+  // the API, so the count strips comments; the slice is bounded at the S77B
+  // marker - the section rides ABOVE it, the documented placement that keeps
+  // the S77-B "exactly two" AND the S71-B "exactly two" pins intact)
+  const ttStart = appJs.indexOf('// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------');
+  const ttEnd = appJs.indexOf('// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------', ttStart);
+  assert.ok(ttStart > 0 && ttEnd > ttStart, 'the S78B section must exist and ride ABOVE the S77B section');
+  const sectionCode = appJs
+    .slice(ttStart, ttEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const titleWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(titleWrites.length, 1, 'the text-templates section carries exactly one setClipProp call site (apply)');
+  // the section header documents the placement stance (the S72-B/S73-B/S77-B precedent)
+  assert.match(appJs.slice(ttStart, ttEnd), /PLACEMENT: this section rides ABOVE the S77B section on purpose/);
+  // the patch preview resolves through the SAME engine call (the frame-scaled
+  // patch the template applies - WYSIWYG) and rides the literal knob-key map
+  assert.match(appJs, /function ttSelectedPatch\(\) \{/);
+  assert.match(appJs, /return templateToTitlePatch\(ttSelected\.item\.id, \{\s*\n\s*templates: ttLibrary \|\| \[\],\s*\n\s*frame: ttProjectFrame\(\),\s*\n\s*warn: null\s*\n\s*\}\);/);
+  assert.match(appJs, /const TT_PATCH_KEYS = \['x', 'y', 'size', 'color', 'animation', 'bg', 'bgColor', 'bgOpacity', 'uppercase', 'font'\];/);
+});
+
+test('S78-B: the custom library persists to <userData>/text-templates.json all-or-nothing (strict write, lenient read)', () => {
+  // the documented persistence choice: a dedicated userData file through the
+  // EXISTING userData IPC (the luts.json / chains.json / templates.json /
+  // looks.json precedent - the engine's serialize/deserialize operate on the
+  // whole file text, while ui-prefs is read-modify-WHOLE-file on every prefs
+  // write)
+  assert.match(appJs, /ttLibPath = ud \+ '\\\\text-templates\.json';/);
+  assert.match(appJs, /const text = await window\.api\.readProject\(await getTemplatesLibraryPath\(\)\);/);
+  assert.match(appJs, /ttLibrary = deserializeTextTemplateLibrary\(text\);/);
+  // STRICT write: serializeTextTemplateLibrary refuses a junk entry or a
+  // duplicate id - nothing is written; the state commits only after the
+  // write succeeded
+  assert.match(appJs, /json = serializeTextTemplateLibrary\(entries\);/);
+  assert.match(appJs, /await window\.api\.writeProject\(await getTemplatesLibraryPath\(\), json\);/);
+  assert.match(appJs, /ttLibrary = entries; \/\/ committed only after the write succeeded/);
+  // LENIENT read: an unreadable/missing/corrupt file degrades to EMPTY (the
+  // engine never half-loads - one bad entry refuses the whole library)
+  assert.match(appJs, /ttLibrary = \[\]; \/\/ unreadable\/missing\/corrupt file: the library degrades to empty/);
+  // the cap mirrors the library caps (LOOK_MAX / CHAINS_MAX / TEMPLATES_MAX / LUT_MAX)
+  assert.match(appJs, /const TEXT_TEMPLATE_MAX = 64;/);
+  // 💾 Save from clip: the TEN style knobs ride the repaired state - never
+  // text (the creator's content) and never on (applying forces it - the
+  // engine's data model)
+  assert.match(appJs, /x: base\.x, y: base\.y, size: base\.size, color: base\.color,/);
+  assert.match(appJs, /const raw = \{ id: uid\(\), name, category, patch \};/);
+  assert.match(appJs, /const entry = normalizeTextTemplate\(raw\);/);
+  // the kinetic caveat on save: a clip's kinetic carrier is NOT capturable
+  // (the template data model has no kinetic knob - the engine drops kinetic
+  // ids from patch.animation and validate.js whitelists title.animation) -
+  // the save toasts the caveat instead of silently losing the motion
+  assert.match(appJs, /toast\(t\('tt\.save\.kinetic'\), 'warn', 6000\); \/\/ the caveat, never silent/);
+  // 🗑 delete persists the filtered library (the house direct pattern)
+  assert.match(appJs, /void persistTtLibrary\(next\)\.then\(\(ok\) => \{/);
+  // the boot restore never blocks boot (the loadLooksLibrary precedent)
+  assert.match(appJs, /try \{ await loadTextTemplateLibrary\(\); \} catch/);
+});
+
+test('S78-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'tt.title', 'tt.hint', 'tt.target.label', 'tt.catfilter', 'tt.catfilter.title',
+    'tt.cats.all', 'tt.cat.lowerThird', 'tt.cat.titleCard', 'tt.cat.quote',
+    'tt.cat.socialOverlay', 'tt.group.custom', 'tt.list.aria', 'tt.empty', 'tt.state',
+    'tt.row.apply.title', 'tt.row.remove.title',
+    'tt.preview.head', 'tt.preview.none', 'tt.preview.empty', 'tt.preview.pos',
+    'tt.preview.size', 'tt.preview.color', 'tt.preview.animation', 'tt.preview.bg',
+    'tt.preview.bgColor', 'tt.preview.bgOpacity', 'tt.preview.uppercase',
+    'tt.preview.font', 'tt.preview.note', 'tt.yes', 'tt.no',
+    'tt.entryname', 'tt.entryname.ph', 'tt.entrycat',
+    'tt.save', 'tt.save.title', 'tt.save.noclip', 'tt.save.noname', 'tt.save.cap',
+    'tt.save.done', 'tt.save.badentry', 'tt.save.fail', 'tt.save.kinetic',
+    'tt.repair.warn', 'tt.delete.done',
+    'tt.apply', 'tt.apply.title', 'tt.apply.noclip', 'tt.apply.noselect',
+    'tt.apply.unknown', 'tt.apply.done', 'tt.apply.warn',
+    'tt.status.noselect', 'tt.status.ready',
+    'help.row.texttemplates', 'help.row.texttemplates.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {name}/{message}/{n}/
+  // {value}/{x}/{y} contract)
+  const paramKeys = {
+    'tt.state': ['{n}'],
+    'tt.row.apply.title': ['{name}'],
+    'tt.row.remove.title': ['{name}'],
+    'tt.preview.pos': ['{x}', '{y}'],
+    'tt.preview.size': ['{value}'],
+    'tt.preview.color': ['{value}'],
+    'tt.preview.animation': ['{value}'],
+    'tt.preview.bg': ['{value}'],
+    'tt.preview.bgColor': ['{value}'],
+    'tt.preview.bgOpacity': ['{value}'],
+    'tt.preview.uppercase': ['{value}'],
+    'tt.preview.font': ['{value}'],
+    'tt.save.cap': ['{n}'],
+    'tt.save.done': ['{name}'],
+    'tt.save.fail': ['{message}'],
+    'tt.repair.warn': ['{message}'],
+    'tt.delete.done': ['{name}'],
+    'tt.apply.unknown': ['{name}'],
+    'tt.apply.done': ['{name}'],
+    'tt.apply.warn': ['{message}'],
+    'tt.status.ready': ['{name}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  assert.equal(en['tt.title'], '🔤 Text templates');
+  assert.equal(zh['tt.title'], '🔤 文字模板');
+  assert.equal(zh['tt.cat.lowerThird'], '字幕条');
+  assert.equal(zh['tt.cat.socialOverlay'], '社交浮层');
+  assert.equal(zh['tt.apply'], '💧 应用到片段');
+  assert.equal(zh['help.row.texttemplates.keys'], '工作室面板 → 🔤 文字模板');
+  assert.notEqual(zh['tt.hint'], en['tt.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.texttemplates'].endsWith('.'), 'en.help.row.texttemplates must ride the house fragment style');
+  assert.ok(!zh['help.row.texttemplates'].endsWith('。'), 'zh.help.row.texttemplates must ride the house fragment style');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S78-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.texttemplates'\), t\('help\.row\.texttemplates\.keys'\)\],/);
+  // the dev hooks expose the session + the select/save/delete/apply entry
+  // points for automation parity (the S78-A engine stays a pure import; the
+  // library + card state are the GUI's)
+  assert.match(appJs, /getTextTemplateSession: \(\) => \(\{/);
+  assert.match(appJs, /selected: ttSelected \? \{ kind: ttSelected\.kind, key: ttRowKey\(ttSelected\) \} : null,/);
+  assert.match(appJs, /categories: TEXT_TEMPLATE_CATEGORIES\.slice\(\),/);
+  assert.match(appJs, /builtinCount: TEXT_TEMPLATES\.length/);
+  assert.match(appJs, /ttSelectNow: \(kind, id\) => \{/);
+  assert.match(appJs, /ttSaveNow: \(name, category\) => ttSaveFromClipNow\(name, category\),/);
+  assert.match(appJs, /ttDeleteNow: \(id\) => \{/);
+  assert.match(appJs, /ttApplyNow: \(\) => ttApplyNow\(\),/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S78B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S78-B: the text-templates CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI =====');
+  assert.ok(start > 0, 'the S78-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-* namespaces belong to the
+  // scene-cut rows + the earlier cards (the S47/S69-B/.../S77-B collision
+  // guards): the text-templates card rides .tt-* only
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-']) {
+    assert.ok(!stripped.includes(ns), `the S78-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S78-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives in the ✨ card's canvas preview, never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S78-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S78-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S78-B CSS must not introduce keyframes');
+});

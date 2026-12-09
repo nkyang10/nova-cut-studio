@@ -77,6 +77,26 @@ import {
   KINETIC_ANIMATIONS, KINETIC_LEGACY_IDS,
   kineticStateAt, animationSpecToCanvas
 } from './kinetictext.js';
+// Sprint 78B (task-136): the S78-A text templates engine (renderer/js/
+// texttemplates.js - READ-ONLY this sprint; commit 8ddfd24, its only imports
+// are util.js's stable TITLE_ANIM_IDS/normalizeColor - compose, never
+// duplicate). Pure ESM: TEXT_TEMPLATES (the 11 built-in templates registry
+// {id,name,category,patch,captionPatch?} across lowerThird/titleCard/quote/
+// socialOverlay), TEXT_TEMPLATE_CATEGORIES / TEXT_TEMPLATE_LIMITS,
+// textTemplateById (a lookup miss is null), templateToTitlePatch (templateId
+// -> deep-frozen clip.title patch or null; PATCH SEMANTICS: a present key
+// overrides the base, an absent key keeps it; opts.frame scales positions/
+// sizes from the 1920x1080 reference frame), normalizeTitleState (the title
+// repair vocabulary) and serializeTextTemplateLibrary/deserializeTextTemplateLibrary
+// (the all-or-nothing 'novacut-text-template-library' envelope). The engine
+// never touches the DOM or the file system - the GUI owns the browser, the
+// library persistence and the ONE-undo-step apply. NAMED imports (no
+// collisions - every name is text-template prefixed or unique).
+import {
+  TEXT_TEMPLATES, TEXT_TEMPLATE_CATEGORIES, TEXT_TEMPLATE_LIMITS,
+  textTemplateById, templateToTitlePatch, normalizeTextTemplate,
+  normalizeTitleState, serializeTextTemplateLibrary, deserializeTextTemplateLibrary
+} from './texttemplates.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -16946,6 +16966,8 @@ function openHelp() {
       [t('help.row.gg'), t('help.row.gg.keys')],
       // Sprint 77B (task-132): Kinetic Typography GUI (20-id kinetic set grouped seven ways + live canvas preview + ONE-undo-step apply on the additive title.kinetic carrier)
       [t('help.row.kinetic'), t('help.row.kinetic.keys')],
+      // Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title)
+      [t('help.row.texttemplates'), t('help.row.texttemplates.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22254,6 +22276,520 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------
+// PLACEMENT: this section rides ABOVE the S77B section on purpose - the
+// S77-B apply pin counts the setClipProp call sites between the S77B and
+// S69B markers (its "exactly two" contract) and the S71-B pin counts them
+// from its own marker to EOF (its "exactly two" contract), so a section
+// carrying setClipProp call sites may not ride below the S77B marker; THIS
+// section carries ONE (the card apply - the ONE undo-step contract; the row
+// ▶ rides the same apply). The S78-B dev hooks ride ABOVE
+// ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands) and call into
+// this section's apply entry point (the hook lines themselves carry no
+// setClipProp). The Studio CARD order is unaffected - the HTML carries the
+// placement (the 🔤 card rides after the ✨ Text animation card), and boot
+// wires wireTextTemplatesCard() after wireKineticTextCard().
+//
+// The GUI half of renderer/js/texttemplates.js (the S78-A engine, READ-ONLY,
+// commit 8ddfd24): a 🔤 Text templates card in the Studio panel's text
+// cluster, directly under ✨ Text animation - lower thirds / text templates
+// are table-stakes for a creator editor (research N47). A TEXT TEMPLATE is
+// a named text-style preset: { id, name, category, patch }, the patch ANY
+// subset of the clip.title knobs { x?, y?, size?, color?, animation?, bg?,
+// bgColor?, bgOpacity?, uppercase?, font? } - PATCH SEMANTICS (the engine's
+// whole contract, looks.js verbatim): a patch key PRESENT OVERRIDES that key
+// in the base title state, a key ABSENT KEEPS the base value. Applying a
+// template therefore never silently resets a knob the template does not
+// mention. Templates never carry `text` (that is the creator's content) and
+// never `on` (applying forces the title on, the looks.js applyLooksToGroup
+// precedent). The optional captionPatch (quoteHighlight / socialCallout)
+// restyles the CAPTION render path for the S82 batch apply (the engine's
+// applyTextTemplatesToGroup) - this card applies the TITLE patch only, so
+// the apply stays ONE undo step.
+//
+// FLOWS
+//   - BROWSE: the list groups the 11 built-in templates by category
+//     (lowerThird / titleCard / quote / socialOverlay - the
+//     TEXT_TEMPLATE_CATEGORIES order) with the custom library ('Your
+//     templates') below, narrowed by the category filter (a custom entry
+//     carries its category too - normalizeTextTemplate repairs a junk one
+//     to 'titleCard'). Rows ride the S54-B macro-row chrome (the S70-B LUT
+//     browser / S73-B looks-browser precedent); the list rows are
+//     runtime-built with direct element refs (no dynamic ids - the props.js
+//     pattern).
+//   - PREVIEW: selecting a row resolves the template through
+//     templateToTitlePatch (opts.templates = the custom library, opts.frame
+//     = the PROJECT frame - the engine's resolution contract) and prints
+//     the patch it applies: position / size / colour / animation /
+//     background knobs, scaled exactly like the apply writes them (WYSIWYG).
+//   - APPLY (the ONE undo-step contract): templateToTitlePatch → the patch
+//     merges OVER the repaired base (normalizeTitleState - the engine stays
+//     the authority), on is FORCED true and setClipProp(clip.id, 'title',
+//     next) commits it as ONE undo step (the S70-B/S71-B/S72-B/S73-B apply
+//     precedent; the S6 templates.js overlay contract - the patch composes
+//     into the EXISTING clip.title fields, NO new project key, so the
+//     export rides the untouched title render path). The patch scales from
+//     the 1920x1080 reference frame to the project frame (the store's
+//     rescaleProjectElements convention), so one template serves every
+//     project format.
+//   - SAVE/DELETE: 💾 Save from clip captures the SELECTED clip's current
+//     title style (the ten knobs ONLY - never `text`, never `on`) as a
+//     custom template under a user-given name + category; 🗑 removes a
+//     custom entry (persisted delete - the S70-B/S73-B house direct
+//     pattern; built-in rows carry none - the registry is frozen engine
+//     data).
+//
+// THE KINETIC-ANIMATION CAVEAT (the S77-B title.kinetic carrier precedent):
+//   a template's animation field carries LEGACY ids ONLY - the engine drops
+//   a kinetic id from patch.animation with a warning (validate.js whitelists
+//   title.animation to the four legacy ids and would repair a kinetic value
+//   to 'fade' anyway), so a kinetic animation must ride the ADDITIVE
+//   title.kinetic carrier key - that is the ✨ Text animation card's job,
+//   not a template's. On apply the GUI honours both surfaces: a patch that
+//   MENTIONS animation makes the legacy animation decision - the carrier is
+//   CLEARED (kinetic: null = absent - the S77-B legacy-pick contract) so
+//   the template's own animation is what renders (a surviving carrier would
+//   mask it: the preview + exporter gates route a known kinetic carrier id
+//   OVER title.animation); a patch that does NOT mention animation keeps
+//   the clip's carrier untouched (absent-stays-absent - the S72-B stance).
+//   normalizeTitleState's canonical key set drops the carrier key, so the
+//   apply re-rides it explicitly. 💾 Save from clip cannot capture a kinetic
+//   animation (the template data model has no kinetic knob) - it toasts the
+//   caveat instead of silently losing the motion.
+//
+// PERSISTENCE (documented choice): <userData>/text-templates.json - a
+// dedicated file read/written through the EXISTING userData IPC
+// (window.api.readProject/writeProject, the same pair the S56-B template
+// library, the S58-B chain library, the S70-B LUT library and the S73-B
+// looks library ride), so NO new main.js/preload IPC was needed. Same
+// rationale as looks.json: the engine's
+// serializeTextTemplateLibrary/deserializeTextTemplateLibrary operate on the
+// whole file text (ALL-OR-NOTHING), while ui-prefs is read-modify-WHOLE-file
+// on every unrelated prefs write (locale, tour flag, queue, shortcuts...).
+// Write is STRICT (serializeTextTemplateLibrary refuses a junk entry or a
+// duplicate id - the write never happens); read degrades an unreadable/
+// missing/corrupt file to an EMPTY library (the engine never half-loads -
+// one bad entry refuses the whole library, exactly as documented). Cap:
+// TEXT_TEMPLATE_MAX = 64 mirrors LOOK_MAX / CHAINS_MAX / TEMPLATES_MAX /
+// LUT_MAX. At lookup time the BUILT-IN registry wins over a same-id library
+// entry (the engine's documented stance - the library stays portable across
+// engine versions).
+//
+// INTEGRATION SEAM: the title patch composes into the EXISTING clip.title
+// fields - NO new project key. The export rides the untouched title burn
+// path (preview.js drawClipTitle / the exporter's title drawtext), so a
+// templated clip exports byte-identically to the same knobs set by hand in
+// the inspector.
+const TEXT_TEMPLATE_MAX = 64;                  // mirrors LOOK_MAX / CHAINS_MAX / TEMPLATES_MAX / LUT_MAX
+const TEXT_TEMPLATE_NAME_MAX_UI = TEXT_TEMPLATE_LIMITS.name; // the engine caps names itself
+
+let ttLibrary = null;          // frozen entry array (engine) or null (never loaded)
+let ttLibPath = null;
+let ttSelected = null;         // { kind: 'builtin'|'custom', item } | null
+let ttCatFilter = 'all';       // 'all' | a TEXT_TEMPLATE_CATEGORIES member
+
+async function getTemplatesLibraryPath() {
+  if (!ttLibPath) {
+    const ud = await window.api.userData();
+    ttLibPath = ud + '\\text-templates.json';
+  }
+  return ttLibPath;
+}
+
+async function loadTextTemplateLibrary() {
+  ttLibrary = [];
+  try {
+    const text = await window.api.readProject(await getTemplatesLibraryPath());
+    // ALL-OR-NOTHING (the engine contract): one bad entry or a duplicate id
+    // throws and the whole library refuses - the catch degrades to EMPTY
+    // (the luts.json precedent: an unreadable/missing file never blocks boot).
+    ttLibrary = deserializeTextTemplateLibrary(text);
+  } catch (e) {
+    ttLibrary = []; // unreadable/missing/corrupt file: the library degrades to empty
+  }
+}
+
+// STRICT write (the chain/LUT/looks library precedent): serializeTextTemplateLibrary
+// refuses a junk entry or a duplicate id - nothing is written. `entries` is
+// the next library state; it commits only after the write succeeded.
+async function persistTtLibrary(entries) {
+  if (!ttLibrary) return false;
+  let json;
+  try {
+    json = serializeTextTemplateLibrary(entries);
+  } catch (e) {
+    toast(t('tt.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getTemplatesLibraryPath(), json);
+    ttLibrary = entries; // committed only after the write succeeded
+    return true;
+  } catch (e) {
+    toast(t('tt.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+// ---------- browse ----------
+// The category labels ride an EXPLICIT key map: the i18n extraction test
+// scans literal t() call keys in this file, so a dynamically concatenated
+// category suffix would be a false positive - the house pattern is literal
+// keys, like the S70-B LUT_KIND_KEYS / S73-B LK_CAT_KEYS maps.
+const TT_CAT_KEYS = {
+  lowerThird: 'tt.cat.lowerThird',
+  titleCard: 'tt.cat.titleCard',
+  quote: 'tt.cat.quote',
+  socialOverlay: 'tt.cat.socialOverlay'
+};
+const ttCatName = (cat) => t(TT_CAT_KEYS[cat] || 'tt.cat.titleCard');
+
+// The title patch knobs the preview prints (the engine's TITLE_PATCH_KEYS
+// mirror - the same literal-key stance as the S73-B LK_KNOB_KEYS map; the
+// x/y pair rides ONE position line, the animation label re-uses the ✨
+// card's kt.anim.* literals through ANOTHER literal map).
+const TT_PATCH_KEYS = ['x', 'y', 'size', 'color', 'animation', 'bg', 'bgColor', 'bgOpacity', 'uppercase', 'font'];
+const TT_ANIM_KEYS = { none: 'kt.anim.none', fade: 'kt.anim.fade', pop: 'kt.anim.pop', slideup: 'kt.anim.slideup' };
+
+// The browse groups: the built-in registry grouped by category (the
+// TEXT_TEMPLATE_CATEGORIES order), then the custom library as its own group
+// (cat null). The category filter narrows BOTH groups (a custom entry
+// carries its category too). Empty groups drop out.
+function ttBrowseGroups() {
+  const groups = [];
+  for (const cat of TEXT_TEMPLATE_CATEGORIES) {
+    const rows = [];
+    for (const tpl of TEXT_TEMPLATES) {
+      if (tpl.category === cat && (ttCatFilter === 'all' || ttCatFilter === cat)) {
+        rows.push({ kind: 'builtin', item: tpl });
+      }
+    }
+    if (rows.length) groups.push({ cat, rows });
+  }
+  const custom = [];
+  for (const entry of ttLibrary || []) {
+    if (ttCatFilter === 'all' || ttCatFilter === entry.category) {
+      custom.push({ kind: 'custom', item: entry });
+    }
+  }
+  if (custom.length) groups.push({ cat: null, rows: custom });
+  return groups;
+}
+
+function ttRowKey(r) {
+  return r.kind === 'custom' ? 'cust:' + r.item.id : 'bin:' + r.item.id;
+}
+
+function ttRowName(r) { return r.item.name; }
+
+// The row meta: the template's category label (the built-in groups already
+// speak the category through their head; the custom group needs it per row).
+function ttRowMeta(r) { return ttCatName(r.item.category); }
+
+function buildTtRow(r) {
+  const row = document.createElement('div');
+  row.className = 'macro-row tt-row';
+  row.setAttribute('role', 'listitem'); // #tt-list is role="list"
+  // S75 a11y round 6 (the S70-B lut-row / S73-B lk-row / S19-B media-bin
+  // precedent): the row is click-to-SELECT (+ previews), so it is
+  // Tab-discoverable + Enter/Space-operable. dataset.tt lets the re-render
+  // hand focus back.
+  row.tabIndex = 0;
+  row.dataset.tt = ttRowKey(r);
+  if (ttSelected && ttRowKey(ttSelected) === ttRowKey(r)) row.classList.add('selected');
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = ttRowName(r);
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = ttRowMeta(r);
+  info.append(nameEl, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  };
+  // ▶ applies the row directly (the row click selects + previews); 🗑
+  // removes a CUSTOM entry (persisted delete - the S70-B/S73-B house direct
+  // pattern; built-in rows carry none, the registry is frozen engine data).
+  actions.appendChild(mkBtn('▶', t('tt.row.apply.title', { name: ttRowName(r) }), () => ttApplyRow(r)));
+  if (r.kind === 'custom') {
+    actions.appendChild(mkBtn('🗑', t('tt.row.remove.title', { name: ttRowName(r) }), () => ttDeleteRow(r)));
+  }
+
+  row.append(info, actions);
+  row.addEventListener('click', () => ttSelectRow(r));
+  // S75: Enter/Space run the row click (select + preview). stopPropagation
+  // keeps the global wireKeys shortcuts from double-firing; the e.target
+  // guard lets the nested ▶/🗑 buttons own their keys.
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation();
+      ttSelectRow(r);
+    }
+  });
+  return row;
+}
+
+function renderTextTemplateBrowser() {
+  const host = $('tt-list');
+  const empty = $('tt-empty');
+  const stateEl = $('tt-state');
+  if (!host || !empty) return;
+  const groups = ttBrowseGroups();
+  host.innerHTML = '';
+  let total = 0;
+  for (const g of groups) {
+    total += g.rows.length;
+    const head = document.createElement('div');
+    head.className = 'tt-group-head';
+    head.textContent = g.cat ? ttCatName(g.cat) : t('tt.group.custom');
+    host.appendChild(head);
+    for (const r of g.rows) host.appendChild(buildTtRow(r));
+  }
+  empty.classList.toggle('hidden', total > 0);
+  if (stateEl) {
+    stateEl.textContent = t('tt.state', { n: (ttLibrary || []).length });
+  }
+}
+
+function ttSelectRow(r) {
+  ttSelected = r;
+  renderTextTemplateBrowser();
+  renderTtPreview();
+  ttRenderStatus();
+  // S75 a11y: the re-render rebuilds every row - hand focus back to the same
+  // row (the S70-B lut-row / S73-B lk-row precedent) so the keyboard flow
+  // survives.
+  const host = $('tt-list');
+  if (host) {
+    const key = ttRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.tt === key);
+    if (again) again.focus();
+  }
+}
+
+function ttApplyRow(r) {
+  ttSelected = r;
+  ttApplyNow();
+}
+
+// ---------- preview ----------
+// The resolved patch of the current selection (templateToTitlePatch with the
+// custom library fed in + the PROJECT frame - the engine's opts contract;
+// the patch scales from the 1920x1080 reference frame exactly like the apply
+// writes it, so the preview is WYSIWYG). An unknown template is null (the
+// engine's lookup-miss stance); the preview drops the warnings (the apply
+// toasts the first - the S71-B cm.sample.warn precedent).
+function ttProjectFrame() {
+  const p = state.project;
+  return { width: p ? Math.max(2, p.width) : 1920, height: p ? Math.max(2, p.height) : 1080 };
+}
+
+function ttSelectedPatch() {
+  if (!ttSelected) return null;
+  return templateToTitlePatch(ttSelected.item.id, {
+    templates: ttLibrary || [],
+    frame: ttProjectFrame(),
+    warn: null
+  });
+}
+
+// The patch preview: the knobs the selected template applies (the x/y pair
+// rides ONE position line; booleans ride Yes/No; the animation label rides
+// the ✨ card's literal kt.anim.* keys). The line repaints per selection and
+// deliberately carries NO aria-live (the S59-B/S67/S73-B stance - the
+// announce contract lives on the status line, which repaints on explicit
+// actions only).
+function renderTtPreview() {
+  const body = $('tt-preview-body');
+  if (!body) return;
+  body.innerHTML = '';
+  const mkLine = (text) => {
+    const line = document.createElement('div');
+    line.className = 'tt-preview-line';
+    line.textContent = text;
+    body.appendChild(line);
+  };
+  const patch = ttSelectedPatch();
+  if (!patch) {
+    mkLine(t('tt.preview.none'));
+    return;
+  }
+  let any = false;
+  if (patch.x !== undefined || patch.y !== undefined) {
+    any = true;
+    mkLine(t('tt.preview.pos', { x: patch.x === undefined ? '—' : patch.x, y: patch.y === undefined ? '—' : patch.y }));
+  }
+  if (patch.size !== undefined) { any = true; mkLine(t('tt.preview.size', { value: patch.size })); }
+  if (patch.color !== undefined) { any = true; mkLine(t('tt.preview.color', { value: patch.color })); }
+  if (patch.animation !== undefined) { any = true; mkLine(t('tt.preview.animation', { value: t(TT_ANIM_KEYS[patch.animation] || 'kt.anim.fade') })); }
+  if (patch.bg !== undefined) { any = true; mkLine(t('tt.preview.bg', { value: patch.bg ? t('tt.yes') : t('tt.no') })); }
+  if (patch.bgColor !== undefined) { any = true; mkLine(t('tt.preview.bgColor', { value: patch.bgColor })); }
+  if (patch.bgOpacity !== undefined) { any = true; mkLine(t('tt.preview.bgOpacity', { value: patch.bgOpacity })); }
+  if (patch.uppercase !== undefined) { any = true; mkLine(t('tt.preview.uppercase', { value: patch.uppercase ? t('tt.yes') : t('tt.no') })); }
+  if (patch.font !== undefined) { any = true; mkLine(t('tt.preview.font', { value: patch.font })); }
+  if (!any) mkLine(t('tt.preview.empty'));
+}
+
+// ---------- target + status ----------
+function ttRenderClipName() {
+  const el = $('tt-clip-name');
+  if (!el) return;
+  const clip = selectedClip();
+  // cmClipName: the S71-B section's display-name helper (the media name; a
+  // removed media degrades to the clip id - never a throw; the S77-B kt card
+  // rides the same hoisted helper)
+  el.textContent = clip ? cmClipName(clip) : '—';
+}
+
+function ttRenderStatus() {
+  const el = $('tt-status');
+  if (!el) return;
+  el.textContent = ttSelected
+    ? t('tt.status.ready', { name: ttRowName(ttSelected) })
+    : t('tt.status.noselect');
+}
+
+function renderTtAll() {
+  ttRenderClipName();
+  renderTextTemplateBrowser();
+  renderTtPreview();
+  ttRenderStatus();
+}
+
+// ---------- apply (the ONE-undo-step commit) ----------
+// The patch merges over the repaired base (normalizeTitleState - present keys
+// override, absent keys keep - the applyTextTemplatesToGroup merge shape for
+// the single selected clip), on is FORCED true and the kinetic carrier is
+// re-ridden per the section header's caveat (a patch mentioning animation
+// clears it; one that does not keeps it). The composed object commits
+// through setClipProp('title', ...) as ONE undo step (the S70-B/S71-B/
+// S72-B/S73-B apply precedent; the store deep-merges + re-sanitises, the
+// export rides the untouched title burn path).
+function ttApplyNow() {
+  const clip = selectedClip();
+  if (!clip) { toast(t('tt.apply.noclip'), 'warn'); return; }
+  if (!ttSelected) { toast(t('tt.apply.noselect'), 'warn'); return; }
+  const warns = [];
+  const patch = templateToTitlePatch(ttSelected.item.id, {
+    templates: ttLibrary || [],
+    frame: ttProjectFrame(),
+    warn: (m) => warns.push(m)
+  });
+  if (!patch) {
+    // the engine's unknown-template contract (a lookup miss is null, never
+    // a throw): nothing is applied - the never-half-applies rule.
+    toast(t('tt.apply.unknown', { name: ttRowName(ttSelected) }), 'bad', 6000);
+    return;
+  }
+  const base = normalizeTitleState(clip.title, (m) => warns.push(m));
+  const next = { ...base };
+  for (const key of TT_PATCH_KEYS) {
+    if (patch[key] !== undefined) next[key] = patch[key];
+  }
+  next.on = true; // applying a template means the title is on (the engine's contract)
+  // the kinetic caveat (the section header): normalizeTitleState's canonical
+  // key set drops the carrier, so the GUI re-rides it - a patch MENTIONING
+  // animation makes the legacy decision and the carrier is CLEARED (the
+  // S77-B legacy-pick contract: null = absent), one that does not keeps the
+  // clip's carrier untouched (absent-stays-absent).
+  const kin = clip.title && typeof clip.title.kinetic === 'string' && KINETIC_NEW_IDS.has(clip.title.kinetic)
+    ? clip.title.kinetic : null;
+  next.kinetic = patch.animation !== undefined ? null : kin;
+  setClipProp(clip.id, 'title', next); // ONE undo step (the S70-B/S71-B/S72-B/S73-B precedent)
+  const name = ttRowName(ttSelected);
+  toast(t('tt.apply.done', { name }));
+  setStatus(t('tt.apply.done', { name }));
+  if (warns.length) toast(t('tt.apply.warn', { message: warns[0] }), 'warn', 6000);
+  renderTtAll();
+}
+
+// ---------- save / delete (the custom library) ----------
+// 💾 Save from clip: the selected clip's current title style becomes a custom
+// template - the TEN style knobs ONLY (never `text`, the creator's content,
+// and never `on`, applying forces it - the engine's data model). The patch
+// rides the repaired state (normalizeTitleState). A kinetic carrier is NOT
+// capturable (the template data model has no kinetic knob - the engine drops
+// kinetic ids from patch.animation and validate.js whitelists
+// title.animation): the save toasts the caveat instead of silently losing
+// the motion. forcedName/forcedCategory (the ?dev=1 hook) override the save
+// row's inputs; the UI path reads them.
+async function ttSaveFromClipNow(forcedName = null, forcedCategory = null) {
+  const clip = selectedClip();
+  if (!clip) { toast(t('tt.save.noclip'), 'warn'); return; }
+  const nameEl = $('tt-entry-name');
+  const name = (forcedName !== null
+    ? String(forcedName)
+    : String((nameEl && nameEl.value) || '')).trim().slice(0, TEXT_TEMPLATE_NAME_MAX_UI);
+  if (!name) { toast(t('tt.save.noname'), 'warn'); return; }
+  if ((ttLibrary || []).length >= TEXT_TEMPLATE_MAX) {
+    toast(t('tt.save.cap', { n: TEXT_TEMPLATE_MAX }), 'warn');
+    return;
+  }
+  const catSel = $('tt-entry-cat');
+  const category = forcedCategory !== null && TEXT_TEMPLATE_CATEGORIES.includes(forcedCategory)
+    ? forcedCategory
+    : (catSel && TEXT_TEMPLATE_CATEGORIES.includes(catSel.value) ? catSel.value : 'titleCard');
+  const warns = [];
+  const base = normalizeTitleState(clip.title, (m) => warns.push(m));
+  if (warns.length) toast(t('tt.repair.warn', { message: warns[0] }), 'warn', 6000);
+  if (clip.title && typeof clip.title.kinetic === 'string' && KINETIC_NEW_IDS.has(clip.title.kinetic)) {
+    toast(t('tt.save.kinetic'), 'warn', 6000); // the caveat, never silent
+  }
+  const patch = {
+    x: base.x, y: base.y, size: base.size, color: base.color,
+    animation: base.animation, bg: base.bg, bgColor: base.bgColor,
+    bgOpacity: base.bgOpacity, uppercase: base.uppercase, font: base.font
+  };
+  const raw = { id: uid(), name, category, patch };
+  const entry = normalizeTextTemplate(raw);
+  if (!entry) { toast(t('tt.save.badentry'), 'bad'); return; }
+  const ok = await persistTtLibrary([...(ttLibrary || []), entry]);
+  if (ok) {
+    toast(t('tt.save.done', { name: entry.name }));
+    if (nameEl) nameEl.value = '';
+    ttSelected = { kind: 'custom', item: entry };
+    renderTtAll();
+  }
+}
+
+function ttDeleteRow(r) {
+  if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  const next = (ttLibrary || []).filter((e) => e.id !== r.item.id);
+  void persistTtLibrary(next).then((ok) => {
+    if (!ok) return;
+    if (ttSelected && ttSelected.kind === 'custom' && ttSelected.item.id === r.item.id) ttSelected = null;
+    toast(t('tt.delete.done', { name: r.item.name }));
+    renderTtAll();
+  });
+}
+
+function wireTextTemplatesCard() {
+  $('tt-catfilter').addEventListener('change', (e) => {
+    ttCatFilter = e.target.value === 'all' || TEXT_TEMPLATE_CATEGORIES.includes(e.target.value) ? e.target.value : 'all';
+    renderTtAll();
+  });
+  $('tt-save').addEventListener('click', () => { void ttSaveFromClipNow(); });
+  $('tt-apply').addEventListener('click', () => ttApplyNow());
+  on('selection', () => ttRenderClipName()); // the target line follows the selection
+  on('change', () => ttRenderClipName());    // ... and the apply's own repaint keeps it honest
+  onLocaleChange(() => renderTtAll()); // re-translate rows + groups + preview + status
+  renderTtAll();
+}
+
 // ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------
 // PLACEMENT: this section rides ABOVE the S69B section on purpose - the
 // S71-B apply pin counts the setClipProp call sites from its section marker
@@ -25537,6 +26073,7 @@ async function boot() {
   wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
   wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
   wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
+  wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -25598,6 +26135,12 @@ async function boot() {
   // paints loaded (the lenient read degrades an unreadable/missing/corrupt
   // file to empty - the looks.json precedent).
   try { await loadGradeRecipes(); } catch (e) { /* recipe restore must never block boot */ }
+  // Sprint 78B (task-136): restore the custom text-template library from
+  // <userData>/text-templates.json BEFORE the first card render so the list
+  // paints loaded (the engine's ALL-OR-NOTHING deserialize never half-loads;
+  // an unreadable/missing/corrupt file degrades to empty - the looks.json
+  // precedent).
+  try { await loadTextTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -25612,6 +26155,7 @@ async function boot() {
   renderLooksBrowser(); // Sprint 73B: the looks card's list + library state text
   renderGgAll(); // Sprint 74B: the group-grading card's pickers + group info + preview + recipes + status
   renderKtAll(); // Sprint 77B: the text-animation card's options + target + status + preview loop
+  renderTextTemplateBrowser(); // Sprint 78B: the text-templates card's list + library state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -26231,6 +26775,38 @@ async function boot() {
         return true;
       },
       ktApplyNow: () => ktApplyNow(),
+      // Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI -
+      // session inspection + the select/save/delete/apply entry points for
+      // automation parity (the S78-A engine stays a pure import; the library
+      // + card state are the GUI's). The hooks ride ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands);
+      // ttApplyNow rides the S78B section's setClipProp apply (the hook line
+      // itself carries none).
+      getTextTemplateSession: () => ({
+        selected: ttSelected ? { kind: ttSelected.kind, key: ttRowKey(ttSelected) } : null,
+        catFilter: ttCatFilter,
+        library: (ttLibrary || []).map((e) => ({ id: e.id, name: e.name, category: e.category })),
+        patch: ttSelectedPatch(),
+        limits: { id: TEXT_TEMPLATE_LIMITS.id, name: TEXT_TEMPLATE_LIMITS.name },
+        categories: TEXT_TEMPLATE_CATEGORIES.slice(),
+        builtinCount: TEXT_TEMPLATES.length
+      }),
+      ttSelectNow: (kind, id) => {
+        const item = kind === 'custom'
+          ? (ttLibrary || []).find((e) => e.id === id)
+          : textTemplateById(id);
+        if (!item) return false;
+        ttSelectRow({ kind: kind === 'custom' ? 'custom' : 'builtin', item });
+        return true;
+      },
+      ttSaveNow: (name, category) => ttSaveFromClipNow(name, category),
+      ttDeleteNow: (id) => {
+        const entry = (ttLibrary || []).find((e) => e.id === id);
+        if (!entry) return false;
+        ttDeleteRow({ kind: 'custom', item: entry });
+        return true;
+      },
+      ttApplyNow: () => ttApplyNow(),
       ingestLoudnessMeasure
     };
   }

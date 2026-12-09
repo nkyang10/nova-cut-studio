@@ -3780,3 +3780,66 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ===== */
+/* Namespaced .tt-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B/S72-B/S73-B/S74-B/S77-B collision-guard convention - the
+   .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-* namespaces belong to the
+   scene-cut rows + the earlier cards). No transitions/animations/keyframes
+   (the S43/S67 motion stance - the browser list re-renders discretely per
+   select/filter/apply; the card's motion lives in the ✨ card's canvas
+   preview, never here). The rows reuse the S54-B macro-row chrome
+   (.macro-row family, the S70-B LUT browser / S73-B looks-browser
+   precedent); only the list scroll, the group heads, the selection state,
+   the empty note, the target row, the preview block and the status line are
+   new. Every color rides the house tokens (no hardcoded hex, the S69-B/
+   S70-B/S71-B/S72-B/S73-B token stance); the ink tiers are the
+   S46-audited --nc-text-soft labels / --nc-text-muted notes; the preview
+   lines ride the house mono stack (the looks/match/advanced filter-preview
+   precedent). */
+.tt-list {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; max-height: 264px; overflow-y: auto;
+}
+.tt-group-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-top: 4px;
+}
+.tt-row { cursor: pointer; }
+/* S75 contrast audit: same selection-border step as the lut/looks rows -
+   the state border rides --nc-accent-deep (the S67 precedent). */
+.tt-row.selected {
+  border-color: var(--nc-accent-deep);
+  background: var(--nc-surface);
+}
+.tt-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.tt-target { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+.tt-target-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.tt-clip-name {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.tt-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.tt-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.tt-preview-body {
+  font-size: 10.5px; color: var(--nc-text-soft);
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.tt-preview-line { margin-top: 2px; }
+.tt-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.tt-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

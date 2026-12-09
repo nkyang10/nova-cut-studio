@@ -891,6 +891,88 @@
           </div>
         </div>
 
+        <!-- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI on
+             top of the S78-A engine (renderer/js/texttemplates.js - READ-ONLY:
+             TEXT_TEMPLATES 11 templates / TEXT_TEMPLATE_CATEGORIES /
+             TEXT_TEMPLATE_LIMITS / textTemplateById / templateToTitlePatch /
+             normalizeTitleState / serializeTextTemplateLibrary /
+             deserializeTextTemplateLibrary). SURFACE DECISION (documented):
+             rides the Studio panel's text cluster as its own 🔤 card directly
+             under ✨ Text animation (the S69-B/S70-B/S74-B card precedent) -
+             lower thirds / text templates are table-stakes for a creator
+             editor (research N47), and the card complements the animation
+             picker: the ✨ card moves a title, this card styles one. A TEXT
+             TEMPLATE is a named text-style preset (a category + a patch of
+             the title knobs - a patch key present overrides the clip, one
+             absent keeps it; never the text, never `on`). The card browses
+             the 11 built-in templates grouped by category (lower thirds /
+             title cards / quote / social overlays) plus the custom library
+             (<userData>/text-templates.json, the looks.json precedent),
+             previews the selected template's resolved patch (frame-scaled to
+             the project - WYSIWYG) and applies it to the selected clip's
+             title as ONE undo step (the title switches on; a template that
+             mentions animation clears the kinetic carrier so its own
+             animation renders - the S77-B caveat). 💾 Save from clip captures
+             the selected clip's title style (never its text) as a reusable
+             template. The list rows are runtime-built in app.js
+             (renderTextTemplateBrowser - direct element refs, no dynamic
+             ids); only the fixed containers live here. The status line
+             carries aria-live="polite" (it repaints on explicit actions only
+             - the S59-B/S67 announce contract; the preview lines repaint per
+             selection and deliberately carry NO aria-live). -->
+        <div class="card" id="tt-card">
+          <div class="card-head" data-i18n="tt.title">🔤 Text templates</div>
+          <div class="beats-info" data-i18n="tt.hint">Lower thirds and title templates are table-stakes for a creator editor (research N47): browse the eleven built-in text templates grouped by category — lower thirds, title cards, quote cards and social overlays — plus your saved custom templates, preview the patch a template applies, and apply it to the selected clip's title in ONE undo step: a knob the patch mentions overrides the clip, a knob it does not keeps it; the title switches on and positions scale to your project frame. A template's animation carries the four legacy ids only — kinetic animations ride the ✨ card's title.kinetic carrier. Custom templates persist in the app data folder (all-or-nothing).</div>
+
+          <div class="tt-target">
+            <span class="tt-target-label" data-i18n="tt.target.label">Target clip</span>
+            <span id="tt-clip-name" class="tt-clip-name">—</span>
+          </div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="tt.catfilter">Category</span>
+              <select id="tt-catfilter" data-i18n-title="tt.catfilter.title" title="Filter the browser by template category">
+                <option value="all" data-i18n="tt.cats.all">All categories</option>
+                <option value="lowerThird" data-i18n="tt.cat.lowerThird">Lower thirds</option>
+                <option value="titleCard" data-i18n="tt.cat.titleCard">Title cards</option>
+                <option value="quote" data-i18n="tt.cat.quote">Quote</option>
+                <option value="socialOverlay" data-i18n="tt.cat.socialOverlay">Social overlays</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="tt-list" class="tt-list" role="list" data-i18n-aria="tt.list.aria" aria-label="Available text templates"></div>
+          <div id="tt-empty" class="tt-empty hidden" data-i18n="tt.empty">No templates match this filter.</div>
+          <div id="tt-state" class="csc-status"></div>
+
+          <div class="tt-block">
+            <div class="tt-block-head" data-i18n="tt.preview.head">What this template applies</div>
+            <div id="tt-preview-body" class="tt-preview-body"></div>
+            <div class="tt-note" data-i18n="tt.preview.note">A knob the template does not mention keeps the clip's current value; the title switches on and positions/sizes scale from the 1920×1080 reference frame to your project format.</div>
+          </div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="tt.entryname">Template name</span>
+              <input type="text" id="tt-entry-name" maxlength="120" data-i18n-ph="tt.entryname.ph" placeholder="Name for the saved template">
+            </label>
+            <label class="fld"><span data-i18n="tt.entrycat">Category</span>
+              <select id="tt-entry-cat">
+                <option value="lowerThird" data-i18n="tt.cat.lowerThird">Lower thirds</option>
+                <option value="titleCard" data-i18n="tt.cat.titleCard">Title cards</option>
+                <option value="quote" data-i18n="tt.cat.quote">Quote</option>
+                <option value="socialOverlay" data-i18n="tt.cat.socialOverlay">Social overlays</option>
+              </select>
+            </label>
+          </div>
+
+          <div id="tt-status" class="tt-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="tt-save" class="mini pill" data-i18n="tt.save" data-i18n-title="tt.save.title" title="Save the selected clip's current title style (the ten knobs — never the text) as a custom template (persisted in the app data folder)">💾 Save from clip</button>
+            <span class="tb-spacer"></span>
+            <button id="tt-apply" class="mini pill accent" data-i18n="tt.apply" data-i18n-title="tt.apply.title" title="Apply the selected template to the selected clip's title (ONE undo step; the patch overrides only the knobs it mentions, the title switches on)">💧 Apply to clip</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,
