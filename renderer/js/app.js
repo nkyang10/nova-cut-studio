@@ -22,7 +22,8 @@ import {
   setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain, // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
   saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan, // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
   replaceSegmentWithAudio, // Sprint 47 (task-85): the destructive overdub segment-swap API (ONE history step)
-  MIN_TRANSITION // Sprint 58B (task-101): the chain applier's transition mirror reads the store's own minimum
+  MIN_TRANSITION, // Sprint 58B (task-101): the chain applier's transition mirror reads the store's own minimum
+  setTrackProp // Sprint 63B (task-111): the generic track-prop writer - the repair model persists on track.audioRepair (ONE history step)
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
 // cuesToSrtProfiled. S41 (task-80 item 4): cuesToVtt dropped too - the ⬇
@@ -271,6 +272,22 @@ import {
   DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking, duckingFilterArgs,
   resolveSidechainSource
 } from './ducking.js';
+// Sprint 63B (task-111): the S63-A Audio-Repair Presets engine
+// (renderer/js/audiorepair.js - READ-ONLY this sprint; imports audiochain.js
+// only, commit 8e89e4d). REPAIR_PRESETS is the single source of truth for
+// the editor's param controls (schema-per-param, product ranges - strict
+// subsets of the empirically verified FFmpeg option ranges);
+// REPAIR_CANONICAL_ORDER is the fixed signal order (deClick, deHum, denoise,
+// deEss - the preview composes in it regardless of the UI order);
+// normalizeRepairOptions/repairPresetParams repair junk + hand over fresh
+// default copies; composeRepairChains is the repair-half builder and
+// composeWithAudioChain slots the repairs IN FRONT of the S40-B stages (the
+// GUI never hand-shapes a filter string).
+import {
+  REPAIR_PRESETS, REPAIR_PRESET_IDS, REPAIR_CANONICAL_ORDER,
+  normalizeRepairOptions, repairPresetParams,
+  composeRepairChains, composeWithAudioChain
+} from './audiorepair.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -2780,6 +2797,7 @@ async function openProjectPath(p) {
     clearPacing(); // Sprint 39B: the pacing session is session-local to the old project
     acbResetSession(); // Sprint 40B: the chain-builder session is session-local too
     dkResetSession(); // Sprint 62B: the ducking editor session reloads from the new project's mix
+    arpResetSession(); // Sprint 63B: the repair editor session is session-local too
     state.currentFile = p;
     renderMediaBin();
     renderBrandPicker();
@@ -2819,6 +2837,7 @@ function doNew(preset = null) {
   clearPacing(); // Sprint 39B: a new project has no pacing session yet
   acbResetSession(); // Sprint 40B: a new project has no chain-builder session yet
   dkResetSession(); // Sprint 62B: a new project's ducking session reloads from the (default) mix
+  arpResetSession(); // Sprint 63B: a new project has no repair session yet
   clearAutosavePointer(); // a new project must never offer the old autosave back
   renderMediaBin();
   renderBrandPicker();
@@ -4507,6 +4526,12 @@ function updateExportSummary() {
       threshold: dm.threshold, ratio: dm.ratio, attack: dm.attack, release: dm.release
     }));
   }
+  // Sprint 63B (task-111): the summary names the APPLIED repair state - the
+  // tracks whose persisted repair model carries at least one enabled repair
+  // (the editor state rides through 💾 Apply first, the acb/dk stance). The
+  // untouched project adds nothing (the byte-stability stance).
+  const repTracks = arpAppliedTrackCount();
+  if (repTracks) parts.push(t('export.repairs', { tracks: repTracks }));
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);
   const extras = [...exportTargetState.entries()].filter(([id, on]) => on && EXPORT_TARGETS.find(t => t.id === id)).map(([id]) => EXPORT_TARGETS.find(t => t.id === id));
   if ($('exp-batch').checked && extras.length) parts.push(`+${extras.length} extra size${extras.length === 1 ? '' : 's'}`);
@@ -4556,6 +4581,24 @@ function exportJobs(outPath) {
   const duckModel = normalizeDucking(dkState);
   base.duckingParams = { ...duckModel };
   base.duckingFilter = duckingFilterArgs(duckModel);
+  // Sprint 63B (task-111): the applied repair state rides EVERY job's
+  // settings - audioRepairs ({ trackId: canonical model } for every track
+  // with at least one enabled repair) + audioRepairFilters ({ trackId: the
+  // composeRepairChains repair half } - the string that slots IN FRONT of
+  // the chain splice; repairs + ',' + chainToFilters(chain) is EXACTLY
+  // composeWithAudioChain's output). INTEGRATION SEAM (documented loudly,
+  // S61-B/S62-B carrier precedent): the READ-ONLY exporter splices
+  // chainToFilters(project.audioChains[trackId]) per track and knows nothing
+  // of repairs, so the carrier keys are the app-side contract - the queue
+  // restart snapshot, the CLI/batch consumers and a future exporter
+  // repair-awareness read them - and exporter.js is NOT modified. Projects
+  // with no applied repair carry NEITHER key (the legacy byte-stability
+  // contract, the audioChains "key absent until first write" precedent).
+  const repCarriers = repairExportCarriers();
+  if (repCarriers) {
+    base.audioRepairs = repCarriers.repairs;
+    base.audioRepairFilters = repCarriers.filters;
+  }
   // Sprint 15B: encoder selection rides in the job settings (exporter.js
   // builds the argv segment; 'auto' is resolved to a concrete id already).
   const enc = selectedEncoderForExport();
@@ -7436,6 +7479,517 @@ function wireDuckingEditor() {
   // change + locale switches (the t()-driven DOM)
   on('change', dkOnStoreChange);
   onLocaleChange(() => { renderDuckSourceOptions(); updateDkUI(); });
+}
+
+// ---------- audio repair editor (Sprint 63B, task-111) ----------
+// The Audio-Repair Presets GUI on top of the S63-A engine
+// (renderer/js/audiorepair.js - READ-ONLY). DESIGN DECISIONS (documented):
+//   - SURFACE (house placement): the editor rides the Studio panel's audio
+//     surface as its own 🩹 Audio repair card, directly under the 🎛 Audio
+//     chain card it composes WITH - composeWithAudioChain slots the repairs
+//     IN FRONT of the track's chain stages (repairs are cleanup; cleanup
+//     runs before tone shaping, dynamics and normalization), so the two
+//     per-track audio-processing cards form one cluster; the 🎚 Ducking
+//     card above stays PROJECT-level. The four preset toggles + the track
+//     selector + the preview containers live in index.html; the param
+//     controls are runtime-built from the REPAIR_PRESETS schemas (the
+//     acbBuildParamControl precedent - the schema is the single source of
+//     truth, the GUI never hand-lists a range) and ride container
+//     delegation (no per-control ids).
+//   - STATE: session-local (arpTrackId + arpState), the acbStages precedent
+//     - editing never pushes history; 💾 Apply is the store commit
+//     (setTrackProp, ONE undo step: the canonical model persists on
+//     track.audioRepair). The model shape is { [presetId]: { on, ...params } }
+//     - ALL four presets ride (on=false keeps the settings but drops the
+//     repair out of the composition, the acb bypass-SKIP semantics), and
+//     every param normalizes through the engine's normalizeRepairOptions on
+//     BOTH sides of the dirty comparison, so the badge can never disagree
+//     with the engine's repair policy. track.audioRepair is an unknown track
+//     key: serialize() round-trips the whole project JSON and validate.js
+//     repairs known track keys without pruning unknown ones, so the model
+//     survives .ncproj saves exactly like the audioChains map does.
+//   - PICKER: the four REPAIR_PRESET_IDS toggles in registry order; the
+//     PREVIEW always composes in REPAIR_CANONICAL_ORDER (the engine's fixed
+//     signal order - deClick, deHum, denoise, deEss - regardless of the UI
+//     order), and the card's order line says so.
+//   - PREVIEW: composeRepairChains of the selected presets - the exact
+//     composed repair filter string the model builds (the GUI never
+//     hand-shapes a filter string). When the track ALSO carries a saved
+//     chain, the composed line shows composeWithAudioChain's full output
+//     (what the track signal would run); without a chain the repair preview
+//     IS the track signal and the line stays hidden.
+//   - APPLY (ONE undo step): composeWithAudioChain verifies the composite +
+//     collects the warnings (toast verbatim, the S57-B stance), then
+//     setTrackProp(arpTrackId, 'audioRepair', model) persists in ONE
+//     history step. The session reloads from the store afterwards (the
+//     acbSaveChain stance - what the user sees is what will export).
+//   - INTEGRATION SEAM (documented loudly, S61-B/S62-B carrier precedent):
+//     exportJobs carries the applied repair state on EVERY job's settings -
+//     audioRepairs ({ trackId: canonical model } for every track with at
+//     least one enabled repair) + audioRepairFilters ({ trackId: the
+//     composeRepairChains repair half } - the string that slots IN FRONT of
+//     the chain splice; repairs + ',' + chainToFilters(chain) is EXACTLY
+//     composeWithAudioChain's output). The READ-ONLY exporter knows nothing
+//     of repairs, so the carrier keys are the app-side contract - the queue
+//     restart snapshot, the CLI/batch consumers and a future exporter
+//     repair-awareness read them - and exporter.js is NOT modified.
+//   - RESEARCH N39: audio repair is a 2026 category - creators expect
+//     one-click fix-its for sibilance, clicks, hum and noise floor instead
+//     of hand-tuning EQ. The card keeps the craft honest: the denoise param
+//     docs warn the noise floor must sit near the TRUE floor, and adeclick
+//     only targets narrow impulses (documented engine limitations).
+let arpTrackId = null; // the track the editor is editing (session-local)
+let arpState = null;   // { [presetId]: { on, ...params } } (session-local)
+
+// Localized labels for the engine's data records (the ACB_*_KEYS literal-key
+// map precedent - audiorepair.js stays i18n-free by contract; a miss falls
+// back to the raw key, never a crash). The preset NAMES ride the static
+// data-i18n spans in index.html; the param + enum labels resolve HERE at
+// render time because the param controls are runtime-built.
+const ARP_PARAM_LABEL_KEYS = {
+  'deEss.intensity': 'arp.param.deEss.intensity',
+  'deEss.maxReductionDb': 'arp.param.deEss.maxReductionDb',
+  'deEss.frequency': 'arp.param.deEss.frequency',
+  'deClick.intensity': 'arp.param.deClick.intensity',
+  'deClick.window': 'arp.param.deClick.window',
+  'deClick.overlap': 'arp.param.deClick.overlap',
+  'deClick.arorder': 'arp.param.deClick.arorder',
+  'deClick.burst': 'arp.param.deClick.burst',
+  'deHum.freq': 'arp.param.deHum.freq',
+  'deHum.depthDb': 'arp.param.deHum.depthDb',
+  'deHum.q': 'arp.param.deHum.q',
+  'deHum.harmonics': 'arp.param.deHum.harmonics',
+  'denoise.noiseFloorDb': 'arp.param.denoise.noiseFloorDb',
+  'denoise.reductionDb': 'arp.param.denoise.reductionDb',
+  'denoise.trackNoise': 'arp.param.denoise.trackNoise',
+  'denoise.noiseType': 'arp.param.denoise.noiseType'
+};
+const ARP_ENUM_VALUE_KEYS = {
+  '50': 'arp.freq.50', '60': 'arp.freq.60',
+  white: 'arp.enum.white', vinyl: 'arp.enum.vinyl', shellac: 'arp.enum.shellac'
+};
+
+const arpTracks = () => ((state.project && state.project.tracks) || []);
+
+// ---- model helpers (the engine's normalizeRepairOptions owns the repair
+// policy; the editor never hand-clamps a param into the schema range) ----
+
+// One canonical model entry: { on, ...normalized schema params }. The entry
+// may be absent (fresh track), junk (hand-edited file) or canonical (an
+// earlier Apply); normalizeRepairOptions repairs every param value, and the
+// 'on' flag is stripped BEFORE normalizing so it never reads as an unknown
+// param. Key order is deterministic: on first, then the schema order.
+function arpEntry(presetId, entry) {
+  const src = (entry !== null && typeof entry === 'object' && !Array.isArray(entry)) ? entry : {};
+  const on = src.on === true;
+  const rest = { ...src };
+  delete rest.on;
+  const { params } = normalizeRepairOptions(presetId, rest);
+  return { on, ...params };
+}
+
+// The full canonical editor model (ALL four presets ride; on=false keeps the
+// settings). Both the dirty comparison and the Apply write go through this,
+// so the indicator can never disagree with what Apply persists.
+function arpModelFromState() {
+  const model = {};
+  for (const id of REPAIR_PRESET_IDS) model[id] = arpEntry(id, arpState ? arpState[id] : null);
+  return model;
+}
+
+// The canonical model of a PERSISTED track.audioRepair (absent/junk -> all
+// off at the schema defaults - the silent repair path).
+function arpCanonicalModel(saved) {
+  const model = {};
+  for (const id of REPAIR_PRESET_IDS) {
+    model[id] = arpEntry(id, (saved !== null && typeof saved === 'object' && !Array.isArray(saved)) ? saved[id] : null);
+  }
+  return model;
+}
+
+function arpTrackModel(trackId) {
+  const track = trackId ? getTrack(trackId) : null;
+  return arpCanonicalModel(track ? track.audioRepair : null);
+}
+
+// Canonical unsaved-edits comparison (the acbDirtyJson / dkIsDirty stance):
+// both sides ride normalizeRepairOptions, so the badge can never disagree
+// with the engine's repair policy.
+function arpIsDirty() {
+  if (!arpTrackId) return false;
+  return JSON.stringify(arpModelFromState()) !== JSON.stringify(arpTrackModel(arpTrackId));
+}
+
+// The enabled preset ids in CANONICAL order (the engine re-sorts anyway -
+// passing the canonical order keeps the opts map tidy) + their params for
+// composeRepairChains/composeWithAudioChain ('on' stripped - it describes
+// nothing the filter contains).
+function arpComposeInputs(model) {
+  const ids = REPAIR_CANONICAL_ORDER.filter(id => model[id] && model[id].on === true);
+  const opts = {};
+  for (const id of ids) {
+    const { on, ...params } = model[id];
+    opts[id] = params;
+  }
+  return { ids, opts };
+}
+
+// Tracks whose PERSISTED repair model carries at least one enabled repair
+// (the export summary + the job carrier read this - the editor state rides
+// through Apply first, the acb/dk stance).
+function arpAppliedTrackCount() {
+  let n = 0;
+  for (const tr of arpTracks()) {
+    const model = arpTrackModel(tr.id);
+    if (REPAIR_CANONICAL_ORDER.some(id => model[id].on)) n++;
+  }
+  return n;
+}
+
+// The export-job carrier: { repairs, filters } keyed by track id for every
+// track whose PERSISTED repair model enables at least one repair, or null
+// when no track qualifies (the carrier keys stay absent - the legacy
+// byte-stability contract). filters = composeRepairChains of the model's
+// enabled presets (the repair half that slots in front of the chain splice;
+// see the exportJobs comment for the composeWithAudioChain identity).
+function repairExportCarriers() {
+  const repairs = {};
+  const filters = {};
+  for (const tr of arpTracks()) {
+    const model = arpTrackModel(tr.id);
+    const { ids, opts } = arpComposeInputs(model);
+    if (!ids.length) continue;
+    repairs[tr.id] = model;
+    filters[tr.id] = composeRepairChains(ids, opts).filter;
+  }
+  return Object.keys(repairs).length ? { repairs, filters } : null;
+}
+
+// ---- rendering ----
+function arpDefaultTrackId() {
+  const tracks = arpTracks();
+  const audio = tracks.find(tr => tr.kind === 'audio'); // an audio track first (the acb precedent)
+  return (audio || tracks[0] || { id: null }).id;
+}
+function arpLoadState(trackId) {
+  arpState = arpTrackModel(trackId); // canonical: all four presets, junk repaired
+}
+
+function renderArpTrackOptions() {
+  const sel = $('arp-track');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const tracks = arpTracks();
+  if (!tracks.length) {
+    const o = document.createElement('option');
+    o.value = '';
+    o.textContent = t('arp.track.none');
+    sel.appendChild(o);
+    return;
+  }
+  for (const tr of tracks) {
+    const o = document.createElement('option');
+    o.value = tr.id;
+    const icon = tr.kind === 'audio' ? '🎧' : '🎬'; // timeline.js chip parity (the acb precedent)
+    const model = arpTrackModel(tr.id);
+    const repaired = REPAIR_CANONICAL_ORDER.some(id => model[id].on);
+    o.textContent = `${icon} ${tr.name}${repaired ? ' · ' + t('arp.track.hasrepair') : ''}`;
+    sel.appendChild(o);
+  }
+  sel.value = arpTrackId && tracks.some(tr => tr.id === arpTrackId) ? arpTrackId : (tracks[0] || { id: '' }).id;
+}
+
+// Schema-derived param control (the acbBuildParamControl precedent): number
+// -> range + number pair (acbParamStep slider steps, schema min/max); boolean
+// -> checkbox; enum -> select (numeric enums canonicalize on change). The
+// runtime rows carry data-preset/data-pkey and ride container delegation -
+// no per-control ids (the acb stage-row contract).
+function arpBuildParamControl(presetId, pkey, spec, value) {
+  const wrap = document.createElement('div');
+  wrap.className = 'arp-param';
+  const label = ARP_PARAM_LABEL_KEYS[presetId + '.' + pkey] ? t(ARP_PARAM_LABEL_KEYS[presetId + '.' + pkey]) : pkey;
+  if (spec.type === 'boolean') {
+    const lab = document.createElement('label');
+    lab.className = 'chk';
+    const inp = document.createElement('input');
+    inp.type = 'checkbox';
+    inp.dataset.preset = presetId;
+    inp.dataset.pkey = pkey;
+    inp.checked = value === true;
+    const txt = document.createElement('span');
+    txt.textContent = label;
+    lab.append(inp, txt);
+    wrap.appendChild(lab);
+    return wrap;
+  }
+  const labEl = document.createElement('span');
+  labEl.className = 'arp-param-label';
+  labEl.textContent = spec.unit ? `${label} (${spec.unit})` : label;
+  wrap.appendChild(labEl);
+  // S43 (task-82) a11y: the visible label is a bare span (layout), so the
+  // controls themselves carry the accessible name - otherwise the enum select
+  // and the range/number pair announce as unnamed controls.
+  const paramName = labEl.textContent;
+  if (spec.type === 'enum') {
+    const sel = document.createElement('select');
+    sel.dataset.preset = presetId;
+    sel.dataset.pkey = pkey;
+    sel.setAttribute('aria-label', paramName);
+    for (const v of spec.enum) {
+      const o = document.createElement('option');
+      o.value = String(v);
+      o.textContent = ARP_ENUM_VALUE_KEYS[String(v)] ? t(ARP_ENUM_VALUE_KEYS[String(v)]) : String(v);
+      sel.appendChild(o);
+    }
+    sel.value = String(value);
+    wrap.appendChild(sel);
+    return wrap;
+  }
+  // number: range slider + number input, schema range + derived step
+  // (acbParamStep - the S40-B pure helper; every schema default representable)
+  const step = acbParamStep(spec);
+  const num = Number.isFinite(Number(value)) ? Number(value) : spec.default;
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.dataset.preset = presetId;
+  range.dataset.pkey = pkey;
+  range.setAttribute('aria-label', paramName);
+  range.min = String(spec.min);
+  range.max = String(spec.max);
+  range.step = String(step);
+  range.value = String(clamp(num, spec.min, spec.max));
+  const numInp = document.createElement('input');
+  numInp.type = 'number';
+  numInp.dataset.preset = presetId;
+  numInp.dataset.pkey = pkey;
+  numInp.setAttribute('aria-label', paramName);
+  numInp.min = String(spec.min);
+  numInp.max = String(spec.max);
+  numInp.step = String(step);
+  numInp.value = String(num);
+  wrap.append(range, numInp);
+  return wrap;
+}
+
+// Picker state -> DOM: the four toggles + their schema param rows (off rows
+// dim - the bypass-SKIP semantics: settings stay, the repair drops out of
+// the composition), then the live half (badge + Apply gate + preview).
+function renderArpRows() {
+  for (const id of REPAIR_PRESET_IDS) {
+    const row = document.getElementById('arp-row-' + id);
+    const pick = document.getElementById('arp-pick-' + id);
+    const host = document.getElementById('arp-params-' + id);
+    if (!row || !pick || !host) continue;
+    const entry = arpState[id] || { on: false };
+    pick.checked = entry.on === true;
+    row.classList.toggle('off', entry.on !== true);
+    host.innerHTML = '';
+    const schema = REPAIR_PRESETS[id].params;
+    for (const [pkey, spec] of Object.entries(schema)) {
+      host.appendChild(arpBuildParamControl(id, pkey, spec, entry[pkey]));
+    }
+  }
+}
+
+// LIVE FILTER-STRING PREVIEW: composeRepairChains of the SELECTED presets -
+// the exact composed repair filter the model builds (canonical order; the
+// engine repairs junk silently). The composed line shows
+// composeWithAudioChain's full output while the track ALSO carries a saved
+// chain (what the track signal would run); without a chain the repair
+// preview IS the track signal and the line stays hidden.
+function renderArpPreview() {
+  const el = $('arp-preview');
+  if (!el) return;
+  const model = arpModelFromState();
+  const { ids, opts } = arpComposeInputs(model);
+  const { filter } = composeRepairChains(ids, opts);
+  el.textContent = filter || t('arp.preview.empty');
+  el.classList.toggle('acb-preview-empty', !filter);
+  const comp = $('arp-composed');
+  if (!comp) return;
+  const chain = arpTrackId ? getTrackAudioChain(arpTrackId) : null;
+  if (chain) {
+    const full = composeWithAudioChain(chain, ids, opts);
+    comp.textContent = full.filter ? t('arp.composed.line', { filter: full.filter }) : '';
+    comp.classList.toggle('hidden', !full.filter);
+  } else {
+    comp.textContent = '';
+    comp.classList.add('hidden');
+  }
+}
+
+function updateArpLive() {
+  const dirty = arpIsDirty();
+  const badge = $('arp-dirty');
+  if (badge) badge.classList.toggle('hidden', !dirty);
+  const apply = $('arp-apply');
+  if (apply) apply.disabled = !dirty || !arpTrackId; // Apply stays disabled while clean (the acb Save stance)
+  renderArpPreview();
+  updateExportSummary();
+}
+
+function renderArpAll() {
+  renderArpTrackOptions();
+  renderArpRows();
+  updateArpLive();
+}
+
+// ---- actions ----
+// Project lifecycle: the session is local to the old project (the
+// acbResetSession/dkResetSession precedent).
+function arpResetSession() {
+  arpTrackId = arpDefaultTrackId();
+  arpLoadState(arpTrackId);
+  renderArpAll();
+}
+
+// Every store change: the selector refreshes (names/kinds/repair badges), the
+// selection falls back when its track vanished, and the editor follows the
+// store ONLY while it holds no unsaved edits (the acbOnStoreChange
+// precedent - undo after an Apply surfaces as "unsaved" until re-applied).
+function arpOnStoreChange() {
+  if (arpTrackId && !getTrack(arpTrackId)) arpTrackId = null; // removed under us
+  if (!arpTrackId) arpTrackId = arpDefaultTrackId();
+  if (!arpIsDirty()) arpLoadState(arpTrackId);
+  renderArpAll();
+}
+
+// 💾 Apply: composeWithAudioChain verifies the composite (the repairs slot
+// IN FRONT of the track's chain stages) and collects the warnings;
+// setTrackProp persists the canonical model on track.audioRepair as ONE undo
+// step (the store pushes history once + emits 'change'). The session reloads
+// from the store afterwards - what the user sees is what will export (the
+// acbSaveChain stance). Engine warnings toast verbatim (the S57-B stance).
+function arpApplyNow() {
+  if (!arpTrackId) return;
+  const model = arpModelFromState();
+  const { ids, opts } = arpComposeInputs(model);
+  const composed = composeWithAudioChain(getTrackAudioChain(arpTrackId), ids, opts);
+  setTrackProp(arpTrackId, 'audioRepair', model); // ONE undo step
+  arpLoadState(arpTrackId); // reflect the store (canonical shape)
+  renderArpAll();
+  toast(ids.length
+    ? t('arp.applied', { track: acbTrackName(arpTrackId), n: ids.length })
+    : t('arp.applied.off', { track: acbTrackName(arpTrackId) }), 'good', 4200);
+  for (const w of composed.warnings) toast(w, 'warn', 6500);
+}
+
+// ↺ Reset: an ACTION control (the acb preset / dk reset semantics) - every
+// repair off + params at the schema defaults (repairPresetParams hands over
+// the engine's fresh mutable copies). Apply persists them. (Unlike ducking,
+// the repair defaults are ALL OFF: an untouched card composes nothing - the
+// byte-stability stance.)
+function arpResetNow() {
+  for (const id of REPAIR_PRESET_IDS) {
+    arpState[id] = { on: false, ...repairPresetParams(id) };
+  }
+  renderArpAll();
+  toast(t('arp.reset.done'), 'info', 3200);
+}
+
+// Copy: the preview is selectable CSS; the button tries the clipboard API
+// first (Electron renderer), then falls back to select-the-text + Ctrl+C
+// (the acbCopyPreview pattern).
+async function arpCopyPreview() {
+  const el = $('arp-preview');
+  if (!el) return;
+  const text = el.textContent;
+  if (!text || text === t('arp.preview.empty')) return;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t('acb.copied'), 'good', 2200);
+  } catch (e) {
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      toast(t('acb.copy.select'), 'info', 3200);
+    } catch (e2) {
+      toast(t('acb.copy.fail'), 'warn');
+    }
+  }
+}
+
+// Param controls: 'input' syncs the sibling control WITHOUT a re-render of
+// both inputs (keeps focus/selection while typing) and stores the raw value
+// - the preview + dirty comparison repair through normalizeRepairOptions;
+// 'change' clamps into the schema range in place (the acbOnStageEvent
+// number-param precedent). Numeric enums canonicalize to numbers on change
+// (the house numeric-string precedent; the engine accepts both anyway).
+function arpOnParamEvent(e) {
+  const el = e.target;
+  const presetId = el.dataset ? el.dataset.preset : undefined;
+  const pkey = el.dataset ? el.dataset.pkey : undefined;
+  if (!presetId || !pkey || !Object.hasOwn(REPAIR_PRESETS, presetId) || !arpState[presetId]) return;
+  const spec = REPAIR_PRESETS[presetId].params[pkey];
+  if (!spec) return;
+  if (spec.type === 'boolean') {
+    if (e.type === 'change') { arpState[presetId][pkey] = el.checked === true; updateArpLive(); }
+    return;
+  }
+  if (spec.type === 'enum') {
+    if (e.type !== 'change') return;
+    let v = el.value;
+    if (spec.enum.includes(Number(v))) v = Number(v); // numeric enum (deHum freq 50|60)
+    if (!spec.enum.includes(v)) return;
+    arpState[presetId][pkey] = v;
+    updateArpLive();
+    return;
+  }
+  // number params: raw values never corrupt anything - the preview + dirty
+  // comparison repair through normalizeRepairOptions, and Apply persists the
+  // canonical (clamped) model.
+  if (e.type === 'input') {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v)) return;
+    arpState[presetId][pkey] = v;
+    const sib = el.parentElement.querySelector(el.type === 'range' ? 'input[type=number]' : 'input[type=range]');
+    if (sib) sib.value = String(clamp(v, spec.min, spec.max));
+    updateArpLive();
+    return;
+  }
+  if (e.type === 'change') {
+    const v = parseFloat(el.value);
+    if (!Number.isFinite(v)) return;
+    const c = clamp(v, spec.min, spec.max);
+    arpState[presetId][pkey] = c;
+    for (const s of el.parentElement.querySelectorAll('input[type=range], input[type=number]')) s.value = String(c);
+    updateArpLive();
+  }
+}
+
+function wireAudioRepair() {
+  if (!$('arp-card')) return; // the card ships with the Studio panel; guard
+  arpResetSession(); // load from the project track + first paint
+  $('arp-track').addEventListener('change', e => {
+    arpTrackId = e.target.value || null;
+    arpLoadState(arpTrackId);
+    renderArpAll();
+  });
+  for (const id of REPAIR_PRESET_IDS) {
+    const pick = document.getElementById('arp-pick-' + id);
+    if (pick) pick.addEventListener('change', e => {
+      if (!arpState[id]) return;
+      arpState[id].on = e.target.checked === true;
+      const row = document.getElementById('arp-row-' + id);
+      if (row) row.classList.toggle('off', arpState[id].on !== true);
+      updateArpLive();
+    });
+    const host = document.getElementById('arp-params-' + id);
+    if (host) {
+      host.addEventListener('input', arpOnParamEvent);
+      host.addEventListener('change', arpOnParamEvent);
+    }
+  }
+  $('arp-apply').addEventListener('click', arpApplyNow);
+  $('arp-reset').addEventListener('click', arpResetNow);
+  $('arp-copy').addEventListener('click', () => { void arpCopyPreview(); });
+  // the session follows the project lifecycle (arpResetSession) + every
+  // store change + locale switches (the t()-driven DOM)
+  on('change', arpOnStoreChange);
+  onLocaleChange(() => { renderArpAll(); });
 }
 
 // ---------- auto cut (silence / dead air removal) ----------
@@ -15154,6 +15708,8 @@ function openHelp() {
       [t('help.row.acb'), t('help.row.acb.keys')],
       // Sprint 62B (task-110): Ducking editor GUI (sidechain routing + live filter preview)
       [t('help.row.dk'), t('help.row.dk.keys')],
+      // Sprint 63B (task-111): Audio-Repair Presets GUI (per-track fix-its + live filter preview)
+      [t('help.row.arp'), t('help.row.arp.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -19076,6 +19632,7 @@ function newProjectFromTemplate(id) {
   acbResetSession();
   clearAutosavePointer(); // a fresh project must never offer the old autosave back
   dkResetSession(); // Sprint 62B: the ducking editor session is session-local to the old project too
+  arpResetSession(); // Sprint 63B: the repair editor session is session-local to the old project too
   renderMediaBin();
   renderBrandPicker();
   renderStudio();
@@ -20503,6 +21060,7 @@ async function boot() {
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
   wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
+  wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
@@ -20828,6 +21386,55 @@ async function boot() {
       },
       applyDuckingClick: dkApplyNow,
       resetDuckingClick: dkResetNow,
+      // Sprint 63B (task-111): audio-repair presets GUI - session inspection
+      // (track + canonical model + dirty + the composed repair / track-signal
+      // filters), the preset toggle + schema-validated param setter and the
+      // apply/reset entry points for automation parity (the S63-A engine
+      // stays a pure import; ingestLoudnessMeasure above stays the last key
+      // - its pin stands).
+      getRepairSession: () => {
+        const model = arpState ? arpModelFromState() : null;
+        const { ids, opts } = model ? arpComposeInputs(model) : { ids: [], opts: {} };
+        const chain = arpTrackId ? getTrackAudioChain(arpTrackId) : null;
+        return {
+          trackId: arpTrackId,
+          model,
+          dirty: arpIsDirty(),
+          filter: composeRepairChains(ids, opts).filter,
+          composed: chain ? composeWithAudioChain(chain, ids, opts).filter : null
+        };
+      },
+      setRepairPreset: (id, on) => {
+        if (typeof id !== 'string' || !Object.hasOwn(REPAIR_PRESETS, id) || !arpState[id]) return false;
+        arpState[id].on = on === true;
+        renderArpAll();
+        return true;
+      },
+      setRepairParam: (id, key, value) => {
+        if (typeof id !== 'string' || typeof key !== 'string') return false;
+        if (!Object.hasOwn(REPAIR_PRESETS, id) || !arpState[id]) return false;
+        const schema = REPAIR_PRESETS[id].params;
+        if (!Object.hasOwn(schema, key)) return false;
+        const spec = schema[key];
+        if (spec.type === 'boolean') arpState[id][key] = value === true;
+        else if (spec.type === 'number') {
+          const n = Number(value);
+          if (!Number.isFinite(n)) return false;
+          arpState[id][key] = clamp(n, spec.min, spec.max);
+        } else {
+          // string enums match directly; numeric enums (deHum freq 50|60)
+          // also accept their numeric strings (the house numeric-string
+          // precedent - the engine canonicalizes both anyway).
+          let v = value;
+          if (!spec.enum.includes(v) && spec.enum.includes(Number(v))) v = Number(v);
+          if (!spec.enum.includes(v)) return false;
+          arpState[id][key] = v;
+        }
+        renderArpAll();
+        return true;
+      },
+      applyRepairClick: arpApplyNow,
+      resetRepairClick: arpResetNow,
       ingestLoudnessMeasure
     };
   }

@@ -4465,3 +4465,239 @@ test('S62-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
   // the coverage bar stands with the new family (the i18n.test.mjs pin)
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S63-B
+   Audio-Repair Presets GUI (task-111, research N39 phase-8 deep audio): the
+   Studio-panel per-track repair editor on top of the S63-A engine
+   (renderer/js/audiorepair.js - READ-ONLY). Static contract checks over
+   index.html / app.js / style.css / the catalogs / README, plus the engine
+   behavior pins (the pure ESM engine is imported directly). Documented
+   decisions the pins enforce:
+     - SURFACE: a dedicated ?? Audio repair card in the Studio panel's audio
+       surface, directly under the ?? Audio chain card it composes WITH
+       (composeWithAudioChain slots the repairs IN FRONT of the chain stages -
+       the two per-track audio-processing cards form one cluster; the ducking
+       card above stays PROJECT-level).
+     - PICKER: the four REPAIR_PRESET_IDS toggles, each with runtime-built
+       schema-bound param controls (the acbBuildParamControl precedent - the
+       schema is the single source of truth); the PREVIEW composes in
+       REPAIR_CANONICAL_ORDER regardless of the UI order.
+     - APPLY: ONE undo step - composeWithAudioChain verifies the composite +
+       setTrackProp persists the canonical model on track.audioRepair.
+     - INTEGRATION SEAM: exportJobs carries audioRepairs + audioRepairFilters
+       on EVERY job's settings (the S61-B/S62-B carrier precedent, conditional
+       on an applied repair). The READ-ONLY exporter keeps its chainToFilters
+       splice byte-identical and never imports the repair engine - exporter.js
+       is NOT modified this sprint (the carrier keys are the app-side
+       contract).
+     - BYTE-STABILITY DEFAULT: no enabled repair composes the empty string -
+       an untouched card changes nothing. */
+
+const ARP = await import('../renderer/js/audiorepair.js');
+const ACCHAIN = await import('../renderer/js/audiochain.js');
+const exporterJsS63 = read('renderer/js/exporter.js'); // re-read for the seam pins (block-scoped const)
+
+test('S63-B: the repair card exists, is labelled, and binds the REPAIR_PRESETS schemas', () => {
+  // the fixed containers live in the Studio panel's audio surface (the
+  // documented placement); only these ids are declared (the param controls
+  // are runtime-built with data attributes - the acb stage-row contract)
+  for (const id of ['arp-card', 'arp-track', 'arp-preview', 'arp-composed',
+    'arp-copy', 'arp-dirty', 'arp-apply', 'arp-reset']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  for (const presetId of ARP.REPAIR_PRESET_IDS) {
+    for (const id of [`arp-row-${presetId}`, `arp-pick-${presetId}`, `arp-params-${presetId}`]) {
+      assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+    }
+  }
+  // house placement: between the audio-chain card and the beat-sync card
+  // (the per-track audio-processing cluster; the ducking card stays above)
+  const iAcb = html.indexOf('id="acb-card"');
+  const iArp = html.indexOf('id="arp-card"');
+  const iBeats = html.indexOf('data-i18n="studio.beats"');
+  assert.ok(iAcb > -1 && iArp > iAcb && iBeats > iArp,
+    'the repair card rides between the audio-chain card and the beat-sync card');
+  // a11y: the composed line announces; the preview is the house monospace
+  // block; the track picker is labelled + titled (the S59-B precedent)
+  assert.match(html, /id="arp-composed" class="arp-composed hidden" aria-live="polite"/);
+  assert.match(html, /id="arp-preview" class="acb-preview"/);
+  assert.match(html, /id="arp-track"[^>]*data-i18n-title="arp\.track\.title"/);
+  // the app imports the engine symbols (audiorepair.js READ-ONLY)
+  assert.match(appJs, /import \{\s+REPAIR_PRESETS, REPAIR_PRESET_IDS, REPAIR_CANONICAL_ORDER,\s+normalizeRepairOptions, repairPresetParams,\s+composeRepairChains, composeWithAudioChain\s+\} from '\.\/audiorepair\.js';/);
+  // the wiring rides boot + one listener per control family
+  assert.match(appJs, /wireAudioRepair\(\);/);
+  assert.match(appJs, /\$\('arp-track'\)\.addEventListener\('change'/);
+  assert.match(appJs, /\$\('arp-apply'\)\.addEventListener\('click', arpApplyNow\);/);
+  assert.match(appJs, /\$\('arp-reset'\)\.addEventListener\('click', arpResetNow\);/);
+  assert.match(appJs, /\$\('arp-copy'\)\.addEventListener\('click'/);
+  // the param controls come FROM the schemas (the acbBuildParamControl
+  // precedent): the rows iterate REPAIR_PRESET_IDS and build every schema
+  // param with the acbParamStep slider + the data-attribute delegation
+  assert.match(appJs, /for \(const id of REPAIR_PRESET_IDS\) \{\s+const row = document\.getElementById\('arp-row-' \+ id\);/);
+  assert.match(appJs, /const schema = REPAIR_PRESETS\[id\]\.params;\s+for \(const \[pkey, spec\] of Object\.entries\(schema\)\)/);
+  assert.match(appJs, /range\.dataset\.preset = presetId;\s+range\.dataset\.pkey = pkey;/);
+  assert.match(appJs, /host\.addEventListener\('input', arpOnParamEvent\);\s+host\.addEventListener\('change', arpOnParamEvent\);/);
+  assert.match(appJs, /if \(!presetId \|\| !pkey \|\| !Object\.hasOwn\(REPAIR_PRESETS, presetId\) \|\| !arpState\[presetId\]\) return;/);
+  // the picker previews in the CANONICAL order (the engine's fixed signal
+  // order), never the UI order
+  assert.match(appJs, /const ids = REPAIR_CANONICAL_ORDER\.filter\(id => model\[id\] && model\[id\]\.on === true\);/);
+  // apply = ONE undo step: the composite is verified + the canonical model
+  // persists on the track in a single store write
+  assert.match(appJs, /const composed = composeWithAudioChain\(getTrackAudioChain\(arpTrackId\), ids, opts\);/);
+  assert.match(appJs, /setTrackProp\(arpTrackId, 'audioRepair', model\); \/\/ ONE undo step/);
+  // the dirty comparison rides the engine's repair policy on BOTH sides
+  assert.match(appJs, /JSON\.stringify\(arpModelFromState\(\)\) !== JSON\.stringify\(arpTrackModel\(arpTrackId\)\)/);
+  // project lifecycle resets ride next to the chain-builder/ducking resets
+  // (definition + openProjectPath + doNew + template install + wire guard)
+  assert.ok((appJs.match(/arpResetSession\(\)/g) || []).length >= 4,
+    'arpResetSession must be defined + called on every project lifecycle reset');
+  // the CSS rides the house tokens; no new keyframes (the reduced-motion
+  // roster stands - the S43 gate)
+  assert.match(css, /\.arp-row \{/);
+  assert.match(css, /\.arp-param \{/);
+  assert.match(css, /\.arp-composed \{/);
+  const arpCssSlice = css.slice(css.indexOf('/* ===== Sprint 63B')).replace(/\/\*[\s\S]*?\*\//g, '');
+  assert.ok(arpCssSlice.length > 0 && !arpCssSlice.includes('@keyframes'),
+    'the repair card CSS adds no keyframes');
+});
+
+test('S63-B: the editor drives the job contract; the exporter chain splice stays untouched', () => {
+  // exportJobs rides the applied repair state on EVERY job - conditional on
+  // at least one track carrying an enabled repair (the legacy
+  // byte-stability contract: an untouched project carries neither key)
+  assert.match(appJs, /const repCarriers = repairExportCarriers\(\);\s+if \(repCarriers\) \{\s+base\.audioRepairs = repCarriers\.repairs;\s+base\.audioRepairFilters = repCarriers\.filters;\s+\}/);
+  // the carrier halves: the canonical model + the composeRepairChains repair
+  // string (the half that slots IN FRONT of the chain splice)
+  assert.match(appJs, /repairs\[tr\.id\] = model;\s+filters\[tr\.id\] = composeRepairChains\(ids, opts\)\.filter;/);
+  // the live preview is composeRepairChains of the selected presets; the
+  // composed line is composeWithAudioChain while the track carries a chain
+  assert.match(appJs, /const \{ filter \} = composeRepairChains\(ids, opts\);/);
+  assert.match(appJs, /const full = composeWithAudioChain\(chain, ids, opts\);/);
+  // the export summary names the applied repair state
+  assert.match(appJs, /parts\.push\(t\('export\.repairs', \{ tracks: repTracks \}\)\);/);
+  // the READ-ONLY exporter: the per-track chainToFilters splice stands
+  // byte-identical and the exporter never imports the repair engine
+  // (exporter.js is NOT modified this sprint - the carrier keys are the
+  // documented app-side seam)
+  assert.match(exporterJsS63, /return chainToFilters\(ac\[track\.id\]\);/);
+  assert.ok(!exporterJsS63.includes('./audiorepair.js'),
+    'exporter.js must not import audiorepair.js this sprint');
+  // ?dev=1 hooks: session inspection + the toggle/param setters
+  // (schema-validated) + the apply/reset entry points (automation parity)
+  assert.match(appJs, /getRepairSession: \(\) => \{/);
+  assert.match(appJs, /setRepairPreset: \(id, on\) => \{/);
+  assert.match(appJs, /setRepairParam: \(id, key, value\) => \{/);
+  assert.match(appJs, /Object\.hasOwn\(REPAIR_PRESETS, id\)/);
+  assert.match(appJs, /applyRepairClick: arpApplyNow,/);
+  assert.match(appJs, /resetRepairClick: arpResetNow,/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S63-B: engine behavior - canonical order, product params, byte stability', () => {
+  // no selection composes the EMPTY string (the untouched card changes
+  // nothing - the byte-stability stance the carrier keys honor)
+  assert.equal(ARP.composeRepairChains([], {}).filter, '');
+  assert.equal(ARP.composeRepairChains([], undefined).filter, '');
+  // junk drops with warnings; duplicates drop FIRST-WINS
+  const junk = ARP.composeRepairChains(['nope', 42], {});
+  assert.equal(junk.filter, '');
+  assert.ok(junk.warnings.length >= 2);
+  assert.equal(ARP.composeRepairChains(['deHum', 'deHum']).filter, ARP.repairFilterArgs('deHum'));
+  // the emission order is ALWAYS canonical, regardless of the caller's list
+  // order (impulses -> hum notch -> denoise -> de-ess)
+  assert.deepEqual([...ARP.REPAIR_CANONICAL_ORDER], ['deClick', 'deHum', 'denoise', 'deEss']);
+  assert.equal(ARP.composeRepairChains(['deEss', 'deClick']).filter,
+    `${ARP.repairFilterArgs('deClick')},${ARP.repairFilterArgs('deEss')}`);
+  // the product param shapes the editor's controls bind (the engine's
+  // empirical mappings - the GUI never re-derives them)
+  assert.ok(ARP.repairFilterArgs('deEss', { maxReductionDb: 24 }).includes('m=0.5'),
+    'maxReductionDb 24 -> deesser m = 1 - 24/48 (the INVERSE cap)');
+  assert.ok(ARP.repairFilterArgs('deClick', { intensity: 0.8 }).includes('t=2'),
+    'intensity 0.8 -> adeclick threshold 2 (the filter default)');
+  assert.ok(ARP.repairFilterArgs('deClick', { intensity: 0 }).includes('t=10'),
+    'intensity 0 -> threshold 10 (the empirical no-detection boundary)');
+  const hum3 = ARP.repairFilterArgs('deHum', { freq: 60, harmonics: true });
+  assert.ok(hum3.includes('f=60') && hum3.includes('f=120') && hum3.includes('f=180'),
+    'harmonics notch the fundamental + 2f + 3f');
+  assert.equal(ARP.repairFilterArgs('deHum', { freq: 60, harmonics: false }).split('equalizer').length - 1, 1);
+  // normalizeRepairOptions: numeric-string enums canonicalize, out-of-range
+  // clamps with a warning (the write-path split the editor rides)
+  assert.equal(ARP.normalizeRepairOptions('deHum', { freq: '60' }).params.freq, 60);
+  const clamped = ARP.normalizeRepairOptions('deEss', { maxReductionDb: 999 });
+  assert.equal(clamped.params.maxReductionDb, 48);
+  assert.ok(clamped.warnings.length > 0);
+  // repairPresetParams hands over FRESH mutable copies (the registry never
+  // leaks into editor state)
+  const fresh = ARP.repairPresetParams('deEss');
+  fresh.intensity = 0;
+  assert.equal(ARP.repairPresetParams('deEss').intensity, 0.7);
+  // composeWithAudioChain: the chain half is byte-identical to chainToFilters
+  // and the repairs ride IN FRONT of it
+  const stages = ACCHAIN.presetChain('podcastVoice');
+  const chainFilter = ACCHAIN.chainToFilters(stages);
+  assert.equal(ARP.composeWithAudioChain(stages, [], {}).filter, chainFilter);
+  assert.equal(ARP.composeWithAudioChain(stages, ['deEss'], {}).filter,
+    `${ARP.repairFilterArgs('deEss')},${chainFilter}`);
+  assert.equal(ARP.composeWithAudioChain(null, [], {}).filter, '');
+});
+
+test('S63-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+  const arpKeys = [
+    'arp.title', 'arp.hint', 'arp.order',
+    'arp.track', 'arp.track.title', 'arp.track.none', 'arp.track.hasrepair',
+    'arp.preset.deEss', 'arp.preset.deEss.title',
+    'arp.preset.deClick', 'arp.preset.deClick.title',
+    'arp.preset.deHum', 'arp.preset.deHum.title',
+    'arp.preset.denoise', 'arp.preset.denoise.title',
+    'arp.freq.50', 'arp.freq.60',
+    'arp.enum.white', 'arp.enum.vinyl', 'arp.enum.shellac',
+    'arp.preview', 'arp.preview.empty', 'arp.composed.line',
+    'arp.copy', 'arp.copy.aria', 'arp.copy.title',
+    'arp.dirty', 'arp.apply', 'arp.apply.title',
+    'arp.applied', 'arp.applied.off',
+    'arp.reset', 'arp.reset.title', 'arp.reset.done',
+    'export.repairs', 'help.row.arp', 'help.row.arp.keys'
+  ];
+  // every schema param of every preset carries a label key in BOTH catalogs
+  // (the runtime-built controls resolve through the literal-key map)
+  for (const presetId of ARP.REPAIR_PRESET_IDS) {
+    for (const pkey of Object.keys(ARP.REPAIR_PRESETS[presetId].params)) {
+      arpKeys.push(`arp.param.${presetId}.${pkey}`);
+    }
+  }
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of arpKeys) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
+      assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // natural zh-CN: the house product terms + the S43/S59 house quote style
+  // (「」 interpolated names, no ASCII quotes) + no sprint tokens (the S43
+  // whole-catalog gate)
+  const zh = I18N.CATALOGS['zh-CN'];
+  assert.equal(zh['arp.title'], '🩹 音频修复');
+  assert.ok(zh['arp.hint'].includes('研究 N39'));
+  assert.ok(zh['arp.order'].includes('规范顺序'));
+  assert.ok(zh['arp.param.denoise.noiseFloorDb'].includes('底噪'));
+  assert.equal(zh['help.row.arp.keys'], '工作室面板 → 🩹 音频修复');
+  const SQ = String.fromCharCode(34);
+  for (const k of arpKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of arpKeys) {
+    assert.ok(!tokenRe.test(I18N.CATALOGS.en[k]) && !tokenRe.test(zh[k]),
+      `no sprint tokens may leak into ${k}`);
+  }
+  // the help row rides the creator group (openHelp) + the keys column
+  assert.match(appJs, /\[t\('help\.row\.arp'\), t\('help\.row\.arp\.keys'\)\],/);
+  // the README grows the audio-repair bullet (the feature list is the
+  // product surface record)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  assert.match(readme, /Audio-repair presets \(S63-B\)/);
+  assert.match(readme, /composeWithAudioChain/);
+  assert.match(readme, /audioRepairs/);
+  assert.match(readme, /audioRepairFilters/);
+  // the coverage bar stands with the new family (the i18n.test.mjs pin)
+  assert.equal(I18N.coverageReport().pct, 100);
+});

@@ -3283,3 +3283,39 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .dk-param input:focus-visible { outline: 2px solid var(--nc-focus); outline-offset: 1px; }
 .dk-trigger-sum { font-size: 11px; color: var(--nc-text-muted); }
 .dk-preview-off { color: var(--nc-text-muted); font-style: italic; }
+
+/* ===== Sprint 63B (task-111): Audio-Repair Presets GUI ===== */
+/* Namespaced .arp-* and appended at the END of this file (the S47
+   collision-guard convention). No new @keyframes (the reduced-motion roster
+   stands). The preset rows ride the acb stage-row idiom (a dashed divider
+   between rows, params dim while the toggle is off - the bypass-SKIP
+   semantics: settings stay, the repair drops out of the composition); the
+   param grid rows mirror .dk-param; the filter preview + actions reuse the
+   S40-B card's .acb-preview / .acb-actions / .acb-dirty blocks (the house
+   monospace preview idiom). */
+.arp-order { font-size: 11px; color: var(--nc-text-muted); margin-top: 8px; }
+.arp-row { margin-top: 10px; }
+.arp-row + .arp-row { border-top: 1px dashed var(--nc-border); padding-top: 10px; }
+.arp-pick { font-weight: 700; }
+.arp-params { margin-top: 4px; }
+.arp-row.off .arp-params { opacity: 0.45; pointer-events: auto; }
+.arp-param { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.arp-param-label {
+  font-size: 11px; font-weight: 700; color: var(--nc-text-soft);
+  min-width: 96px;
+}
+.arp-param input[type=range] { flex: 1 1 auto; min-width: 60px; accent-color: var(--nc-accent); }
+.arp-param input[type=number] {
+  width: 64px; font-size: 11px; padding: 2px 4px;
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface); color: var(--nc-text);
+}
+.arp-param select { font-size: 11px; }
+.arp-param .chk { font-size: 11px; }
+.arp-param input:focus-visible, .arp-param select:focus-visible {
+  outline: 2px solid var(--nc-focus); outline-offset: 1px;
+}
+.arp-composed {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 6px;
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}

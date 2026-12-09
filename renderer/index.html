@@ -372,6 +372,64 @@
           </div>
         </div>
 
+        <!-- Sprint 63B (task-111): Audio-Repair Presets GUI on top of the
+             S63-A engine (renderer/js/audiorepair.js - READ-ONLY:
+             REPAIR_PRESETS schema-per-param, REPAIR_PRESET_IDS,
+             REPAIR_CANONICAL_ORDER, normalizeRepairOptions,
+             repairPresetParams, composeRepairChains, composeWithAudioChain).
+             SURFACE DECISION (documented): the editor rides the Studio
+             panel's audio surface as its own card, directly under the 🎛
+             Audio chain card it composes WITH - composeWithAudioChain slots
+             the repairs IN FRONT of the track's chain stages, so the two
+             per-track audio-processing cards form one cluster (the 🎚
+             Ducking card above stays PROJECT-level). The four preset toggles
+             are static containers; the param controls are runtime-built from
+             the REPAIR_PRESETS schemas (the acbBuildParamControl precedent -
+             the schema is the single source of truth, the GUI never
+             hand-lists a range) and ride container delegation (no
+             per-control ids). The composed track-signal line announces
+             (aria-live - the S59-B a11y precedent). Nothing is applied until
+             💾 Apply repairs (ONE undo step via the track's audioRepair
+             model). -->
+        <div class="card" id="arp-card">
+          <div class="card-head" data-i18n="arp.title">🩹 Audio repair</div>
+          <div class="beats-info" data-i18n="arp.hint">Per-track fix-its for the damage real recordings carry (research N39): sibilance, clicks/pops, mains hum and noise floor. Repairs ride IN FRONT of the track chain in the canonical signal order and compose to ONE FFmpeg filter string. Nothing changes until you press Apply.</div>
+          <div class="row-split">
+            <label class="fld"><span data-i18n="arp.track">Track</span>
+              <select id="arp-track" data-i18n-title="arp.track.title" title="The track whose repairs you are editing — repairs slot in front of that track's audio chain"></select>
+            </label>
+          </div>
+          <div class="arp-order" data-i18n="arp.order">Canonical order: de-click → de-hum → denoise → de-ess (impulses before the denoiser, static notches before the dynamic de-esser)</div>
+          <div class="arp-row" id="arp-row-deEss">
+            <label class="chk arp-pick"><input type="checkbox" id="arp-pick-deEss" data-i18n-title="arp.preset.deEss.title" title="Tames sibilance (harsh ss energy) with the native deesser filter — intensity + max reduction + detector blend"> <span data-i18n="arp.preset.deEss">De-Esser</span></label>
+            <div class="arp-params" id="arp-params-deEss"></div>
+          </div>
+          <div class="arp-row" id="arp-row-deClick">
+            <label class="chk arp-pick"><input type="checkbox" id="arp-pick-deClick" data-i18n-title="arp.preset.deClick.title" title="Removes sample-level clicks and crackle with adeclick — narrow impulses only; wide bursts survive every window setting"> <span data-i18n="arp.preset.deClick">Click / Pop Remover</span></label>
+            <div class="arp-params" id="arp-params-deClick"></div>
+          </div>
+          <div class="arp-row" id="arp-row-deHum">
+            <label class="chk arp-pick"><input type="checkbox" id="arp-pick-deHum" data-i18n-title="arp.preset.deHum.title" title="Notches the mains hum (50/60 Hz) and optionally its 2nd/3rd harmonics with a high-Q negative-gain EQ"> <span data-i18n="arp.preset.deHum">Hum Remover</span></label>
+            <div class="arp-params" id="arp-params-deHum"></div>
+          </div>
+          <div class="arp-row" id="arp-row-denoise">
+            <label class="chk arp-pick"><input type="checkbox" id="arp-pick-denoise" data-i18n-title="arp.preset.denoise.title" title="Lowers the noise floor with afftdn — set the noise floor near the TRUE floor of a silent passage or it under-reduces"> <span data-i18n="arp.preset.denoise">Noise Floor Removal</span></label>
+            <div class="arp-params" id="arp-params-denoise"></div>
+          </div>
+          <div class="acb-preview-head">
+            <span class="acb-preview-label" data-i18n="arp.preview">FFmpeg filter preview</span>
+            <button id="arp-copy" class="mini" data-i18n="arp.copy" data-i18n-aria="arp.copy.aria" data-i18n-title="arp.copy.title" title="Copy the filter string to the clipboard">⧉ Copy</button>
+          </div>
+          <code id="arp-preview" class="acb-preview"></code>
+          <div id="arp-composed" class="arp-composed hidden" aria-live="polite"></div>
+          <div class="acb-actions">
+            <span id="arp-dirty" class="acb-dirty hidden" data-i18n="arp.dirty">unsaved</span>
+            <span class="tb-spacer"></span>
+            <button id="arp-reset" class="mini pill" data-i18n="arp.reset" data-i18n-title="arp.reset.title" title="Switch every repair off and refill the params with the schema defaults; Apply persists them">↺ Reset to defaults</button>
+            <button id="arp-apply" class="mini pill accent" data-i18n="arp.apply" data-i18n-title="arp.apply.title" title="Persist the repair model on the track and slot the repairs in front of its audio chain (ONE undo step)">💾 Apply repairs</button>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
           <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>
