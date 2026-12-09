@@ -705,3 +705,51 @@ test('S32A determinism + purity: reframeBias/cover inputs never mutate, outputs 
   a.cover.type = 'card';
   assert.equal(s.coverSource.type, 'frame');
 });
+
+// ============================================================================
+// SPRINT 32B (task-68) - pure GUI-support helpers for the Shorts v2 GUI: the
+// cover sidecar path naming (shortCoverSidecarPath) and the frame-cover
+// default time (shortCoverFrameTime) the export-all sidecar flow uses. Same
+// hermetic contract: inline fixtures, no DOM, no files, no ffmpeg.
+// ============================================================================
+
+const { shortCoverSidecarPath, shortCoverFrameTime } = SP;
+
+// ---------- shortCoverSidecarPath ----------
+
+test('S32B shortCoverSidecarPath: extension swap, dotted directories survive, junk -> null', () => {
+  assert.equal(shortCoverSidecarPath('C:\\out\\shorts.hook-time.mp4'), 'C:\\out\\shorts.hook-time.cover.png');
+  assert.equal(shortCoverSidecarPath('/tmp/out/shorts.hook-time.mp4'), '/tmp/out/shorts.hook-time.cover.png');
+  // only the extension AFTER the last separator is touched
+  assert.equal(shortCoverSidecarPath('C:\\cuts v1.2\\short.mp4'), 'C:\\cuts v1.2\\short.cover.png');
+  assert.equal(shortCoverSidecarPath('dir.name\\file'), 'dir.name\\file.cover.png');
+  // no extension: the whole name gains the sidecar suffix
+  assert.equal(shortCoverSidecarPath('no-extension'), 'no-extension.cover.png');
+  // the S24-B batch convention paths (shortsBatchPaths output) ride unchanged
+  assert.equal(shortCoverSidecarPath('shorts.First.mp4'), 'shorts.First.cover.png');
+  for (const junk of [null, undefined, '', 42, {}, []]) {
+    assert.equal(shortCoverSidecarPath(junk), null, `junk ${JSON.stringify(junk)} must yield null`);
+  }
+});
+
+// ---------- shortCoverFrameTime ----------
+
+test('S32B shortCoverFrameTime: first clip inPoint (r6), junk falls to 0, purity', () => {
+  const job = { clips: [{ clipId: 'c1', inPoint: 2.5 }, { clipId: 'c2', inPoint: 9 }] };
+  assert.equal(shortCoverFrameTime(job), 2.5, 'the FIRST usable entry wins (the short\'s start)');
+  // r6 rounding, matching the engine's numeric contract
+  assert.equal(shortCoverFrameTime({ clips: [{ inPoint: 1.23456789 }] }), 1.234568);
+  // negative / junk inPoint entries are skipped, later entries still work
+  assert.equal(shortCoverFrameTime({ clips: [{ inPoint: -3 }, { inPoint: 4 }] }), 4);
+  assert.equal(shortCoverFrameTime({ clips: [{ inPoint: 'x' }] }), 0);
+  assert.equal(shortCoverFrameTime({ clips: [] }), 0);
+  assert.equal(shortCoverFrameTime({}), 0);
+  for (const junk of [null, undefined, 'x', 42]) {
+    assert.equal(shortCoverFrameTime(junk), 0, `junk ${JSON.stringify(junk)} must yield 0`);
+  }
+  // purity: the job is never mutated
+  const j = { clips: [{ clipId: 'c1', inPoint: 2 }] };
+  const before = JSON.stringify(j);
+  shortCoverFrameTime(j);
+  assert.equal(JSON.stringify(j), before, 'job mutated');
+});

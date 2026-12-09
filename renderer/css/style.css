@@ -1133,6 +1133,80 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .sh-row-actions .tbtn.mini { font-size: 10.5px; padding: 4px 12px; }
 .sh-style-chips .style-chip { font-size: 10.5px; }
 
+/* Sprint 32B (Shorts Factory v2 GUI, task-68): the "why this score"
+   breakdown panel, the crop-window preview schematic, and the per-short
+   cover/title controls. Same Sugar Studio vocabulary as the S24-B chips. */
+.sh-why { margin-top: 6px; }
+.sh-why-toggle {
+  padding: 2px 8px;
+  background: transparent; border: 1px solid var(--nc-border);
+  border-radius: var(--r-pill);
+  font-size: 9.5px; font-weight: 700; color: var(--nc-text-soft);
+  cursor: pointer; line-height: 1.5;
+}
+.sh-why-toggle:hover { border-color: var(--blush-300); color: var(--nc-accent-deep); }
+.sh-why-panel {
+  margin-top: 6px; padding: 8px 10px;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.sh-why-row {
+  display: grid; grid-template-columns: 104px 1fr 48px;
+  align-items: center; gap: 8px;
+  font-size: 10px; font-weight: 700; color: var(--nc-text-soft);
+  padding: 2px 0;
+}
+.sh-why-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sh-why-bar {
+  display: block; height: 6px;
+  background: var(--blush-100); border-radius: var(--r-pill); overflow: hidden;
+}
+.sh-why-bar i { display: block; height: 100%; border-radius: var(--r-pill); }
+.sh-why-bar i.pos { background: var(--mint); }
+.sh-why-bar i.neg { background: var(--nc-danger); }
+.sh-why-val { text-align: right; font-weight: 800; color: var(--nc-text-muted); }
+.sh-why-val.pos { color: #1F8A70; }
+.sh-why-val.neg { color: var(--nc-danger); }
+.sh-why-row.total {
+  border-top: 1.5px solid var(--nc-border); margin-top: 5px; padding-top: 6px;
+  font-size: 11.5px; font-weight: 800; color: var(--nc-text);
+  grid-template-columns: 1fr 48px;
+}
+.sh-why-row.total .sh-why-val { color: var(--nc-accent); font-size: 13px; }
+.sh-crop-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.sh-crop-canvas {
+  width: 132px; height: 74px; flex-shrink: 0;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm);
+}
+.sh-crop-cap { font-size: 9.5px; font-weight: 700; color: var(--nc-text-muted); line-height: 1.4; }
+.sh-ct {
+  margin-top: 8px; padding-top: 8px;
+  border-top: 1px dashed var(--blush-200);
+}
+.sh-ct-label {
+  font-size: 9.5px; font-weight: 800; color: var(--nc-text-muted);
+  margin-bottom: 4px;
+}
+.sh-ct-chips { margin-top: 0; }
+.sh-ct-chip { font-size: 9.5px; padding: 3px 9px; }
+.sh-ct-fld { margin-top: 6px; width: 100%; white-space: normal; }
+.sh-ct-fld input[type=number], .sh-ct-fld input[type=text], .sh-ct-fld select {
+  flex: 1; min-width: 0; width: auto;
+  padding: 4px 8px;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-pill); color: var(--nc-text); font-weight: 700;
+  font-size: 10.5px;
+}
+.sh-ct-fld input[type=number]:focus, .sh-ct-fld input[type=text]:focus, .sh-ct-fld select:focus {
+  outline: none; border-color: var(--nc-accent); box-shadow: 0 0 0 3px var(--nc-focus-ring);
+}
+.sh-ct-title input[type=text] { border-radius: var(--r-sm); }
+.sh-ct-note {
+  margin-top: 4px;
+  font-size: 9.5px; color: var(--nc-text-muted); line-height: 1.5;
+}
+
 /* 🎥 Multicam dialog + timeline angle badges (S13-B) */
 .mc-body { display: grid; grid-template-columns: 1.15fr 1fr; gap: 22px; }
 .mc-left, .mc-right { min-width: 0; }

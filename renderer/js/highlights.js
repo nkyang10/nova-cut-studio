@@ -788,3 +788,36 @@ export function shortsSummary(plan) {
   }
   return { count, totalSec: r6(totalSec), avgScore: count ? r6(scoreSum / count) : 0 };
 }
+
+// ============================================================================
+// SPRINT 32B (task-68) - Shorts Factory v2 GUI support helpers, appended.
+// Same pure contract as the module above (no DOM, no node:, no dependencies;
+// inputs never mutated; deterministic). The GUI's "why this score" panel
+// (renderer/js/app.js) consumes these so the breakdown display shares one
+// tested code path with the engine's ledger.
+// ============================================================================
+
+// The six signed breakdown components in DISPLAY order (base first, penalties
+// last). `total` is deliberately absent: the consumer emphasises it separately
+// (it equals `score` - see the scoreWindow ledger invariant).
+export const BREAKDOWN_COMPONENT_KEYS = [
+  'base', 'markerWeight', 'sceneDensity', 'beatAlignment', 'silencePenalty', 'shortPenalty'
+];
+
+// breakdownComponents(bd) -> [{ key, value }]
+//
+// The ordered component list for the score-breakdown display: one entry per
+// BREAKDOWN_COMPONENT_KEYS member that carries a finite numeric value on `bd`,
+// in that key order. Missing / non-finite / junk entries are SKIPPED (a
+// partially-formed ledger still renders what it has); `total` is never
+// included. Returns a fresh array; the input is never mutated. Pure.
+export function breakdownComponents(bd) {
+  const src = (bd && typeof bd === 'object' && !Array.isArray(bd)) ? bd : null;
+  const out = [];
+  if (!src) return out;
+  for (const key of BREAKDOWN_COMPONENT_KEYS) {
+    const v = Number(src[key]);
+    if (Number.isFinite(v)) out.push({ key, value: v });
+  }
+  return out;
+}

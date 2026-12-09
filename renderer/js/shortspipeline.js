@@ -492,3 +492,43 @@ export function shortJobToQueueSpec(job, opts = {}) {
     ? job.suggestedTitle : ((job && job.targetName) || 'Short');
   return { label: String(title).slice(0, 120), path: o.path, settings };
 }
+
+// ============================================================================
+// SPRINT 32B (task-68) - pure GUI-support helpers for the Shorts v2 GUI,
+// appended. Same contract as the S24-B block above (DOM-free / node-free,
+// inputs never mutated, deterministic). The cover sidecar is the GUI's
+// documented export treatment for a short's coverSource (the exporter itself
+// is untouched - see the S32-B notes in renderer/js/app.js): the video path
+// and the frame-cover default time are derived here so the GUI and the tests
+// share one naming/lookup code path.
+// ============================================================================
+
+// shortCoverSidecarPath(mp4Path) -> string | null
+//
+// The cover sidecar naming convention: the video's own file name with its
+// final extension replaced by ".cover.png" (no extension -> the name gains
+// ".cover.png"). Only the extension AFTER the last path separator is touched,
+// so dotted DIRECTORY names ('D:\cuts\v1.2\short.mp4') survive. Junk
+// (non-string / empty) yields null - the caller skips the sidecar. Pure.
+export function shortCoverSidecarPath(mp4Path) {
+  if (typeof mp4Path !== 'string' || !mp4Path) return null;
+  const base = mp4Path.replace(/\.[^./\\]*$/, '');
+  return (base || mp4Path) + '.cover.png';
+}
+
+// shortCoverFrameTime(job) -> number
+//
+// The default SOURCE-seconds time for a { type: 'frame' } cover: the FIRST
+// clip entry's inPoint (the short's start, in source seconds into the media -
+// the highlights.js coverSource contract's "the consumer's default, typically
+// the short's start"). Finite and >= 0, r6-rounded; 0 when the job carries no
+// usable clip entry or inPoint. Pure.
+export function shortCoverFrameTime(job) {
+  const clips = (job && typeof job === 'object' && Array.isArray(job.clips)) ? job.clips : [];
+  for (const e of clips) {
+    if (!e || typeof e !== 'object') continue;
+    const n = Number(e.inPoint);
+    if (Number.isFinite(n) && n >= 0) return r6(n);
+  }
+  return 0;
+}

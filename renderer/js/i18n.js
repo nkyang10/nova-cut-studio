@@ -1717,7 +1717,44 @@ export const CATALOGS = {
     'multicam.drift.applied': 'Refined offsets written — {n} angles, one undo step 🎯',
     'multicam.drift.applied.status': 'Multicam: "{name}" drift correction applied — {n} offsets written',
     'help.row.multicam.auto': 'Podcast multicam — ⚡ audio-energy auto-switch plan (editable proposal) + 🎯 drift correction',
-    'help.row.multicam.auto.keys': '🎥 Multicam modal'
+    'help.row.multicam.auto.keys': '🎥 Multicam modal',
+
+    // ----- Sprint 32B (task-68): Shorts Factory v2 GUI - "why this score"
+    // breakdown, reframe bias chips + crop-window preview, per-short cover
+    // picker + on-screen title, cover sidecar toasts -----
+    'shorts.why.show': '🔍 Why this score',
+    'shorts.why.hide': '🔍 Hide breakdown',
+    'shorts.bd.base': 'Base',
+    'shorts.bd.marker': 'Marker weight',
+    'shorts.bd.scene': 'Scene density',
+    'shorts.bd.beat': 'Beat alignment',
+    'shorts.bd.silence': 'Silence penalty',
+    'shorts.bd.short': 'Short-window penalty',
+    'shorts.bd.total': 'Total score',
+    'shorts.bias.label': 'Reframe bias — crop window',
+    'shorts.bias.left': '⬅ Left',
+    'shorts.bias.center': '⬌ Center',
+    'shorts.bias.right': '➡ Right',
+    'shorts.bias.note': 'Advisory geometry: this is where the 9:16 crop window sits for the chosen bias — each short\'s preview draws it. The export\'s actual reframe is governed by the fit mode above; the bias rides the plan as cropX for the preview and future motion-aware reframes.',
+    'shorts.crop.cap': '9:16 crop window on your frame',
+    'shorts.crop.aria': 'Crop-window preview: the 9:16 window sits {bias} on the source frame',
+    'shorts.cover.label': 'Cover & title',
+    'shorts.cover.frame': '📷 Frame',
+    'shorts.cover.card': '🎨 Card',
+    'shorts.cover.plan': '📋 Plan',
+    'shorts.cover.time': 'Frame time (source seconds)',
+    'shorts.cover.time.ph': 'empty = the short\'s start',
+    'shorts.cover.style': 'Card style',
+    'shorts.cover.planid': 'Cover plan id',
+    'shorts.cover.planid.ph': 'e.g. my-cover-plan',
+    'shorts.cover.plan.note': 'Stored on the short only — the exporter cannot resolve cover-plan references yet, so the sidecar cover falls back to a frame.',
+    'shorts.title.label': 'On-screen title',
+    'shorts.title.aria': 'On-screen title for this short (defaults to the suggested title)',
+    'shorts.cover.fail': '⚠ "{title}": the cover sidecar PNG could not be generated — the video export still runs',
+    'shorts.cover.planfallback': '⚠ "{title}": cover source "plan" is not resolved by the exporter yet — a frame cover was used for the sidecar',
+    'shorts.exportall.queued.covers': '{n} short exports queued 📦 — 9:16 renders with the on-screen titles baked in; a cover PNG sidecar lands next to each video',
+    'help.row.shorts32': 'Shorts v2 — "why this score" breakdown, reframe bias, per-short cover + title',
+    'help.row.shorts32.keys': '⚡ dialog'
   },
 
   'zh-CN': {
@@ -3392,7 +3429,43 @@ export const CATALOGS = {
     'multicam.drift.applied': '精修偏移已写入 — {n} 个机位，一步撤销 🎯',
     'multicam.drift.applied.status': '多机位：「{name}」漂移校正已应用 — 写入 {n} 个偏移',
     'help.row.multicam.auto': '播客多机位 — ⚡ 音频能量自动切换计划（可编辑提案）+ 🎯 漂移校正',
-    'help.row.multicam.auto.keys': '🎥 多机位对话框'
+    'help.row.multicam.auto.keys': '🎥 多机位对话框',
+
+    // ----- Sprint 32B（task-68）：短视频工厂 v2 GUI —「为什么是这个分」明细、
+    // 重构图偏好 + 裁剪窗口预览、单条封面选择 + 画面标题、封面边车提示 -----
+    'shorts.why.show': '🔍 为什么是这个分',
+    'shorts.why.hide': '🔍 收起评分明细',
+    'shorts.bd.base': '基础分',
+    'shorts.bd.marker': '标记权重',
+    'shorts.bd.scene': '场景切换密度',
+    'shorts.bd.beat': '节拍对齐',
+    'shorts.bd.silence': '静音惩罚',
+    'shorts.bd.short': '时长过短惩罚',
+    'shorts.bd.total': '总分',
+    'shorts.bias.label': '重构图偏好 — 裁剪窗口',
+    'shorts.bias.left': '⬅ 靠左',
+    'shorts.bias.center': '⬌ 居中',
+    'shorts.bias.right': '➡ 靠右',
+    'shorts.bias.note': '参考几何：这里显示所选偏好下 9:16 裁剪窗口的位置 — 每条短视频的预览都会画出来。实际导出的重构图仍由上方适配模式决定；偏好以 cropX 形式随计划传递，用于预览和未来的运动感知重构图。',
+    'shorts.crop.cap': '画面上的 9:16 裁剪窗口',
+    'shorts.crop.aria': '裁剪窗口预览：9:16 窗口在源画面上{bias}',
+    'shorts.cover.label': '封面与标题',
+    'shorts.cover.frame': '📷 帧画面',
+    'shorts.cover.card': '🎨 卡片',
+    'shorts.cover.plan': '📋 已有方案',
+    'shorts.cover.time': '帧时间点（源秒）',
+    'shorts.cover.time.ph': '留空 = 短视频起点',
+    'shorts.cover.style': '卡片样式',
+    'shorts.cover.planid': '封面方案 id',
+    'shorts.cover.planid.ph': '例如 my-cover-plan',
+    'shorts.cover.plan.note': '仅保存在短视频上 — 导出器暂不支持解析封面方案引用，边车封面会回退为帧画面。',
+    'shorts.title.label': '画面标题文字',
+    'shorts.title.aria': '该短视频的画面标题（默认为建议标题）',
+    'shorts.cover.fail': '⚠ 「{title}」：封面边车 PNG 生成失败 — 视频导出仍会进行',
+    'shorts.cover.planfallback': '⚠ 「{title}」：封面来源「方案」暂不被导出器解析 — 边车封面已改用帧画面',
+    'shorts.exportall.queued.covers': '已加入 {n} 个短视频导出任务 📦 — 9:16 渲染并烧入画面标题；每个视频旁会生成封面 PNG 边车文件',
+    'help.row.shorts32': '短视频 v2 —「为什么是这个分」明细、重构图偏好、单条封面 + 标题',
+    'help.row.shorts32.keys': '⚡ 对话框'
   }
 };
 

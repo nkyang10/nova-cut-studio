@@ -757,3 +757,75 @@ test('S32A determinism: identical inputs produce identical ledgers/plans', () =>
     assert.equal(reframeCropX({ ...geo, bias }), reframeCropX({ ...geo, bias }));
   }
 });
+
+// ============================================================================
+// SPRINT 32B (task-68) - Shorts Factory v2 GUI support helpers: the ordered
+// breakdown component list (BREAKDOWN_COMPONENT_KEYS + breakdownComponents)
+// the GUI's "why this score" panel renders from the S32-A ledger. Same
+// hermetic contract: inline fixtures, no DOM, no files, no ffmpeg.
+// ============================================================================
+
+const { BREAKDOWN_COMPONENT_KEYS, breakdownComponents } = H;
+
+test('S32B breakdownComponents: ordered six-component list, total never included', () => {
+  assert.deepEqual(BREAKDOWN_COMPONENT_KEYS,
+    ['base', 'markerWeight', 'sceneDensity', 'beatAlignment', 'silencePenalty', 'shortPenalty']);
+  const bd = {
+    base: 0, markerWeight: 15, sceneDensity: 3, beatAlignment: 4,
+    silencePenalty: -15, shortPenalty: 0, total: 7
+  };
+  const comps = breakdownComponents(bd);
+  assert.deepEqual(comps.map(c => c.key), BREAKDOWN_COMPONENT_KEYS);
+  assert.deepEqual(comps.map(c => c.value), [0, 15, 3, 4, -15, 0]);
+  assert.ok(!comps.some(c => c.key === 'total'), 'total is emphasised separately, never a component row');
+});
+
+test('S32B breakdownComponents: junk/partial ledgers skip missing entries, never throw', () => {
+  // partial ledger (fields missing) -> only the finite entries, key order kept
+  assert.deepEqual(breakdownComponents({ markerWeight: 13, total: 13 }),
+    [{ key: 'markerWeight', value: 13 }]);
+  // non-finite / junk values are skipped
+  assert.deepEqual(
+    breakdownComponents({ base: 'x', markerWeight: NaN, sceneDensity: Infinity, beatAlignment: 2 }),
+    [{ key: 'beatAlignment', value: 2 }]);
+  // numeric strings coerce (the engine emits numbers, but JSON round-trips may not)
+  assert.deepEqual(breakdownComponents({ base: '1.5', markerWeight: 2 }),
+    [{ key: 'base', value: 1.5 }, { key: 'markerWeight', value: 2 }]);
+  // junk inputs -> empty list, no throw
+  for (const junk of [null, undefined, {}, 'x', 42, [], { markerWeight: {} }]) {
+    assert.deepEqual(breakdownComponents(junk), [], `junk ${JSON.stringify(junk)}`);
+  }
+});
+
+test('S32B breakdownComponents: purity + determinism', () => {
+  const bd = {
+    base: 0, markerWeight: 15, sceneDensity: 3, beatAlignment: 4,
+    silencePenalty: -15, shortPenalty: 0, total: 7
+  };
+  const before = JSON.stringify(bd);
+  const a = breakdownComponents(bd);
+  const b = breakdownComponents(bd);
+  assert.deepEqual(a, b);
+  assert.equal(JSON.stringify(bd), before, 'input must never mutate');
+  a[0].value = 99; // the returned array is fresh: mutating it cannot reach the ledger
+  assert.equal(bd.base, 0);
+});
+
+test('S32B breakdownComponents: a real plan ledger renders completely and sums to total', () => {
+  // the S32-A scoring fixture: marker 'GOLD best' + scenes + beats + silence
+  const p = project([clip('c1', 'm1', 0, 200)], {
+    markers: [marker('mk1', 100, 'GOLD best')],
+    beats: { bpm: 120, times: [73, 100] },
+    shortsScenes: { m1: [{ time: 80 }, { time: 100 }, { time: 130 }] }
+  });
+  const plan = planShorts(p, { silencesByMedia: { m1: [{ start: 80, end: 120 }] } });
+  assert.ok(plan.shorts.length >= 1);
+  for (const s of plan.shorts) {
+    const comps = breakdownComponents(s.breakdown);
+    assert.equal(comps.length, 6, 'every ledger field renders a row');
+    assert.deepEqual(comps.map(c => c.key), BREAKDOWN_COMPONENT_KEYS);
+    const sum = comps.reduce((acc, c) => acc + c.value, 0);
+    assert.ok(Math.abs(sum - s.breakdown.total) <= 1e-9,
+      `components must sum to total: ${JSON.stringify(comps)} vs ${s.breakdown.total}`);
+  }
+});

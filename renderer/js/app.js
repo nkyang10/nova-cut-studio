@@ -88,15 +88,24 @@ import {
   coverContextFrame, coverThumbRect, contextPackNames,
   coverGridCells, coverMockupSteps
 } from './covers.js';
-import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
+// Sprint 32B (task-68): the Shorts Factory v2 GUI rides the S32-A engine
+// (score breakdown ledger, reframeCropX bias geometry, coverSource/titleText
+// model) plus the pure helpers appended to highlights.js in S32-B
+// (BREAKDOWN_COMPONENT_KEYS, breakdownComponents).
+import {
+  planShorts, shortsSummary, HIGHLIGHT_DEFAULTS,
+  reframeCropX, REFRAME_BIAS_IDS, COVER_SOURCE_TYPES, breakdownComponents
+} from './highlights.js';
 // Sprint 24B (task-53): the shipped Repurposing Pipeline 2.0 engine (S24-A,
 // commit 935f6be - buildShortExportPlan/planShortsBatch) + the pure GUI
 // helpers appended to it in S24-B (shortReframeDefault, prepareShortItems,
-// shortsBatchPaths, shortJobToQueueSpec). The engine is pure; the GUI half
-// lives in the shorts section below.
+// shortsBatchPaths, shortJobToQueueSpec). Sprint 32B (task-68) adds the S32-B
+// cover sidecar helpers (shortCoverSidecarPath, shortCoverFrameTime). The
+// engine is pure; the GUI half lives in the shorts section below.
 import {
   buildShortExportPlan, planShortsBatch, SHORT_PIPELINE_DEFAULTS,
-  shortReframeDefault, prepareShortItems, shortsBatchPaths, shortJobToQueueSpec
+  shortReframeDefault, prepareShortItems, shortsBatchPaths, shortJobToQueueSpec,
+  shortCoverSidecarPath, shortCoverFrameTime
 } from './shortspipeline.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
@@ -8399,8 +8408,30 @@ let shLastPlan = null;
 // Repurposing controls: shFitMode null = the engine default (blur when the
 // project aspect differs from the 9:16 target, source fit when they match);
 // 'blur'/'cover' override. shCaptionStyle is a presets.js style-id reference.
+// Sprint 32B (task-68): shReframeBias is the S32-A crop-window bias
+// ('left'|'center'|'right', highlights.js REFRAME_BIAS_IDS); 'center' is the
+// default and persists across dialog opens (like the caption style, unlike
+// the fit choice which resets to the engine default). It feeds
+// buildShortExportPlan/planShortsBatch opts.reframeBias -> clip cropX and
+// drives the per-row crop-window preview.
 let shFitMode = null;
 let shCaptionStyle = SHORT_PIPELINE_DEFAULTS.style;
+let shReframeBias = 'center';
+
+// i18n key maps for the S32-B chip families (literal keys only - the i18n
+// static scanner reads every single-quoted t() argument in this file).
+const SH_BIAS_LABEL_KEYS = {
+  left: 'shorts.bias.left', center: 'shorts.bias.center', right: 'shorts.bias.right'
+};
+const SH_COVER_LABEL_KEYS = {
+  frame: 'shorts.cover.frame', card: 'shorts.cover.card', plan: 'shorts.cover.plan'
+};
+// The breakdown ledger's display labels, keyed by the S32-A ledger fields.
+const SH_BD_LABEL_KEYS = {
+  base: 'shorts.bd.base', markerWeight: 'shorts.bd.marker',
+  sceneDensity: 'shorts.bd.scene', beatAlignment: 'shorts.bd.beat',
+  silencePenalty: 'shorts.bd.silence', shortPenalty: 'shorts.bd.short'
+};
 
 function shortsOpts() {
   return {
@@ -8415,10 +8446,15 @@ function shortsOpts() {
 
 // The buildShortExportPlan / planShortsBatch opts for the current dialog
 // controls. width/height/fps stay the engine defaults (the Shorts standard).
+// Sprint 32B: reframeBias always rides (the chips default to 'center'), so
+// plan entries carry cropX - advisory geometry for the crop-window preview
+// and future motion-aware reframes; the export's actual reframe is governed
+// by the fit mode (documented in the S32-B export note below).
 function shortsPipelineOpts() {
   return {
     fit: shFitMode || undefined, // undefined = engine default (blur when aspects differ)
-    style: shCaptionStyle
+    style: shCaptionStyle,
+    reframeBias: shReframeBias
   };
 }
 
@@ -8475,6 +8511,356 @@ function renderShortsPipelineControls() {
     b.addEventListener('click', () => { shCaptionStyle = st.id; refreshList(); });
     styleHost.appendChild(b);
   }
+  // Sprint 32B (task-68): the reframe bias chips (S32-A crop-window bias).
+  // Advisory geometry - the note spells out that the export's actual reframe
+  // is governed by the fit mode above; the bias rides the plan as cropX and
+  // drives each row's crop-window preview. Clicking re-renders the list so
+  // every preview canvas slides to the new window position.
+  const biasHost = $('sh-bias-chips');
+  const biasNote = $('sh-bias-note');
+  if (biasHost) {
+    biasHost.textContent = '';
+    for (const id of REFRAME_BIAS_IDS) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sh-fit-chip' + (shReframeBias === id ? ' active' : '');
+      b.textContent = t(SH_BIAS_LABEL_KEYS[id]);
+      b.setAttribute('aria-pressed', shReframeBias === id ? 'true' : 'false');
+      b.addEventListener('click', () => { shReframeBias = id; refreshList(); });
+      biasHost.appendChild(b);
+    }
+  }
+  if (biasNote) biasNote.textContent = t('shorts.bias.note');
+}
+
+// ---------- Sprint 32B (task-68): Shorts Factory v2 GUI helpers ----------
+// The "why this score" breakdown panel, the crop-window preview schematic,
+// the per-short cover/title controls and the export-time cover sidecar
+// generator. Everything DOM/canvas lives here; the pure geometry/naming math
+// rides the engines (highlights.js breakdownComponents, shortspipeline.js
+// shortCoverSidecarPath/shortCoverFrameTime, reframeCropX).
+
+// Signed one-line number for the breakdown rows: '+15', '-15', '0', '1.5'.
+function fmtScoreDelta(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return '0';
+  const abs = Math.abs(n);
+  let s;
+  if (Number.isInteger(abs)) s = String(abs);
+  else {
+    s = abs >= 100 ? abs.toFixed(1) : abs.toFixed(2);
+    s = s.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+  }
+  return (n > 0 ? '+' : n < 0 ? '-' : '') + s;
+}
+
+// The crop-window preview schematic (documented choice per task-68): a
+// canvas showing the SOURCE frame's aspect with the 9:16 crop window placed
+// at the current bias's reframeCropX position. A schematic (not a decoded
+// frame) keeps the per-row render synchronous and free of video decodes -
+// the geometry is the point: where the bias slides the window.
+function drawCropPreviewSchematic(cv, bias) {
+  const ctx = cv && cv.getContext ? cv.getContext('2d') : null;
+  if (!ctx) return;
+  const p = state.project;
+  const pw = Number(p && p.width) > 0 ? Number(p.width) : 1920;
+  const ph = Number(p && p.height) > 0 ? Number(p.height) : 1080;
+  const W = cv.width;
+  const H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  // letterbox the source frame into the canvas (project aspect)
+  const srcAspect = pw / ph;
+  let sw = W;
+  let sh = W / srcAspect;
+  if (sh > H) { sh = H; sw = H * srcAspect; }
+  const ox = (W - sw) / 2;
+  const oy = (H - sh) / 2;
+  ctx.fillStyle = 'rgba(74, 59, 82, 0.14)'; // source frame
+  ctx.fillRect(ox, oy, sw, sh);
+  // the 9:16 crop window at the bias's cropX (project px -> canvas px)
+  const tw = SHORT_PIPELINE_DEFAULTS.width;
+  const th = SHORT_PIPELINE_DEFAULTS.height;
+  const cropX = reframeCropX({ sourceW: pw, sourceH: ph, targetW: tw, targetH: th, bias });
+  const windowW = Math.min(pw, ph * (tw / th));
+  const scale = sw / pw;
+  const wx = ox + cropX * scale;
+  const ww = windowW * scale;
+  ctx.fillStyle = 'rgba(255, 92, 147, 0.20)';
+  ctx.fillRect(wx, oy, ww, sh);
+  ctx.strokeStyle = '#FF5C93';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(wx + 1, oy + 1, Math.max(1, ww - 2), Math.max(1, sh - 2));
+}
+
+// "Why this score": the expandable breakdown panel for one short. Component
+// rows (all six signed ledger fields, base folded in as its own row) with
+// proportional bars - positives mint, penalties danger-red - and the TOTAL
+// emphasized on its own rule. reasons[] keep their chip display unchanged.
+function renderShortBreakdown(s) {
+  const wrap = document.createElement('div');
+  wrap.className = 'sh-why';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'sh-why-toggle';
+  const panel = document.createElement('div');
+  panel.className = 'sh-why-panel hidden';
+  const setLabel = (open) => {
+    btn.textContent = open ? t('shorts.why.hide') : t('shorts.why.show');
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+  setLabel(false);
+  btn.addEventListener('click', () => {
+    const open = !panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', open);
+    setLabel(!open);
+  });
+  const comps = breakdownComponents(s.breakdown);
+  let maxAbs = 1e-9;
+  for (const c of comps) maxAbs = Math.max(maxAbs, Math.abs(c.value));
+  for (const c of comps) {
+    const row = document.createElement('div');
+    row.className = 'sh-why-row';
+    const label = document.createElement('span');
+    label.className = 'sh-why-label';
+    label.textContent = t(SH_BD_LABEL_KEYS[c.key] || c.key);
+    const bar = document.createElement('span');
+    bar.className = 'sh-why-bar';
+    const fill = document.createElement('i');
+    fill.className = c.value < 0 ? 'neg' : 'pos';
+    fill.style.width = Math.max(2, Math.round((Math.abs(c.value) / maxAbs) * 100)) + '%';
+    bar.appendChild(fill);
+    const val = document.createElement('span');
+    val.className = 'sh-why-val' + (c.value < 0 ? ' neg' : c.value > 0 ? ' pos' : '');
+    val.textContent = fmtScoreDelta(c.value);
+    row.append(label, bar, val);
+    panel.appendChild(row);
+  }
+  const totalRow = document.createElement('div');
+  totalRow.className = 'sh-why-row total';
+  const totalLabel = document.createElement('span');
+  totalLabel.className = 'sh-why-label';
+  totalLabel.textContent = t('shorts.bd.total');
+  const totalVal = document.createElement('span');
+  totalVal.className = 'sh-why-val';
+  const total = Number(s.breakdown && s.breakdown.total);
+  totalVal.textContent = Number.isFinite(total) ? fmtScoreDelta(total) : fmtScoreDelta(s.score);
+  totalRow.append(totalLabel, totalVal);
+  panel.appendChild(totalRow);
+  wrap.append(btn, panel);
+  return wrap;
+}
+
+// The per-short cover picker + on-screen title input. State lives ON the plan
+// short itself (s.coverSource / s.titleText) - planShorts owns the plan
+// objects for the session (the S32-A contract: "per-short variation is the
+// GUI's job"), and planShortsBatch reads them back at export time, so the
+// dialog edits and the export see one source of truth. Chip clicks rebuild
+// this box in place (the title input is never re-rendered mid-typing).
+function renderShortCoverTitle(s) {
+  const box = document.createElement('div');
+  box.className = 'sh-ct';
+  const fill = () => {
+    box.textContent = '';
+    // --- cover source chips (the model's three types) ---
+    const head = document.createElement('div');
+    head.className = 'sh-ct-label';
+    head.textContent = t('shorts.cover.label');
+    box.appendChild(head);
+    const chips = document.createElement('div');
+    chips.className = 'sh-fit-chips sh-ct-chips';
+    const cur = (s.coverSource && typeof s.coverSource === 'object' && !Array.isArray(s.coverSource))
+      ? s.coverSource : { type: 'frame' };
+    for (const type of COVER_SOURCE_TYPES) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sh-fit-chip sh-ct-chip' + (cur.type === type ? ' active' : '');
+      b.textContent = t(SH_COVER_LABEL_KEYS[type]);
+      b.setAttribute('aria-pressed', cur.type === type ? 'true' : 'false');
+      b.addEventListener('click', () => {
+        // switching type resets the contextual field (a fresh default per type)
+        s.coverSource = { type };
+        fill();
+        const again = box.querySelector('.sh-ct-chip.active');
+        if (again) again.focus();
+      });
+      chips.appendChild(b);
+    }
+    box.appendChild(chips);
+    // --- the contextual field for the chosen type ---
+    if (cur.type === 'frame') {
+      const fld = document.createElement('label');
+      fld.className = 'fld sh-ct-fld';
+      const span = document.createElement('span');
+      span.textContent = t('shorts.cover.time');
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '0';
+      input.step = '0.1';
+      if (Number.isFinite(Number(cur.time)) && Number(cur.time) >= 0) input.value = String(cur.time);
+      input.placeholder = t('shorts.cover.time.ph');
+      input.setAttribute('aria-label', t('shorts.cover.time'));
+      input.addEventListener('change', () => {
+        const v = Number(input.value);
+        if (input.value !== '' && Number.isFinite(v) && v >= 0) s.coverSource.time = v;
+        else delete s.coverSource.time; // empty = the short's start (engine default)
+      });
+      fld.append(span, input);
+      box.appendChild(fld);
+    } else if (cur.type === 'card') {
+      const fld = document.createElement('label');
+      fld.className = 'fld sh-ct-fld';
+      const span = document.createElement('span');
+      span.textContent = t('shorts.cover.style');
+      const sel = document.createElement('select');
+      for (const st of CARD_STYLES) {
+        const o = document.createElement('option');
+        o.value = st.id;
+        o.textContent = dataLabel('cardstyle', st.id, null, st.label);
+        if (cur.style === st.id) o.selected = true;
+        sel.appendChild(o);
+      }
+      if (!CARD_STYLES.some(st => st.id === cur.style)) sel.value = CARD_STYLES[0].id;
+      sel.setAttribute('aria-label', t('shorts.cover.style'));
+      sel.addEventListener('change', () => { s.coverSource.style = sel.value; });
+      fld.append(span, sel);
+      box.appendChild(fld);
+    } else { // 'plan'
+      const fld = document.createElement('label');
+      fld.className = 'fld sh-ct-fld';
+      const span = document.createElement('span');
+      span.textContent = t('shorts.cover.planid');
+      const input = document.createElement('input');
+      input.type = 'text';
+      if (typeof cur.planId === 'string') input.value = cur.planId;
+      input.placeholder = t('shorts.cover.planid.ph');
+      input.setAttribute('aria-label', t('shorts.cover.planid'));
+      input.addEventListener('change', () => {
+        const v = input.value.trim();
+        if (v) s.coverSource.planId = v;
+        else delete s.coverSource.planId;
+      });
+      fld.append(span, input);
+      box.appendChild(fld);
+      const note = document.createElement('div');
+      note.className = 'sh-ct-note';
+      note.textContent = t('shorts.cover.plan.note');
+      box.appendChild(note);
+    }
+    // --- on-screen title text (defaults to suggestedTitle) ---
+    const titleFld = document.createElement('label');
+    titleFld.className = 'fld sh-ct-fld sh-ct-title';
+    const titleSpan = document.createElement('span');
+    titleSpan.textContent = t('shorts.title.label');
+    const titleInput = document.createElement('input');
+    titleInput.type = 'text';
+    if (typeof s.titleText === 'string') titleInput.value = s.titleText;
+    titleInput.placeholder = String(s.suggestedTitle || '');
+    titleInput.setAttribute('aria-label', t('shorts.title.aria'));
+    // 'input' (not 'change') and NO re-render: the engine falls back to
+    // suggestedTitle when the text is blank, so an empty input is a clean
+    // "use the default" state.
+    titleInput.addEventListener('input', () => { s.titleText = titleInput.value; });
+    titleFld.append(titleSpan, titleInput);
+    box.appendChild(titleFld);
+  };
+  fill();
+  return box;
+}
+
+// Grab one frame from a media file as a PNG data URL, cropped to the 9:16
+// cover shape at the given bias. A hidden <video>/<img> element does the
+// decode (the /__media/ token URL the preview uses - same-origin, canvas-safe
+// like the shipped saveFrame path); the live preview/playhead is NEVER
+// touched. Resolves null on any failure (missing file, decode error, 6s
+// timeout) - the caller degrades to "no sidecar" with a warning.
+function grabMediaFrameDataUrl(media, timeSec, bias) {
+  return new Promise((resolve) => {
+    try {
+      const isImage = media && media.kind === 'image';
+      const el = document.createElement(isImage ? 'img' : 'video');
+      if (!isImage) { el.muted = true; el.preload = 'auto'; }
+      let settled = false;
+      const done = (dataUrl) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try { el.removeAttribute('src'); } catch (e) { /* detached already */ }
+        resolve(dataUrl);
+      };
+      const timer = setTimeout(() => done(null), 6000);
+      el.addEventListener('error', () => done(null), { once: true });
+      const draw = () => {
+        try {
+          const vw = isImage ? el.naturalWidth : el.videoWidth;
+          const vh = isImage ? el.naturalHeight : el.videoHeight;
+          if (!vw || !vh) { done(null); return; }
+          // the same window geometry reframeCropX computes, at MEDIA
+          // resolution (a 4K source in a 1080p project crops proportionally)
+          const windowW = Math.min(vw, vh * (SHORT_PIPELINE_DEFAULTS.width / SHORT_PIPELINE_DEFAULTS.height));
+          const maxX = Math.max(0, vw - windowW);
+          let x = maxX / 2;
+          if (bias === 'left') x = 0;
+          else if (bias === 'right') x = maxX;
+          x = Math.min(Math.max(x, 0), maxX);
+          const c = document.createElement('canvas');
+          c.width = SHORT_PIPELINE_DEFAULTS.width;
+          c.height = SHORT_PIPELINE_DEFAULTS.height;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(el, x, 0, windowW, vh, 0, 0, c.width, c.height);
+          done(c.toDataURL('image/png'));
+        } catch (e) { done(null); }
+      };
+      if (isImage) {
+        el.onload = draw;
+        el.src = mediaUrl(media);
+      } else {
+        el.addEventListener('loadedmetadata', () => {
+          try {
+            const dur = Number(el.duration);
+            const target = Number.isFinite(dur) && dur > 0
+              ? Math.min(Math.max(0, timeSec), Math.max(0, dur - 0.05))
+              : Math.max(0, timeSec);
+            el.currentTime = target;
+          } catch (e) { draw(); }
+        }, { once: true });
+        el.addEventListener('seeked', draw, { once: true });
+        el.src = mediaUrl(media);
+      }
+    } catch (e) { resolve(null); }
+  });
+}
+
+// The export-time cover treatment for ONE batch job -> PNG data URL | null.
+// 'card' draws a 1080x1920 title card (cards.js drawCard - the same generator
+// the Title Card dialog uses); 'frame' (and the documented 'plan' fallback -
+// the caller warns before calling) grabs the frame at cover.time ?? the
+// short's start (shortCoverFrameTime). The sidecar is written next to the
+// exported mp4 by exportAllShorts; the exporter itself is untouched.
+async function generateShortCoverData(job, cover) {
+  const type = (cover && typeof cover === 'object') ? cover.type : 'frame';
+  const title = (job && typeof job.title === 'string' && job.title.trim())
+    ? job.title.trim()
+    : ((job && typeof job.suggestedTitle === 'string') ? job.suggestedTitle : '');
+  if (type === 'card') {
+    try {
+      const styleId = CARD_STYLES.some(st => st.id === cover.style) ? cover.style : CARD_STYLES[0].id;
+      return drawCard({
+        title: title || 'Short',
+        width: SHORT_PIPELINE_DEFAULTS.width,
+        height: SHORT_PIPELINE_DEFAULTS.height,
+        styleId
+      });
+    } catch (e) { return null; }
+  }
+  // frame (or plan fallback): the first clip's media at the cover time
+  const first = (job && Array.isArray(job.clips)) ? job.clips[0] : null;
+  if (!first || typeof first !== 'object') return null;
+  const src = getClip(first.clipId);
+  const media = src ? getMedia(src.mediaId) : null;
+  if (!media) return null;
+  const timeRaw = Number(cover && cover.time);
+  const time = (Number.isFinite(timeRaw) && timeRaw >= 0) ? timeRaw : shortCoverFrameTime(job);
+  return grabMediaFrameDataUrl(media, time, shReframeBias);
 }
 
 function renderShortsList(plan) {
@@ -8538,6 +8924,31 @@ function renderShortsList(plan) {
       chips.appendChild(planChip);
     }
     row.append(head, chips);
+    // Sprint 32B (task-68): the crop-window preview - the 9:16 window the
+    // current reframe bias places on the source frame (schematic canvas;
+    // re-rendered with the list, so it slides when the bias chips change).
+    const cropRow = document.createElement('div');
+    cropRow.className = 'sh-crop-row';
+    const cropCv = document.createElement('canvas');
+    cropCv.className = 'sh-crop-canvas';
+    cropCv.width = 264; // 2x the CSS size for crisp strokes
+    cropCv.height = 148;
+    cropCv.setAttribute('role', 'img');
+    cropCv.setAttribute('aria-label', t('shorts.crop.aria', { bias: t(SH_BIAS_LABEL_KEYS[shReframeBias]) }));
+    drawCropPreviewSchematic(cropCv, shReframeBias);
+    const cropCap = document.createElement('span');
+    cropCap.className = 'sh-crop-cap';
+    cropCap.textContent = t('shorts.crop.cap');
+    cropRow.append(cropCv, cropCap);
+    row.appendChild(cropRow);
+    // Sprint 32B: "why this score" - the expandable breakdown ledger panel
+    // (the S32-A breakdown rides every planned short; reasons chips above
+    // stay as they were).
+    if (s.breakdown && typeof s.breakdown === 'object') {
+      row.appendChild(renderShortBreakdown(s));
+    }
+    // Sprint 32B: per-short cover picker + on-screen title input.
+    row.appendChild(renderShortCoverTitle(s));
     // Sprint 24B: the one-click repurposing action for THIS short.
     const actions = document.createElement('div');
     actions.className = 'sh-row-actions';
@@ -8785,6 +9196,17 @@ function remapShortCues(cues, start, duration) {
 // queue's optional job.project opts pass (exporter.js); a job without one
 // renders the live project exactly as before. Media is shallow-copied so a
 // mid-render library change cannot corrupt an in-flight snapshot.
+//
+// Sprint 32B (task-68) extends it MINIMALLY with the on-screen title
+// treatment: the job's title (short.titleText || suggestedTitle) switches
+// the FIRST clip's frozen per-clip title model on - the exporter's existing
+// collectTexts -> titleFilter drawtext path burns it into the video, so NO
+// exporter change is needed. Geometry is derived from the snapshot's own
+// target size (centered, upper third, sized off the height). The cover
+// treatment is NOT part of the snapshot: a cover is a separate artifact
+// (platforms take thumbnails as separate uploads), so exportAllShorts
+// writes a ".cover.png" sidecar next to each exported video instead -
+// documented limitation, see the S32-B note at exportAllShorts.
 function shortJobSnapshot(job) {
   const p = state.project;
   if (!p) return null;
@@ -8794,6 +9216,22 @@ function shortJobSnapshot(job) {
   if (!items.length) return null; // nothing renderable - the caller skips the job
   const track = buildShortTrackFromItems(job.suggestedTitle || job.targetName, items);
   reconcileTrack(track);
+  // S32-B: on-screen title -> the first clip's title model (drawtext path).
+  const snapTitle = (job && typeof job.title === 'string') ? job.title.trim() : '';
+  if (snapTitle && track.clips.length) {
+    const W = es.width || p.width || 1920;
+    const H = es.height || p.height || 1080;
+    const first = track.clips[0];
+    first.title = {
+      ...(first.title || {}),
+      on: true, text: snapTitle,
+      x: Math.round(W / 2), y: Math.round(H * 0.18),
+      size: Math.max(40, Math.round(H * 0.04)),
+      color: '#ffffff', animation: 'fade',
+      bg: true, bgColor: '#FF8FC7', bgOpacity: 0.7,
+      uppercase: false, font: 'rounded'
+    };
+  }
   const total = items.reduce((acc, it) => acc + it.dur, 0);
   const style = captionStyle(job.captionStyle);
   const subtitleStyle = { ...(p.subtitleStyle || {}) };
@@ -8818,6 +9256,21 @@ function shortJobSnapshot(job) {
 // (shortsBatchPaths dedupes slug collisions). Quality is 'high' (CRF 18 -
 // social uploads re-encode), loudnorm/ducking ride the project mix, and the
 // encoder rides the export dialog's selection (Auto = best available).
+//
+// Sprint 32B (task-68) cover/title treatment (DOCUMENTED LIMITATION - loud):
+//   - TITLE: baked into the video. The job's title rides shortJobSnapshot
+//     onto the snapshot's first clip (the exporter's frozen per-clip title
+//     drawtext path renders it - no exporter change).
+//   - COVER: NOT burned into the video. The exporter has no cover concept
+//     and touching it is out of scope, so each queued job also gets a
+//     ".cover.png" SIDECAR next to its mp4 (shortCoverSidecarPath): a
+//     1080x1920 drawCard for cover type 'card', or a frame grabbed at
+//     cover.time ?? the short's start (cropped to the 9:16 window at the
+//     current bias) for 'frame'. 'plan' covers are stored on the short but
+//     the exporter cannot resolve plan references - the sidecar falls back
+//     to a frame cover with a warning. Sidecar generation degrades to a
+//     warning toast per short on failure (missing media / decode error /
+//     6s timeout); the video export itself always proceeds.
 async function exportAllShorts() {
   const plan = shLastPlan;
   if (!state.project) return;
@@ -8836,7 +9289,9 @@ async function exportAllShorts() {
   const loudnorm = !!(state.project.mix && state.project.mix.loudnorm);
   const ducking = !!(state.project.mix && state.project.mix.ducking);
   const enc = selectedEncoderForExport(); // dialog state; null for audio formats -> x264 default
+  await loadMediaToken(); // S32-B: cover sidecars fetch /__media/ URLs (idempotent)
   const specs = [];
+  let coversWritten = 0;
   for (let i = 0; i < batch.jobs.length; i++) {
     const job = batch.jobs[i];
     const snapshot = shortJobSnapshot(job);
@@ -8849,12 +9304,45 @@ async function exportAllShorts() {
       encoder: enc ? enc.name : undefined,
       encoderPreset: enc && enc.preset ? enc.preset : undefined
     });
-    if (spec) { spec.project = snapshot; specs.push(spec); }
+    if (spec) {
+      // S32-B: the queue label shows the ACTUAL on-screen title when the
+      // user overrode it (the spec's frozen label slugs suggestedTitle).
+      if (typeof job.title === 'string' && job.title.trim()) {
+        spec.label = job.title.trim().slice(0, 120);
+      }
+      spec.project = snapshot;
+      specs.push(spec);
+      // S32-B: the cover sidecar PNG (see the S32-B note above). Sequential
+      // on purpose: each grab decodes one media file, and the batch is small.
+      const jobTitle = job.suggestedTitle || job.targetName || 'Short';
+      let cover = (job.cover && typeof job.cover === 'object') ? job.cover : { type: 'frame' };
+      if (cover.type === 'plan') {
+        // documented limitation: no saved-plan registry to resolve against
+        toast(t('shorts.cover.planfallback', { title: jobTitle }), 'warn', 5200);
+        cover = { type: 'frame' };
+      }
+      try {
+        const coverData = await generateShortCoverData(job, cover);
+        const coverPath = coverData ? shortCoverSidecarPath(paths[i]) : null;
+        if (coverData && coverPath) {
+          await window.api.writeFrame(coverPath, coverData);
+          coversWritten++;
+        } else {
+          // no data (missing media / decode error / timeout) or no path:
+          // the video export still proceeds - the sidecar is additive
+          toast(t('shorts.cover.fail', { title: jobTitle }), 'warn', 5200);
+        }
+      } catch (e) {
+        toast(t('shorts.cover.fail', { title: jobTitle }), 'warn', 5200);
+      }
+    }
   }
   if (!specs.length) { toast(t('shorts.exportall.nojobs'), 'bad', 4200); return; }
   enqueueExports(specs);
   showExportDock();
-  toast(t('shorts.exportall.queued', { n: specs.length }), 'info', 3600);
+  toast(coversWritten > 0
+    ? t('shorts.exportall.queued.covers', { n: specs.length })
+    : t('shorts.exportall.queued', { n: specs.length }), 'info', 3600);
   setStatus(specs.length === 1 ? t('shorts.queued.status.one') : t('shorts.queued.status.many', { n: specs.length }));
 }
 
@@ -9411,6 +9899,8 @@ function openHelp() {
       [t('help.row.shorts'), 'Ctrl + Shift + H'],
       // Sprint 24B: Repurposing Pipeline 2.0 lives inside the Shorts dialog
       [t('help.row.shorts24'), t('help.row.shorts24.keys')],
+      // Sprint 32B: Shorts Factory v2 - score breakdown, reframe bias, cover/title
+      [t('help.row.shorts32'), t('help.row.shorts32.keys')],
       [t('help.row.saveframe'), 'Ctrl + Shift + E'],
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
@@ -10334,7 +10824,11 @@ async function boot() {
       // Sprint 24B (Repurposing GUI): plan + control inspection and the two
       // one-click actions (makeItAShort takes a short from getShortsPlan().shorts)
       getShortsPlan: () => shLastPlan,
-      getShortsControls: () => ({ fit: shFitMode, style: shCaptionStyle }),
+      // Sprint 32B (task-68): the reframe bias rides the controls snapshot;
+      // getShortsCoverTitle reads a short's live cover/title state
+      getShortsControls: () => ({ fit: shFitMode, style: shCaptionStyle, bias: shReframeBias }),
+      getShortsCoverTitle: (short) => (short && typeof short === 'object')
+        ? { coverSource: short.coverSource, titleText: short.titleText } : null,
       makeItAShort, exportAllShorts,
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
