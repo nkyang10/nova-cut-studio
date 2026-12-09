@@ -56,10 +56,10 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 101 | Locale foundation | ⚪ planned (wave 1) |
-| 102 | Locale content (research-driven) | ⚪ planned (after 101-A) |
-| 103 | Full WCAG 2.2 audit (+ contrast engine) | ⚪ planned (wave 1 engine; audit pass after the GUI wave) |
-| 104 | High-contrast theme engine | ⚪ planned (wave 1) |
+| 101 | Locale foundation | 🟡 engine ✅ (task-163: localedata.js — CLDR 48 plural tables (7 locales, 119/119 Intl-agreement pins), direction model, fallback chains mirroring the app's exact stance, catalog-shape validator over the real 3625-key catalogs; 46 tests; commit 58400ad); GUI queued (S101-B, after S102 lands — i18n.js contention) |
+| 102 | Locale content (research-driven) | 🔄 in progress (the N58 trio: es / pt-BR / hi — air.io fetched + cited; agent localecontent-s102 dispatched) |
+| 103 | Full WCAG 2.2 audit (+ contrast engine) | 🟡 engine ✅ (task-164: accessibility.js — WCAG contrast math reproducing all nine house measurements ±0.01, 27-pair honest census (22 pass / 5 fail adjudication seeds), 55-criterion checklist spine seeded 15/10/30, paletteTargets + 2.5.8 model; 41 tests; commit ea8a821); audit pass queued (S103-B, after the GUI wave) |
+| 104 | High-contrast theme engine | ✅ done (task-165: hctokens.js — census-derived 15-token HC palette, verifyTheme gate HC 27/27 AAA / default honest 22/5, S19-B reconciliation 6 agree + 1 documented divergence, S105_CONTRACT with the media-block edge flagged; 33 tests; commit b9cec68) |
 | 105 | Theme picker GUI | ⚪ planned (wave 2) |
 | 106 | RTL readiness | ⚪ planned (wave 2) |
 | 107 | Phase-13 polish + audit (round 10) | ⚪ planned |
