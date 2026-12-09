@@ -74,6 +74,7 @@ It also ships a **headless automation CLI** that drives the exact same project a
 - **📦 Disk report** — what the library costs on disk: per-file sizes, **orphaned** media (no clip references them), **missing** files and totals, with used/orphaned/missing filters and size sorting. One click **selects all orphaned media** for bulk cleanup, and every missing row offers **🔗 Relink** — point the media at a replacement file (kind-checked, one undo step)
 - **🔗 Batch relink wizard** — **Relink missing…** (disk report) lists every missing file at once: pick a replacement per row (kind-matched — the original extension is shown and every pick is kind-checked), then **Relink all** in **ONE undo step**. Each replacement is existence-checked and probed (dimensions/duration/fps) before it touches the project; results arrive as per-row toasts
 - **🕘 Project versions** — one-click **snapshots** of the project file: a plain sibling copy with the timestamp **embedded in its name** (no manifest files), the **newest 10 kept** automatically. **Restore** takes a pre-restore **safety copy** first (it counts toward the cap and is itself restorable), then reloads the editor from the restored file
+- **🩺 Project health** — one scan of the numbers that decide how a project feels (**📦 Disk report** → **🩺 Project health**): media footprint on disk (total / orphaned / missing), session proxy coverage, transcript scale, timeline load (the LOD tier your clip density expects) and project file size — each with an OK / attention / fix-needed chip and a link into the surface that fixes it. Built for 1h+ recordings: the scan is pure math over existing state plus the disk report's own IPC, so a 1000-clip project assembles the whole report in milliseconds
 - **💡 B-roll for short shots** — the Scene cuts dialog flags **shots and clips too short to carry the edit** (scene cache when analyzed, otherwise a clip-length heuristic) and suggests **rated video/photo candidates** for them — one click drops the pick onto the B-roll lane
 
 ### Transitions
@@ -103,6 +104,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - **Proxy media** — while you edit, NovaCut lazily generates cached low-res proxies so large clips scrub and preview smoothly; exports always render from your original files
 - **Serial rendering, responsive UI** — FFmpeg renders one job at a time and the export queue simply holds the rest, so the editor never fights the encoder for the main thread
 - **Level-of-detail timeline (1000+ clip projects)** — every paint picks a detail tier from the visible-clip geometry (full detail → simplified → flat rects), and a session perf guard degrades detail after consecutive over-budget paints and recovers slowly (hysteresis), so scrolling and zooming huge projects stays fluid. Budgets + measured numbers: [docs/PERF.md](docs/PERF.md)
+- **🩺 Project health scan (1h+ projects)** — the one-screen answer to "why does my long recording feel heavy": media footprint, proxy coverage, transcript scale, timeline load and save size in one scan, with the thresholds documented in code (`HEALTH_THRESHOLDS` in `renderer/js/mediaorg.js`). The guards behind it are verified, not assumed: the transcript chip flow stays virtualized (worst-case DOM chips ≈ 2.5% of a 10k-word document), media thumbnails are 200-px single-frame JPEGs, proxies are 480p with a content-hash cache, and a synthetic 1-hour project (1200 clips + 9000 words) serializes to ~2 MB in ~5 ms
 - **Hardware-accelerated encoding** — the export dialog detects NVIDIA NVENC / Intel QSV / AMD AMF / VAAPI encoders and lets you pick them instead of CPU x264 (details under *Projects & Export* below)
 
 ### Projects & Export
@@ -148,8 +150,9 @@ Transitions are created simply by **overlapping two clips** on the same track �
 ### SFX Library & Voice Polish
 - Click **🔊 SFX** in the transport bar to browse the built-in effects — **whoosh, pop, ding, rise, click and swipe**
 - Every effect is **synthesised locally by FFmpeg** (no downloads, no network): **Generate** renders the wav and drops it as a clip on an **SFX track at the playhead** (the track is created on demand); generating again refreshes the sound and plants a fresh clip
-- **Noise removal** (Studio tab → 🎚 Sound) denoises every audio track with FFmpeg's `afftdn` on export
-- **Voice presets** shape your voice-role tracks on export: **Podcast** (warm, present, gently compressed), **Punchy** (bright, fast, loud — great for hooks) or **ASMR** (soft, close and calm)
+- **Noise removal** (Studio tab → 🎚 Sound) denoises every audio track with FFmpeg's `afftdn` on export — a local DSP pass, no models and no downloads
+- **Voice presets** shape your voice-role tracks on export: **Podcast** (warm, present, gently compressed), **Punchy** (bright, fast, loud — great for hooks) or **ASMR** (soft, close and calm) — every preset is a local FFmpeg chain
+- **Voice-isolation stance:** NovaCut does not ship ML source separation or any AI model — every audio feature above runs on the bundled FFmpeg engine or Windows system components, and nothing is ever uploaded. The full policy (and what a future model-based feature would have to satisfy) lives in [docs/STANCE.md](docs/STANCE.md)
 
 ---
 
@@ -348,6 +351,7 @@ Media items also support **click / Ctrl+click multi-selection** — the bulk bar
 |---|---|
 | A file won't import or play | The codec may be unsupported. We recommend **H.264-encoded MP4** sources for best compatibility. |
 | Clips show as missing after moving files | Move your media *before* starting a project. If files were moved, open the **📦 Disk report** (Media panel) — missing files are listed there with a **🔗 Relink** button — or simply **re-import** them. |
+| A 1h+ project feels slow | Run **🩺 Project health** (📦 Disk report → 🩺 Project health): it separates media footprint, proxy coverage, transcript scale, timeline load and save size, and points at the surface that fixes each. Proxy media warms up lazily — scrubbing is smoothest once each file has been previewed at least once. |
 | Export fails | Check that your **destination disk has enough free space** and that you have write permission to the folder. |
 | No audio during playback | Make sure the **master volume** is not muted and the track's **mute** button is off. |
 | Vertical video looks tiny in the middle | Set the clip's **Fit** to **Blur fill** (or press `F`) to fill the frame with a soft blurred background. |

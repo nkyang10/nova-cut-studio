@@ -545,3 +545,277 @@ test('shortShotIntervals: no scenes, unknown end, junk entries', () => {
   // post-last range is skipped but the pre-first shot [0,1) still sizes
   assert.deepEqual(MO.shortShotIntervals([{ time: 1 }], 'nope'), [{ from: 0, to: 1, duration: 1 }]);
 });
+
+// =====================================================================
+// Sprint 27 (task-59) - project health report math. The 🩺 GUI (app.js)
+// renders projectHealthReport() verbatim, so the decisions are pinned here:
+// per-section thresholds, the fixed section order, junk tolerance,
+// determinism, purity (frozen inputs never throw - strict mode makes any
+// attempted mutation fail loudly) and the timeline.js LOD mirror pin (the
+// marked-block slice pattern the main.js snapshot-stamp mirror uses above).
+// =====================================================================
+
+const HT = MO.HEALTH_THRESHOLDS;
+
+// A 4-media library: a/b/c/d all 1000 bytes; clips reference v1..v3 (v4 is
+// an orphan) unless a test says otherwise.
+function healthFixture(opts = {}) {
+  const clips = opts.clips || [
+    { id: 'c1', mediaId: 'v1' }, { id: 'c2', mediaId: 'v2' }, { id: 'c3', mediaId: 'v3' }
+  ];
+  return {
+    name: 'health',
+    media: [
+      { id: 'v1', name: 'a.mp4' }, { id: 'v2', name: 'b.mp4' },
+      { id: 'v3', name: 'c.mp4' }, { id: 'v4', name: 'd.mp4' }
+    ],
+    tracks: [{ id: 't1', kind: 'video', clips }]
+  };
+}
+// sizes for a fully-present library of 4 x 1000 bytes
+const HEALTH_SIZES = { 'a.mp4': 1000, 'b.mp4': 1000, 'c.mp4': 1000, 'd.mp4': 1000 };
+const HEALTH_IDS = ['media', 'proxy', 'transcript', 'timeline', 'save'];
+const healthSection = (report, id) => report.sections.find(s => s.id === id);
+
+test('S27: projectHealthReport returns the five sections in a fixed order', () => {
+  const r = MO.projectHealthReport(healthFixture(), {
+    mediaSizes: HEALTH_SIZES, proxyCoverage: { proxied: 2, total: 4 },
+    clipCount: 10, wordCount: 500, projectBytes: 50000
+  });
+  assert.deepEqual(r.sections.map(s => s.id), HEALTH_IDS);
+  for (const s of r.sections) {
+    assert.ok(['ok', 'warn', 'fail'].includes(s.status), `${s.id} status ${s.status}`);
+    assert.equal(typeof s.status, 'string');
+  }
+  assert.ok(Array.isArray(r.warnings));
+});
+
+test('S27: a healthy project reads all-ok with structured values', () => {
+  // every media present AND referenced (no orphan): all four clips used
+  const p = healthFixture({ clips: [
+    { id: 'c1', mediaId: 'v1' }, { id: 'c2', mediaId: 'v2' },
+    { id: 'c3', mediaId: 'v3' }, { id: 'c4', mediaId: 'v4' }
+  ] });
+  const r = MO.projectHealthReport(p, {
+    mediaSizes: HEALTH_SIZES, proxyCoverage: { proxied: 2, total: 4 },
+    clipCount: 10, wordCount: 500, projectBytes: 50000
+  });
+  assert.deepEqual(r.sections.map(s => s.status), ['ok', 'ok', 'ok', 'ok', 'ok']);
+  assert.deepEqual(r.warnings, []);
+  const media = healthSection(r, 'media');
+  assert.deepEqual(media.value, { totalBytes: 4000, orphanBytes: 0, missingCount: 0, mediaCount: 4 });
+  assert.equal(media.detail, undefined);
+  assert.deepEqual(healthSection(r, 'proxy').value, { proxied: 2, total: 4 });
+  assert.deepEqual(healthSection(r, 'transcript').value, { wordCount: 500 });
+  assert.deepEqual(healthSection(r, 'timeline').value, { clipCount: 10, tier: 0 });
+  assert.deepEqual(healthSection(r, 'save').value, { projectBytes: 50000 });
+});
+
+test('S27: media footprint - missing warns, orphan share >5% warns, structural shares fail', () => {
+  // one missing file -> warn (missing is always actionable)
+  const sizes = { ...HEALTH_SIZES };
+  delete sizes['d.mp4'];
+  let r = MO.projectHealthReport(healthFixture(), { mediaSizes: sizes });
+  let media = healthSection(r, 'media');
+  assert.equal(media.status, 'warn');
+  assert.equal(media.value.missingCount, 1);
+  assert.ok(r.warnings.some(w => w.includes('1 media file missing')), JSON.stringify(r.warnings));
+  // plural
+  const sizes2 = { 'a.mp4': 1000 };
+  r = MO.projectHealthReport(healthFixture(), { mediaSizes: sizes2 });
+  media = healthSection(r, 'media');
+  assert.equal(media.value.missingCount, 3);
+  assert.ok(r.warnings.some(w => w.includes('3 media files missing')));
+  // orphan 25% of known bytes (3 x 1000 orphan of 4000) -> warn, no fail
+  r = MO.projectHealthReport(healthFixture(), { mediaSizes: HEALTH_SIZES });
+  media = healthSection(r, 'media');
+  assert.equal(media.status, 'warn'); // v4 orphan: 1000/4000 = 25% > 5%
+  assert.equal(media.value.orphanBytes, 1000);
+  assert.ok(r.warnings.some(w => w.includes('25.0%')));
+  // boundary: exactly 5% orphan share does NOT warn (strictly greater) -
+  // the orphan is the 500-byte file, 500/10000 = 5.0%
+  const even = {
+    media: [{ id: 'x1', name: 'big.mp4' }, { id: 'x2', name: 'small.mp4' }],
+    tracks: [{ id: 't', kind: 'video', clips: [{ id: 'c', mediaId: 'x1' }] }]
+  };
+  const evenSizes = { 'big.mp4': 9500, 'small.mp4': 500 };
+  r = MO.projectHealthReport(even, { mediaSizes: evenSizes });
+  assert.equal(healthSection(r, 'media').status, 'ok'); // 500/10000 = 5.0%, not > 5%
+  assert.equal(healthSection(r, 'media').value.orphanBytes, 500);
+  const evenSizes2 = { 'big.mp4': 9499, 'small.mp4': 501 };
+  r = MO.projectHealthReport(even, { mediaSizes: evenSizes2 });
+  assert.equal(healthSection(r, 'media').status, 'warn'); // 501/10000 > 5%
+  // fail: half the library orphaned
+  r = MO.projectHealthReport(healthFixture({ clips: [{ id: 'c', mediaId: 'v1' }] }), { mediaSizes: HEALTH_SIZES });
+  media = healthSection(r, 'media');
+  assert.equal(media.status, 'fail'); // 3000/4000 = 75% orphan
+  assert.ok(r.warnings.some(w => w.includes('structural')));
+  // fail: half the media rows missing
+  r = MO.projectHealthReport(healthFixture(), { mediaSizes: { 'a.mp4': 1000, 'b.mp4': 1000 } });
+  media = healthSection(r, 'media');
+  assert.equal(media.status, 'fail'); // 2 of 4 rows missing = 50%
+});
+
+test('S27: proxy coverage warns only on a sizeable library below 50%', () => {
+  // 9/20 = 45% < 50% with total >= PROXY_MIN_TOTAL (20) -> warn
+  let r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 9, total: 20 } });
+  assert.equal(healthSection(r, 'proxy').status, 'warn');
+  assert.ok(r.warnings.some(w => w.includes('9/20')));
+  // exactly 50% -> ok
+  r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 10, total: 20 } });
+  assert.equal(healthSection(r, 'proxy').status, 'ok');
+  // small library (total < 20): lazy warm-up is normal -> ok at 0%
+  r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 0, total: 19 } });
+  assert.equal(healthSection(r, 'proxy').status, 'ok');
+  // no video media -> ok + the documented detail
+  r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 0, total: 0 } });
+  const proxy = healthSection(r, 'proxy');
+  assert.equal(proxy.status, 'ok');
+  assert.deepEqual(proxy.value, { proxied: 0, total: 0 });
+  assert.equal(proxy.detail, 'no video media to proxy');
+  // proxied clamps into [0, total]: a junk-high count can never exceed the library
+  r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 99, total: 4 } });
+  assert.deepEqual(healthSection(r, 'proxy').value, { proxied: 4, total: 4 });
+  // junk proxied reads as zero coverage
+  r = MO.projectHealthReport(healthFixture(), { proxyCoverage: { proxied: 'x', total: 20 } });
+  assert.deepEqual(healthSection(r, 'proxy').value, { proxied: 0, total: 20 });
+});
+
+test('S27: transcript scale - >= 10k words is the documented info note (status stays ok)', () => {
+  // the pinned enum stays 'ok'|'warn'|'fail': the brief's "info" level rides
+  // in detail, never in warnings (scale alone is not actionable)
+  let r = MO.projectHealthReport(healthFixture(), { wordCount: HT.TRANSCRIPT_INFO_WORDS });
+  let tr = healthSection(r, 'transcript');
+  assert.equal(tr.status, 'ok');
+  assert.deepEqual(tr.value, { wordCount: 10000 });
+  assert.ok(tr.detail && tr.detail.includes('virtualized'), String(tr.detail));
+  assert.deepEqual(r.warnings, []); // info never lands in warnings
+  // one word below the note threshold: no detail
+  r = MO.projectHealthReport(healthFixture(), { wordCount: HT.TRANSCRIPT_INFO_WORDS - 1 });
+  tr = healthSection(r, 'transcript');
+  assert.equal(tr.status, 'ok');
+  assert.equal(tr.detail, undefined);
+  // zero words is a measurement, not a gap
+  r = MO.projectHealthReport(healthFixture(), { wordCount: 0 });
+  assert.deepEqual(healthSection(r, 'transcript').value, { wordCount: 0 });
+});
+
+test('S27: timeline load mirrors the LOD 400/1500 thresholds (tier expectation)', () => {
+  const base = healthFixture();
+  const at = (n) => MO.projectHealthReport(base, { clipCount: n });
+  assert.deepEqual(healthSection(at(399), 'timeline').value, { clipCount: 399, tier: 0 });
+  assert.equal(healthSection(at(399), 'timeline').status, 'ok');
+  const t400 = healthSection(at(400), 'timeline');
+  assert.deepEqual(t400.value, { clipCount: 400, tier: 1 });
+  assert.equal(t400.status, 'ok'); // density tier 1 is automatic behavior, not a fault
+  assert.ok(t400.detail && t400.detail.includes('tier 1'), String(t400.detail));
+  assert.deepEqual(healthSection(at(1499), 'timeline').value, { clipCount: 1499, tier: 1 });
+  const t1500 = healthSection(at(1500), 'timeline');
+  assert.deepEqual(t1500.value, { clipCount: 1500, tier: 2 });
+  assert.equal(t1500.status, 'warn'); // >= 1500 clips: tier 2 is BY DESIGN but worth flagging
+  assert.ok(t1500.detail && t1500.detail.includes('tier 2'), String(t1500.detail));
+  // clipCount falls back to the project track scan when not passed
+  const derived = MO.projectHealthReport(base, {});
+  assert.deepEqual(healthSection(derived, 'timeline').value, { clipCount: 3, tier: 0 });
+  // junk clipCount warns, then derives from the tracks
+  const junk = MO.projectHealthReport(base, { clipCount: 'abc' });
+  assert.ok(junk.warnings.some(w => w.includes('clipCount')));
+  assert.deepEqual(healthSection(junk, 'timeline').value, { clipCount: 3, tier: 0 });
+});
+
+test('S27: timeline thresholds are pinned to the timeline.js LOD block (mirror pin)', () => {
+  // the marked LOD block is pure (timeline.js's own hermetic-test contract):
+  // slice it out, evaluate it, and pin the mirror the same way the main.js
+  // snapshot-stamp mirror is pinned above. timeline.js is READ-ONLY for this
+  // task - the pin catches drift if the LOD thresholds ever move.
+  const src = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'timeline.js'), 'utf8');
+  const start = src.indexOf('// >>> LOD pure helpers (Sprint 15C / task-35) >>>');
+  const end = src.indexOf('// <<< LOD pure helpers <<<');
+  assert.ok(start >= 0 && end > start, 'timeline.js must carry the marked LOD block');
+  const snippet = src.slice(start, end);
+  const LOD = new Function(`${snippet}\nreturn LOD;`)();
+  assert.equal(HT.TIMELINE_TIER1_COUNT, LOD.DENSE_TIER1_COUNT, 'tier-1 mirror drift');
+  assert.equal(HT.TIMELINE_TIER2_COUNT, LOD.DENSE_TIER2_COUNT, 'tier-2 mirror drift');
+  assert.equal(HT.TIMELINE_TIER1_COUNT, 400);
+  assert.equal(HT.TIMELINE_TIER2_COUNT, 1500);
+});
+
+test('S27: save size - 5 MB warns, 25 MB fails', () => {
+  const MB = 1024 * 1024;
+  const at = (bytes) => MO.projectHealthReport(healthFixture(), { projectBytes: bytes });
+  assert.equal(healthSection(at(4 * MB), 'save').status, 'ok');
+  const warn = healthSection(at(5 * MB), 'save'); // inclusive boundary
+  assert.equal(warn.status, 'warn');
+  assert.deepEqual(warn.value, { projectBytes: 5 * MB });
+  assert.equal(healthSection(at(24 * MB), 'save').status, 'warn');
+  assert.equal(healthSection(at(25 * MB), 'save').status, 'fail'); // inclusive boundary
+  // negative/junk projectBytes -> not measured + a warning
+  const junk = MO.projectHealthReport(healthFixture(), { projectBytes: -5 });
+  const save = healthSection(junk, 'save');
+  assert.equal(save.status, 'ok');
+  assert.equal(save.value, null);
+  assert.ok(junk.warnings.some(w => w.includes('projectBytes')));
+});
+
+test('S27: unmeasured areas read as ok sections with documented details', () => {
+  // the caller's "no scan" state (unsaved project / failed scan): mediaSizes
+  // absent reads as not measured SILENTLY (no warning - it is a known state)
+  const r = MO.projectHealthReport(healthFixture(), {});
+  assert.deepEqual(r.sections.map(s => s.status), ['ok', 'ok', 'ok', 'ok', 'ok']);
+  // timeline is the exception: clipCount ALWAYS derives from the project
+  // tracks (the documented fallback), so it is measured even with no opts
+  assert.deepEqual(r.sections.map(s => s.value), [null, null, null, { clipCount: 3, tier: 0 }, null]);
+  assert.equal(healthSection(r, 'media').detail, 'not measured - no disk scan data');
+  assert.equal(healthSection(r, 'proxy').detail, 'not measured - no proxy data');
+  assert.equal(healthSection(r, 'transcript').detail, 'not measured - no word count');
+  assert.equal(healthSection(r, 'save').detail, 'not measured - no project size');
+  assert.deepEqual(r.warnings, []);
+  // junk mediaSizes warns AND reads as not measured (a scanned {} is honest
+  // data - every row then reads as missing - while junk is a caller bug)
+  const junk = MO.projectHealthReport(healthFixture(), { mediaSizes: 'x' });
+  assert.equal(healthSection(junk, 'media').value, null);
+  assert.ok(junk.warnings.some(w => w.includes('mediaSizes')));
+  // a scanned empty library: everything is missing (the honest reading)
+  const empty = MO.projectHealthReport(healthFixture(), { mediaSizes: {} });
+  const media = healthSection(empty, 'media');
+  assert.equal(media.status, 'fail'); // 4 of 4 rows missing = 100%
+  assert.equal(media.value.missingCount, 4);
+  assert.equal(media.value.totalBytes, 0);
+});
+
+test('S27: projectHealthReport is junk-tolerant, deterministic and pure', () => {
+  // junk project/opts: every section still reports, nothing throws
+  const r0 = MO.projectHealthReport(null, null);
+  assert.deepEqual(r0.sections.map(s => s.id), HEALTH_IDS);
+  assert.ok(r0.warnings.some(w => w.includes('project is not an object')));
+  const r1 = MO.projectHealthReport('nope', { mediaSizes: 5, proxyCoverage: 'x', clipCount: null, wordCount: [], projectBytes: {} });
+  assert.deepEqual(r1.sections.map(s => s.id), HEALTH_IDS);
+  assert.ok(r1.warnings.length >= 4, `expected warnings for junk opts, got ${r1.warnings.length}`);
+  // junk wordCount reads as not measured (not zero)
+  const junkWc = MO.projectHealthReport(healthFixture(), { wordCount: 'big' });
+  assert.equal(healthSection(junkWc, 'transcript').value, null);
+  assert.ok(junkWc.warnings.some(w => w.includes('wordCount')));
+  // determinism: identical inputs -> deep-equal reports (twice, from the same
+  // input object - the function must not consume or cache it)
+  const p = healthFixture();
+  const opts = { mediaSizes: HEALTH_SIZES, proxyCoverage: { proxied: 1, total: 4 }, clipCount: 1200, wordCount: 12000, projectBytes: 6 * 1024 * 1024 };
+  const a = MO.projectHealthReport(p, opts);
+  const b = MO.projectHealthReport(p, opts);
+  assert.deepEqual(a, b);
+  assert.equal(a.sections.length, 5);
+  // purity: the inputs are never mutated (strict-mode frozen inputs make any
+  // attempted mutation throw; the deep-equal pins the values regardless)
+  const frozenMedia = Object.freeze(p.media.map(m => Object.freeze(m)));
+  const frozenClips = Object.freeze(p.tracks[0].clips.map(c => Object.freeze(c)));
+  const frozen = Object.freeze({ ...p, media: frozenMedia, tracks: Object.freeze([Object.freeze({ ...p.tracks[0], clips: frozenClips })]) });
+  const frozenOpts = Object.freeze({ ...opts, proxyCoverage: Object.freeze({ ...opts.proxyCoverage }) });
+  const before = JSON.stringify({ p, opts });
+  const r = MO.projectHealthReport(frozen, frozenOpts);
+  assert.equal(JSON.stringify({ p, opts }), before, 'input objects mutated');
+  assert.deepEqual(r, a, 'frozen-equivalent input must yield the same report');
+  // numeric strings coerce (the house Number() pattern), arrays/booleans do not
+  const coerced = MO.projectHealthReport(healthFixture(), { wordCount: '500', projectBytes: '50000', clipCount: '10' });
+  assert.deepEqual(healthSection(coerced, 'transcript').value, { wordCount: 500 });
+  assert.deepEqual(healthSection(coerced, 'save').value, { projectBytes: 50000 });
+  assert.deepEqual(healthSection(coerced, 'timeline').value, { clipCount: 10, tier: 0 });
+});

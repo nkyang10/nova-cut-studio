@@ -24,6 +24,10 @@
 //   parseSnapshotStamp()      decode the embedded stamp back to a local Date
 //   suggestBroll()            rated video/image picks for B-roll drops
 //   shortShotIntervals()      shots <= maxSec (sceneCandidates' complement)
+// Sprint 27 addition (health math - pure, appended below):
+//   projectHealthReport()     🩺 one-scan health report (footprint, proxies,
+//                             transcript scale, timeline load, save size) +
+//                             HEALTH_THRESHOLDS (the documented decision point)
 //
 // DATA MODEL (optional keys on project.media entries; normalized by validate.js
 // on load, written by the store.js S18A APIs)
@@ -599,3 +603,268 @@ export function shortShotIntervals(scenes, opts = {}) {
 
 // local r6 twin (mediaorg.js is dependency-free; scenes.js owns the original)
 function r6Local(x) { return Math.round(x * 1e6) / 1e6; }
+
+// ============================================================================
+// Sprint 27 (task-59) project health report - APPENDED, pure. Research signal
+// N20 (performance on 1h+ recordings is the top power-user complaint) drives
+// this sprint: the 🩺 GUI (app.js) renders this report as one scan of the
+// numbers that decide how a large project feels. The module contract holds:
+// pure ESM, dependency-free, junk-tolerant (reports with sane defaults instead
+// of throwing), deterministic (same input -> deep-equal output; no Date, no
+// randomness) and it NEVER mutates its inputs.
+//
+// SHAPE: projectHealthReport(project, opts) ->
+//   { sections: [{ id, status: 'ok'|'warn'|'fail', value, detail? }], warnings }
+//   - one section per measured area, in a FIXED order (media, proxy,
+//     transcript, timeline, save) so the render is deterministic.
+//   - value is a small structured object per section (or null when the area
+//     was not measured - the GUI renders its localized "not measured" note);
+//     the GUI owns all formatting (formatBytes + t()), this module owns only
+//     the decisions.
+//   - detail is an optional ENGLISH engine note (the validate.js/mediaorg
+//     warnings register - the house renders engine diagnostics verbatim), or
+//     undefined. Informational observations (e.g. a big-but-virtualized
+//     transcript) ride in detail and NEVER in warnings; warnings are the
+//     actionable diagnostics.
+//   - the status enum is the pinned 'ok'|'warn'|'fail' triple; a task-brief
+//     "info" level (wordCount >= 10k) is calibrated to 'ok' + an informative
+//     detail, so the enum stays closed (documented decision, S27).
+//
+// INPUTS (all optional except project; junk-tolerant, each degrades to a
+// documented "not measured" section instead of throwing):
+//   project           { media: [...], tracks: [{ clips: [...] }, ...] }
+//   opts.mediaSizes   the diskSizesFromFiles() map (a SCANNED library). A
+//                     non-object non-null value warns and reads as not
+//                     measured; null/undefined (the caller's "no scan" state,
+//                     e.g. an unsaved project) reads as not measured SILENTLY.
+//   opts.proxyCoverage { proxied, total } - the session proxy registry is
+//                     store.js state, so the CALLER measures it (getProxyPath
+//                     per video media) and passes the counts in. proxied is
+//                     clamped into [0, total].
+//   opts.clipCount    timeline clip count; absent/junk falls back to counting
+//                     project.tracks clips (junk clipCount warns first).
+//   opts.wordCount    transcript word count (the caller measures it; this
+//                     module never tokenizes - that is transcript.js's job).
+//   opts.projectBytes .ncproj JSON byte size (the caller serializes; the
+//                     save payload is one JSON.stringify + one write, so the
+//                     byte size is the only save-time predictor here).
+// ============================================================================
+
+// ---------- health thresholds (ALL documented; single source of truth) ----------
+// The only place the report's decisions live, so tests can pin them and the
+// GUI stays layout-only. The timeline counts MIRROR timeline.js LOD
+// DENSE_TIER1_COUNT / DENSE_TIER2_COUNT (S15-C): timeline.js is READ-ONLY for
+// this module and mediaorg.js is dependency-free (it cannot import timeline.js,
+// whose module body binds browser globals), so the mirror is pinned
+// behaviorally in tests/mediaorg.test.mjs (the marked-LOD-block slice pattern).
+export const HEALTH_THRESHOLDS = Object.freeze({
+  // --- media footprint (diskReportRows math over mediaSizes + tracks) ---
+  // A missing file is always worth a warning: the library promises a row the
+  // disk cannot back. Orphans are normal in a living library, so the warn bar
+  // is 5% of KNOWN library bytes; half the library is structural (wrong
+  // folder / half-relinked project) -> fail.
+  ORPHAN_WARN_SHARE: 0.05,     // orphanBytes > 5% of totalBytes -> warn
+  ORPHAN_FAIL_SHARE: 0.5,      // orphanBytes >= 50% of totalBytes -> fail
+  MISSING_FAIL_SHARE: 0.5,     // missing entries >= 50% of media rows -> fail
+  // --- proxy coverage (session registry; proxies are generated LAZILY on
+  // first preview use, so low coverage right after import is normal, not a
+  // fault. The section warns only when a sizeable library is mostly still
+  // decoding originals. NEVER fails - coverage cannot be "broken".)
+  PROXY_WARN_COVERAGE: 0.5,    // coverage < 50% AND ...
+  PROXY_MIN_TOTAL: 20,         // ...at least 20 video media (small libraries warm up fast)
+  // --- transcript scale (informational only: S22's virtualized chip flow
+  // keeps the DOM at ~2.5% of a 10k-word document, so scale alone is never a
+  // warning - the detail note tells the user WHY big transcripts stay smooth.)
+  TRANSCRIPT_INFO_WORDS: 10000, // >= 10k words -> informational detail note
+  // --- timeline load (mirror of the timeline.js LOD density thresholds) ---
+  TIMELINE_TIER1_COUNT: 400,   // >= 400 clips -> tier 1 expected (info note, ok)
+  TIMELINE_TIER2_COUNT: 1500,  // >= 1500 clips -> tier 2 expected (warn: by design)
+  // --- save size (.ncproj JSON bytes) ---
+  SAVE_WARN_BYTES: 5 * 1024 * 1024,  // >= 5 MB  -> warn (saves/snapshots scale)
+  SAVE_FAIL_BYTES: 25 * 1024 * 1024  // >= 25 MB -> fail (structural size)
+});
+
+// Strict finite-number coercion for the report (arrays/objects/booleans never
+// sneak through - the formatBytes strictness rule, local copy). Junk -> null.
+function healthNum(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value === 'string' && value.trim() !== '') {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+}
+
+// Non-negative integer coercion (floor). Junk/negative -> null.
+function healthInt(value) {
+  const n = healthNum(value);
+  return n === null || n < 0 ? null : Math.floor(n);
+}
+
+// Flat clip list from project.tracks (junk-tolerant: non-object tracks and
+// non-array clip lists are skipped) - the same .mediaId contract
+// diskReportRows expects (clip objects or bare mediaId strings).
+function projectClips(project) {
+  const out = [];
+  const tracks = isObj(project) && Array.isArray(project.tracks) ? project.tracks : [];
+  for (const tr of tracks) {
+    if (!isObj(tr) || !Array.isArray(tr.clips)) continue;
+    for (const c of tr.clips) out.push(c);
+  }
+  return out;
+}
+
+// The one-scan health report. PURE + deterministic + junk-tolerant; see the
+// block header for the input contract and the threshold table above.
+export function projectHealthReport(project, opts = {}) {
+  const warnings = [];
+  const warn = (msg) => {
+    if (warnings.length < MAX_WARNINGS) warnings.push(msg);
+    else if (warnings.length === MAX_WARNINGS) warnings.push('Further warnings suppressed.');
+  };
+  const o = isObj(opts) ? opts : {};
+  if (!isObj(opts)) warn('opts is not an object; every section reports not measured');
+  const p = isObj(project) ? project : {};
+  if (!isObj(project)) warn('project is not an object; media/timeline sections report nothing');
+
+  const sections = [];
+
+  // ---------- 1. media footprint (diskReportRows math) ----------
+  // sizes === null is the caller's "no scan data" state (unsaved project,
+  // failed scan) -> silent not-measured. A scanned {} (zero known sizes) is
+  // honest data: every row then reads as missing.
+  let sizes = null;
+  if (o.mediaSizes !== undefined && o.mediaSizes !== null) {
+    if (isObj(o.mediaSizes)) sizes = o.mediaSizes;
+    else warn('mediaSizes is not an object; media footprint reports not measured');
+  }
+  if (sizes === null) {
+    sections.push({ id: 'media', status: 'ok', value: null, detail: 'not measured - no disk scan data' });
+  } else {
+    const rep = diskReportRows(Array.isArray(p.media) ? p.media : [], sizes, projectClips(p));
+    const rowCount = rep.rows.length;
+    const missingShare = rowCount ? rep.missingBytes / rowCount : 0;
+    const orphanShare = rep.totalBytes > 0 ? rep.orphanBytes / rep.totalBytes : 0;
+    let status = 'ok';
+    if (missingShare >= HEALTH_THRESHOLDS.MISSING_FAIL_SHARE ||
+        orphanShare >= HEALTH_THRESHOLDS.ORPHAN_FAIL_SHARE) status = 'fail';
+    else if (rep.missingBytes > 0 || orphanShare > HEALTH_THRESHOLDS.ORPHAN_WARN_SHARE) status = 'warn';
+    const local = [];
+    if (rep.missingBytes > 0) {
+      local.push(`${rep.missingBytes} media file${rep.missingBytes === 1 ? '' : 's'} missing on disk - open the disk report to relink`);
+    }
+    if (orphanShare > HEALTH_THRESHOLDS.ORPHAN_WARN_SHARE) {
+      local.push(`orphaned media is ${(orphanShare * 100).toFixed(1)}% of the known library size - review them in the disk report`);
+    }
+    if (status === 'fail') {
+      local.push('more than half the library is missing or orphaned - this looks structural (re-import or review the project)');
+    }
+    for (const w of local) warn(w);
+    sections.push({
+      id: 'media', status,
+      value: {
+        totalBytes: rep.totalBytes, orphanBytes: rep.orphanBytes,
+        missingCount: rep.missingBytes, mediaCount: rowCount
+      },
+      detail: local.length ? local.join(' · ') : undefined
+    });
+  }
+
+  // ---------- 2. proxy coverage ({proxied, total}, caller-measured) ----------
+  let cov = null;
+  if (o.proxyCoverage !== undefined && o.proxyCoverage !== null) {
+    if (isObj(o.proxyCoverage)) {
+      const total = healthInt(o.proxyCoverage.total);
+      if (total === null) {
+        warn('proxyCoverage.total is not a non-negative integer; proxy coverage reports not measured');
+      } else {
+        let proxied = healthInt(o.proxyCoverage.proxied);
+        if (proxied === null) proxied = 0; // junk proxied reads as zero coverage
+        cov = { proxied: Math.min(proxied, total), total }; // clamp: never above the library
+      }
+    } else {
+      warn('proxyCoverage is not an object; proxy coverage reports not measured');
+    }
+  }
+  if (cov === null) {
+    sections.push({ id: 'proxy', status: 'ok', value: null, detail: 'not measured - no proxy data' });
+  } else if (cov.total === 0) {
+    sections.push({ id: 'proxy', status: 'ok', value: cov, detail: 'no video media to proxy' });
+  } else {
+    const coverage = cov.proxied / cov.total;
+    const status = (coverage < HEALTH_THRESHOLDS.PROXY_WARN_COVERAGE &&
+                    cov.total >= HEALTH_THRESHOLDS.PROXY_MIN_TOTAL) ? 'warn' : 'ok';
+    const local = [];
+    if (status === 'warn') {
+      local.push(`only ${cov.proxied}/${cov.total} video media have session proxies - previews decode originals until each file is previewed once (lazy by design)`);
+      warn(local[0]);
+    }
+    sections.push({ id: 'proxy', status, value: cov, detail: local.length ? local.join(' · ') : undefined });
+  }
+
+  // ---------- 3. transcript scale (wordCount + virtualization note) ----------
+  let wordCount = null;
+  if (o.wordCount !== undefined && o.wordCount !== null) {
+    const n = healthInt(o.wordCount);
+    if (n === null) warn('wordCount is not a non-negative integer; transcript scale reports not measured');
+    else wordCount = n;
+  }
+  if (wordCount === null) {
+    sections.push({ id: 'transcript', status: 'ok', value: null, detail: 'not measured - no word count' });
+  } else {
+    // S27 calibration: >= TRANSCRIPT_INFO_WORDS is the brief's "info" level -
+    // an INFORMATIVE detail note, status stays 'ok' (the pinned enum stays
+    // closed; the chip flow is virtualized, so scale alone is never a fault).
+    const big = wordCount >= HEALTH_THRESHOLDS.TRANSCRIPT_INFO_WORDS;
+    sections.push({
+      id: 'transcript', status: 'ok', value: { wordCount },
+      detail: big
+        ? `${wordCount} words - the transcript chip flow is virtualized (windowed rendering), so scrolling stays smooth no matter the transcript size`
+        : undefined
+    });
+  }
+
+  // ---------- 4. timeline load (clipCount vs the LOD 400/1500 thresholds) ----------
+  let clipCount = healthInt(o.clipCount);
+  if (o.clipCount !== undefined && o.clipCount !== null && clipCount === null) {
+    warn('clipCount is not a non-negative integer; deriving the count from the project tracks instead');
+  }
+  if (clipCount === null) clipCount = projectClips(p).length;
+  const tier = clipCount >= HEALTH_THRESHOLDS.TIMELINE_TIER2_COUNT ? 2
+    : clipCount >= HEALTH_THRESHOLDS.TIMELINE_TIER1_COUNT ? 1 : 0;
+  const tierDetail = tier === 2
+    ? `${clipCount} clips - LOD tier 2 expected at this density: clips paint as flat rects (titles, thumbs and trim handles drop) to hold the paint budget - by design`
+    : tier === 1
+      ? `${clipCount} clips - LOD tier 1 expected at this density: title text and thumbnail tiles drop automatically`
+      : undefined;
+  if (tier === 2) {
+    warn(`${clipCount} clips on the timeline - LOD tier 2 rendering is active (flat rects; decoration drops by design)`);
+  }
+  sections.push({ id: 'timeline', status: tier === 2 ? 'warn' : 'ok', value: { clipCount, tier }, detail: tierDetail });
+
+  // ---------- 5. save size (.ncproj JSON bytes) ----------
+  let projectBytes = null;
+  if (o.projectBytes !== undefined && o.projectBytes !== null) {
+    const n = healthNum(o.projectBytes);
+    if (n === null || n < 0) warn('projectBytes is not a finite number >= 0; save size reports not measured');
+    else projectBytes = n;
+  }
+  if (projectBytes === null) {
+    sections.push({ id: 'save', status: 'ok', value: null, detail: 'not measured - no project size' });
+  } else {
+    let status = 'ok';
+    if (projectBytes >= HEALTH_THRESHOLDS.SAVE_FAIL_BYTES) status = 'fail';
+    else if (projectBytes >= HEALTH_THRESHOLDS.SAVE_WARN_BYTES) status = 'warn';
+    const local = [];
+    if (status === 'warn') {
+      local.push(`project file is ${(projectBytes / (1024 * 1024)).toFixed(1)} MB - saves, autosaves and snapshots scale with it`);
+      warn(local[0]);
+    } else if (status === 'fail') {
+      local.push(`project file is ${(projectBytes / (1024 * 1024)).toFixed(1)} MB - structural size; consider splitting into smaller projects`);
+      warn(local[0]);
+    }
+    sections.push({ id: 'save', status, value: { projectBytes }, detail: local.length ? local.join(' · ') : undefined });
+  }
+
+  return { sections, warnings };
+}

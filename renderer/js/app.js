@@ -14,7 +14,8 @@ import {
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
   addComment, removeComment, getCommentsAt, importReviewComments,
   setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword,
-  relinkMediaBatch, MEDIA_KIND_EXTS // Sprint 26C (task-58): batch relink wizard
+  relinkMediaBatch, MEDIA_KIND_EXTS, // Sprint 26C (task-58): batch relink wizard
+  getProxyPath // Sprint 27 (task-59): session proxy registry read for the health scan
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -111,11 +112,14 @@ import {
 // Sprint 18B (task-42): the shipped S18-A media-org engine + the pure GUI
 // helpers appended to it in S18-B (byte formatting, diskusage size mapping,
 // snapshot-stamp parsing, B-roll suggestions, short-shot intervals).
+// Sprint 27 (task-59) adds the project health math (projectHealthReport +
+// HEALTH_THRESHOLDS) appended to the same pure module.
 import {
   smartAlbumQuery, diskReportRows, diskSizesFromFiles, formatBytes,
   parseSnapshotStamp, suggestBroll, shortShotIntervals, clampMediaRating,
   restorePlan, RETENTION_CAP, MEDIA_TAG_MAX, MEDIA_TAG_CHAR_MAX,
-  MEDIA_KEYWORD_MAX, MEDIA_KEYWORD_CHAR_MAX
+  MEDIA_KEYWORD_MAX, MEDIA_KEYWORD_CHAR_MAX,
+  projectHealthReport
 } from './mediaorg.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
@@ -4949,6 +4953,368 @@ function wireRelinkBatch() {
   }
 }
 
+// ---------- 🩺 project health (Sprint 27, task-59) ----------
+// Research signal N20: performance on 1h+ recordings is the top power-user
+// complaint. This surface is the one-scan answer: media footprint, proxy
+// coverage, transcript scale, timeline load and project file size, each with
+// an ok/warn/fail chip and a pointer at the surface that fixes it.
+//
+// PLACEMENT (house decision, documented - the task-58 precedent): the trigger
+// button "🩺 Project health" rides the disk report's action row, appended at
+// wire time (index.html is out of this task's write scope), next to the batch
+// relink button. The dialog itself is JS-built at boot (buildProjectHealthDialog)
+// and wired BEFORE wireModalFocus() in boot(), so the S19-B focus manager
+// adopts the root (focus-in / Tab trap / restore) exactly like the runtime
+// rename + relink-batch dialogs. A help-modal row (media group) documents the
+// route; the ?dev=1 hook exposes openProjectHealth/closeProjectHealth.
+//
+// DATA (documented assembly):
+//   - media footprint: the EXISTING disk-usage IPC (window.api.diskUsage - the
+//     same call runDiskScan makes) + diskSizesFromFiles; the math itself lives
+//     in mediaorg.js projectHealthReport (the S18-B diskReportRows family).
+//     An unsaved project has no file to stat -> the section reads "not
+//     measured" with the disk report's own hint (disk.unsaved.hint precedent).
+//   - proxy coverage: store.js's registry is SESSION-ONLY and exposes
+//     getProxyPath(mediaId) (no enumeration API - store.js is out of scope),
+//     so the caller iterates the video media (ensureProxy's own rule:
+//     hasVideo && kind !== 'image') and passes {proxied, total} in. The gap
+//     (no registry enumeration) is documented here, not papered over.
+//   - transcript scale: wordCount approximated WITHOUT building the full
+//     transcript model (the model truncates at MAX_TRANSCRIPT_WORDS and maps
+//     clips; a health scan must stay cheap): cue.words length when present,
+//     else tokenizeCue(cue.text) - the model's own tokenizer. Junk cues are
+//     skipped; the count may differ from the model by the model's window
+//     validation (an acceptable health-indicator approximation).
+//   - timeline load: allClips().length; the tier expectation rides
+//     HEALTH_THRESHOLDS (the timeline.js LOD 400/1500 mirror, pinned in
+//     tests/mediaorg.test.mjs).
+//   - save size: the EXACT save payload shape (timeline.js serializeProject:
+//     pretty-printed {format, version, project} minus the thumb scratch keys),
+//     UTF-8 byte length via TextEncoder - the same JSON.stringify the save
+//     path pays, so the number is the save-time predictor.
+//
+// STYLING (documented): style.css is out of this task's write scope, so the
+// rows/chips mirror the existing tokens inline (.vs-row/.sg-row geometry +
+// the .dk-chip color language: mint=ok, butter=warn, red=fail). No new CSS.
+//
+// LOCALE: chrome labels ride data-i18n (the applyLocaleDom live-DOM walker);
+// the dynamic section list re-renders from the last report on locale change
+// (the transcript modal's onLocaleChange precedent). Engine diagnostics
+// (report detail + warnings) render verbatim - the house engine-diagnostics
+// pattern (S22 transcript warnings toast verbatim).
+let healthDlg = null;      // { root, title, closeBtn, intro, status, list, rerunBtn, diskBtn, versionsBtn }
+let healthLast = null;     // last projectHealthReport result (null = not scanned)
+let healthCtx = { unsaved: false, scanFailed: false }; // last scan's media-scan state (re-render key)
+
+// video media = ensureProxy's own rule (store.js): hasVideo && kind !== 'image'
+function healthVideoMedia() {
+  const list = (state.project && Array.isArray(state.project.media)) ? state.project.media : [];
+  return list.filter(m => m && typeof m === 'object' && m.hasVideo && m.kind !== 'image');
+}
+
+function healthProxyCoverage() {
+  const videos = healthVideoMedia();
+  let proxied = 0;
+  for (const m of videos) if (getProxyPath(m.id)) proxied++;
+  return { proxied, total: videos.length };
+}
+
+function healthWordCount() {
+  const cues = (state.project && Array.isArray(state.project.subtitles)) ? state.project.subtitles : [];
+  let n = 0;
+  for (const cue of cues) {
+    if (!cue || typeof cue !== 'object') continue;
+    if (Array.isArray(cue.words) && cue.words.length) { n += cue.words.length; continue; }
+    n += tokenizeCue(typeof cue.text === 'string' ? cue.text : '').length;
+  }
+  return n;
+}
+
+function healthProjectBytes() {
+  // serializeProject(): { format, version, project } pretty-printed with the
+  // _thumb* scratch keys stripped - the exact bytes the save path writes.
+  const s = serializeProject();
+  return new TextEncoder().encode(s).length;
+}
+
+function buildProjectHealthDialog() {
+  const root = document.createElement('div');
+  root.id = 'project-health-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box wide';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'project-health-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'project-health-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body dk-body';
+  const intro = document.createElement('div');
+  intro.className = 'export-hint';
+  intro.id = 'project-health-intro';
+  const status = document.createElement('div');
+  status.className = 'export-summary';
+  status.id = 'project-health-status';
+  status.setAttribute('aria-live', 'polite');
+  const list = document.createElement('div');
+  list.id = 'project-health-list';
+  list.style.display = 'flex';
+  list.style.flexDirection = 'column';
+  list.style.gap = '6px';
+  body.append(intro, status, list);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const rerunBtn = document.createElement('button');
+  rerunBtn.id = 'project-health-rerun';
+  rerunBtn.className = 'tbtn';
+  rerunBtn.type = 'button';
+  rerunBtn.setAttribute('data-autofocus', '');
+  const diskBtn = document.createElement('button');
+  diskBtn.id = 'project-health-disk';
+  diskBtn.className = 'tbtn';
+  diskBtn.type = 'button';
+  const versionsBtn = document.createElement('button');
+  versionsBtn.id = 'project-health-versions';
+  versionsBtn.className = 'tbtn';
+  versionsBtn.type = 'button';
+  actions.append(rerunBtn, diskBtn, versionsBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  healthDlg = { root, title, closeBtn, intro, status, list, rerunBtn, diskBtn, versionsBtn };
+
+  closeBtn.addEventListener('click', closeProjectHealth);
+  rerunBtn.addEventListener('click', runProjectHealthScan);
+  diskBtn.addEventListener('click', () => { closeProjectHealth(); openDiskReport(); });
+  versionsBtn.addEventListener('click', () => { closeProjectHealth(); openVersions(); });
+}
+
+function renderProjectHealthChrome() {
+  const d = healthDlg;
+  if (!d) return;
+  d.title.textContent = t('health.title');
+  d.title.setAttribute('data-i18n', 'health.title');
+  d.closeBtn.setAttribute('aria-label', t('health.close.aria'));
+  d.closeBtn.setAttribute('data-i18n-aria', 'health.close.aria');
+  d.closeBtn.title = t('health.close.title');
+  d.closeBtn.setAttribute('data-i18n-title', 'health.close.title');
+  d.intro.textContent = t('health.intro');
+  d.intro.setAttribute('data-i18n', 'health.intro');
+  d.rerunBtn.textContent = t('health.rerun');
+  d.rerunBtn.setAttribute('data-i18n', 'health.rerun');
+  d.rerunBtn.title = t('health.rerun.title');
+  d.rerunBtn.setAttribute('data-i18n-title', 'health.rerun.title');
+  d.diskBtn.textContent = t('health.open.disk');
+  d.diskBtn.setAttribute('data-i18n', 'health.open.disk');
+  d.diskBtn.title = t('health.open.disk.title');
+  d.diskBtn.setAttribute('data-i18n-title', 'health.open.disk.title');
+  d.versionsBtn.textContent = t('health.open.versions');
+  d.versionsBtn.setAttribute('data-i18n', 'health.open.versions');
+  d.versionsBtn.title = t('health.open.versions.title');
+  d.versionsBtn.setAttribute('data-i18n-title', 'health.open.versions.title');
+}
+
+// Chip colors: the .dk-chip color language (mint=ok via .dk-c-used's green,
+// butter=warn, red=fail - style.css tokens mirrored inline; see block header).
+const HEALTH_CHIP_STYLE = {
+  ok: { color: '#2E7D6B', background: 'var(--mint-100)' },
+  warn: { color: '#9A6B00', background: 'var(--butter-100)' },
+  fail: { color: '#C0392B', background: '#FFE3E3' }
+};
+const HEALTH_ROW_STYLE = 'display:flex;align-items:center;gap:9px;flex-wrap:wrap;'
+  + 'padding:8px 11px;background:var(--blush-50);border:1.5px solid var(--nc-border);'
+  + 'border-radius:var(--r-sm);';
+
+function healthSectionLabel(id) {
+  return t(`health.section.${id}`); // the five ids are pinned by the report shape
+}
+
+function healthSectionValueText(sec) {
+  if (!sec.value) return null; // not measured (the caller renders its note)
+  if (sec.id === 'media') {
+    return t('health.value.media', {
+      total: formatBytes(sec.value.totalBytes),
+      orphan: formatBytes(sec.value.orphanBytes),
+      missing: sec.value.missingCount
+    });
+  }
+  if (sec.id === 'proxy') return t('health.value.proxy', { proxied: sec.value.proxied, total: sec.value.total });
+  if (sec.id === 'transcript') return t('health.value.transcript', { n: sec.value.wordCount });
+  if (sec.id === 'timeline') return t('health.value.timeline', { n: sec.value.clipCount, tier: sec.value.tier });
+  if (sec.id === 'save') return t('health.value.save', { size: formatBytes(sec.value.projectBytes) });
+  return null;
+}
+
+function renderProjectHealth(report, ctx) {
+  const d = healthDlg;
+  if (!d || !report || !Array.isArray(report.sections)) return;
+  d.list.textContent = '';
+  const sectionsBox = document.createElement('div');
+  sectionsBox.setAttribute('role', 'list');
+  sectionsBox.style.display = 'flex';
+  sectionsBox.style.flexDirection = 'column';
+  sectionsBox.style.gap = '6px';
+  d.list.appendChild(sectionsBox);
+  for (const sec of report.sections) {
+    const row = document.createElement('div');
+    row.setAttribute('style', HEALTH_ROW_STYLE);
+    row.setAttribute('role', 'listitem'); // sections box above is role="list"
+    const status = (sec.status === 'warn' || sec.status === 'fail') ? sec.status : 'ok';
+    const chip = document.createElement('span');
+    chip.className = 'dk-chip';
+    chip.setAttribute('style', 'font-size:9.5px;font-weight:800;border-radius:var(--r-pill);padding:2px 8px;white-space:nowrap;');
+    Object.assign(chip.style, HEALTH_CHIP_STYLE[status]);
+    chip.textContent = t(`health.status.${status}`);
+    const label = document.createElement('span');
+    label.style.fontWeight = '800';
+    label.textContent = healthSectionLabel(sec.id);
+    row.append(chip, label);
+    const valueText = healthSectionValueText(sec);
+    if (valueText !== null) {
+      const value = document.createElement('span');
+      value.style.color = 'var(--nc-text-soft)';
+      value.style.fontVariantNumeric = 'tabular-nums';
+      value.textContent = valueText;
+      row.appendChild(value);
+    } else if (sec.id === 'media') {
+      // the not-measured media section names the reason (documented assembly)
+      const note = document.createElement('span');
+      note.style.color = 'var(--nc-text-muted)';
+      note.textContent = ctx.scanFailed ? t('health.media.scanfailed')
+        : ctx.unsaved ? t('health.media.noscan') : t('health.notmeasured');
+      row.appendChild(note);
+    } else {
+      const note = document.createElement('span');
+      note.style.color = 'var(--nc-text-muted)';
+      note.textContent = t('health.notmeasured');
+      row.appendChild(note);
+    }
+    if (sec.detail) {
+      const detail = document.createElement('div');
+      detail.style.flexBasis = '100%';
+      detail.style.fontSize = '11px';
+      detail.style.color = status === 'ok' ? 'var(--nc-text-muted)' : HEALTH_CHIP_STYLE[status].color;
+      detail.textContent = sec.detail;
+      row.appendChild(detail);
+    }
+    sectionsBox.appendChild(row);
+  }
+  // engine diagnostics (verbatim - the house engine-diagnostics pattern),
+  // rendered OUTSIDE the role="list" sections box
+  const warns = Array.isArray(report.warnings) ? report.warnings : [];
+  if (warns.length) {
+    const title = document.createElement('div');
+    title.style.fontWeight = '800';
+    title.style.fontSize = '11px';
+    title.style.color = 'var(--nc-text-muted)';
+    title.style.textTransform = 'uppercase';
+    title.textContent = t('health.warnings.title');
+    d.list.appendChild(title);
+    for (const w of warns) {
+      const line = document.createElement('div');
+      line.style.fontSize = '11.5px';
+      line.style.color = '#9A6B00';
+      line.textContent = w;
+      d.list.appendChild(line);
+    }
+  }
+}
+
+async function runProjectHealthScan() {
+  const d = healthDlg;
+  if (!d || !state.project) return;
+  const t0 = performance.now();
+  d.status.textContent = t('health.scanning');
+  d.list.textContent = '';
+  // 1. media sizes via the EXISTING disk-usage IPC (documented reuse - the
+  //    same call runDiskScan makes; the math rides mediaorg projectHealthReport)
+  let sizes = null;
+  let scanFailed = false;
+  const unsaved = !state.currentFile;
+  if (!unsaved) {
+    try {
+      const res = await window.api.diskUsage(state.currentFile);
+      sizes = diskSizesFromFiles(res && res.files);
+    } catch (e) {
+      scanFailed = true;
+    }
+  }
+  healthCtx = { unsaved, scanFailed };
+  // 2. assemble the pure report (all five sections measured or documented gaps)
+  const report = projectHealthReport(state.project, {
+    mediaSizes: sizes,
+    proxyCoverage: healthProxyCoverage(),
+    clipCount: allClips().length,
+    wordCount: healthWordCount(),
+    projectBytes: healthProjectBytes()
+  });
+  healthLast = report;
+  // 3. render + report the wall time (the <2s-on-1000-clips acceptance rides
+  //    this number; the disk IPC is the only I/O and it is the disk report's own)
+  const ms = Math.round(performance.now() - t0);
+  d.status.textContent = t('health.rendered', { ms });
+  renderProjectHealth(report, healthCtx);
+}
+
+async function openProjectHealth() {
+  if (!state.project || !healthDlg) return;
+  const d = healthDlg;
+  d.root.setAttribute('aria-label', t('health.title'));
+  d.root.classList.remove('hidden');
+  renderProjectHealthChrome();
+  await runProjectHealthScan();
+}
+
+function closeProjectHealth() {
+  const d = healthDlg;
+  if (!d) return;
+  d.root.classList.add('hidden');
+}
+
+function wireProjectHealth() {
+  buildProjectHealthDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+  // Trigger placement (documented above): the disk report's action row, next
+  // to the batch relink button (task-58 precedent - index.html out of scope).
+  // Appended at wire time; data-i18n keeps the label in sync - applyLocaleDom()
+  // queries the LIVE DOM on locale change.
+  const actions = document.querySelector('#disk-modal .modal-actions');
+  if (actions) {
+    const btn = document.createElement('button');
+    btn.id = 'dk-project-health';
+    btn.className = 'tbtn';
+    btn.type = 'button';
+    btn.setAttribute('data-i18n', 'health.button');
+    btn.setAttribute('data-i18n-title', 'health.button.title');
+    btn.textContent = t('health.button');
+    btn.title = t('health.button.title');
+    btn.addEventListener('click', openProjectHealth);
+    actions.insertBefore(btn, actions.firstChild);
+  }
+  // locale switch: the t()-driven chrome re-renders via the data-i18n walker;
+  // the dynamic section list re-renders from the last report (open dialog only)
+  onLocaleChange(() => {
+    if (healthDlg && !healthDlg.root.classList.contains('hidden')) {
+      renderProjectHealthChrome();
+      if (healthLast) renderProjectHealth(healthLast, healthCtx);
+      else healthDlg.status.textContent = '';
+    }
+  });
+}
+
 // ---------- 🕘 project versions ----------
 // Lead decision (S18-B): NO manifest sidecar - a snapshot is a plain sibling
 // copy whose name embeds the timestamp, and the list renders from
@@ -8194,6 +8560,8 @@ function openHelp() {
       [t('help.row.relink'), t('help.row.relink.keys')],
       // Sprint 26C: the batch relink wizard (disk report action row)
       [t('help.row.relinkbatch'), t('help.row.relinkbatch.keys')],
+      // Sprint 27: the project health scan (disk report action row)
+      [t('help.row.health'), t('help.row.health.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
     [t('help.group.projects'), [
@@ -8696,6 +9064,8 @@ function wireKeys() {
       // task-58: same for the runtime-built batch relink dialog (close is a
       // no-op mid-apply - cancel-safe by contract).
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
+      // task-59: same for the runtime-built project health dialog.
+      if (healthDlg && !healthDlg.root.classList.contains('hidden')) closeProjectHealth();
       return;
     }
     if (isTyping(e)) return;
@@ -9029,6 +9399,8 @@ async function boot() {
   wireRenameDialog();
   // task-58: same adoption for the runtime-built batch relink dialog.
   wireRelinkBatch();
+  // task-59: same adoption for the runtime-built project health dialog.
+  wireProjectHealth();
   wireModalFocus(); // S19-B: dialog focus on open / trap / restore
   wireCtxMenu();    // S19-B: keyboard-operable context-menu items
   wireMenus();
@@ -9090,7 +9462,9 @@ async function boot() {
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,
       // Sprint 26C (task-58): batch relink wizard
-      openRelinkBatch, closeRelinkBatch, relinkMediaBatch
+      openRelinkBatch, closeRelinkBatch, relinkMediaBatch,
+      // Sprint 27 (task-59): project health report
+      openProjectHealth, closeProjectHealth, getProjectHealthReport: () => healthLast
     };
   }
 }
