@@ -50,7 +50,7 @@ S21 (transcript engine) unblocks S22 (GUI) and feeds S25 (MCP tool) + S26 (i18n 
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 21 | Transcript Editing Engine | ⚪ planned |
+| 21 | Transcript Editing Engine | ✅ done (task-48: transcript.js — model builder (cue.words verbatim / tokenize+even fallback, orphan words, 20k cap), deleteWordRange span planner (min-fragment swallow, per-track ripple, whole-clip removal), en/zh filler detection (atoms+phrases / substring-in-atom / pause fallback), planFillerCuts, CLI transcript-clean w/ autocut-pattern applier, 31/31 + 161/161; commit a646b9d); GUI 🔨 in progress (task-50) |
 | 22 | Transcript GUI + bulk store API | ⚪ planned (blocked by 21) |
 | 23 | Thumbnail Context Previews | ✅ done — engine ✅ (task-49: covers.js append — 5 mockup contexts, crop rules, contextPackNames, 36/36; commit aabd441) + GUI ✅ (task-52: live mockup canvas w/ platform chrome + grid neighbors + crop-sampled thumb, 0.25-8x scale slider, context-pack export at full crop resolution, 21 i18n keys, 41/41 covers + 49/49 wiring/i18n; commit aaa9c2f) |
 | 24 | Repurposing Pipeline 2.0 | ⚪ planned |
