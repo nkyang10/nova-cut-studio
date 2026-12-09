@@ -10573,3 +10573,280 @@ test('S87-B: the README feature stack leads with the memory-hygiene bullet', () 
   const cacheIdx = readme.indexOf('- **⚡ Preview cache (S86-B)**');
   assert.ok(cacheIdx > 0 && idx < cacheIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 88B (task-151) - Startup Deferrals + Startup Report: the FOURTH
+// GUI of phase 11 (Performance & Scale) on the S88-A startup-phase ledger
+// engine (renderer/js/startuptrace.js, commit 42d08ac, READ-ONLY - the GUI
+// COMPOSES the engine's ledger/verdict/plan/regression/baseline surfaces,
+// it never re-implements them; the boot deferrals apply the engine's
+// DEFERRAL_CANDIDATES as DATA, honouring every risk note). Same hermetic
+// static-assert pattern as the blocks above; every test is two-arg (the
+// four-arg VACUOUS trap).
+// =====================================================================
+
+const s88Marker = '// ---------- Sprint 88B (task-151): Startup Deferrals + Startup Report (Project-health dialog section) ----------';
+
+test('S88-B: the section marker exists once, rides above every census marker, and carries ZERO setClipProp / pushHistory call sites', () => {
+  assert.equal(appJs.split(s88Marker).length - 1, 1, 'the S88B marker must occur exactly once');
+  const s88Start = appJs.indexOf(s88Marker);
+  assert.ok(s88Start > 0, 'the S88B section must exist');
+  // the section writes NO clips and NO history: zero setClipProp AND zero
+  // pushHistory call sites in its code (the deferred batch wires listeners
+  // and re-renders - it edits nothing)
+  const s88End = appJs.indexOf(s87Marker, s88Start);
+  assert.ok(s88End > s88Start, 'the section must close before the S87B marker');
+  const sectionCode = appJs
+    .slice(s88Start, s88End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 0, 'the startup section carries ZERO setClipProp call sites (it writes no clips - the census bands do not move)');
+  assert.equal((sectionCode.match(/pushHistory\(/g) || []).length, 0, 'the startup section carries ZERO pushHistory call sites (it writes no history)');
+  // the census bands stand: the section rides ABOVE every census marker
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s88Start < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S88B section rides above the S82B/S71B census markers');
+  // the S85-B/S86-B/S87-B above-census pins stand untouched
+  const s85Start = appJs.indexOf('// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------');
+  const s86Start = appJs.indexOf('// ---------- Sprint 86B (task-149): Preview Cache GUI (Studio card) + the store-change invalidation feed ----------');
+  assert.ok(s85Start > 0 && s85Start < appJs.indexOf(M82), 'the S85B above-census pin stands');
+  assert.ok(s86Start > s85Start && s86Start < appJs.indexOf(M82), 'the S86B above-census pin stands');
+  assert.ok(appJs.indexOf(s87Marker) > s88Start, 'the S88B section rides above the S87B section (newest on top)');
+});
+
+test('S88-B: the startuptrace engine is COMPOSED (import pinned), not re-implemented', () => {
+  // the engine rides a separate named import (the S85-A/S86-A/S87-A precedent)
+  assert.match(appJs, /import \{\r?\n\s*createLedger, startupVerdict, deferralPlan, regressionCheck,\r?\n\s*serializeBaseline, parseBaseline, BOOT_PHASES\r?\n\} from '\.\/startuptrace\.js';/);
+  // the session ledger composes the eager + deferred feeds (the engine's
+  // input-order contract: the ledger is a measurement record)
+  assert.match(appJs, /function stLedgerNow\(\) \{\r?\n\s*return createLedger\(\[\.\.\.stFeed, \.\.\.stDeferredFeed\]\);\r?\n\}/);
+  assert.match(appJs, /verdict: startupVerdict\(ledger\),/);
+  assert.match(appJs, /plan: deferralPlan\(ledger\),/);
+  // the section must not re-implement the engine's math: no budget literal,
+  // no warn-band fraction, no tolerance literal in the section's code lines
+  const s88End = appJs.indexOf(s87Marker, appJs.indexOf(s88Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s88Marker), s88End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!/2500|2250|DEFAULT_REGRESS_TOLERANCE|phaseBudgets/.test(sectionCode),
+    'the section must not re-implement the budget/warn-band/tolerance constants nor fabricate per-phase budgets (the engine owns them)');
+});
+
+test('S88-B: the deferral decision record matches the applied deferrals in boot + the deferred batch', () => {
+  // the decision table: seven candidates, five applied + two skipped, every
+  // entry carrying its reason key (the engine's plan is DATA - the GUI
+  // decides; a skipped candidate with a reason is a legitimate outcome)
+  assert.match(appJs, /const ST_DEFERRAL_DECISIONS = Object\.freeze\(\[\r?\n\s*Object\.freeze\(\{ phase: 'library-restore', applied: true, reasonKey: 'startup\.reason\.library' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'card-wiring', applied: true, reasonKey: 'startup\.reason\.cardwiring' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'dialog-build', applied: false, reasonKey: 'startup\.reason\.dialogbuild' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'dev-hooks', applied: false, reasonKey: 'startup\.reason\.devhooks' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'queue-restore', applied: true, reasonKey: 'startup\.reason\.queue' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'tour-setup', applied: true, reasonKey: 'startup\.reason\.tour' \}\),\r?\n\s*Object\.freeze\(\{ phase: 'version-status', applied: true, reasonKey: 'startup\.reason\.version' \}\)\r?\n\]\);/);
+  // the deferred batch records every applied phase with deferred: true
+  assert.match(appJs, /async function stDeferredBoot\(\) \{/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'queue-restore', durationMs: performance\.now\(\) - tQueue, deferred: true \}\);/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'library-restore', durationMs: performance\.now\(\) - tLib, deferred: true \}\);/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'card-wiring', durationMs: performance\.now\(\) - tCards, deferred: true \}\);/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'tour-setup', durationMs: performance\.now\(\) - tTour, deferred: true \}\);/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'version-status', durationMs: performance\.now\(\) - tVer, deferred: true \}\);/);
+  // boot's deferral point: the batch is kicked off (void) before the
+  // welcome-open await - past the first-render phase, concurrent with the
+  // remaining eager boot
+  assert.match(appJs, /THE DEFERRAL POINT/);
+  assert.match(appJs, /void stDeferredBoot\(\);\r?\n\r?\n\s*await openWelcome\(\);/);
+  // the card-wiring split's eager half: wireWelcome stays in boot, directly
+  // above the tour-deferral comment (the deferred batch carries wireTour())
+  assert.match(appJs, /wireWelcome\(\);\r?\n\s*\/\/ Sprint 88B \(task-151\): wireTour\(\) rides the deferred batch/);
+  // the verbatim card-wiring bodies ride the batch (the boot pins key off
+  // the call literals - order preserved)
+  assert.match(appJs, /const tCards = performance\.now\(\);\r?\n\s*wireMediaOrg\(\);   \/\/ Sprint 18B: bulk bar \+ album bar wiring/);
+  assert.match(appJs, /wireTextPresetsCard\(\); \/\/ Sprint 82B[\s\S]{0,800}?stDeferredFeed\.push\(\{ phase: 'card-wiring'/);
+  // the SKIPPED candidates stay eager: the dialog-build adjacency pin (the
+  // S19-B adoption chain) and the dev-hooks install stand untouched
+  assert.match(appJs, /wireMemTrimConfirm\(\);\r?\n\s*wireMemHygiene\(\);\r?\n\s*wireModalFocus\(\);/, 'the S87-B adjacency pin stands');
+  assert.match(appJs, /window\.__novacut = \{/, 'the dev-hooks install stays eager (the engine dev-hooks candidate skipped - zero production cost)');
+  // the skipped decisions' reasons are documented in the section head
+  assert.match(appJs, /dialog-build SKIPPED \(low risk\)/);
+  assert.match(appJs, /dev-hooks SKIPPED \(low risk\)/);
+});
+
+test('S88-B: the boot feed marks every eager phase in registry order + the deferred batch records deferred entries', () => {
+  // the feed helper: one performance.now() delta per phase (the engine's
+  // createLedger input shape - the feed is deliberately cheap)
+  assert.match(appJs, /let stMark = performance\.now\(\);\r?\n\s*const stPhase = \(id\) => \{/);
+  assert.match(appJs, /stFeed\.push\(\{ phase: id, durationMs: now - stMark \}\);/);
+  // every eager phase mark exists, in boot order (the registry's non-
+  // deferrable phases + the two the split leaves eager)
+  const marks = [...appJs.matchAll(/stPhase\('([a-z-]+)'\)/g)].map((m) => m[1]);
+  assert.deepEqual(marks, [
+    'project-init', 'locale', 'media-token', 'font-dir', 'preview-init',
+    'timeline-init', 'props-init', 'core-wiring', 'shortcuts', 'dialog-build',
+    'focus-menus', 'first-render', 'store-hooks', 'autosave-arm',
+    'welcome-open', 'dev-hooks'
+  ], 'the eager feed marks the 16 non-deferred phases in boot order');
+  // the deferred batch records exactly five deferred entries (the applied
+  // candidates), each carrying deferred: true
+  const deferred = [...appJs.matchAll(/stDeferredFeed\.push\(\{ phase: '([a-z-]+)', durationMs: performance\.now\(\) - t\w+, deferred: true \}\);/g)].map((m) => m[1]);
+  assert.deepEqual(deferred, ['queue-restore', 'library-restore', 'card-wiring', 'tour-setup', 'version-status'], 'the deferred batch records the five applied candidates');
+});
+
+test('S88-B: the health-dialog startup rows render from the composed ledger data (the S27 scan path)', () => {
+  // renderProjectHealth calls the startup renderer (the S27 scan path AND
+  // the onLocaleChange re-render cover the section - the S85-B/S87-B
+  // placement precedent)
+  assert.match(appJs, /renderMemSection\(d\.list\);\r?\n\s*\/\/ Sprint 88B \(task-151\): the 🚀 startup-report section rides the same scan/);
+  assert.match(appJs, /renderStartupSection\(d\.list\);/);
+  assert.match(appJs, /function renderStartupSection\(host\) \{/);
+  assert.match(appJs, /function buildStartupBlock\(\) \{/);
+  // the rows ride the dialog's existing conventions (.dks-* geometry + the
+  // .dk-chip color language + the health.status.* labels)
+  assert.match(appJs, /row\.className = 'dks-row';/);
+  assert.match(appJs, /Object\.assign\(chip\.style, HEALTH_CHIP_STYLE\[chipStatus\]\);/);
+  assert.match(appJs, /chip\.textContent = t\(SCALE_STATUS_KEY\[chipStatus\]\);/);
+  // the honesty contract: the hint rides the section head; the savings carry
+  // the engine's OWN savingSource labels (measured vs plan estimate)
+  assert.match(appJs, /hint\.textContent = t\('startup\.hint'\);/);
+  assert.match(appJs, /c\.savingSource === 'measured' \? t\('startup\.label\.measured'\) : t\('startup\.label\.estimate'\)/);
+  // the phase table walks the engine registry (the stable contract) and
+  // skips phases the feed has not recorded (honest partials)
+  assert.match(appJs, /for \(const p of BOOT_PHASES\) \{/);
+  assert.match(appJs, /if \(!e\) continue; \/\/ not recorded in this session's feed \(yet\)/);
+  // the pending head never shows a verdict the ledger cannot back
+  assert.match(appJs, /const headSev = data\.pending \? 'ok' : sev;/);
+  // the regression row + the engine recommendations compose the engine data
+  assert.match(appJs, /stRegress\.ok \? 'ok' : 'warn'/);
+  assert.match(appJs, /r\.action === 'defer-past-first-paint' \? t\('startup\.action\.defer'\) : t\('startup\.action\.investigate'\)/);
+});
+
+test('S88-B: the baseline persists through the engine envelope + the house ui-prefs (absent stays absent)', () => {
+  assert.match(appJs, /const ST_BASELINE_KEY = 'startupBaseline'; \/\/ the house ui-prefs key \(absent stays absent until the first write\)/);
+  // the engine shapes the bytes; the GUI stamps host/capturedAt at persist
+  // time (the engine's documented consumer contract)
+  assert.match(appJs, /serializeBaseline\(stLedgerNow\(\), \{ meta: \{ host: stHostLine\(\), capturedAt: new Date\(\)\.toISOString\(\) \} \}\)/);
+  // the FIRST session records the reference; junk is refused (all-or-nothing),
+  // never silently overwritten
+  assert.match(appJs, /if \(stored === undefined \|\| stored === null\) \{/);
+  assert.match(appJs, /await writeUiPrefs\(\{ \[ST_BASELINE_KEY\]: env \}\);/);
+  assert.match(appJs, /stBaseline = parseBaseline\(stored\); \/\/ THROWS on junk - the refusal rides the catch/);
+  // the regression check rides the engine (the default tolerance - no
+  // fabricated literal, no phaseBudgets; the section only READS the engine's
+  // toleranceMs off the regression result for the catalog copy)
+  assert.match(appJs, /stRegress = regressionCheck\(stLedgerNow\(\), stBaseline\);/);
+  const s88End = appJs.indexOf(s87Marker, appJs.indexOf(s88Marker));
+  const sectionCode = appJs
+    .slice(appJs.indexOf(s88Marker), s88End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/toleranceMs:\s*[\d.]/g) || []).length, 0, 'the section rides the engine default tolerance (no fabricated numeric literal)');
+  // the prefs I/O never breaks the app (the house writeUiPrefs stance)
+  assert.match(appJs, /stBaselineError = true; \/\/ refused or prefs unreadable: honestly "not recorded"/);
+});
+
+test('S88-B: the startup i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every startup.* / help.row.startup* literal key in app.js exists in BOTH
+  // catalogs - the t() call literals AND the dynamic lookups (the verdict
+  // template + the phase-label template + the decision reason keys)
+  const keys = new Set([...appJs.matchAll(/\bt\(\s*'((?:startup\.|help\.row\.)[^']+)'/g)].map((m) => m[1])
+    .filter((k) => k.startsWith('startup.') || k.startsWith('help.row.startup')));
+  keys.add('startup.verdict.pass');
+  keys.add('startup.verdict.warn');
+  keys.add('startup.verdict.fail');
+  for (const p of ['project-init', 'locale', 'media-token', 'font-dir', 'preview-init',
+    'timeline-init', 'props-init', 'core-wiring', 'card-wiring', 'tour-setup',
+    'shortcuts', 'dialog-build', 'focus-menus', 'library-restore', 'first-render',
+    'store-hooks', 'version-status', 'queue-restore', 'autosave-arm',
+    'welcome-open', 'dev-hooks']) keys.add(`startup.phase.${p}`);
+  for (const m of appJs.matchAll(/reasonKey: '([^']+)'/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 55, `expected the startup family in app.js, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'startup-family keys missing from the catalogs');
+  // the help row pair (the house pattern HAS a health-dialog help row)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.startup', 'help.row.startup.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers in the media group, directly under the memory row
+  assert.match(appJs, /\[t\('help\.row\.memory'\), t\('help\.row\.memory\.keys'\)\],\r?\n\s*\/\/ Sprint 88B \(task-151\): the 🚀 startup-report section inside the health scan\r?\n\s*\[t\('help\.row\.startup'\), t\('help\.row\.startup\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens
+  // (BOTH catalogs - the S87-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of Object.keys(en)) {
+    if (!k.startsWith('startup.') && !k.startsWith('help.row.startup')) continue;
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S88-B zh/en strings must carry no straight quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S88-B: the dev hooks exist and ride above ingestLoudnessMeasure (the adjacencies stand)', () => {
+  assert.match(appJs, /getStartupLedger: \(\) => stSessionData\(\),/);
+  assert.match(appJs, /startupResetBaseline: \(\) => stResetBaselineNow\(\),/);
+  // my hook block rides between tlySetLayoutNow and getMemorySession (the
+  // newest section on top) and the S87B/S86B/S85B/S82B adjacencies stand
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getStartupLedger/);
+  assert.match(appJs, /getStartupLedger[\s\S]{0,1000}?getMemorySession/);
+  assert.match(appJs, /getMemorySession[\s\S]{0,3000}?getCacheSession/);
+  assert.match(appJs, /getScaleReport: \(\) => scaleReportData\(\),\r?\n\s*\/\/ Sprint 82B \(task-140\)/);
+  // the last-key pin + the S82B/S81B adjacencies stand
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  // the hook lines carry no setClipProp (comments stripped - the census
+  // discipline)
+  const hookStart = appJs.indexOf('getStartupLedger: () => stSessionData(),');
+  const hookEnd = appJs.indexOf('getMemorySession: () => memSessionData(),');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the startup hooks carry no setClipProp');
+  // the session data + the baseline re-record seam compose the section's functions
+  assert.match(appJs, /function stSessionData\(\) \{/);
+  assert.match(appJs, /async function stResetBaselineNow\(\) \{/);
+  assert.match(appJs, /pending: !stDeferredDone,/);
+});
+
+test('S88-B: the .stu-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 88B');
+  assert.ok(start > 0, 'the S88B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.stu-table \{/);
+  assert.match(stripped, /\.stu-tr \{/);
+  assert.match(stripped, /\.stu-td \{/);
+  assert.match(stripped, /\.stu-td-ms \{/);
+  assert.match(stripped, /\.stu-td-defer \{/);
+  // the collision census (the S47+ convention): the block rides .stu-* only
+  // (.stu-* censused ZERO across the renderer before this block; the .mem-*/
+  // .pvc-*/.dks-*/.dk-*/.mh-* namespaces stay with their owners)
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-']) {
+    assert.ok(!stripped.includes(ns), `the S88-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S88-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S88-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S88-B CSS must not introduce keyframes');
+});
+
+test('S88-B: the README feature stack leads with the startup-report bullet', () => {
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **🚀 Startup report (S88-B)**');
+  assert.ok(idx > 0, 'the README must carry the S88-B feature bullet');
+  const memIdx = readme.indexOf('- **🧠 Memory hygiene (S87-B)**');
+  assert.ok(memIdx > 0 && idx < memIdx, 'the newest bullet rides on top of the feature stack');
+});

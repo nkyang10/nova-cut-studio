@@ -616,6 +616,19 @@ import {
 // trimHistoryTo (the S82-A/S85-A/S86-A engine-import precedent - compose,
 // never re-implement).
 import { memoryGuardReport, HISTORY_COUNT_CAP } from './memoryguard.js';
+// Sprint 88B (task-151): the S88-A startup-phase ledger engine (renderer/js/
+// startuptrace.js, commit 42d08ac, READ-ONLY - pure ESM, zero imports). The
+// 🚀 startup-report section + the boot deferrals COMPOSE the engine: the GUI
+// feeds measured phase durations in (createLedger), reads the verdict
+// (startupVerdict), the deferral plan DATA (deferralPlan) and the regression
+// check (regressionCheck); the baseline persists through the engine's
+// serializeBaseline/parseBaseline envelope. The engine never reads a clock -
+// the performance.now() deltas below are the GUI's feed (the S85-A/S86-A/
+// S87-A engine-import precedent - compose, never re-implement).
+import {
+  createLedger, startupVerdict, deferralPlan, regressionCheck,
+  serializeBaseline, parseBaseline, BOOT_PHASES
+} from './startuptrace.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -11422,6 +11435,12 @@ function renderProjectHealth(report, ctx) {
   // render (the S87-A engine's report - composed, never re-implemented); the
   // store-change refresh + the onLocaleChange re-render path cover it too.
   renderMemSection(d.list);
+  // Sprint 88B (task-151): the 🚀 startup-report section rides the same scan
+  // render (the S88-A engine's ledger - composed, never re-implemented); the
+  // onLocaleChange re-render path covers it (NO store-change feed: the
+  // startup ledger has no store dependency, and the deferred batch settles
+  // within milliseconds of boot - long before any dialog click).
+  renderStartupSection(d.list);
   // engine diagnostics (verbatim - the house engine-diagnostics pattern),
   // rendered OUTSIDE the role="list" sections box
   const warns = Array.isArray(report.warnings) ? report.warnings : [];
@@ -17356,6 +17375,8 @@ function openHelp() {
       [t('help.row.scale'), t('help.row.scale.keys')],
       // Sprint 87B (task-150): the 🧠 memory-hygiene section inside the health scan
       [t('help.row.memory'), t('help.row.memory.keys')],
+      // Sprint 88B (task-151): the 🚀 startup-report section inside the health scan
+      [t('help.row.startup'), t('help.row.startup.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
     [t('help.group.projects'), [
@@ -22635,6 +22656,499 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 88B (task-151): Startup Deferrals + Startup Report (Project-health dialog section) ----------
+// The FOURTH GUI of phase 11 (Performance & Scale): boot() itself grows the
+// S88-A startup-phase ledger's consumer side (renderer/js/startuptrace.js,
+// commit 42d08ac, READ-ONLY - this section COMPOSES the engine's ledger /
+// verdict / plan / regression / baseline surfaces, it never re-implements
+// them) AND applies the engine's deferral plan (the plan is DATA - the GUI
+// decides; ST_DEFERRAL_DECISIONS below is the applied/skipped record, and
+// every decision honours the engine's risk note):
+//
+//   * THE FEED: boot() is instrumented with one performance.now() delta per
+//     registry phase (the stPhase marks in boot - the engine's createLedger
+//     input shape { phase, durationMs }; input order is the engine's
+//     measurement-record stance). The feed is deliberately cheap: no
+//     per-phase logging beyond the ledger - it must not move the figure it
+//     measures. Deferred phases are recorded by their deferred task
+//     (stDeferredBoot below) with deferred: true when they settle; the
+//     engine's verdict reads prePaintMs (deferred phases run after first
+//     paint, outside the budget window).
+//   * THE DEFERRALS (the engine's DEFERRAL_CANDIDATES - the decision record):
+//       - library-restore APPLIED (medium risk): the nine userData loads ride
+//         the deferred batch; first-render runs eager on the degraded-empty
+//         libraries (every load already degrades to empty - the engine's
+//         note) and each load re-renders its surface as it settles (the
+//         guarantee: cards paint empty until loads settle, then reflect
+//         them). The persist-during-restore window is a documented judgment
+//         call: the loads settle inside the welcome-open window while the
+//         studio cards sit behind the welcome overlay - no realistic save
+//         can race them.
+//       - card-wiring APPLIED AS A SPLIT (medium risk): wireWelcome stays
+//         eager in boot() (the welcome screen's buttons - close/start/open/
+//         sample + the Escape sweep - are the first interaction); the other
+//         42 studio-card wire calls ride the deferred batch VERBATIM (order
+//         preserved - the boot pins key off the call literals). Every
+//         deferred wire call renders its surface at wire time, so late
+//         wiring converges (the risk note's split-or-guarantee stance: the
+//         welcome-reachable wiring is the eager half).
+//       - dialog-build SKIPPED (low risk): the dialog builders are pinned
+//         directly BEFORE wireModalFocus() by the S19-B adoption chain
+//         (S47/S48/S49/task-58/task-59/S87-B); deferring them would require
+//         moving the non-deferrable focus-menus unit (wireModalFocus/
+//         wireCtxMenu/wireMenus/wireTime/wireLocale) or splitting the pin
+//         chain - the ~6 ms plan estimate does not justify boot risk.
+//       - dev-hooks SKIPPED (low risk): dev-only (?dev=1) - zero production
+//         cost; deferring the install would shift the probe harness's
+//         dev-FMP anchor shape (the engine's risk note) for no production
+//         gain.
+//       - queue-restore APPLIED (medium risk): the restore rides the deferred
+//         batch, kicked off BEFORE the welcome-open await - the boot pin
+//         "ready when the welcome screen closes" holds with a wider margin
+//         (the close click is a user event; the batch + the openWelcome
+//         window precede any click).
+//       - tour-setup APPLIED (low risk): wireTour() rides the deferred batch;
+//         the tour cue affordance is static markup and the tour cannot start
+//         until wired (the engine's note) - the window is the batch span
+//         (milliseconds, inside the welcome-open await).
+//       - version-status APPLIED (low risk): purely cosmetic status text; the
+//         deferred IPC read fills it inside the welcome-open window.
+//   * THE REPORT: the 🩺 health dialog grows a 🚀 STARTUP section (the S85-B
+//     scale + S87-B memory conventions): the verdict chip + the pre-first-
+//     paint window vs the budget, the phase table (registry order, measured
+//     durations, deferred marks), the recorded-baseline row + the regression
+//     verdict, and the deferral decision list (the engine's plan DATA - every
+//     saving labelled measured vs plan estimate through the engine's OWN
+//     savingSource flags; the honesty contract: per-phase budgets are NEVER
+//     fabricated - the engine refuses to invent them, neither does this
+//     section; the measured anchor is not decomposed per phase anywhere).
+//   * BASELINE PERSISTENCE: the engine's versioned all-or-nothing envelope
+//     (serializeBaseline/parseBaseline) rides the house ui-prefs file
+//     ('startupBaseline' key - absent stays absent until the first write, the
+//     house stance): the FIRST session records its ledger as the reference;
+//     later sessions regress-check against it (the engine's 5 ms default
+//     tolerance). Junk is refused (treated as not recorded, never silently
+//     overwritten). The startupResetBaseline hook re-records on demand.
+//
+// The section carries ZERO setClipProp / pushHistory call sites (it writes no
+// clips and no history - the census bands do not move). The ?dev=1 hooks
+// getStartupLedger / startupResetBaseline (riding ABOVE ingestLoudnessMeasure
+// - the S62-B/S71-B/S87-B way - and ABOVE the S87B hook block, the newest
+// section on top) expose the session for automation parity.
+const ST_BASELINE_KEY = 'startupBaseline'; // the house ui-prefs key (absent stays absent until the first write)
+
+// The deferral decision record (this sprint's applied/skipped table - the
+// engine's DEFERRAL_CANDIDATES are the DATA the decisions respond to; every
+// entry carries its reason key). frozen: the section + the hook expose it.
+const ST_DEFERRAL_DECISIONS = Object.freeze([
+  Object.freeze({ phase: 'library-restore', applied: true, reasonKey: 'startup.reason.library' }),
+  Object.freeze({ phase: 'card-wiring', applied: true, reasonKey: 'startup.reason.cardwiring' }),
+  Object.freeze({ phase: 'dialog-build', applied: false, reasonKey: 'startup.reason.dialogbuild' }),
+  Object.freeze({ phase: 'dev-hooks', applied: false, reasonKey: 'startup.reason.devhooks' }),
+  Object.freeze({ phase: 'queue-restore', applied: true, reasonKey: 'startup.reason.queue' }),
+  Object.freeze({ phase: 'tour-setup', applied: true, reasonKey: 'startup.reason.tour' }),
+  Object.freeze({ phase: 'version-status', applied: true, reasonKey: 'startup.reason.version' })
+]);
+
+// Session state (module scope - boot's feed marks push into stFeed; the
+// deferred batch appends to stDeferredFeed as each sub-task settles).
+let stFeed = [];           // the eager phase feed ({ phase, durationMs })
+let stDeferredFeed = [];   // the deferred phase feed (deferred: true)
+let stDeferredDone = false; // the deferred batch finished (the ledger is complete)
+let stBaseline = null;     // the parsed baseline ledger (null = not recorded / refused)
+let stBaselineError = false; // the stored baseline was refused (all-or-nothing) or prefs unreadable
+let stRegress = null;      // regressionCheck(current, baseline) (null when no usable reference)
+
+// stLedgerNow() -> the session ledger, built on demand (createLedger is pure
+// and cheap; the eager feed + the deferred feed as they stand - while the
+// batch is in flight the ledger honestly carries only the settled phases).
+function stLedgerNow() {
+  return createLedger([...stFeed, ...stDeferredFeed]);
+}
+
+// The renderer's honest host identity for the baseline envelope (the PERF.md
+// host-line stance: the host rides every measurement - the engine carries,
+// never reads; the GUI stamps what it knows about the renderer host).
+function stHostLine() {
+  try {
+    return `${navigator.platform || 'unknown'} / ${navigator.userAgent || 'unknown'}`;
+  } catch (e) { return 'unknown'; }
+}
+
+// stEnvelope() -> the versioned baseline envelope OBJECT for the current
+// session ledger (the engine shapes the bytes; the GUI stamps host/capturedAt
+// at persist time - the engine's documented consumer contract). serializeBaseline
+// is ALL-OR-NOTHING (throws on junk) - the callers wrap it.
+function stEnvelope() {
+  const text = serializeBaseline(stLedgerNow(), { meta: { host: stHostLine(), capturedAt: new Date().toISOString() } });
+  return JSON.parse(text); // the envelope rides ui-prefs as an object (parseBaseline accepts objects - the textpresets precedent)
+}
+
+// stFinalizeBaseline() - the deferred batch's tail: record the reference (the
+// FIRST session: absent stays absent until this first write) or regress-check
+// against it (later sessions). Junk baseline: refused (all-or-nothing),
+// treated as not recorded, never silently overwritten. Prefs I/O must never
+// break the app (the house writeUiPrefs stance).
+async function stFinalizeBaseline() {
+  try {
+    const prefs = await readUiPrefs();
+    const stored = prefs[ST_BASELINE_KEY];
+    if (stored === undefined || stored === null) {
+      const env = stEnvelope(); // the FIRST write: this session IS the reference
+      await writeUiPrefs({ [ST_BASELINE_KEY]: env });
+      stBaseline = parseBaseline(env);
+      stRegress = null; // recorded this session: nothing to regress against yet
+      return;
+    }
+    stBaseline = parseBaseline(stored); // THROWS on junk - the refusal rides the catch
+    stRegress = regressionCheck(stLedgerNow(), stBaseline);
+  } catch (e) {
+    stBaseline = null;
+    stBaselineError = true; // refused or prefs unreadable: honestly "not recorded"
+  }
+}
+
+// stResetBaselineNow() - the ?dev=1 hook: RE-RECORD the reference (the current
+// session's ledger becomes the baseline - the engine's envelope, host +
+// capturedAt stamped). Returns a JSON-serializable verdict for automation.
+async function stResetBaselineNow() {
+  try {
+    const env = stEnvelope();
+    await writeUiPrefs({ [ST_BASELINE_KEY]: env });
+    stBaseline = parseBaseline(env);
+    stBaselineError = false;
+    stRegress = regressionCheck(stLedgerNow(), stBaseline);
+    return { ok: true, recorded: true, prePaintMs: stBaseline.prePaintMs };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+// stDeferredBoot() - THE deferred boot batch (the deferral point: boot kicks
+// it off with void right after the autosave arm, before the welcome-open
+// await - past the first-render phase, concurrent with the remaining eager
+// boot). Each sub-task measures its own span (performance.now brackets) and
+// records its registry phase with deferred: true; every sub-task is
+// try/caught - the batch can NEVER reject the void call nor break boot.
+// Batch order: queue-restore first (the welcome-close guarantee wants the
+// widest margin), then the library restore, the card-wiring batch, the tour
+// and the version readout.
+async function stDeferredBoot() {
+  // -- queue-restore (the engine's queue-restore candidate: 1 ui-prefs read +
+  //    the indicator refresh. The S35 (task-71 item 4) pin "ready when the
+  //    welcome screen closes" holds with a wider margin: kicked off before
+  //    the welcome-open await; the close click is a user event.) --
+  const tQueue = performance.now();
+  try { await restoreQueueFromPrefs(); } catch (e) { /* queue restore must never block boot */ }
+  // S35 (task-71 item 2): refresh the autosave indicator if a previous session
+  // left state.lastAutosave unset (it is session-only, so this is a no-op).
+  updateAutosaveIndicator();
+  stDeferredFeed.push({ phase: 'queue-restore', durationMs: performance.now() - tQueue, deferred: true });
+
+  // -- library-restore (the engine's LARGEST candidate: nine awaited userData
+  //    loads. First-render already ran eager on the degraded-empty libraries
+  //    (every load already degrades to empty - the engine's risk note); each
+  //    load re-renders its surface as it settles - the medium-risk guarantee.
+  //    The persist-during-restore judgment (documented in the section head):
+  //    the loads settle inside the welcome-open window while the cards sit
+  //    behind the welcome overlay - no realistic save can race them.) --
+  const tLib = performance.now();
+  // Sprint 50 (task-88): the media-bin grouping preference (ui-prefs; junk
+  // degrades to Off) - the bin re-renders once the load settles.
+  try { await loadMediaGroupPrefs(); } catch (e) { /* defaults: Off */ }
+  renderMediaBin();
+  // Sprint 54B (task-97): the macro library from ui-prefs (junk degrades to dropped).
+  try { await loadMacroLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderMacroList();
+  // Sprint 56B (task-99): the template library from <userData>/templates.json
+  // (LENIENT read: a corrupt entry is skipped; an unreadable/missing file
+  // degrades to empty).
+  try { await loadTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderTemplateList();
+  // Sprint 58B (task-101): the chain library from <userData>/chains.json (the
+  // engine's ALL-OR-NOTHING deserialize never half-loads).
+  try { await loadChainLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderChainList();
+  // Sprint 70B (task-123): the LUT library from <userData>/luts.json (the
+  // engine's ALL-OR-NOTHING deserialize never half-loads).
+  try { await loadLutLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderLutBrowser();
+  // Sprint 73B (task-126): the custom look library from <userData>/looks.json.
+  try { await loadLooksLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderLooksBrowser();
+  // Sprint 74B (task-127): the saved grade recipes from
+  // <userData>/grade-recipes.json (the lenient read degrades to empty).
+  try { await loadGradeRecipes(); } catch (e) { /* recipe restore must never block boot */ }
+  renderGgAll();
+  // Sprint 78B (task-136): the custom text-template library from
+  // <userData>/text-templates.json (the engine's ALL-OR-NOTHING deserialize).
+  try { await loadTextTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderTextTemplateBrowser();
+  // Sprint 82B (task-140): the custom text-preset library from
+  // <userData>/text-presets.json (degrades to BUILT-INS-ONLY with the
+  // surfaced warning - the task's corrupt-file requirement).
+  try { await loadTextPresetLibrary(); } catch (e) { /* library restore must never block boot */ }
+  renderTpAll();
+  stDeferredFeed.push({ phase: 'library-restore', durationMs: performance.now() - tLib, deferred: true });
+
+  // -- card-wiring (the engine's card-wiring candidate, APPLIED AS A SPLIT:
+  //    wireWelcome stayed eager in boot; the 42 studio-card calls ride here
+  //    VERBATIM - order preserved (the boot pins key off the call literals).
+  //    Every wire call renders its surface at wire time, so late wiring
+  //    converges; the cards sit behind the welcome overlay meanwhile.) --
+  const tCards = performance.now();
+  wireMediaOrg();   // Sprint 18B: bulk bar + album bar wiring
+  wireAlbums();     // Sprint 18B: smart albums
+  wireDiskReport(); // Sprint 18B: 📦 disk report
+  wireVersions();   // Sprint 18B: 🕘 project versions
+  wireShorts();
+  wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
+  wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
+  wireBatch();       // Sprint 55B (task-98): batch-from-data dialog (CSV -> variations -> queue)
+  wireBatchRender(); // Sprint 57B (task-100): unattended batch render dialog (source -> plan -> run -> summary + resume)
+  wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
+  wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
+  wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
+  wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
+  wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
+  wireMasteringChain();  // Sprint 64B (task-112): Mastering chain card (preset picker + S61 target compose + live filter preview + apply/clear)
+  wireAudioMeter();      // Sprint 65B (task-113): Audio meter card (LUFS + peak bars + RMS readout over readMeter's contract + the meterArgs measure contract +
+  wireAudioCleanup();    // Sprint 66B (task-114): Guided audio-cleanup card (meter pull + paste measure -> suggestion checklist with verbatim reasons -> override + plan preview -> apply ONE undo step) the ingest seam)
+  wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
+  wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
+  wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
+  wireCard();
+  wireTemplates();
+  wireSfx();
+  wireTts();
+  wireFormatModal();
+  wireHelp();
+  wireTranscript(); // Sprint 22: transcript editor (word chips, fillers)
+  wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
+  wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
+  wirePreviewCache(); // Sprint 86B (task-149): Preview cache card (Studio panel - the S86-A frame-cache executor surface: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed + the 1s stats tick)
+  wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
+  wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
+  wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
+  wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
+  wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
+  wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
+  wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
+  wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
+  wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
+  wireTitleLayoutCard(); // Sprint 80B (task-138): Title layout & positioning card (Studio text cluster - 3x3 position grid + margins + safe-zone guide overlay + wrap knobs, ONE-undo-step live writes through normalizeTextLayout on the additive title.layout key)
+  wireTextEffectsCard(); // Sprint 81B (task-139): Text effects card (Studio text cluster - shadow / gradient fill / stroke / background slots over a live DOM sample, ONE-undo-step live writes through normalizeTextEffects on the additive title.effects key)
+  wireTextPresetsCard(); // Sprint 82B (task-140): Text presets card (Studio text cluster - the phase-10 wave's final GUI: family-grouped built-ins + custom library + WYSIWYG composed-patch preview + ONE-undo-step group apply splitting titles vs cues per surface, additive cue.stylePatch seam)
+  stDeferredFeed.push({ phase: 'card-wiring', durationMs: performance.now() - tCards, deferred: true });
+
+  // -- tour-setup (the engine's tour-setup candidate: wireTour verbatim; the
+  //    tour cue is static markup - the tour cannot start until wired (the
+  //    engine's note) and the window is the batch span) --
+  const tTour = performance.now();
+  wireTour();
+  stDeferredFeed.push({ phase: 'tour-setup', durationMs: performance.now() - tTour, deferred: true });
+
+  // -- version-status (the engine's version-status candidate: the cosmetic
+  //    status-bar text; one IPC round-trip + one textContent write, deferred) --
+  const tVer = performance.now();
+  try {
+    const v = await window.api.version();
+    $('status-version').textContent = `NovaCut Studio v${v}`;
+  } catch (e) {}
+  stDeferredFeed.push({ phase: 'version-status', durationMs: performance.now() - tVer, deferred: true });
+
+  // -- the ledger is complete: finalize (record the baseline reference or
+  //    regress-check against it) --
+  stDeferredDone = true;
+  await stFinalizeBaseline();
+}
+
+// stSessionData() -> the section's + the getStartupLedger hook's payload: the
+// pending state, the raw feeds, the composed ledger, the verdict, the plan
+// DATA, the decision record, the baseline + regression state. Every engine
+// output is a frozen plain object - the payload stays JSON-serializable for
+// automation (the CDP hook contract).
+function stSessionData() {
+  const ledger = stLedgerNow();
+  return {
+    pending: !stDeferredDone,
+    feed: { eager: stFeed.slice(), deferred: stDeferredFeed.slice() },
+    ledger,
+    verdict: startupVerdict(ledger),
+    plan: deferralPlan(ledger),
+    decisions: ST_DEFERRAL_DECISIONS.slice(),
+    baseline: stBaseline ? { meta: stBaseline.meta, prePaintMs: stBaseline.prePaintMs, verdict: stBaseline.verdict } : null,
+    baselineError: stBaselineError,
+    regression: stRegress
+  };
+}
+
+// ---------- the 🚀 health-dialog section ----------
+const ST_VERDICT_SEV = Object.freeze({ pass: 'ok', warn: 'warn', fail: 'fail' });
+
+// The phase label through the registry (an unknown phase id degrades to the
+// id verbatim - the engine keeps unknown feed entries, the registry may lag).
+function stPhaseLabel(id) {
+  const p = BOOT_PHASES.find((x) => x.id === id);
+  return p ? t(`startup.phase.${id}`) : id;
+}
+
+// One row in the dialog's row convention (the S85-B healthScaleRow / S87-B
+// memRow geometry: a severity chip + a bold label + the soft value line + an
+// optional note).
+function stRow(chipStatus, labelText, valueText, noteText) {
+  const row = document.createElement('div');
+  row.className = 'dks-row';
+  row.setAttribute('role', 'listitem'); // the startup block is role="list"
+  const chip = document.createElement('span');
+  chip.className = 'dk-chip';
+  chip.setAttribute('style', 'font-size:9.5px;font-weight:800;border-radius:var(--r-pill);padding:2px 8px;white-space:nowrap;');
+  Object.assign(chip.style, HEALTH_CHIP_STYLE[chipStatus]);
+  chip.textContent = t(SCALE_STATUS_KEY[chipStatus]);
+  const label = document.createElement('span');
+  label.style.fontWeight = '800';
+  label.textContent = labelText;
+  row.append(chip, label);
+  if (valueText !== null && valueText !== undefined) {
+    const value = document.createElement('span');
+    value.className = 'dks-value';
+    value.textContent = valueText;
+    row.appendChild(value);
+  }
+  if (noteText) {
+    const note = document.createElement('span');
+    note.className = 'dks-note';
+    note.textContent = noteText;
+    row.appendChild(note);
+  }
+  return row;
+}
+
+// buildStartupBlock() -> the 🚀 block: the head verdict chip (pending: an
+// informational ok chip + the pending note - never a verdict the ledger
+// cannot back yet), the honesty hint, the pre-first-paint window vs the
+// budget, the phase table (registry order), the baseline + regression rows
+// and the deferral decision list (the engine's plan DATA crossed with the
+// decision record - every saving labelled through the engine's OWN
+// savingSource flags).
+function buildStartupBlock() {
+  const data = stSessionData();
+  const { ledger, verdict, plan } = data;
+  const block = document.createElement('div');
+  block.className = 'dks-block';
+  block.setAttribute('role', 'list');
+
+  const sev = ST_VERDICT_SEV[verdict.verdict] || 'ok';
+  const headSev = data.pending ? 'ok' : sev;
+  block.appendChild(stRow(headSev, t('startup.section'), null,
+    data.pending ? t('startup.pending') : t(`startup.verdict.${verdict.verdict}`)));
+  const hint = document.createElement('div');
+  hint.className = 'dks-note';
+  hint.textContent = t('startup.hint');
+  block.appendChild(hint);
+
+  // the pre-first-paint window vs the budget (the verdict's reading - the
+  // deferred phases sit outside it, by the engine's stance)
+  const pct = verdict.budgetMs > 0 ? Math.round((verdict.prePaintMs / verdict.budgetMs) * 100) : 0;
+  block.appendChild(stRow(headSev, t('startup.row.total'),
+    t('startup.value.total', { ms: verdict.prePaintMs, budget: verdict.budgetMs, headroom: verdict.headroomMs, pct }), null));
+
+  // the phase table (registry order - the engine's BOOT_PHASES is the stable
+  // contract; phases the feed has not recorded yet are skipped, honestly)
+  const table = document.createElement('div');
+  table.className = 'stu-table';
+  const mkTd = (text, cls) => {
+    const td = document.createElement('span');
+    td.className = cls;
+    td.textContent = text;
+    return td;
+  };
+  const headRow = document.createElement('div');
+  headRow.className = 'stu-tr stu-th';
+  headRow.append(mkTd(t('startup.table.phase'), 'stu-td'), mkTd(t('startup.table.duration'), 'stu-td'), mkTd(t('startup.table.status'), 'stu-td'));
+  table.appendChild(headRow);
+  const byPhase = new Map(ledger.phases.map((e) => [e.phase, e]));
+  for (const p of BOOT_PHASES) {
+    const e = byPhase.get(p.id);
+    if (!e) continue; // not recorded in this session's feed (yet)
+    const row = document.createElement('div');
+    row.className = 'stu-tr';
+    row.append(
+      mkTd(stPhaseLabel(p.id), 'stu-td'),
+      mkTd(`${e.durationMs.toFixed(1)} ms`, 'stu-td stu-td-ms'),
+      mkTd(e.deferred === true ? t('startup.deferred') : t('startup.eager'), e.deferred === true ? 'stu-td stu-td-defer' : 'stu-td')
+    );
+    table.appendChild(row);
+  }
+  block.appendChild(table);
+
+  // the baseline row (the house ui-prefs record - absent stays absent until
+  // the first write) + the regression verdict against it
+  if (stBaselineError) {
+    block.appendChild(stRow('warn', t('startup.row.baseline'), t('startup.baseline.rejected'), null));
+  } else if (stBaseline) {
+    const meta = stBaseline.meta;
+    block.appendChild(stRow('ok', t('startup.row.baseline'),
+      meta && meta.capturedAt ? t('startup.value.baseline', { at: meta.capturedAt }) : t('startup.value.baseline.noat'),
+      meta && meta.host ? meta.host : null));
+    if (stRegress) {
+      const moved = (stRegress.phases || []).filter((p) => p.status === 'regressed');
+      block.appendChild(stRow(stRegress.ok ? 'ok' : 'warn', t('startup.row.regress'),
+        t('startup.value.regress', { delta: stRegress.totalDeltaMs, tolerance: stRegress.toleranceMs }),
+        moved.length ? t('startup.value.regress.moved', { n: moved.length }) : null));
+      // the engine's recommendations (the roadmap's "phase over budget ->
+      // which deferrals to apply" answer) - composed rows, one per rec
+      for (const r of (stRegress.recommendations || [])) {
+        block.appendChild(stRow('warn', stPhaseLabel(r.phase),
+          r.action === 'defer-past-first-paint' ? t('startup.action.defer') : t('startup.action.investigate'),
+          r.estimatedSavingMs !== undefined
+            ? t('startup.value.rec.saving', {
+              ms: r.estimatedSavingMs,
+              source: r.savingSource === 'measured' ? t('startup.label.measured') : t('startup.label.estimate')
+            })
+            : null));
+      }
+    } else {
+      block.appendChild(stRow('ok', t('startup.row.regress'), t('startup.regress.noref'), null));
+    }
+  } else {
+    block.appendChild(stRow('ok', t('startup.row.baseline'), t('startup.baseline.none'), null));
+  }
+
+  // the deferral decision list: the engine's plan DATA (ordered by estimated
+  // saving, biggest first) crossed with this sprint's decision record
+  block.appendChild(stRow('ok', t('startup.row.decisions'), null, null));
+  const decisionBy = new Map(ST_DEFERRAL_DECISIONS.map((d) => [d.phase, d]));
+  for (const c of (Array.isArray(plan.plan) ? plan.plan : [])) {
+    const dec = decisionBy.get(c.phase);
+    block.appendChild(stRow('ok', stPhaseLabel(c.phase),
+      t('startup.value.saving', {
+        ms: c.estimatedSavingMs,
+        source: c.savingSource === 'measured' ? t('startup.label.measured') : t('startup.label.estimate'),
+        state: dec && dec.applied ? t('startup.decision.applied') : t('startup.decision.skipped')
+      }), null));
+    if (dec) {
+      const reason = document.createElement('div');
+      reason.className = 'dks-note';
+      reason.textContent = t(dec.reasonKey);
+      block.appendChild(reason);
+    }
+  }
+  return block;
+}
+
+// renderStartupSection(host) - the 🚀 block appended to the health dialog's
+// list host (called from renderProjectHealth; the onLocaleChange re-render
+// covers it). NO store-change feed and NO in-place refresh: the startup
+// ledger has no store dependency, and the deferred batch settles within
+// milliseconds of boot - long before any dialog click (documented judgment).
+function renderStartupSection(host) {
+  if (!host) return;
+  const block = buildStartupBlock();
+  if (!block) return;
+  host.appendChild(block);
 }
 
 // ---------- Sprint 87B (task-150): Memory Hygiene GUI (Project-health dialog section) ----------
@@ -29744,11 +30258,28 @@ function wireMatchCard() {
 
 // ---------- boot ----------
 async function boot() {
+  // Sprint 88B (task-151): the startup-phase ledger feed (the S88-A engine's
+  // createLedger input contract - { phase, durationMs } entries; input order
+  // is the engine's measurement-record stance). One performance.now() delta
+  // per registry phase; the deferred phases are recorded by their deferred
+  // task (stDeferredBoot in the S88B section) with deferred: true when they
+  // settle. The feed is deliberately cheap: no per-phase logging beyond the
+  // ledger - the instrumentation must not move the figure it measures.
+  let stMark = performance.now();
+  const stPhase = (id) => {
+    const now = performance.now();
+    stFeed.push({ phase: id, durationMs: now - stMark });
+    stMark = now;
+  };
+
   newProject();
+  stPhase('project-init');
   // Sprint 19A: resolve the UI locale before any surface renders (persisted
   // ui-prefs choice wins, else navigator.language, else en).
   try { await initLocale(); } catch (e) { /* i18n must never block boot */ }
+  stPhase('locale');
   await loadMediaToken(); // every /__media/ URL needs the per-launch token
+  stPhase('media-token');
 
   // OFL fonts are copied out of app.asar so ffmpeg can read them for drawtext
   try {
@@ -29757,10 +30288,14 @@ async function boot() {
       if (dir) setFontDir(dir);
     }
   } catch (e) { /* fall back to Arial */ }
+  stPhase('font-dir');
 
   await preview.initPreview();
+  stPhase('preview-init');
   initTimeline();
+  stPhase('timeline-init');
   initProps();
+  stPhase('props-init');
   wireToolbar();
   wireTransport();
   wireTimelineTools();
@@ -29773,55 +30308,29 @@ async function boot() {
   wireMulticam();
   wireCovers();
   wireReview();
-  wireMediaOrg();   // Sprint 18B: bulk bar + album bar wiring
-  wireAlbums();     // Sprint 18B: smart albums
-  wireDiskReport(); // Sprint 18B: 📦 disk report
-  wireVersions();   // Sprint 18B: 🕘 project versions
-  wireShorts();
-  wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
-  wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
-  wireBatch();       // Sprint 55B (task-98): batch-from-data dialog (CSV -> variations -> queue)
-  wireBatchRender(); // Sprint 57B (task-100): unattended batch render dialog (source -> plan -> run -> summary + resume)
-  wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
-  wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
-  wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
-  wireDuckingEditor();   // Sprint 62B (task-110): Ducking editor card (threshold/ratio/attack/release + sidechain picker + live filter preview + apply/reset)
-  wireAudioRepair();     // Sprint 63B (task-111): Audio repair card (four toggleable presets + schema param controls + live filter preview + apply/reset)
-  wireMasteringChain();  // Sprint 64B (task-112): Mastering chain card (preset picker + S61 target compose + live filter preview + apply/clear)
-  wireAudioMeter();      // Sprint 65B (task-113): Audio meter card (LUFS + peak bars + RMS readout over readMeter's contract + the meterArgs measure contract +
-  wireAudioCleanup();    // Sprint 66B (task-114): Guided audio-cleanup card (meter pull + paste measure -> suggestion checklist with verbatim reasons -> override + plan preview -> apply ONE undo step) the ingest seam)
-  wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
-  wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
-  wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
-  wireCard();
-  wireTemplates();
-  wireSfx();
-  wireTts();
-  wireFormatModal();
-  wireHelp();
-  wireTranscript(); // Sprint 22: transcript editor (word chips, fillers)
+  stPhase('core-wiring');
+  // Sprint 88B (task-151): the card-wiring block SPLITS (the engine's second
+  // candidate, medium risk - the decision record lives in the S88B section).
+  // wireWelcome stays EAGER: the welcome screen's buttons (close/start/open/
+  // sample + the Escape sweep) are the first interaction and need their
+  // listeners at boot. The other 42 studio-card wire calls ride the deferred
+  // batch (stDeferredBoot) VERBATIM - order preserved; every deferred wire
+  // call renders its surface at wire time, so late wiring converges, and the
+  // cards sit behind the welcome overlay meanwhile. The eager wireWelcome
+  // slice (µs-scale listener attachment) rides the gap between the core-
+  // wiring mark and the deferred batch's bracket - not worth a phase entry
+  // of its own.
   wireWelcome();
-  wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
-  wireProxyPrefs();  // Sprint 35 (task-71 item 7): auto-proxy toggle (studio panel)
-  wirePreviewCache(); // Sprint 86B (task-149): Preview cache card (Studio panel - the S86-A frame-cache executor surface: toggle + MiB budget + live hit-rate readout + clear + the store-change invalidation feed + the 1s stats tick)
-  wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
-  wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
-  wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
-  wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
-  wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
-  wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
-  wireKineticTextCard(); // Sprint 77B (task-132): Text animation card (20-id kinetic picker grouped seven ways + live canvas preview loop + ONE-undo-step apply on the additive title.kinetic carrier; legacy picks clear it)
-  wireTextTemplatesCard(); // Sprint 78B (task-136): Text templates card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply on the clip title; the kinetic-animation caveat handled per S77-B)
-  wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
-  wireTitleLayoutCard(); // Sprint 80B (task-138): Title layout & positioning card (Studio text cluster - 3x3 position grid + margins + safe-zone guide overlay + wrap knobs, ONE-undo-step live writes through normalizeTextLayout on the additive title.layout key)
-  wireTextEffectsCard(); // Sprint 81B (task-139): Text effects card (Studio text cluster - shadow / gradient fill / stroke / background slots over a live DOM sample, ONE-undo-step live writes through normalizeTextEffects on the additive title.effects key)
-  wireTextPresetsCard(); // Sprint 82B (task-140): Text presets card (Studio text cluster - the phase-10 wave's final GUI: family-grouped built-ins + custom library + WYSIWYG composed-patch preview + ONE-undo-step group apply splitting titles vs cues per surface, additive cue.stylePatch seam)
-  wireTour();
+  // Sprint 88B (task-151): wireTour() rides the deferred batch (the engine's
+  // tour-setup candidate - the tour cue is static markup; the tour cannot
+  // start until wired and the window is the batch span). The literal call
+  // rides stDeferredBoot.
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
   await loadShortcutPrefs();
   wireKeys();
   wireShortcuts(); // S35: the shortcut editor modal (view + remap + reset)
+  stPhase('shortcuts');
   // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees
   // the runtime-created rename dialog root (focus-in / trap / restore for free).
   wireRenameDialog();
@@ -29839,6 +30348,14 @@ async function boot() {
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
   wireProjectHealth();
+  // Sprint 88B (task-151): the dialog-build candidate is SKIPPED - the S19-B
+  // adoption chain pins these builders directly before wireModalFocus() (the
+  // S47/S48/S49/task-58/task-59/S87-B pins); the decision record lives in the
+  // S88B section. The phase mark sits here (the engine's map covers the seven
+  // builders above; the S87B trim-confirm builder + the hygiene feed ride the
+  // next delta) so the wireMemTrimConfirm/wireMemHygiene/wireModalFocus
+  // adjacency pin stands untouched.
+  stPhase('dialog-build');
   // Sprint 87B (task-150): same adoption for the runtime-built trim confirm
   // dialog + the memory-hygiene section's store-change refresh feed.
   wireMemTrimConfirm();
@@ -29848,52 +30365,18 @@ async function boot() {
   wireMenus();
   wireTime();
   wireLocale();   // Sprint 19A: EN/中文 switcher + data-i18n walker
+  stPhase('focus-menus');
 
-  // Sprint 50 (task-88): restore the media-bin grouping preference (ui-prefs;
-  // junk degrades to Off) BEFORE the first bin render, so the initial paint
-  // already honours the saved mode + collapsed groups.
-  try { await loadMediaGroupPrefs(); } catch (e) { /* defaults: Off */ }
-  // Sprint 54B (task-97): restore the macro library from ui-prefs BEFORE the
-  // first card render so the list paints loaded (junk degrades to dropped).
-  try { await loadMacroLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 56B (task-99): restore the template library from <userData>/templates.json
-  // BEFORE the first card render so the list paints loaded (LENIENT read: a
-  // corrupt entry is skipped; an unreadable/missing file degrades to empty).
-  try { await loadTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 58B (task-101): restore the chain library from <userData>/chains.json
-  // BEFORE the first card render so the list paints loaded (the engine's
-  // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
-  // file degrades to empty - the templates.json precedent).
-  try { await loadChainLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 70B (task-123): restore the LUT library from <userData>/luts.json
-  // BEFORE the first card render so the list paints loaded (the engine's
-  // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
-  // file degrades to empty - the chains.json precedent).
-  try { await loadLutLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 73B (task-126): restore the custom look library from
-  // <userData>/looks.json BEFORE the first card render so the list paints
-  // loaded (the engine's ALL-OR-NOTHING deserialize never half-loads; an
-  // unreadable/missing/corrupt file degrades to empty - the luts.json
-  // precedent).
-  try { await loadLooksLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 74B (task-127): restore the saved grade recipes from
-  // <userData>/grade-recipes.json BEFORE the first card render so the list
-  // paints loaded (the lenient read degrades an unreadable/missing/corrupt
-  // file to empty - the looks.json precedent).
-  try { await loadGradeRecipes(); } catch (e) { /* recipe restore must never block boot */ }
-  // Sprint 78B (task-136): restore the custom text-template library from
-  // <userData>/text-templates.json BEFORE the first card render so the list
-  // paints loaded (the engine's ALL-OR-NOTHING deserialize never half-loads;
-  // an unreadable/missing/corrupt file degrades to empty - the looks.json
-  // precedent).
-  try { await loadTextTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
-  // Sprint 82B (task-140): restore the custom text-preset library from
-  // <userData>/text-presets.json BEFORE the first card render so the list
-  // paints loaded (the engine's ALL-OR-NOTHING deserialize never half-loads;
-  // an unreadable/missing/corrupt file degrades to BUILT-INS-ONLY with the
-  // surfaced warning - the task's corrupt-file requirement).
-  try { await loadTextPresetLibrary(); } catch (e) { /* library restore must never block boot */ }
-
+  // Sprint 88B (task-151): library-restore DEFERRED (the engine's largest
+  // candidate, medium risk - the decision record lives in the S88B section):
+  // the nine awaited userData loads (media-group / macro / template / chain /
+  // lut / looks / grade-recipes / text-templates / text-presets) ride
+  // stDeferredBoot - past the first render below. First-render runs eager on
+  // the degraded-empty libraries (every load already degrades to empty - the
+  // engine's risk note), and each load re-renders its surface as it settles
+  // (the medium-risk guarantee: cards paint empty until loads settle, then
+  // reflect them). The loads' verbatim bodies + their sprint provenance ride
+  // the batch.
   renderMediaBin();
   renderStudio();
   renderSubs();
@@ -29912,6 +30395,7 @@ async function boot() {
   renderTlyAll(); // Sprint 80B: the title-layout card's target + empty state + controls + status (the preview + overlay loops start in wireTitleLayoutCard)
   renderTxeAll(); // Sprint 81B: the text-effects card's target + empty state + kinetic caveat + controls + status + DOM preview (no canvas loop needed - the preview paints in renderTxeAll)
   renderTpAll(); // Sprint 82B: the text-presets card's track options + family-grouped list + composed-patch preview + target counts + kinetic/cue notes + status (no canvas loop needed - the preview paints in renderTpAll)
+  stPhase('first-render'); // Sprint 88B: first-render runs eager on the degraded-empty libraries (the library-restore deferral - the S88B section)
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -29919,27 +30403,38 @@ async function boot() {
   on('preset', () => { updateFormatChip(); renderStudio(); });
   on('beats', () => { renderBeatsInfo(); renderStudio(); });
   on('playhead', updateActiveCueHighlight);
+  stPhase('store-hooks');
 
-  try {
-    const v = await window.api.version();
-    $('status-version').textContent = `NovaCut Studio v${v}`;
-  } catch (e) {}
+  // Sprint 88B (task-151): version-status DEFERRED (the engine's cosmetic
+  // candidate - the awaited api.version() read + the status-bar text ride
+  // stDeferredBoot; the deferred IPC read fills it inside the welcome-open
+  // window).
 
-  // S35 (task-71 item 4): restore pending export jobs persisted in ui-prefs
-  // (listed as 'interrupted' in the dock, never auto-resumed) before the
-  // welcome screen so the queue state is ready when it closes.
-  try { await restoreQueueFromPrefs(); } catch (e) { /* queue restore must never block boot */ }
-  // S35 (task-71 item 2): refresh the autosave indicator if a previous session
-  // left state.lastAutosave unset (it is session-only, so this is a no-op).
-  updateAutosaveIndicator();
+  // Sprint 88B (task-151): queue-restore DEFERRED (the engine's queue-restore
+  // candidate: the S35 (task-71 item 4) interrupted-jobs restore + the S35
+  // (task-71 item 2) autosave-indicator refresh ride stDeferredBoot - kicked
+  // off below, before the welcome-open await; the "ready when the welcome
+  // screen closes" pin holds with a wider margin (the close click is a user
+  // event; the batch + the openWelcome window precede any click).
 
   // autosave every 20s while there is unsaved work
   autosaveTimer = setInterval(autosaveTick, AUTOSAVE_MS);
   // S35 (task-71 item 4): best-effort queue persistence on unload too (the
   // debounced writer normally covers it; this catches a fast exit).
   window.addEventListener('beforeunload', () => { autosaveTick(); persistQueueSnapshot(); });
+  stPhase('autosave-arm');
+
+  // ---- Sprint 88B (task-151): THE DEFERRAL POINT ----
+  // Everything the engine's plan defers (the queue restore, the nine library
+  // loads, the 42-call studio-card wire batch, the tour, the version readout)
+  // rides stDeferredBoot from here - past the first-render phase, concurrent
+  // with the remaining eager boot; the welcome-open await below gives the
+  // batch its head start. void: the batch must never block or break boot (its
+  // own try/catch per sub-task keeps it that way).
+  void stDeferredBoot();
 
   await openWelcome();
+  stPhase('welcome-open');
   setStatus(t('status.ready.begin'));
 
   // debug/automation hooks: only when the page is opened with ?dev=1
@@ -30625,6 +31120,14 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 88B (task-151): Startup Ledger GUI - the health-dialog 🚀
+      // section's composed data + the baseline re-record for automation parity
+      // (the S88-A engine stays a pure import; the feed + section are the
+      // GUI's). The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B/
+      // S87-B way - its pin stands) and ABOVE the S87B hook block (the newest
+      // section rides on top); the hook lines carry no setClipProp.
+      getStartupLedger: () => stSessionData(),
+      startupResetBaseline: () => stResetBaselineNow(),
       // Sprint 87B (task-150): Memory Hygiene GUI - the health-dialog 🧠
       // section's composed report + the EXPLICIT trim action for automation
       // parity (the S87-A engine stays a pure import; the section + confirm
@@ -30760,6 +31263,11 @@ async function boot() {
       ingestLoudnessMeasure
     };
   }
+  // Sprint 88B (task-151): the dev-hooks phase mark - the gate check always
+  // runs; the ~250 bindings only under ?dev=1. The engine's dev-hooks
+  // candidate is SKIPPED (zero production cost; the probe harness's dev-FMP
+  // anchor shape stays put - the decision record lives in the S88B section).
+  stPhase('dev-hooks');
 }
 
 boot();
