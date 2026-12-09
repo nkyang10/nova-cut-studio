@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.7.0 — the deep-color release (sprints 69–75, phase 9)
+
+NovaCut Studio v2.7.0 gives color the depth the audio side got in v2.6.0. Every engine was empirically verified against the real bundled FFmpeg 6.1.1 (filter shapes probe-tested, renders measured, blends proven bit-exact), and every GUI keeps the exporter untouched via documented carrier-key seams. The color surface is now a coherent cluster: scopes → LUT → match → advanced → looks → group grading.
+
+### 📊 Sprint 69 — Color Scopes
+- A scopes panel with a histogram (Rec.601 luma + per-channel), a waveform monitor (per-column luma min/max/mean), and a vectorscope (BT.601 full-range Cb/Cr scatter), fed by a bounded canvas-preview sampling feed. The engine is pure and zero-import; its always-shaped-empty fallback means the GUI never null-checks when drawing.
+
+### 🎨 Sprint 70 — LUT Management
+- A LUT browser (pack looks + library entries + session `.cube` imports) with apply-to-clip in one undo step, an intensity blend, and validation that refuses a malformed `.cube` with the engine's errors verbatim. The intensity blend is bit-exact (split → lut3d → mix=weights); partial blends ride app-side carrier keys because the blend's filter_complex label can't be comma-joined — exporter untouched.
+
+### 🎯 Sprint 71 — Color / Shot Matching
+- A match-to-reference flow: pick a reference and a target clip, sample both frames (riding the bounded scopes grab), and derive a correction (exposure/contrast/saturation/temperature) that aligns them — previewed as a measured pair, applied in one undo step. A B-roll pass matches a selection to an A-roll reference. The correction's eq shape is byte-identical to the color engine's, and its colorbalance drives around the midtone-mask quirk the matching engine discovered.
+
+### 🎛 Sprint 72 — Advanced Grading
+- Curves (point-list editor), color balance (9 sliders grouped shadows/mids/highlights), and a channel mixer (9 gains, no alpha — the opacity stage owns it), appended to the color engine as additive, absent-stays-absent keys. The advanced stages are export-only this wave (the LUT precedent), with a live "export filter (the reference)" line.
+
+### 🎭 Sprint 73 — Grading Looks
+- A category-grouped looks browser (cinematic / conversion / creative — nine built-in looks) plus a custom look library, each applied to a clip in one undo step (the merge keeps or overlays the LUT per the patch, `on:true` forced), with save-from-clip.
+
+### 🧩 Sprint 74 — Color Workflow / Group Grading
+- Group grading at the sequence/track/selection level: choose a grade (a knob patch or a look), preview the dry run, and apply to the whole group as ONE undo step (one `pushHistory`). A B-roll match action adopts the workflow engine's `autoMatchBRoll`, and group-grade intents save/load as recipes.
+
+### 🌏 Sprint 75 — Polish + Audit
+- Scopes-canvas contrast fixed to WCAG (same-hue strokes, 1:1 vectorscope), LUT/looks rows given a keyboard path, match/advanced focus rings restored, 10 zh-CN de-machine-translations. Coverage 100% (2878 keys). Startup/memory unaffected by the six new engine modules (~4.3ms eval). A store.js `colorCopy` fix ensures split/duplicate never share the new nested grading keys.
+
+### Quality gate
+- `npm test`: **1948/1948** across 47 suites; `tools/export-smoke.mjs` all scenarios; `tools/perf-probe.mjs` pass.
+- Live-app staged CDP smoke: the six color cards, all session hooks, and a live scopes sample — **zero native dialogs fired, zero page errors**.
+
 ## v2.6.0 — the deep-audio release (sprints 61–67, phase 8)
 
 NovaCut Studio v2.6.0 gives the audio side the depth the video side already has. Every engine was empirically verified against the real bundled FFmpeg 6.1.1 — filter shapes probe-tested, presets live-rendered to their LUFS targets — and every GUI sprint keeps the exporter untouched, flowing through documented carrier-key seams.
