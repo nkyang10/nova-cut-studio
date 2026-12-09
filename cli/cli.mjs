@@ -118,6 +118,16 @@ try {
   recipesLib = await import(pathToFileURL(CORE + 'recipes.js').href);
 } catch { /* optional module */ }
 
+// Encoder catalog engine (renderer/js/encoders.js, Sprint 11A; wired into the
+// export surface by Sprint 15B task-32). exporter.js imports it statically, so
+// a working install always has it; loaded optionally here anyway so an older
+// install degrades `export --encoder` to the default x264 segment instead of
+// failing at startup.
+let encodersLib = null;
+try {
+  encodersLib = await import(pathToFileURL(CORE + 'encoders.js').href);
+} catch { /* optional module */ }
+
 // OFL display fonts live beside the core modules (renderer/assets/fonts). ffmpeg
 // cannot read inside app.asar, so the packaged app copies them out; here we only
 // need to point drawtext at the real directory.
@@ -570,6 +580,7 @@ function cmdHelp() {
       'node cli/cli.mjs tts --text "Welcome to the channel!" --out narration.wav',
       'node cli/cli.mjs tts --text "Deep dive, please." --voice "Microsoft Zira Desktop" --rate 2 --pitch 5 --out intro.wav',
       'node cli/cli.mjs export --project project.ncproj --out out.mp4 --targets "youtube,shorts,square"',
+      'node cli/cli.mjs export --project project.ncproj --out out.mp4 --encoder nvenc --encoder-preset p5 --benchmark',
       'node cli/cli.mjs recipe --list',
       'node cli/cli.mjs recipe --check my-pack.ncrecipe',
       'node cli/cli.mjs recipe --run my-pack.ncrecipe --project project.ncproj --dry-run'
@@ -579,6 +590,7 @@ function cmdHelp() {
       'Exit codes: 0 = ok, 2 = usage/validation error, 3 = ffmpeg/ffprobe failure.',
       'Set NOVACUT_CORE, NOVACUT_FFMPEG, NOVACUT_FFPROBE, NOVACUT_FONTS to override module/binary/font locations.',
       'export --targets writes one extra file per size, suffixed with the target id (out.shorts.mp4).',
+      'export --encoder nvenc|qsv|h264_amf|h264_vaapi|h264_videotoolbox|libx264|auto picks the H.264 encoder (auto = best hardware available via encoders.js ranking, else x264). --encoder-preset validates per family (nvenc p1..p7, qsv veryfast..veryslow, amf speed|balanced|quality, libx264 ultrafast..placebo). An encoder that is not compiled in, or fails at runtime, falls back to libx264 with a warning - the export never fails because of encoder selection. --benchmark times the primary render and adds data.benchmark { encoder, elapsedMs, fps (encoded frames per wall-second), sizeBytes, speedupVsSoftware (ESTIMATED from ranking notes, not a second run) }. libx265/svt-av1 are not in the encoders.js catalog yet (exit 2).',
       'props chroma key flags: --chroma-on true|false, --chroma-color #RRGGBB, --chroma-similarity 0..1, --chroma-blend 0..1, --chroma-bg-media <nameOrId|none>, --chroma-bg-color #RRGGBB; partial flags merge into the clip. --fit contain|cover|blur|stretch sets the per-clip fit mode.',
       'mix finishing flags: --noise-remove true|false (afftdn denoise per audio track), --voice-preset podcast|punchy|asmr|none (fixed voice finishing chain; none clears it).',
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
@@ -1065,6 +1077,161 @@ function withSuffix(p, suffix) {
   return dot > slash ? p.slice(0, dot) + suffix + p.slice(dot) : p + suffix;
 }
 
+// ---------- encoder selection (Sprint 15B, task-32) ----------
+// IDs accepted for --encoder. The short forms map to the encoders.js names.
+// libx265/svt-av1 are deliberately NOT accepted: they are not in the
+// encoders.js catalog (KNOWN_ENCODERS), so there is no validated argv shape
+// for them - passing one exits 2 with an explanatory message instead of
+// silently degrading to x264.
+// kept in sync: renderer/js/encoders.js KNOWN_ENCODERS
+const ENCODER_ALIASES = new Map([
+  ['nvenc', 'h264_nvenc'],
+  ['h264_nvenc', 'h264_nvenc'],
+  ['qsv', 'h264_qsv'],
+  ['h264_qsv', 'h264_qsv'],
+  ['h264_amf', 'h264_amf'],
+  ['libx264', 'libx264'],
+  ['h264_vaapi', 'h264_vaapi'],
+  ['h264_videotoolbox', 'h264_videotoolbox']
+]);
+const ENCODER_ID_HINT = [...ENCODER_ALIASES.keys()].join('|');
+// Real ffmpeg encoders with no encoders.js catalog entry yet; they get their
+// own message so the exit-2 is self-explanatory.
+const ENCODER_NOT_CATALOGUED = new Set(['libx265', 'x265', 'svt-av1', 'libsvt-av1', 'av1']);
+// Preset ladders mirrored from renderer/js/encoders.js (NVENC_PRESETS,
+// QSV_PRESETS, AMF_QUALITIES) for --encoder-preset validation; exporter.js
+// applies the same tables as argv overrides and app.js offers them as select
+// options. libx264 exposes the standard x264 ladder (encoders.js pins
+// 'medium' and varies CRF only; the ladder is the explicit speed knob added
+// here). Families without a ladder (h264_vaapi, h264_videotoolbox) reject
+// presets - their encoderArgs shape has no speed token.
+// >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
+const ENCODER_PRESETS = {
+  h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  h264_amf: ['speed', 'balanced', 'quality'],
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+};
+// <<< encoder preset ladders <<<
+// Estimated speedup vs the x264 'medium' reference for --benchmark. A real
+// second (software) run would double wall time, so the reference time is
+// ESTIMATED from the S15 ranking notes (NVENC ~2-4x faster than x264,
+// AMF/QSV ~2-3x, VAAPI/VideoToolbox ~2x) instead of measured.
+// kept in sync: the parity note in renderer/js/app.js (HW_SPEED_NOTE).
+const ENCODER_SPEEDUP_ESTIMATE = {
+  h264_nvenc: 3, h264_amf: 2.5, h264_qsv: 2.5, h264_vaapi: 2, h264_videotoolbox: 2
+};
+
+const encoderIsHardware = (name) => !!(encodersLib && Array.isArray(encodersLib.HW_PREFERENCE)
+  && encodersLib.HW_PREFERENCE.includes(name));
+
+// Resolve --encoder/--encoder-preset into a concrete selection for the export:
+// { requested, name, isHardware, preset, fellBack, warnings }. name null =
+// "no encoder key in settings" (exporter.js legacy default x264 segment -
+// byte-identical to pre-S15B argv). The probe runs at most once per invocation
+// and only when needed (auto, or an explicit hardware pick); a failed probe
+// degrades to the software fallback with a warning - encoder detection must
+// never break the export (S15 context: QSV is compiled into many builds but
+// is device-less at runtime).
+async function resolveEncoderSelection(args, format) {
+  const warnings = [];
+  const raw = (args.encoder === undefined || args.encoder === true || args.encoder === '')
+    ? '' : String(args.encoder).trim().toLowerCase();
+  if (args.encoder === true) {
+    throw new CliError(`--encoder requires a value (expected ${ENCODER_ID_HINT}|auto)`);
+  }
+  const presetRaw = (args['encoder-preset'] === undefined || args['encoder-preset'] === true || args['encoder-preset'] === '')
+    ? '' : String(args['encoder-preset']).trim().toLowerCase();
+  if (args['encoder-preset'] === true) {
+    throw new CliError('--encoder-preset requires a value (per-family ladders are listed in help)');
+  }
+
+  if (raw && raw !== 'auto' && !ENCODER_ALIASES.has(raw)) {
+    if (ENCODER_NOT_CATALOGUED.has(raw)) {
+      throw new CliError(`encoder "${raw}" is not in the encoder catalog yet (encoders.js KNOWN_ENCODERS); supported: ${ENCODER_ID_HINT}|auto`);
+    }
+    throw new CliError(`unknown encoder "${raw}" (expected ${ENCODER_ID_HINT}|auto)`);
+  }
+
+  // MP4/MOV only: the H.264 encoder selection cannot apply to webm/mp3/wav.
+  if ((raw || presetRaw) && format !== 'mp4' && format !== 'mov') {
+    warnings.push(`--encoder/--encoder-preset apply to MP4/MOV only - ignored for --format ${format}`);
+    return { requested: raw || 'auto', name: null, isHardware: false, preset: null, fellBack: false, warnings };
+  }
+
+  // probe once: auto resolution needs the compiled-in list, and an explicit
+  // hardware pick uses it to detect "not compiled in" before burning an encode.
+  const needsProbe = raw === 'auto' || (!raw && presetRaw !== '')
+    || (raw !== '' && encoderIsHardware(ENCODER_ALIASES.get(raw)));
+  let probedList = null;
+  let probeError = null;
+  if (needsProbe && encodersLib && typeof encodersLib.probeEncoders === 'function') {
+    try {
+      probedList = await encodersLib.probeEncoders({ ffmpegPath: FFMPEG });
+    } catch (err) {
+      probeError = String((err && err.message) || err).slice(0, 200);
+    }
+  }
+
+  let requestedName = null; // the family the user asked for (preset validation target)
+  let name = null;          // what will actually run
+  let isHardware = false;
+  let fellBack = false;
+
+  if (raw === 'auto' || (!raw && presetRaw !== '')) {
+    // auto (also implied by --encoder-preset alone): best ranked available,
+    // else the libx264 fallback - encoders.js bestEncoder() decides.
+    if (!probedList) {
+      if (probeError) warnings.push(`encoder probe failed (${probeError}) - using the default x264 encoder`);
+      if (presetRaw !== '') {
+        throw new CliError(`cannot resolve an encoder family for --encoder-preset "${presetRaw}" (probe failed); pass --encoder <id> explicitly`);
+      }
+      return { requested: raw || 'auto', name: null, isHardware: false, preset: null, fellBack: false, warnings };
+    }
+    const best = encodersLib.bestEncoder(probedList);
+    requestedName = name = best.name;
+    isHardware = !!best.isHardware;
+  } else if (raw !== '') {
+    requestedName = name = ENCODER_ALIASES.get(raw);
+    isHardware = encoderIsHardware(name);
+    if (isHardware && probedList && !probedList.some(e => e && e.name === name)) {
+      // the compiled-in list says the encoder is NOT in this ffmpeg build:
+      // fall back before running instead of burning a failed encode.
+      warnings.push(`encoder ${name} is not compiled into the bundled ffmpeg - falling back to libx264`);
+      name = 'libx264';
+      isHardware = false;
+      fellBack = true;
+    }
+    // An explicit hardware pick with a FAILED probe proceeds anyway: runtime
+    // availability is unknown, and the job loop's runtime fallback is the
+    // safety net.
+  }
+
+  // Preset validation against the family the user asked for (an auto-resolved
+  // family included). A fallback to libx264 DROPS the preset (e.g. nvenc p5 is
+  // not an x264 preset) and says so.
+  let preset = null;
+  if (presetRaw !== '') {
+    if (!requestedName) {
+      throw new CliError(`cannot resolve an encoder family for --encoder-preset "${presetRaw}" (probe failed); pass --encoder <id> explicitly`);
+    }
+    const ladder = ENCODER_PRESETS[requestedName];
+    if (!ladder) {
+      throw new CliError(`--encoder-preset is not declared for ${requestedName} (no preset knob in the encoder shape)`);
+    }
+    if (!ladder.includes(presetRaw)) {
+      throw new CliError(`invalid --encoder-preset "${presetRaw}" for ${requestedName} (expected one of: ${ladder.join('|')})`);
+    }
+    preset = presetRaw;
+    if (fellBack) {
+      warnings.push(`--encoder-preset "${preset}" belongs to ${requestedName}; dropped for the libx264 fallback run`);
+      preset = null;
+    }
+  }
+
+  return { requested: raw || 'auto', name, isHardware, preset, fellBack, warnings };
+}
+
 function exportTargetsById() {
   const map = new Map();
   if (presets && Array.isArray(presets.EXPORT_TARGETS)) {
@@ -1079,6 +1246,11 @@ async function cmdExport(args, command) {
   if (!FORMATS.includes(format)) throw new CliError(`invalid --format "${format}" (expected ${FORMATS.join('|')})`);
   const quality = args.quality && args.quality !== true ? String(args.quality) : 'medium';
   if (!QUALITIES.includes(quality)) throw new CliError(`invalid --quality "${quality}" (expected ${QUALITIES.join('|')})`);
+  // Sprint 15B: encoder selection resolves BEFORE the project load so flag
+  // errors (unknown encoder, invalid preset) exit 2 like every other usage
+  // error. --benchmark wraps the primary render only (see the job loop).
+  const encSel = await resolveEncoderSelection(args, format);
+  const benchmark = bool(args.benchmark, 'benchmark');
   loadProject(args, command);
   const proj = store.state.project;
   const base = {
@@ -1093,7 +1265,7 @@ async function cmdExport(args, command) {
   if (base.fitOverride && util && Array.isArray(util.FIT_IDS) && !util.FIT_IDS.includes(base.fitOverride)) {
     throw new CliError(`invalid --fit "${base.fitOverride}" (expected ${util.FIT_IDS.join('|')})`);
   }
-  const warnings = [...(store.state.lastWarnings || [])];
+  const warnings = [...(store.state.lastWarnings || []), ...encSel.warnings];
 
   // optional batch: --targets "hd1080,shorts,square" writes one file per size
   const targetSpec = args.targets && args.targets !== true
@@ -1133,12 +1305,47 @@ async function cmdExport(args, command) {
     });
   }
 
+  // Sprint 15B runtime fallback state: a hardware encoder that fails at
+  // runtime (device-less QSV, driver issues) flips later jobs straight to
+  // software instead of burning one failed encode per target.
+  let hwBroken = false;
+  let benchmarkData = null;
+  let primaryUsedName = null;
   for (const job of jobs) {
-    const { code, stderr, total, warnings: buildWarnings } = await render(proj, job.settings, job.path, { videoOnly: false }, command);
+    let sel = encSel;
+    if (hwBroken && encSel.isHardware) {
+      sel = { ...encSel, name: 'libx264', isHardware: false, preset: null };
+    }
+    const jobSettings = { ...job.settings };
+    if (sel.name) {
+      jobSettings.encoder = sel.name;
+      if (sel.preset) jobSettings.encoderPreset = sel.preset;
+    }
+    let t0 = performance.now();
+    let { code, stderr, total, warnings: buildWarnings } = await render(proj, jobSettings, job.path, { videoOnly: false }, command);
+    let usedName = sel.name || 'libx264';
+    let fellBackRuntime = false;
+    if (code !== 0 && sel.isHardware) {
+      // A hardware encoder that fails to initialise must never break the
+      // export (S15 contract): retry this job once with libx264 and warn. If
+      // the software retry also fails, that exit-3 is the real external
+      // failure and surfaces below.
+      hwBroken = true;
+      fellBackRuntime = true;
+      const hwTail = String(stderr).trim().split('\n').slice(-2).join(' | ').slice(0, 300);
+      warnings.push(`encoder ${sel.name} failed at runtime (exit ${code})${hwTail ? ': ' + hwTail : ''} - retried with libx264`);
+      jobSettings.encoder = 'libx264';
+      delete jobSettings.encoderPreset;
+      usedName = 'libx264';
+      t0 = performance.now(); // a clean benchmark window for the retry
+      ({ code, stderr, total, warnings: buildWarnings } = await render(proj, jobSettings, job.path, { videoOnly: false }, command));
+    }
+    const elapsedMs = Math.round(performance.now() - t0);
     warnings.push(...buildWarnings);
     if (code !== 0) {
       const tail = stderr.trim().split('\n').slice(-3).join(' | ').slice(0, 500);
-      throw new CliError(`ffmpeg export failed (exit ${code})${tail ? ': ' + tail : ''}`, 3);
+      const ctx = fellBackRuntime ? ' (after the hardware-encoder fallback)' : '';
+      throw new CliError(`ffmpeg export failed${ctx} (exit ${code})${tail ? ': ' + tail : ''}`, 3);
     }
     if (!fs.existsSync(job.path)) throw new CliError(`ffmpeg exited 0 but produced no output at ${job.path}`, 3);
     outputs.push({
@@ -1149,14 +1356,33 @@ async function cmdExport(args, command) {
       fps: job.settings.fps,
       seconds: total
     });
+    if (job.label === 'primary') primaryUsedName = usedName;
+    if (benchmark && job.label === 'primary') {
+      // fps = encoded frames per wall-clock second (timeline seconds x job fps
+      // over elapsed). speedupVsSoftware is ESTIMATED from the ranking notes,
+      // not measured - see ENCODER_SPEEDUP_ESTIMATE above.
+      const frames = total * job.settings.fps;
+      const elapsedSec = Math.max(elapsedMs, 1) / 1000;
+      benchmarkData = {
+        encoder: usedName,
+        elapsedMs,
+        fps: Math.round((frames / elapsedSec) * 10) / 10,
+        sizeBytes: fs.statSync(job.path).size,
+        speedupVsSoftware: ENCODER_SPEEDUP_ESTIMATE[usedName] || 1
+      };
+    }
   }
-  return {
+  const data = {
     out: outPath,
     seconds: outputs[0] ? outputs[0].seconds : 0,
     exitCode: 0,
+    // the concrete encoder that rendered the primary output (never 'auto')
+    encoder: primaryUsedName || 'libx264',
     outputs,
     warnings
   };
+  if (benchmarkData) data.benchmark = benchmarkData;
+  return data;
 }
 
 async function cmdFrame(args, command) {

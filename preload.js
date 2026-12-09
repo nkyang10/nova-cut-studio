@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('api', {
   scenes: (src, opts) => ipcRenderer.invoke('media:scenes', { src, ...opts }),
   // Sprint 10B (Color Studio): one signalstats frame sample for ✨ Auto color
   colorStats: (src, time) => ipcRenderer.invoke('media:colorstats', { src, time }),
+  // Sprint 15B (GPU & Performance): encoder catalog for the export dialog
+  encoders: () => ipcRenderer.invoke('media:encoders'),
   sfxGenerate: (id, outPath) => ipcRenderer.invoke('sfx:generate', { id, outPath }),
   // Sprint 12A (Voice Kit): offline Windows SAPI voiceover (engine half)
   ttsVoices: () => ipcRenderer.invoke('tts:voices'),

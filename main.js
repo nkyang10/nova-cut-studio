@@ -954,6 +954,80 @@ handle('media:colorstats', async (_e, { src, time }) => {
   return stats;
 });
 
+// ---------- encoder catalog probe (Sprint 15B, task-32) ----------
+// The export dialog's encoder select is populated from here. Strategy chosen
+// (and why): a minimal CJS MIRROR of the probe/parse/rank logic rather than
+// spawning `node -e` - main.js is CommonJS and never loads renderer modules
+// (packaged builds keep renderer/js inside app.asar, where ESM dynamic import
+// is unreliable; same policy as the showinfo/signalstats/proxyCacheName
+// mirrors), runProcess already captures stdout/stderr like every other media
+// handler, and a second process would add spawn+quoting fragility for zero
+// benefit. The mirror covers ONLY what the dialog needs: the video-encoder
+// line parser, the hardware preference order, and a vendor tag per encoder.
+// >>> encoder probe mirror (kept in sync: renderer/js/encoders.js) >>>
+const ENCODER_HW_PREFERENCE_MIRROR = ['h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'h264_videotoolbox'];
+// Same tolerant line pattern as encoders.js ENCODER_LINE_RE: 6 capability
+// chars, the encoder name, free-form description. Video encoders only.
+const ENCODER_LINE_RE_MIRROR = /^\s*([A-Z.#]{6})\s+([A-Za-z][A-Za-z0-9_.-]*)\s*(.*)$/;
+const ENCODER_VENDORS_MIRROR = {
+  h264_nvenc: ['nvidia'],
+  h264_qsv: ['intel'],
+  h264_amf: ['amd'],
+  h264_vaapi: ['generic'],
+  h264_videotoolbox: ['apple']
+};
+
+function parseEncodersMirror(text) {
+  const out = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = ENCODER_LINE_RE_MIRROR.exec(line);
+    if (!m) continue;
+    const [, flags, name] = m;
+    if (!flags.includes('V')) continue; // audio/subtitle/caption encoders are not candidates
+    out.push({ name, flags });
+  }
+  return out;
+}
+// <<< encoder probe mirror <<<
+
+// Probe result cached per app session: the bundled ffmpeg binary cannot change
+// while the app runs, so one probe per session is enough. A FAILED probe is
+// deliberately NOT cached - a transient ffmpeg hiccup must be able to recover
+// on the next dialog open.
+let encodersProbeCache = null;
+
+// Response shape (consumed by renderer/js/app.js):
+// { encoders: [{ id, name, type: 'hw'|'sw', vendors: string[] }], error }
+// - hardware encoders first, ordered by the encoders.js HW preference;
+// - software encoders after, in `ffmpeg -encoders` order (libx264 included);
+// - `error` is null on success, a short message when the probe failed (the
+//   handler never throws: the dialog degrades to its static Auto/x264 options).
+handle('media:encoders', async () => {
+  if (encodersProbeCache) return encodersProbeCache;
+  const { code, stdout, stderr } = await runProcess(ffmpegPath, ['-hide_banner', '-encoders']);
+  if (code !== 0) {
+    return { encoders: [], error: 'encoder probe failed: ' + String(stderr).slice(-300) };
+  }
+  const parsed = parseEncodersMirror(stdout);
+  const rank = new Map(ENCODER_HW_PREFERENCE_MIRROR.map((n, i) => [n, i]));
+  const hw = parsed.filter(e => rank.has(e.name))
+    .sort((a, b) => rank.get(a.name) - rank.get(b.name));
+  const seen = new Set();
+  const list = [];
+  for (const e of hw.concat(parsed)) {
+    if (seen.has(e.name)) continue;
+    seen.add(e.name);
+    list.push({
+      id: e.name,
+      name: e.name,
+      type: rank.has(e.name) ? 'hw' : 'sw',
+      vendors: ENCODER_VENDORS_MIRROR[e.name] || []
+    });
+  }
+  encodersProbeCache = { encoders: list, error: null };
+  return encodersProbeCache;
+});
+
 // ---------- proxy media (Sprint 8A): low-res preview proxies ----------
 // Heavy/4K footage is previewed (and thumbnailed when the import-time thumb
 // never landed) from a 480p H.264 proxy rendered into userData/proxies; the

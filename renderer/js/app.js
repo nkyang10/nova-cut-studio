@@ -47,6 +47,12 @@ import {
   enqueueExports, cancelExportJob, cancelAllExports, clearFinishedExports,
   getExportQueue, onExportQueueChange
 } from './exporter.js';
+// Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
+// ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode;
+// HW_PREFERENCE doubles as the encoders.js KNOWN_ENCODER set minus libx264
+// (that set is not exported, so the dialog mirrors it below). encoders.js is
+// import-safe in the renderer (no DOM, no top-level node: imports).
+import { bestEncoder, HW_PREFERENCE } from './encoders.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1930,6 +1936,180 @@ const FMT_EXT = { mp4: 'mp4', mov: 'mov', webm: 'webm', mp3: 'mp3', wav: 'wav' }
 const AUDIO_ONLY_FORMATS = new Set(['mp3', 'wav']);
 let exportTargetState = new Map(); // targetId -> checked
 
+// ---------- encoder selection UI (Sprint 15B, task-32) ----------
+// The catalog comes from the media:encoders IPC (main.js probe mirror, cached
+// per app session). Preset ladders are mirrored from renderer/js/encoders.js
+// (NVENC_PRESETS / QSV_PRESETS / AMF_QUALITIES - that module keeps the enum
+// truth but does not export its tables; cli/cli.mjs validates the same tables
+// and exporter.js applies them as argv overrides).
+// >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
+const ENCODER_PRESET_LADDERS = {
+  h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  h264_amf: ['speed', 'balanced', 'quality'],
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+};
+// <<< encoder preset ladders <<<
+// Medium-bucket default per family (encoders.js NVENC_PRESET/QSV_PRESET/
+// AMF_QUALITY medium values; libx264 'medium' matches its pinned preset).
+const ENCODER_PRESET_DEFAULTS = { h264_nvenc: 'p5', h264_qsv: 'medium', h264_amf: 'balanced', libx264: 'medium' };
+// Display names + parity-note speeds. The speeds mirror cli/cli.mjs
+// ENCODER_SPEEDUP_ESTIMATE (S15 ranking notes: NVENC ~2-4x faster than x264,
+// AMF/QSV ~2-3x, VAAPI/VideoToolbox ~2x vs the x264 medium reference).
+// kept in sync: renderer/js/encoders.js HW_LABELS + cli/cli.mjs
+const HW_DISPLAY = {
+  h264_nvenc: 'NVENC H.264',
+  h264_amf: 'AMD AMF H.264',
+  h264_qsv: 'Intel Quick Sync H.264',
+  h264_vaapi: 'VAAPI H.264',
+  h264_videotoolbox: 'VideoToolbox H.264'
+};
+const HW_SPEED_NOTE = { h264_nvenc: '~2-4x', h264_amf: '~2-3x', h264_qsv: '~2-3x', h264_vaapi: '~2x', h264_videotoolbox: '~2x' };
+// The encoder ids the export pipeline can build argv for: mirrors
+// encoders.js KNOWN_ENCODERS (that set is not exported).
+const EXPORTABLE_ENCODERS = new Set(['libx264', ...HW_PREFERENCE]);
+
+let encoderCatalogPromise = null; // in-flight/loaded probe promise (never null after first open)
+let encoderList = null;           // resolved [{ id, name, type, vendors }] | null
+let encoderCatalogError = '';     // probe failure message ('' = none/pending)
+
+function loadEncoderCatalog() {
+  if (encoderCatalogPromise) return encoderCatalogPromise;
+  const supported = !!(window.api && typeof window.api.encoders === 'function');
+  const p = supported
+    ? Promise.resolve(window.api.encoders())
+    : Promise.resolve({ encoders: [], error: 'encoder probe unavailable in this host' });
+  encoderCatalogPromise = p
+    .then(res => {
+      if (res && Array.isArray(res.encoders)) {
+        encoderList = res.encoders;
+        encoderCatalogError = typeof res.error === 'string' ? res.error : '';
+      } else {
+        encoderList = [];
+        encoderCatalogError = 'bad probe response';
+      }
+      return encoderList;
+    })
+    .catch(err => {
+      encoderList = [];
+      encoderCatalogError = String((err && err.message) || err);
+      return encoderList;
+    });
+  return encoderCatalogPromise;
+}
+
+// The concrete encoder id the dialog would export with right now ('' = no
+// select present). Auto resolves against the probed catalog with the
+// encoders.js bestEncoder() ranking; before the probe lands (or when it
+// failed) Auto means the x264 fallback - the exporter's default segment.
+function selectedEncoderName() {
+  const sel = $('exp-encoder');
+  if (!sel) return '';
+  if (sel.value !== 'auto') return sel.value;
+  const list = Array.isArray(encoderList) ? encoderList : [];
+  if (!list.length) return 'libx264';
+  return bestEncoder(list).name || 'libx264';
+}
+
+function populateEncoderSelect() {
+  const sel = $('exp-encoder');
+  if (!sel) return;
+  const prev = sel.value || 'auto';
+  sel.innerHTML = '';
+  const add = (value, label) => {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = label;
+    sel.appendChild(o);
+  };
+  add('auto', 'Auto (best available)');
+  const list = Array.isArray(encoderList) ? encoderList : [];
+  // main.js already orders hardware encoders by the HW preference; keep that
+  // order and drop anything the export pipeline cannot build argv for.
+  for (const e of list) {
+    const id = e && e.id;
+    if (!id || id === 'libx264' || !EXPORTABLE_ENCODERS.has(id) || e.type !== 'hw') continue;
+    add(id, `${HW_DISPLAY[id] || id} (GPU)`);
+  }
+  add('libx264', 'x264 (CPU) - maximum compatibility');
+  if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+}
+
+// Refilter the preset select for the currently selected encoder family;
+// hidden entirely when the family has no preset knob (vaapi/videotoolbox) or
+// the format cannot take an encoder (webm/audio-only).
+function refreshEncoderPresetUI() {
+  const row = $('exp-preset-row');
+  const sel = $('exp-preset');
+  if (!row || !sel) return;
+  const fmt = $('exp-format') ? $('exp-format').value : 'mp4';
+  if (AUDIO_ONLY_FORMATS.has(fmt) || fmt === 'webm') {
+    row.classList.add('hidden');
+    return;
+  }
+  const name = selectedEncoderName();
+  const ladder = name ? ENCODER_PRESET_LADDERS[name] : null;
+  if (!ladder || !ladder.length) {
+    row.classList.add('hidden');
+    sel.innerHTML = '';
+    return;
+  }
+  const prev = sel.value;
+  sel.innerHTML = '';
+  for (const p of ladder) {
+    const o = document.createElement('option');
+    o.value = p;
+    o.textContent = p;
+    sel.appendChild(o);
+  }
+  sel.value = ladder.includes(prev) ? prev : (ENCODER_PRESET_DEFAULTS[name] || ladder[0]);
+  row.classList.remove('hidden');
+}
+
+// Quality-parity note: shown when a hardware encoder is selected (short text
+// per the S15 ranking notes), plus a probe-failure state so a degraded
+// catalog is never silent.
+function updateEncoderNote() {
+  const note = $('exp-encoder-note');
+  if (!note) return;
+  const fmt = $('exp-format') ? $('exp-format').value : 'mp4';
+  if (AUDIO_ONLY_FORMATS.has(fmt) || fmt === 'webm') {
+    note.classList.add('hidden');
+    note.textContent = '';
+    return;
+  }
+  if (encoderCatalogError) {
+    note.textContent = `Encoder probe failed (${encoderCatalogError}) - exporting with x264.`;
+    note.classList.remove('hidden');
+    return;
+  }
+  const name = selectedEncoderName();
+  if (!name || !HW_PREFERENCE.includes(name)) {
+    note.classList.add('hidden');
+    note.textContent = '';
+    return;
+  }
+  note.textContent = `${HW_DISPLAY[name] || name} is ${HW_SPEED_NOTE[name] || '~2x'} faster than x264 medium; `
+    + 'the x264 slowest preset still wins some quality cases - A/B before delivery.';
+  note.classList.remove('hidden');
+}
+
+// What exportJobs() puts into the job settings: null when the format cannot
+// take an encoder (the row is hidden for webm/audio-only), else the concrete
+// encoder id (+ validated preset when its row is visible).
+function selectedEncoderForExport() {
+  const fmt = $('exp-format') ? $('exp-format').value : 'mp4';
+  if (AUDIO_ONLY_FORMATS.has(fmt) || fmt === 'webm') return null;
+  const name = selectedEncoderName();
+  if (!name) return null;
+  const row = $('exp-preset-row');
+  const presetSel = $('exp-preset');
+  const preset = row && !row.classList.contains('hidden') && presetSel && presetSel.value
+    ? presetSel.value
+    : null;
+  return { name, preset };
+}
+
 function exportExt() { return FMT_EXT[$('exp-format').value] || 'mp4'; }
 
 function withExt(p, ext) {
@@ -1995,6 +2175,19 @@ function syncExportFormatUI() {
   if (qRow) qRow.classList.toggle('hidden', audioOnly);
   if (audioOnly) $('exp-custom-row').classList.add('hidden');
   else $('exp-custom-row').classList.toggle('hidden', $('exp-resolution').value !== 'custom');
+  // Sprint 15B: the encoder selection is MP4/MOV-only (H.264 cannot ride
+  // webm, and audio formats have no video codec at all).
+  const encRow = $('exp-encoder-row');
+  if (encRow) encRow.classList.toggle('hidden', audioOnly || $('exp-format').value === 'webm');
+  if (audioOnly || $('exp-format').value === 'webm') {
+    const presetRow = $('exp-preset-row');
+    if (presetRow) presetRow.classList.add('hidden');
+    const note = $('exp-encoder-note');
+    if (note) { note.classList.add('hidden'); note.textContent = ''; }
+  } else {
+    refreshEncoderPresetUI();
+    updateEncoderNote();
+  }
   const out = $('exp-output');
   if (out.dataset.path) {
     const fixed = withExt(out.dataset.path, exportExt());
@@ -2033,6 +2226,16 @@ function openExportModal(fromStudio = false) {
   $('exp-output').textContent = 'choose…';
   $('exp-output').dataset.path = '';
   updateExportSummary();
+  // Sprint 15B: encoder catalog (media:encoders IPC, cached per app session
+  // in main.js). The modal opens immediately with the static Auto/x264
+  // options; when the probe lands, the selects refill. A failed probe keeps
+  // the graceful Auto/x264 state and says so in the note line.
+  loadEncoderCatalog().then(() => {
+    populateEncoderSelect();
+    refreshEncoderPresetUI();
+    updateEncoderNote();
+    updateExportSummary();
+  });
 }
 function closeExportModal() { $('export-modal').classList.add('hidden'); }
 
@@ -2070,6 +2273,9 @@ function updateExportSummary() {
   if (audioOnly) parts.push(`<b>${fmt}</b> audio only`);
   else parts.push(`<b>${width}×${height}</b> · ${fpsForExport()} fps · ${fmt}`);
   parts.push(`${$('exp-quality').value} quality`);
+  // Sprint 15B: name the encoder when it is not the default x264.
+  const encName = selectedEncoderName();
+  if (encName && encName !== 'libx264') parts.push(HW_DISPLAY[encName] || encName);
   if ($('exp-loudnorm').checked) parts.push('loudness −14 LUFS');
   if ($('exp-ducking').checked) parts.push('auto-ducking');
   if ($('exp-fit').value) parts.push('fit: ' + $('exp-fit').value);
@@ -2089,6 +2295,13 @@ function exportJobs(outPath) {
     loudnorm: $('exp-loudnorm').checked,
     ducking: $('exp-ducking').checked
   };
+  // Sprint 15B: encoder selection rides in the job settings (exporter.js
+  // builds the argv segment; 'auto' is resolved to a concrete id already).
+  const enc = selectedEncoderForExport();
+  if (enc) {
+    base.encoder = enc.name;
+    if (enc.preset) base.encoderPreset = enc.preset;
+  }
   const primaryFit = $('exp-fit').value || null;
   const jobs = [{ path: withExt(outPath, ext), settings: { ...base, width, height, fps, fitOverride: primaryFit } }];
   if ($('exp-batch').checked) {
@@ -2272,6 +2485,9 @@ function handleExportQueueEvent(type, job) {
     if (job.status === 'done') {
       queueDrainPending.push(job.path);
       toast(`Export complete — ${job.label}`, 'good', 4200);
+      // Sprint 15B: the GPU encoder failed at runtime and this job was
+      // re-rendered on x264 - tell the user so the slower render is explained.
+      if (job.fallbackWarning) toast(job.fallbackWarning, 'warn', 6500);
     } else if (job.status === 'failed') {
       toast(`Export failed — ${job.label}: ${job.error || 'check the console for ffmpeg details'}`, 'bad', 6500);
     } else if (job.status === 'canceled') {
@@ -2352,6 +2568,13 @@ function wireExport() {
   });
   $('exp-fps').addEventListener('change', updateExportSummary);
   $('exp-quality').addEventListener('change', updateExportSummary);
+  // Sprint 15B: encoder change refilters the preset ladder + parity note.
+  $('exp-encoder').addEventListener('change', () => {
+    refreshEncoderPresetUI();
+    updateEncoderNote();
+    updateExportSummary();
+  });
+  $('exp-preset').addEventListener('change', updateExportSummary);
   $('exp-loudnorm').addEventListener('change', updateExportSummary);
   $('exp-ducking').addEventListener('change', updateExportSummary);
   $('exp-fit').addEventListener('change', updateExportSummary);

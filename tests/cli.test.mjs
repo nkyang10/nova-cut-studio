@@ -1533,3 +1533,286 @@ test('tts reports an unavailable voice as a fallback warning (tolerant)', { time
     try { fs.unlinkSync(out); } catch { /* already gone */ }
   }
 });
+
+// ---------------------------------------------------------------------------
+// Encoder selection on the export surface (Sprint 15B, task-32).
+//
+// HERMETIC STUB STRATEGY: Node >= 20.12 refuses to spawn .bat/.cmd files
+// without a shell (CVE-2024-27980 hardening - spawn returns EINVAL), so a
+// batch-file stub cannot work here. Instead the CLI is spawned with a
+// --require preload hook that patches child_process.spawn BEFORE cli.mjs's
+// ESM graph instantiates: builtin ESM wrappers snapshot the CJS exports at
+// first ESM import, and the preload runs earlier than any ESM module, so both
+// cli.mjs's static `import { spawn }` and encoders.js's lazy dynamic import
+// see the patched spawn. NOVACUT_FFMPEG keeps pointing at a nonexistent
+// binary (this file's existing stubbing pattern): the patched spawn never
+// touches it. Every ffmpeg invocation - the `-encoders` probe and the encode
+// runs - is intercepted, so NO real ffmpeg encode ever runs.
+// ---------------------------------------------------------------------------
+
+const S15_STUB = nodePath.join(TMP, 's15-ffmpeg-stub.cjs');
+// Default `ffmpeg -encoders` fixture: a realistic Windows-essentials-shaped
+// list (NVENC/QSV/AMF compiled in, libx264 software, one audio encoder to
+// exercise the V-flag filter). Individual tests override it via
+// NC_TEST_ENCODERS (e.g. a build without NVENC).
+const S15_ENCODERS_DEFAULT = [
+  'ffmpeg version 6.1.1-essentials_build-www.gyan.dev Copyright (c) 2000-2023 the FFmpeg developers',
+  'Encoders:',
+  '  V.... = Video',
+  '  A.... = Audio',
+  '  ------',
+  '  V....D libx264              libx264 H.264 / AVC / MPEG-4 AVC (codec h264)',
+  '  V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)',
+  '  V....D h264_amf             AMD AMF H.264 Encoder (codec h264)',
+  '  V..... h264_qsv             H.264 Intel Quick Sync (codec h264)',
+  '  A..... aac                  AAC (Advanced Audio Coding)'
+].join('\n');
+fs.writeFileSync(S15_STUB, [
+  "'use strict';",
+  "// S15-B test stub: patches child_process.spawn before cli.mjs loads (via --require).",
+  "const cp = require('child_process');",
+  "const fs = require('fs');",
+  "const { EventEmitter } = require('events');",
+  "const encodersText = process.env.NC_TEST_ENCODERS || '';",
+  "const hwFail = process.env.NC_TEST_HW_FAIL === '1';",
+  "const delayMs = Number(process.env.NC_TEST_DELAY_MS || 0);",
+  "function stubChild(stdoutText, exitCode) {",
+  "  const child = new EventEmitter();",
+  "  child.stdout = new EventEmitter();",
+  "  child.stderr = new EventEmitter();",
+  "  child.kill = () => {};",
+  "  const finish = () => {",
+  "    if (stdoutText) child.stdout.emit('data', Buffer.from(stdoutText));",
+  "    child.emit('close', exitCode);",
+  "  };",
+  "  if (delayMs > 0) setTimeout(finish, delayMs); else setImmediate(finish);",
+  "  return child;",
+  "}",
+  "cp.spawn = function (bin, argv) {",
+  "  const a = Array.isArray(argv) ? argv : [];",
+  "  if (a.includes('-encoders')) return stubChild(encodersText, 0);",
+  "  // encode run: the last argv token is the output path (cli runFfmpeg shape).",
+  "  const outPath = a.length ? a[a.length - 1] : '';",
+  "  const encIdx = a.indexOf('-c:v');",
+  "  const encName = encIdx >= 0 && encIdx + 1 < a.length ? a[encIdx + 1] : '';",
+  "  const failHw = hwFail && encName !== '' && encName !== 'libx264';",
+  "  const failSw = process.env.NC_TEST_FAIL_SW === '1' && encName === 'libx264';",
+  "  if (failHw || failSw) {",
+  "    const child = new EventEmitter();",
+  "    child.stdout = new EventEmitter();",
+  "    child.stderr = new EventEmitter();",
+  "    child.kill = () => {};",
+  "    setImmediate(() => {",
+  "      child.stderr.emit('data', Buffer.from('Error initializing encoder'));",
+  "      child.emit('close', 1);",
+  "    });",
+  "    return child;",
+  "  }",
+  "  try { if (outPath) fs.writeFileSync(outPath, Buffer.alloc(1024, 0x6e)); } catch (e) { /* CLI reports the missing output */ }",
+  "  return stubChild('', 0);",
+  "};"
+].join('\n'));
+// Synthetic project for the encoder tests: one 6s video clip (180 frames at
+// 30fps keeps the benchmark fps arithmetic simple). buildExportArgs only
+// reads the project structure - no ffprobe, no media file access.
+const s15Fixture = (name) => {
+  const p = nodePath.join(TMP, name);
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 's15-encoder-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+          clips: [{ id: 'clip_a', mediaId: 'media_a', start: 0, inPoint: 0, duration: 6, speed: 1, volume: 1, opacity: 1, muted: false,
+            transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+            title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null }] }
+      ],
+      media: [
+        { id: 'media_a', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 30, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }
+      ],
+      subtitles: [],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', opacity: 1, animation: 'none', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+const runStub = (args, envExtra = {}, delayMs = 0) => {
+  const env = {
+    ...process.env,
+    // this file's existing stubbing pattern: binaries that do not exist. The
+    // --require hook replaces child_process.spawn, so nothing touches them.
+    NOVACUT_FFMPEG: nodePath.join(TMP, 'no-such-ffmpeg.exe'),
+    NOVACUT_FFPROBE: nodePath.join(TMP, 'no-such-ffprobe.exe'),
+    NC_TEST_DELAY_MS: String(delayMs),
+    // default probe fixture; envExtra can override (e.g. a build without NVENC)
+    NC_TEST_ENCODERS: S15_ENCODERS_DEFAULT,
+    ...envExtra
+  };
+  const r = spawnSync(process.execPath, ['--require', S15_STUB, CLI, ...args], { encoding: 'utf8', maxBuffer: 1 << 26, env });
+  let json = null; try { json = JSON.parse((r.stdout || '').trim()); } catch {}
+  return { code: r.status, json, stdout: r.stdout, stderr: r.stderr };
+};
+
+test('export --encoder rejects unknown ids with the standard exit-2 error shape', () => {
+  const p = s15Fixture('t-enc-validation.ncproj');
+  const out = nodePath.join(TMP, 'enc-validation.mp4');
+  // unknown id
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'vp9']);
+  assert.equal(r.code, 2, `vp9 must exit 2, got ${r.code}: ${r.stdout}`);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.json.command, 'export');
+  assert.ok(/unknown encoder "vp9"/.test(r.json.error), r.json.error);
+  assert.ok(Array.isArray(r.json.warnings));
+  // real ffmpeg encoder but NOT in the encoders.js catalog -> own message
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'libx265']);
+  assert.equal(r2.code, 2);
+  assert.ok(/not in the encoder catalog/.test(r2.json.error), r2.json.error);
+  const r3 = runStub(['export', '--project', p, '--out', out, '--encoder', 'svt-av1']);
+  assert.equal(r3.code, 2);
+  assert.ok(/not in the encoder catalog/.test(r3.json.error), r3.json.error);
+  // bare flag without a value
+  const r4 = runStub(['export', '--project', p, '--out', out, '--encoder']);
+  assert.equal(r4.code, 2);
+  assert.ok(/requires a value/.test(r4.json.error), r4.json.error);
+  // flag errors fire before the project is even loaded
+  const r5 = runStub(['export', '--out', out, '--encoder', 'vp9']);
+  assert.equal(r5.code, 2);
+});
+
+test('export --encoder-preset validates per encoder family', () => {
+  const p = s15Fixture('t-enc-preset.ncproj');
+  const out = nodePath.join(TMP, 'enc-preset.mp4');
+  const cases = [
+    // [encoder, preset, expected exit code]
+    ['nvenc', 'p5', 0],            // NVENC_PRESETS ladder
+    ['nvenc', 'p9', 2],
+    ['nvenc', 'veryfast', 2],      // not an NVENC preset
+    ['qsv', 'veryslow', 0],        // QSV_PRESETS ladder
+    ['qsv', 'p7', 2],
+    ['h264_amf', 'quality', 0],    // AMF_QUALITIES enum
+    ['h264_amf', 'medium', 2],
+    ['libx264', 'veryslow', 0],    // standard x264 ladder
+    ['libx264', 'p5', 2],
+    ['h264_vaapi', 'fast', 2]      // no preset knob in the encoderArgs shape
+  ];
+  for (const [enc, preset, want] of cases) {
+    const r = runStub(['export', '--project', p, '--out', out, '--encoder', enc, '--encoder-preset', preset],
+      enc === 'h264_vaapi' ? { NC_TEST_ENCODERS: S15_ENCODERS_DEFAULT + '\n  V....D h264_vaapi           H.264/AVC (VAAPI) (codec h264)' } : {});
+    assert.equal(r.code, want, `--encoder ${enc} --encoder-preset ${preset}: want ${want}, got ${r.code}: ${r.stdout} ${r.stderr}`);
+    if (want === 2) {
+      assert.ok(r.json.ok === false && typeof r.json.error === 'string', 'exit-2 shape');
+      assert.ok(/--encoder-preset|not declared|invalid/.test(r.json.error), r.json.error);
+    } else {
+      assert.equal(r.json.ok, true, r.json.error);
+      assert.equal(r.json.data.encoder, enc === 'nvenc' ? 'h264_nvenc' : enc === 'qsv' ? 'h264_qsv' : enc,
+        'the concrete encoder id must be reported');
+    }
+  }
+  // preset without --encoder implies auto (resolves to NVENC on the fixture):
+  // veryfast is not an NVENC preset -> exit 2; p5 is -> exit 0.
+  const rAuto = runStub(['export', '--project', p, '--out', out, '--encoder-preset', 'veryslow']);
+  assert.equal(rAuto.code, 2);
+  assert.ok(/h264_nvenc/.test(rAuto.json.error), rAuto.json.error);
+  const rAutoOk = runStub(['export', '--project', p, '--out', out, '--encoder-preset', 'p5']);
+  assert.equal(rAutoOk.code, 0, rAutoOk.stdout);
+  // bare --encoder-preset without a value
+  const rBare = runStub(['export', '--project', p, '--out', out, '--encoder-preset']);
+  assert.equal(rBare.code, 2);
+});
+
+test('export --benchmark reports the documented shape (stubbed encode)', () => {
+  const p = s15Fixture('t-enc-benchmark.ncproj');
+  const out = nodePath.join(TMP, 'enc-benchmark.mp4');
+  // --encoder auto resolves to the top-ranked HW encoder in the fixture (NVENC),
+  // so the benchmark also exercises the auto path + the speedup estimate.
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'auto', '--benchmark'], {}, 40);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  const d = r.json.data;
+  assert.ok(d.benchmark, 'data.benchmark must exist with --benchmark');
+  assert.deepEqual(Object.keys(d.benchmark).sort(),
+    ['elapsedMs', 'encoder', 'fps', 'sizeBytes', 'speedupVsSoftware'],
+    'benchmark keys are the documented contract');
+  assert.equal(d.benchmark.encoder, 'h264_nvenc', 'auto must resolve to the top-ranked HW encoder');
+  assert.equal(d.encoder, 'h264_nvenc', 'data.encoder reports the concrete id, never "auto"');
+  assert.ok(Number.isFinite(d.benchmark.elapsedMs) && d.benchmark.elapsedMs >= 35,
+    `elapsedMs must reflect the stubbed 40ms delay, got ${d.benchmark.elapsedMs}`);
+  // 6s timeline x 30fps = 180 frames over ~0.04s+ of wall time
+  assert.ok(Number.isFinite(d.benchmark.fps) && d.benchmark.fps > 0, `fps must be positive, got ${d.benchmark.fps}`);
+  assert.equal(d.benchmark.sizeBytes, 1024, 'sizeBytes is the stub output file size');
+  assert.equal(d.benchmark.speedupVsSoftware, 3, 'NVENC estimate from the ranking notes');
+  // without --encoder the export keeps its legacy default (no probe, x264) and
+  // without --benchmark there is no benchmark key
+  const r2 = runStub(['export', '--project', p, '--out', out]);
+  assert.equal(r2.code, 0, r2.stdout);
+  assert.equal(r2.json.data.benchmark, undefined);
+  assert.equal(r2.json.data.encoder, 'libx264', 'no --encoder keeps the software default');
+});
+
+test('export falls back with a warning when the picked HW encoder is unavailable', () => {
+  const p = s15Fixture('t-enc-unavailable.ncproj');
+  const out = nodePath.join(TMP, 'enc-unavailable.mp4');
+  // a build WITHOUT NVENC (AMF + QSV + libx264 only)
+  const noNvenc = [
+    'Encoders:',
+    '  ------',
+    '  V....D libx264              libx264 H.264 / AVC (codec h264)',
+    '  V....D h264_amf             AMD AMF H.264 Encoder (codec h264)',
+    '  V..... h264_qsv             H.264 Intel Quick Sync (codec h264)',
+    '  A..... aac                  AAC (Advanced Audio Coding)'
+  ].join('\n');
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'nvenc'], { NC_TEST_ENCODERS: noNvenc });
+  assert.equal(r.code, 0, `the fallback export must succeed, got ${r.code}: ${r.stdout} ${r.stderr}`);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /h264_nvenc is not compiled into the bundled ffmpeg - falling back to libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  // the export still runs with the software encoder (no benchmark needed)
+  // a preset meant for the missing family is dropped, with its own warning
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'nvenc', '--encoder-preset', 'p5'], { NC_TEST_ENCODERS: noNvenc });
+  assert.equal(r2.code, 0, r2.stdout + r2.stderr);
+  assert.equal(r2.json.data.encoder, 'libx264');
+  assert.ok(r2.json.data.warnings.some(w => /dropped for the libx264 fallback run/.test(w)),
+    JSON.stringify(r2.json.data.warnings));
+  // auto with NO hardware encoders at all: plain software pick, no fallback warning
+  const swOnly = 'Encoders:\n  ------\n  V....D libx264              libx264 H.264 (codec h264)\n  A..... aac                  AAC (codec aac)\n';
+  const r3 = runStub(['export', '--project', p, '--out', out, '--encoder', 'auto'], { NC_TEST_ENCODERS: swOnly });
+  assert.equal(r3.code, 0, r3.stdout + r3.stderr);
+  assert.equal(r3.json.data.encoder, 'libx264');
+  assert.ok(!r3.json.data.warnings.some(w => /falling back|failed at runtime/.test(w)),
+    'auto picking software is not a fallback event: ' + JSON.stringify(r3.json.data.warnings));
+});
+
+test('export runtime-falls-back to libx264 when a HW encoder fails mid-run', () => {
+  // S15 machine reality: QSV/NVENC can be compiled in yet device-less at
+  // runtime - the software fallback must never break the export.
+  const p = s15Fixture('t-enc-runtime-fallback.ncproj');
+  const out = nodePath.join(TMP, 'enc-runtime-fallback.mp4');
+  const r = runStub(['export', '--project', p, '--out', out, '--encoder', 'nvenc', '--benchmark'],
+    { NC_TEST_HW_FAIL: '1' }, 10);
+  assert.equal(r.code, 0, `runtime fallback must keep the export alive, got ${r.code}: ${r.stdout} ${r.stderr}`);
+  assert.equal(r.json.data.encoder, 'libx264');
+  assert.ok(r.json.data.warnings.some(w => /encoder h264_nvenc failed at runtime \(exit 1\).*retried with libx264/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  // the benchmark reports what ACTUALLY encoded (software => speedup 1)
+  assert.equal(r.json.data.benchmark.encoder, 'libx264');
+  assert.equal(r.json.data.benchmark.speedupVsSoftware, 1);
+  // an explicit libx264 run that fails must NOT retry (it is already software)
+  const r2 = runStub(['export', '--project', p, '--out', out, '--encoder', 'libx264'], { NC_TEST_FAIL_SW: '1' });
+  assert.equal(r2.code, 3, 'a software encoder failure is a real external failure');
+  assert.ok(/ffmpeg export failed/.test(r2.json.error), r2.json.error);
+  assert.ok(!/after the hardware-encoder fallback/.test(r2.json.error), r2.json.error);
+});
+
+test('export --encoder is MP4/MOV-only: webm warns and ignores it', () => {
+  const p = s15Fixture('t-enc-webm.ncproj');
+  const out = nodePath.join(TMP, 'enc-webm.webm');
+  const r = runStub(['export', '--project', p, '--out', out, '--format', 'webm', '--encoder', 'nvenc', '--encoder-preset', 'p5']);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.ok(r.json.data.warnings.some(w => /apply to MP4\/MOV only - ignored for --format webm/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  assert.equal(r.json.data.encoder, 'libx264', 'no encoder selection rides in settings for webm');
+});

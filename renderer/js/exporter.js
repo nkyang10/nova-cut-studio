@@ -12,6 +12,13 @@ import {
 import { VOICE_PRESETS } from './validate.js';
 import { keyframeExpr } from './keyframes.js';
 import { buildColorFilters, lutById } from './color.js';
+// Sprint 15B (task-32): encoder argv shapes come from the shipped engine, not
+// from this module - encoderArgs() is the single source of truth for the
+// per-vendor fragments (its header documents the flag choices). HW_PREFERENCE
+// marks the runtime-fallback check in runJob. exporter.js is already an ESM
+// renderer module importing sibling engines, so the import is direct (no
+// mirror needed here; main.js's CJS probe mirror is separate).
+import { encoderArgs, HW_PREFERENCE } from './encoders.js';
 
 const DEFAULT_TITLE = {
   on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
@@ -694,6 +701,70 @@ export const VOICE_PRESET_FILTERS = {
   asmr: 'lowpass=f=12000,acompressor=threshold=-24dB:ratio=2:attack=20:release=300:makeup=2'
 };
 
+// ---------- encoder selection (Sprint 15B, task-32) ----------
+// settings.encoder / settings.encoderPreset ride in the job settings (CLI
+// export flags and the GUI export dialog both populate them). The argv segment
+// itself is built by encoderArgs() from encoders.js; a validated per-family
+// preset then REPLACES the speed-knob token inside that segment. The ladders
+// below are mirrored from renderer/js/encoders.js (NVENC_PRESETS, QSV_PRESETS,
+// AMF_QUALITIES), which keeps the enum truth but does not export its tables;
+// the same tables are mirrored in cli/cli.mjs (validation) and app.js (select
+// options). The libx264 ladder is the standard x264 preset list - encoders.js
+// pins 'medium' and varies CRF only, the ladder is the explicit speed knob the
+// CLI/GUI add on top.
+// >>> encoder preset ladders (kept in sync: renderer/js/encoders.js) >>>
+const ENCODER_PRESET_LADDERS = {
+  h264_nvenc: ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  h264_qsv: ['veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow'],
+  h264_amf: ['speed', 'balanced', 'quality'],
+  libx264: ['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow', 'slower', 'veryslow', 'placebo']
+};
+// The argv flag each family's ladder rides on (AMF's quality knob is -quality,
+// not -preset). Families absent here (h264_vaapi, h264_videotoolbox) have no
+// speed knob in the encoderArgs shape - a preset for them is ignored with a
+// warning. Injection safety: only literals from the ladders above ever replace
+// a token in the segment (encoderArgs output is literal-only, see its header).
+const ENCODER_PRESET_FLAG = {
+  h264_nvenc: '-preset', h264_qsv: '-preset', h264_amf: '-quality', libx264: '-preset'
+};
+
+function applyEncoderPreset(seg, encName, preset, warnings) {
+  const ladder = ENCODER_PRESET_LADDERS[encName];
+  const flag = ENCODER_PRESET_FLAG[encName];
+  if (!ladder || !flag) {
+    warnings.push(`preset "${String(preset).slice(0, 30)}" ignored for ${encName} (no preset knob in the encoder shape)`);
+    return;
+  }
+  if (!ladder.includes(preset)) {
+    warnings.push(`preset "${String(preset).slice(0, 30)}" not declared for ${encName} (expected one of: ${ladder.join('|')})`);
+    return;
+  }
+  const i = seg.indexOf(flag);
+  if (i >= 0 && i + 1 < seg.length) seg[i + 1] = preset; // validated ladder literal only
+}
+// <<< encoder preset ladders <<<
+
+// Resolve settings.encoder/encoderPreset into an argv segment (or null for the
+// legacy default x264 segment). 'auto'/empty means "no selection reached the
+// exporter" - the CLI probe and the GUI catalog resolve auto upstream, and the
+// default x264 segment IS the software fallback, so nothing else to do. An
+// unknown encoder name falls back with a warning: encoderArgs() throws before
+// any value could reach argv, so a bad name can never corrupt the graph.
+function encoderSegment(settings, q, warnings) {
+  const raw = typeof settings.encoder === 'string' ? settings.encoder.trim() : '';
+  if (!raw || raw === 'auto') return null;
+  let seg;
+  try {
+    seg = encoderArgs(raw, q);
+  } catch (err) {
+    warnings.push(`encoder "${raw.slice(0, 40)}" unavailable (${String((err && err.message) || err).slice(0, 120)}) - using default x264`);
+    return null;
+  }
+  const preset = typeof settings.encoderPreset === 'string' ? settings.encoderPreset.trim().toLowerCase() : '';
+  if (preset) applyEncoderPreset(seg, raw, preset, warnings);
+  return seg;
+}
+
 // ---------- main graph builder ----------
 export function buildExportArgs(project, settings, outPath, opts = {}) {
   const warnings = Array.isArray(opts.warnings) ? opts.warnings : [];
@@ -1253,13 +1324,23 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
   const mp3Br = { high: '320k', medium: '192k', low: '128k' };
   let codecArgs;
   if (fmt === 'webm') {
+    // H.264 encoder selection is MP4/MOV-only (VP9 owns webm here).
+    if (typeof settings.encoder === 'string' && settings.encoder.trim() && settings.encoder.trim() !== 'auto') {
+      warnings.push(`--encoder "${settings.encoder.trim().slice(0, 40)}" applies to MP4/MOV only - ignored for webm`);
+    }
     codecArgs = ['-c:v', 'libvpx-vp9', '-crf', String(webmCrf[q] || 32), '-b:v', '0', '-c:a', 'libopus', '-b:a', '192k'];
   } else if (fmt === 'mp3') {
     codecArgs = ['-c:a', 'libmp3lame', '-b:a', mp3Br[q] || '320k'];
   } else if (fmt === 'wav') {
     codecArgs = ['-c:a', 'pcm_s16le'];
   } else {
-    codecArgs = ['-c:v', 'libx264', '-preset', 'medium', '-crf', String(crfMap[q] || 21),
+    // mp4/mov: encoder selection (Sprint 15B). encoderSegment() returns the
+    // encoders.js argv fragment (+ validated preset override) or null for the
+    // legacy default. Container-level flags (-pix_fmt, audio codec, -movflags)
+    // stay with the exporter per the encoders.js quality contract.
+    const seg = encoderSegment(settings, q, warnings);
+    const encoderPart = seg || ['-c:v', 'libx264', '-preset', 'medium', '-crf', String(crfMap[q] || 21)];
+    codecArgs = [...encoderPart,
       '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'];
   }
   const filterScript = chains.join(';');
@@ -1414,6 +1495,9 @@ async function pumpQueue() {
       } else if (result.ok) {
         job.status = 'done';
         job.pct = 100;
+        // Sprint 15B: a hardware-encoder runtime fallback re-rendered this job
+        // on x264; carry the warning so the UI can tell the user.
+        if (result.fallbackWarning) job.fallbackWarning = result.fallbackWarning;
       } else {
         job.status = 'failed';
         job.error = result.error || 'ffmpeg failed';
@@ -1458,6 +1542,34 @@ async function runJob(job) {
     const result = await window.api.startExport(args, total, filterScript);
     if (result.canceled) return { ok: false, canceled: true };
     if (result.code === 0) return { ok: true };
+    // Sprint 15B runtime fallback (mirrors the CLI job loop): a hardware
+    // encoder that fails to initialise at runtime (device-less QSV, driver
+    // issues, absent GPU) must never break the export. Rebuild the graph once
+    // with libx264 and retry; surface a warning so the user knows the render
+    // landed on software. If the software retry also fails, that error is the
+    // real external failure and surfaces below.
+    const encName = typeof job.settings.encoder === 'string' ? job.settings.encoder : '';
+    if (encName && HW_PREFERENCE.includes(encName)) {
+      const fbWarning = `encoder ${encName} failed at runtime (exit ${result.code}) - re-rendered with x264 (CPU)`;
+      console.warn('[export]', fbWarning);
+      if (job.cancelRequested) return { ok: false, canceled: true };
+      const fallbackSettings = { ...job.settings, encoder: 'libx264' };
+      delete fallbackSettings.encoderPreset;
+      const retry = buildExportArgs(state.project, fallbackSettings, job.path, {
+        textFiles: prep.files || {},
+        warnings,
+        fontDir: fontDirCache || ''
+      });
+      const retryResult = await window.api.startExport(retry.args, retry.total, retry.filterScript);
+      if (retryResult.canceled) return { ok: false, canceled: true };
+      if (retryResult.code === 0) return { ok: true, fallbackWarning: fbWarning };
+      if (retryResult.stderr) console.error('FFMPEG STDERR:', retryResult.stderr);
+      return {
+        ok: false,
+        error: `encoder ${encName} failed at runtime and the x264 retry also failed (exit ${retryResult.code})`,
+        stderr: retryResult.stderr
+      };
+    }
     if (result.stderr) console.error('FFMPEG STDERR:', result.stderr);
     return { ok: false, error: result.error || `ffmpeg exit ${result.code}`, stderr: result.stderr };
   } finally {

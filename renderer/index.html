@@ -466,6 +466,19 @@
             <option value="low">Small file (CRF 26)</option>
           </select>
         </div>
+        <!-- Sprint 15B (GPU &amp; Performance): encoder selection. Options are
+             populated at runtime from the media:encoders IPC probe; the static
+             Auto/x264 pair is the graceful state when the probe fails. -->
+        <div class="prop-row" id="exp-encoder-row"><label>Encoder</label>
+          <select id="exp-encoder">
+            <option value="auto" selected>Auto (best available)</option>
+            <option value="libx264">x264 (CPU) - maximum compatibility</option>
+          </select>
+        </div>
+        <div class="prop-row hidden" id="exp-preset-row"><label>Encoder preset</label>
+          <select id="exp-preset"></select>
+        </div>
+        <div class="export-hint hidden" id="exp-encoder-note"></div>
       </div>
       <div class="export-right">
         <div class="export-targets-head">Finishing touches</div>
