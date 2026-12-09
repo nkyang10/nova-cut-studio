@@ -72,6 +72,10 @@
            weekly bundle (masters + verticals + subs variants). Placed
            export-adjacent: it is the batch twin of the ⬆ Export button. -->
       <button id="btn-publishpack" class="tbtn cute" data-i18n="toolbar.publishpack" data-i18n-title="toolbar.publishpack.title" title="Publish pack — render the whole weekly bundle in one click (masters + verticals + subs variants)">📦 Publish pack</button>
+      <!-- Sprint 55B (task-98): Batch from data - one CSV row = one variation
+           of the selected template/recipe, queued as its own render job.
+           Placed export-adjacent: it is the batch twin of 📦 Publish pack. -->
+      <button id="btn-batch" class="tbtn cute" data-i18n="toolbar.batch" data-i18n-title="toolbar.batch.title" title="Batch from data — one CSV row = one variation of the selected template/recipe, queued as its own render job">📊 Batch from data</button>
       <button id="btn-format" class="format-chip" data-i18n-title="toolbar.format.title" title="Change the video format / aspect ratio">16:9 · YouTube</button>
       <button id="btn-export" class="tbtn export" data-i18n="toolbar.export" data-i18n-title="toolbar.export.title" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
@@ -1266,6 +1270,65 @@
     <div class="modal-actions">
       <button id="pp-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
       <button id="pp-queue" class="tbtn accent big" data-i18n="publishpack.queue">📦 Queue pack</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= BATCH FROM DATA (Sprint 55B): CSV-driven variation rendering ======= -->
+<div id="batch-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="batch.aria" aria-label="Batch from data">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="batch.title">📊 Batch from data</span> <button id="bt-close" class="mini close" data-i18n-aria="batch.close.aria" data-i18n-title="batch.close.title" aria-label="Close batch dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body bt-body">
+      <div class="bt-left">
+        <div class="export-targets-head" id="lbl-bt-source" data-i18n="batch.source.head">CSV data source</div>
+        <!-- House file-read pattern (S12-B word-timings precedent): the
+             project picker (All-Files escape hatch) + the text-read IPC fill
+             the paste box, which stays the single source of truth. -->
+        <div class="bt-csv-row">
+          <button id="bt-browse" class="mini pill" data-i18n="batch.source.browse" data-i18n-title="batch.source.browse.title" aria-label="Browse for a CSV file" title="Pick a .csv file (the picker also lists all files)">📂 Browse…</button>
+          <span id="bt-csvmeta" class="sh-fit-note" aria-live="polite"></span>
+        </div>
+        <textarea id="bt-csv" rows="6" spellcheck="false" data-i18n-ph="batch.source.ph" data-i18n-aria="batch.source.aria" aria-label="CSV data" placeholder="…or paste CSV here — first line is the header, e.g. text,duration,palette"></textarea>
+        <div class="export-targets-head" id="lbl-bt-kind" data-i18n="batch.kind.head">Template / recipe</div>
+        <!-- Source chips are JS-built (renderBatchSourceChips): the S16
+             TEMPLATE_CATALOG entries + the built-in recipes. -->
+        <div id="bt-source-chips" class="sh-fit-chips" role="group" aria-labelledby="lbl-bt-kind"></div>
+        <div id="bt-source-note" class="sh-fit-note" aria-live="polite"></div>
+        <div class="export-targets-head" data-i18n="batch.map.head">Column mapping</div>
+        <div class="sh-fit-note" data-i18n="batch.map.hint">Map each field to a CSV column (matched automatically when the names line up).</div>
+        <!-- Mapping rows are JS-built (renderBatchMapping): one row per source
+             field (the engine's BATCH_TEMPLATE_FIELDS / BATCH_RECIPE_PATCH_FIELDS
+             registries) + a select over the detected CSV headers. -->
+        <div id="bt-mapping" class="bt-mapping"></div>
+      </div>
+      <div class="bt-right">
+        <div class="export-targets-head" data-i18n="batch.preview.head">Variation preview</div>
+        <div class="bt-preview-controls">
+          <label id="lbl-bt-preview-n" for="bt-preview-n" data-i18n="batch.preview.n.label">Show first</label>
+          <input type="number" id="bt-preview-n" min="1" max="50" value="5" data-i18n-aria="batch.preview.n.aria" aria-label="Number of variations to preview">
+        </div>
+        <!-- Preview rows are JS-built (renderBatchPreview) from
+             previewVariations: row badge + CSV line reference + the row's
+             fields and the mapped params the appliers will receive. -->
+        <div id="bt-preview" class="bt-preview" role="list"></div>
+        <!-- Warnings ride the house export-summary class: the engine's
+             missing-column refusal + junk-row skips surface verbatim. -->
+        <div id="bt-warnings" class="export-summary" aria-live="polite"></div>
+        <div class="export-targets-head" data-i18n="batch.output.head">Output</div>
+        <div class="prop-row"><label id="lbl-bt-basename" for="bt-basename" data-i18n="batch.basename.label">File name prefix</label>
+          <input type="text" id="bt-basename" data-i18n-ph="batch.basename.ph" data-i18n-aria="batch.basename.aria" aria-label="File name prefix" placeholder="defaults to the project name">
+        </div>
+        <div class="prop-row"><label id="lbl-bt-namefield" for="bt-namefield" data-i18n="batch.namefield.label">Row name field</label>
+          <!-- Options are JS-built (renderBatchNameFieldOptions) from the
+               detected headers: the variationQueueSpec nameField suffix. -->
+          <select id="bt-namefield" data-i18n-aria="batch.namefield.aria" aria-label="CSV column used for the output file name suffix"></select>
+        </div>
+        <div id="bt-output" class="export-hint" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="bt-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="bt-queue" class="tbtn accent big" data-i18n="batch.queue">📊 Queue batch</button>
     </div>
   </div>
 </div>

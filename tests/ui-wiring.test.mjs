@@ -3058,3 +3058,195 @@ test('S54-B: ?dev=1 hooks expose the engine session + the library for automation
   assert.match(dev[1], /getMacroLibrary: \(\) => macroLibrary\.map/, 'the library read hook rides');
   assert.match(dev[1], /getMacroRecordingAnchor: \(\) =>/, 'the anchor snapshot hook rides');
 });
+
+// ---------- Sprint 55B (task-98): Batch-from-data GUI ----------
+// Pins for the S55-B surface on top of the S55-A engine (batch.js stays
+// READ-ONLY): the export-adjacent toolbar button + dialog, the CSV input
+// (house file-read pattern + paste), the S16 template/recipe selector, the
+// column-mapping UI over the detected headers, the first-N preview +
+// warnings surface, the per-row queue integration through the S53-B funnel,
+// the applier composition (template build / recipe executeRecipe), i18n +
+// help row + README bullet and the ?dev=1 hooks.
+
+test('S55-B: the batch dialog rides the export-adjacent placement with the full surface set', () => {
+  for (const id of ['batch-modal', 'btn-batch', 'bt-close', 'bt-cancel', 'bt-queue', 'bt-browse', 'bt-csv', 'bt-csvmeta', 'bt-source-chips', 'bt-source-note', 'bt-mapping', 'bt-preview-n', 'bt-preview', 'bt-warnings', 'bt-basename', 'bt-namefield', 'bt-output']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // PLACEMENT DECISION (documented): the toolbar button sits right after
+  // 📦 Publish pack (export-adjacent batch family); the dialog follows
+  // #publishpack-modal (the S31-B/S37-B dialog precedent).
+  const ppBtn = html.indexOf('id="btn-publishpack"');
+  const btBtn = html.indexOf('id="btn-batch"');
+  const expBtn = html.indexOf('id="btn-export"');
+  assert.ok(ppBtn > 0 && ppBtn < btBtn && btBtn < expBtn, 'the batch button sits export-adjacent (after publish pack, before export)');
+  const ppModal = html.indexOf('id="publishpack-modal"');
+  const btModal = html.indexOf('id="batch-modal"');
+  const findModal = html.indexOf('id="find-modal"');
+  assert.ok(ppModal > 0 && ppModal < btModal && btModal < findModal, 'the dialog follows #publishpack-modal');
+  // a11y: the dialog announces as a dialog; the live surfaces announce
+  assert.match(html, /id="batch-modal" class="modal hidden" role="dialog" aria-modal="true"/);
+  assert.match(html, /id="bt-csvmeta" class="sh-fit-note" aria-live="polite"/);
+  assert.match(html, /id="bt-warnings" class="export-summary" aria-live="polite"/);
+  assert.match(html, /id="bt-preview" class="bt-preview" role="list"/);
+  // the Esc sweep closes it (the house sweep precedent)
+  assert.match(appJs, /\$\('batch-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 55B/);
+  // the locale switch re-renders the JS-built dialog surfaces (house subscriber)
+  assert.match(appJs, /if \(btModal && !btModal\.classList\.contains\('hidden'\)\) \{\r?\n      renderBatchSourceChips\(\);/);
+  // css: two-pane grid + mapping rows + preview rows are styled
+  assert.match(css, /\.bt-body \{ display: grid;/);
+  assert.match(css, /\.bt-map-row \{/);
+  assert.match(css, /\.bt-preview-row \{/);
+  assert.match(css, /@media \(max-width: 900px\) \{ \.bt-body \{ grid-template-columns: 1fr; \} \}/);
+});
+
+test('S55-B: app.js imports the S55-A engine + the S16 recipe applier and wires the dialog', () => {
+  assert.match(appJs, /import \{[\s\S]*?parseCsv, buildBatchSpec, previewVariations, variationQueueSpec,[\s\S]*?BATCH_TEMPLATE_FIELDS, BATCH_RECIPE_PATCH_FIELDS[\s\S]*?\} from '\.\/batch\.js';/,
+    'the engine import must stand');
+  assert.match(appJs, /import \{ executeRecipe, BUILTIN_RECIPES \} from '\.\/recipes\.js';/,
+    'the recipe applier + built-in recipe registry ride the import');
+  assert.match(appJs, /wireBatch\(\);\s*\/\/ Sprint 55B \(task-98\)/, 'boot() wires the dialog');
+});
+
+test('S55-B: the CSV input rides the house file-read pattern + the paste box', () => {
+  // 📂 Browse: the S12-B word-timings precedent - the project picker (the
+  // All-Files escape hatch a CSV needs; the media dialog filters non-media
+  // extensions out) + the text-read IPC
+  assert.match(appJs, /async function batchBrowseCsv\(\) \{/);
+  assert.match(appJs, /p = await window\.api\.openProjectDialog\(\);/);
+  assert.match(appJs, /const text = await window\.api\.readProject\(p\);/);
+  assert.match(appJs, /\$\('bt-csv'\)\.value = typeof text === 'string' \? text : '';/);
+  // the paste textarea is the single source of truth; input recomputes live
+  assert.match(appJs, /\$\('bt-csv'\)\.addEventListener\('input', bsRecompute\);/);
+  assert.match(appJs, /function bsCsvText\(\)/);
+});
+
+test('S55-B: the template/recipe selector + column-mapping UI ride the engine registries', () => {
+  // the selector surface: TEMPLATE_CATALOG + BUILTIN_RECIPES (S16)
+  assert.match(appJs, /function bsSources\(\) \{/);
+  assert.match(appJs, /for \(const t of TEMPLATE_CATALOG\) \{/);
+  assert.match(appJs, /for \(const \[rid, r\] of Object\.entries\(BUILTIN_RECIPES\)\) \{/);
+  // the mapping rows ride the engine's field registries - the GUI never
+  // invents a field list
+  assert.match(appJs, /return s\.kind === 'template' \? BATCH_TEMPLATE_FIELDS\.slice\(\) : Object\.keys\(BATCH_RECIPE_PATCH_FIELDS\);/);
+  // one row per field: label + a select over the detected headers
+  assert.match(appJs, /function renderBatchMapping\(\) \{/);
+  assert.match(appJs, /const headers = parseCsv\(bsCsvText\(\)\)\.headers;/);
+  assert.match(appJs, /ignore\.textContent = t\('batch\.map\.ignore'\);/);
+  // auto-match: an unmapped field picks a case-insensitive header match; a
+  // valid user pick is never overwritten
+  assert.match(appJs, /function bsAutoMapHeaders\(headers\) \{/);
+  assert.match(appJs, /if \(cur && headers\.includes\(cur\)\) continue;/);
+  // the mapping object the engine consumes drops empty picks
+  assert.match(appJs, /function bsMappingObj\(\) \{/);
+  assert.match(appJs, /bsLastSpec = src\s*\n\s*\? buildBatchSpec\(src\.kind === 'template' \? src\.template : src\.recipe, parsed, bsMappingObj\(\)\)/);
+});
+
+test('S55-B: the preview + warnings surface rides previewVariations + the engine warnings', () => {
+  assert.match(appJs, /function renderBatchPreview\(\) \{/);
+  assert.match(appJs, /const rows = previewVariations\(bsLastSpec, n\);/);
+  // the row badge + the CSV line reference (rowIndex/line per the engine)
+  assert.match(appJs, /lineRef\.textContent = t\('batch\.preview\.row', \{ n: v\.rowIndex \+ 1, line: v\.line \}\);/);
+  // the fields + the mapped params the appliers will receive ride as chips
+  assert.match(appJs, /const fieldKeys = Object\.keys\(v\.fields \|\| \{\}\);/);
+  assert.match(appJs, /const pk = Object\.keys\(v\.params \|\| \{\}\);/);
+  // warnings render verbatim (the missing-column refusal + junk-row skips)
+  assert.match(appJs, /function renderBatchWarnings\(warnings\) \{/);
+  assert.match(appJs, /line\.textContent = t\('batch\.warnline', \{ w \}\);/);
+  // the queue button gates on the spec's variation count
+  assert.match(appJs, /if \(q\) q\.disabled = !bsLastSpec\.variations\.length;/);
+});
+
+test('S55-B: queue integration - one job per row through the S53-B funnel (choice documented)', () => {
+  // the funnel, not the raw enqueueExports: S53-B's "every app-side enqueue
+  // rides the funnel" stance + the variationQueueSpec S8 { label, path,
+  // settings } shape (the engine's own additive glue helper)
+  assert.match(appJs, /const qSpec = variationQueueSpec\(variation, \{/);
+  assert.match(appJs, /enqueueQueueJobs\(specs\); \/\/ Sprint 53B \(task-96\): the v2 funnel/);
+  // one job per row: each spec rides its per-row project snapshot
+  assert.match(appJs, /qSpec\.project = snapshot; \/\/ the per-row variation rides the job snapshot/);
+  // the documented choice stands in the section header
+  assert.match(appJs, /QUEUE INTEGRATION CHOICE \(documented\): the S53-B funnel enqueueQueueJobs\(\)/);
+  // output dir: the export-dialog pattern (the picked dir + the ask fallback)
+  assert.match(appJs, /let dir = ppPickedDir\(\);/);
+  assert.match(appJs, /const picked = await window\.api\.exportDialog\('batch\.mp4'\);/);
+  // the queue-time settings ride the export dialog state (variationQueueSpec
+  // contract: the GUI supplies geometry/fps/quality, the engine never invents
+  // encode settings)
+  assert.match(appJs, /const fps = fpsForExport\(\);/);
+  assert.match(appJs, /const enc = selectedEncoderForExport\(\);/);
+  assert.match(appJs, /quality: 'high', format: 'mp4', loudnorm, ducking,/);
+  // the row-name suffix rides the name-field select (variationQueueSpec opts)
+  assert.match(appJs, /baseName, nameField: nameField \|\| null, format: 'mp4', dir, settings/);
+});
+
+test('S55-B: the per-row application composes with the template/recipe appliers', () => {
+  // template kind: the SAME buildTemplate call as the one-off dialog, fed
+  // variation.params (the engine's build() opts shape mirror)
+  assert.match(appJs, /const plan = buildTemplate\(tpl\.id, variation\.params\);/);
+  // card clips ride the house card pipeline (drawCard -> saveCard ->
+  // importMedia -> clip-on-track)
+  assert.match(appJs, /const dataUrl = drawCard\(item\.cardOpts\);/);
+  assert.match(appJs, /const p = await window\.api\.saveCard\(dataUrl, cardFileName\(item\.cardOpts\.title\)\);/);
+  assert.match(appJs, /const \[media\] = await importMedia\(\[p\]\);/);
+  // overlay clips: the two-phase lower-third precedent reproduced
+  // snapshot-locally (the live splitClipAt pushes history + resolves the LIVE
+  // project, so the batch reproduces the cut on the detached track)
+  assert.match(appJs, /function batchSplitSnapshotClip\(track, clip, t\) \{/);
+  assert.match(appJs, /Object\.assign\(piece\.title, overlayClips\[i\]\.titlePatch \|\| \{\}\);/);
+  // recipe kind: executeRecipe with the projectApi props fan-out - the
+  // engine header's contract (run('props', { scope: 'all', ...patch }))
+  assert.match(appJs, /const res = await executeRecipe\(projectApi, rowRecipe\);/);
+  assert.match(appJs, /if \(op === 'props'\) return batchPropsFanout\(snapshot,/);
+  assert.match(appJs, /steps\[idx\] = \{ \.\.\.steps\[idx\], args: \{ \.\.\.steps\[idx\]\.args, scope: 'all', \.\.\.params \} \};/);
+  // the props fan-out mirrors the CLI buildPropsPatch field map
+  assert.match(appJs, /if \(args\['fade-in'\] !== undefined\) patch\.push\(\['fadeIn', num\(args\['fade-in'\]\)\]\);/);
+  assert.match(appJs, /if \(args\.scale !== undefined\) patch\.push\(\['transform\.scale', num\(args\.scale\)\]\);/);
+  // the snapshot base: clips cloned per row (the 24B in-flight contract)
+  assert.match(appJs, /function batchBaseSnapshot\(\) \{/);
+  assert.match(appJs, /clips: \(Array\.isArray\(tr\.clips\) \? tr\.clips : \[\]\)\.map\(batchCloneClip\)/);
+});
+
+test('S55-B: i18n - the batch keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'toolbar.batch', 'toolbar.batch.title', 'batch.aria', 'batch.title',
+    'batch.close.aria', 'batch.close.title', 'batch.source.head', 'batch.source.browse',
+    'batch.source.browse.title', 'batch.source.ph', 'batch.source.aria',
+    'batch.csv.meta', 'batch.csv.empty', 'batch.kind.head', 'batch.map.head',
+    'batch.map.hint', 'batch.map.ignore', 'batch.map.field.aria',
+    'batch.preview.head', 'batch.preview.n.label', 'batch.preview.n.aria',
+    'batch.preview.empty', 'batch.preview.row', 'batch.preview.noparams',
+    'batch.warnings.head', 'batch.warnline', 'batch.output.head',
+    'batch.basename.label', 'batch.basename.ph', 'batch.basename.aria',
+    'batch.namefield.label', 'batch.namefield.rownum', 'batch.namefield.aria',
+    'batch.output.dir', 'batch.output.ask', 'batch.queue', 'batch.queue.none',
+    'batch.queue.one', 'batch.queue.many', 'batch.queue.status', 'batch.nooutput',
+    'batch.readfail', 'batch.row.noclip', 'batch.row.skipbad', 'batch.row.fail',
+    'batch.rows.more', 'batch.overlay.nofound', 'batch.card.importfail',
+    'batch.card.createfail', 'batch.props.bgmedia.missing', 'batch.props.lockedtrack',
+    'batch.props.noclips', 'batch.recipe.stepfail', 'batch.recipe.opsskipped',
+    'help.row.batch', 'help.row.batch.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'batch\.queue': '📊 加入队列'/);
+  assert.match(i18nJs, /'batch\.preview\.row': '第 \{n\} 行 · 文件第 \{line\} 行'/);
+  assert.notEqual(i18nJs.match(/'toolbar\.batch': '([^']+)'/g)[1], "'toolbar.batch': '📊 Batch from data'");
+  // the help modal grows the batch row
+  assert.match(appJs, /\[t\('help\.row\.batch'\), t\('help\.row\.batch\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Batch from data \(S55-B\)/, 'the README bullet stands');
+});
+
+test('S55-B: ?dev=1 hooks expose the batch session for automation parity', () => {
+  // the hooks live inside the __novacut block (the devParam gate above it)
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  assert.match(dev[1], /openBatch, closeBatch, queueBatch,/, 'the GUI entry points ride');
+  assert.match(dev[1], /getBatchSpec: \(\) => bsLastSpec,/, 'the spec snapshot hook rides');
+  assert.match(dev[1], /getBatchSource: \(\) => bsSourceId,/, 'the source hook rides');
+  assert.match(dev[1], /getBatchMapping: \(\) => \(\{ \.\.\.bsMapping \}\),/, 'the mapping hook rides');
+});

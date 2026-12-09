@@ -2913,3 +2913,82 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .macro-row-anchor { flex: none; font-size: 11px; }
 .macro-row-actions { display: flex; gap: 4px; flex: none; }
+
+/* ---- Sprint 55B (task-98): batch-from-data dialog (#batch-modal) ----
+   Two-pane grid on the publish-pack/find-moment precedent: source + mapping
+   left, preview + warnings + output right. Chips ride .sh-fit-chips, notes
+   .sh-fit-note, warnings .export-summary, rows .prop-row (house classes). */
+.bt-body { display: grid; grid-template-columns: 1fr 1.1fr; gap: 22px; }
+.bt-left, .bt-right { min-width: 0; }
+.bt-left .export-targets-head, .bt-right .export-targets-head { margin-top: 13px; }
+.bt-left .export-targets-head:first-child, .bt-right .export-targets-head:first-child { margin-top: 0; }
+/* CSV browse row + paste box */
+.bt-csv-row { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.bt-csv-row .sh-fit-note { margin-top: 0; }
+#bt-csv {
+  width: 100%; box-sizing: border-box; margin-top: 7px;
+  font-family: 'Consolas', 'Menlo', monospace; font-size: 11.5px; line-height: 1.5;
+  padding: 7px 9px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+  resize: vertical;
+}
+#bt-csv:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+/* column-mapping rows: field label + CSV-column select */
+.bt-mapping { display: flex; flex-direction: column; gap: 5px; margin-top: 6px; }
+.bt-map-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  gap: 8px; align-items: center;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 4px 8px;
+}
+.bt-map-label {
+  font-size: 11.5px; font-weight: 800; color: var(--nc-text); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: 'Consolas', 'Menlo', monospace;
+}
+.bt-map-select {
+  min-width: 0; font-family: inherit; font-size: 11.5px; font-weight: 700;
+  padding: 4px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+.bt-map-select:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+/* preview controls + rows (the pp-preview precedent: badge + content) */
+.bt-preview-controls { display: flex; align-items: center; gap: 7px; margin-top: 6px; font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); }
+.bt-preview-controls input {
+  width: 56px; font-family: inherit; font-size: 11.5px; font-weight: 700;
+  padding: 4px 6px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+.bt-preview-controls input:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+.bt-preview {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 6px;
+  max-height: 240px; overflow-y: auto;
+}
+.bt-preview-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1fr);
+  gap: 7px; align-items: baseline;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 5px 8px;
+}
+.bt-preview-order {
+  font-size: 10px; font-weight: 800; color: var(--nc-accent);
+  background: var(--blush-50); border-radius: 999px; text-align: center;
+  padding: 1px 0; font-variant-numeric: tabular-nums;
+}
+.bt-preview-main { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.bt-preview-line {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-accent);
+  font-variant-numeric: tabular-nums;
+}
+.bt-preview-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.bt-preview-chip {
+  font-size: 10px; font-weight: 700; color: var(--nc-text-muted);
+  background: var(--blush-50); border: 1px solid var(--nc-border);
+  border-radius: 999px; padding: 0 7px; line-height: 1.6;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: 'Consolas', 'Menlo', monospace;
+}
+.bt-preview-param { color: #276749; background: #E6F6EC; border-color: #B7E4C7; }
+.bt-preview-param-none { color: var(--nc-text-muted); }
+.bt-preview-empty { font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); padding: 6px 2px; }
+@media (max-width: 900px) { .bt-body { grid-template-columns: 1fr; } }

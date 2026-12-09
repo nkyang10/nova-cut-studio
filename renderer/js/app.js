@@ -56,7 +56,7 @@ import {
   planRemovedClipIds, clampSelectionRange, computeChipWindow,
   bulkTimingTargets, runBulkEstimation, hitsToCueIndexes
 } from './transcript.js';
-import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
+import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, FIT_IDS, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -208,6 +208,16 @@ import {
 import {
   QUEUE_PRIORITIES, normalizePriority, orderJobs, resolveDependencies, blockedBy
 } from './queueModel.js';
+// Sprint 55B (task-98): the S55-A Batch-from-data engine (READ-ONLY) + the
+// S16 recipe surface the batch selector feeds. batch.js is pure ESM (its only
+// imports are templates.js / recipes.js / util.js - no cycles); recipes.js is
+// the shipped recipe engine whose executeRecipe is THE recipe applier the
+// batch rows compose with (deliverable 3).
+import {
+  parseCsv, buildBatchSpec, previewVariations, variationQueueSpec,
+  BATCH_TEMPLATE_FIELDS, BATCH_RECIPE_PATCH_FIELDS
+} from './batch.js';
+import { executeRecipe, BUILTIN_RECIPES } from './recipes.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -3417,6 +3427,18 @@ function wireLocale() {
     // Sprint 53B (task-96): the queue dock rows (priority selects, dep
     // chips, waiting hints, cycle banner) are t()-driven JS-built DOM too.
     if (!$('export-queue').classList.contains('hidden')) renderQueueDock();
+    // Sprint 55B (task-98): the batch dialog's JS-built surfaces (source
+    // chips, mapping rows, preview, name-field options) are t()-driven too -
+    // re-render them when the locale switches with the dialog open (the CSV
+    // text + mapping picks survive in bsMapping).
+    const btModal = $('batch-modal');
+    if (btModal && !btModal.classList.contains('hidden')) {
+      renderBatchSourceChips();
+      renderBatchSourceNote();
+      renderBatchMapping();
+      renderBatchNameFieldOptions(parseCsv(bsCsvText()).headers);
+      bsRecompute();
+    }
     // Sprint 54B (task-97): the macro card's list rows + state text are
     // t()-driven JS-built DOM too - re-render them on locale switch.
     renderMacroList();
@@ -14425,6 +14447,8 @@ function openHelp() {
       [t('help.row.asr'), t('help.row.asr.keys')],
       // Sprint 37B: spoken-word footage search (Find moment dialog)
       [t('help.row.findmoment'), t('help.row.findmoment.keys')],
+      // Sprint 55B (task-98): batch from data (CSV-driven variations)
+      [t('help.row.batch'), t('help.row.batch.keys')],
       // Sprint 38B: beat-synced cutting GUI (snap-to-beats + auto-montage to beat)
       [t('help.row.snapbeats'), t('help.row.snapbeats.keys')],
       [t('help.row.bsmontage'), t('help.row.bsmontage.keys')],
@@ -14820,6 +14844,775 @@ function trCleanFillers() {
   trSession.selection = null;
   trSession.anchor = null;
   trRefresh();
+}
+
+// ---------- Sprint 55B (task-98): BATCH FROM DATA GUI ----------
+// The GUI half of the S55-A Batch-from-data engine (batch.js): the "📊 Batch
+// from data" toolbar button turns ONE CSV/spreadsheet export into N variations
+// of the selected template/recipe and queues one render job per row. Research
+// N35: GenBatch/FluxNote "spreadsheet as a database" + BatchEdits "apply one
+// style to all, per-row values" - one CSV row = one variation, and the
+// EXISTING template/recipe appliers do the actual per-row work.
+//
+// HOUSE PLACEMENT (documented): the toolbar button sits export-adjacent,
+// right after 📦 Publish pack (it is the batch twin of 📦 Publish pack /
+// ⬆ Export - the batch-render family). The dialog #batch-modal follows
+// #publishpack-modal in index.html on the S31-B/S37-B precedent: two-pane
+// grid (source + mapping left, preview + warnings + output right), JS-built
+// chips/rows, live recompute, modal-actions with Cancel + the queue button.
+//
+// CSV INPUT (house file-read pattern): 📂 Browse rides
+// window.api.openProjectDialog + window.api.readProject - the S12-B
+// word-timings precedent (the media dialog filters non-media extensions out;
+// the project picker carries the All-Files escape hatch a CSV needs, and
+// readProject is the app's plain text-read IPC). The paste textarea is the
+// single source of truth; browsing fills it. Every recompute runs the engine
+// (parseCsv -> buildBatchSpec -> previewVariations) so headers/warnings/
+// variations stay live.
+//
+// QUEUE INTEGRATION CHOICE (documented): the S53-B funnel enqueueQueueJobs(),
+// NOT the raw S8 enqueueExports. S53-B established that EVERY app-side
+// enqueue rides the funnel (priority + dependsOn meta, the serial gate, the
+// cycle contract - see the S53-B header above), and the closest precedents
+// (exportAllShorts, queuePublishPack) both ride it. The funnel is
+// template/recipe-agnostic: it takes exactly the S8 { label, path, settings }
+// shape variationQueueSpec produces, plus the optional per-job project
+// snapshot - which is what a batch row needs: one job per row, the timeline
+// untouched, the S24-B/S32-B per-job-snapshot pattern.
+//
+// PER-ROW APPLICATION (deliverable 3 - the engine's contract): the GUI FEEDS
+// variation.params to the EXISTING appliers, never replaces them:
+//   - template kind: buildTemplate(tpl.id, variation.params) -> plan (the
+//     SAME applier call as the one-off Templates dialog), then the plan rides
+//     the row snapshot: card clips go drawCard -> saveCard -> importMedia ->
+//     clip-on-track (the house card pipeline; outro lands at the timeline
+//     end - the batch twin of the Templates dialog's at-end convention),
+//     overlay clips patch clip.title of the footage under the window (the
+//     two-phase lower-third precedent; the split is reproduced
+//     snapshot-locally by batchSplitSnapshotClip because store.splitClipAt
+//     pushes history and resolves tracks against the LIVE project).
+//   - recipe kind: executeRecipe(projectApi, rowRecipe) (recipes.js) with a
+//     projectApi whose run('props', { scope: 'all', ...params }) fans the
+//     coerced patch out to every unlocked clip - the CLI's props scope:"all"
+//     semantics (buildPropsPatch field map) mirrored onto the snapshot. Ops
+//     the GUI batch cannot run are announced ONCE per batch (the recipe's
+//     non-props steps do not replay per row - the per-row work IS the props
+//     patch, the BatchEdits pattern).
+//   - Output: one variation -> one queue job via variationQueueSpec +
+//     spec.project = the per-row snapshot (exporter.js renders job.project
+//     exactly like any other job).
+
+let bsSourceId = null;    // 'tpl:<id>' | 'rec:<id>' - the selected source
+let bsMapping = {};       // { paramField: csvColumn } (''/absent = ignored)
+let bsLastSpec = null;    // last buildBatchSpec result (session + dev hook)
+let bsQueueing = false;   // the queueBatch in-flight guard (house pattern)
+
+// The S16 selector surface: TEMPLATE_CATALOG entries + the built-in recipes.
+// Template labels ride the dataLabel registry like every other template
+// surface; recipe names are the records' own product strings (the recipe
+// data module stays i18n-free like presets/templates/covers/sfx).
+function bsSources() {
+  const out = [];
+  for (const t of TEMPLATE_CATALOG) {
+    out.push({
+      id: 'tpl:' + t.id, kind: 'template', template: t,
+      label: dataLabel('template', t.id, 'name', t.name),
+      note: dataLabel('template', t.id, 'description', t.description)
+    });
+  }
+  for (const [rid, r] of Object.entries(BUILTIN_RECIPES)) {
+    out.push({ id: 'rec:' + rid, kind: 'recipe', recipe: r, label: r.name, note: r.description || '' });
+  }
+  return out;
+}
+
+function bsCurrentSource() {
+  return bsSources().find(s => s.id === bsSourceId) || null;
+}
+
+// The mapping field registry rides the engine's own mirror (template build()
+// opt keys / recipe props-patch keys) - the GUI never invents a field list.
+function bsMappingFields() {
+  const s = bsCurrentSource();
+  if (!s) return [];
+  return s.kind === 'template' ? BATCH_TEMPLATE_FIELDS.slice() : Object.keys(BATCH_RECIPE_PATCH_FIELDS);
+}
+
+function bsCsvText() {
+  const el = $('bt-csv');
+  return el ? String(el.value || '') : '';
+}
+
+// The mapping object the engine consumes: empty picks drop out (the engine's
+// "empty cell -> applier default" stance lives per-row in buildBatchSpec).
+function bsMappingObj() {
+  const m = {};
+  for (const [k, v] of Object.entries(bsMapping)) {
+    if (typeof v === 'string' && v.trim()) m[k] = v;
+  }
+  return m;
+}
+
+// AUTO-MAP (documented): when the detected headers change, an UNMAPPED field
+// picks the header matching its name case-insensitively; a valid user pick is
+// never overwritten.
+function bsAutoMapHeaders(headers) {
+  if (!headers.length) return;
+  const lower = new Map(headers.map(h => [h.toLowerCase(), h]));
+  let changed = false;
+  for (const field of bsMappingFields()) {
+    const cur = bsMapping[field];
+    if (cur && headers.includes(cur)) continue;
+    const hit = lower.get(field.toLowerCase());
+    if (hit) { bsMapping[field] = hit; changed = true; }
+  }
+  if (changed) renderBatchMapping();
+}
+
+function renderBatchSourceChips() {
+  const host = $('bt-source-chips');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const s of bsSources()) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (bsSourceId === s.id ? ' active' : '');
+    const label = document.createElement('span');
+    label.textContent = s.label;
+    b.appendChild(label);
+    b.addEventListener('click', () => {
+      if (bsSourceId === s.id) return;
+      bsSourceId = s.id;
+      // the field registries are disjoint per kind (template build opts vs
+      // recipe patch keys): a source switch starts a fresh mapping + auto-
+      // match for the new source (documented).
+      bsMapping = {};
+      renderBatchSourceChips();
+      renderBatchSourceNote();
+      renderBatchMapping();
+      bsRecompute();
+    });
+    host.appendChild(b);
+  }
+}
+
+function renderBatchSourceNote() {
+  const el = $('bt-source-note');
+  if (!el) return;
+  const s = bsCurrentSource();
+  el.textContent = s ? s.note : '';
+}
+
+// One row per mapping field: label + a select over the detected CSV headers.
+// The selects are runtime-built (the pp-preset-chips/renderTplList precedent);
+// picks survive a re-render while the column still exists.
+function renderBatchMapping() {
+  const host = $('bt-mapping');
+  if (!host) return;
+  host.innerHTML = '';
+  const headers = parseCsv(bsCsvText()).headers;
+  for (const field of bsMappingFields()) {
+    const row = document.createElement('div');
+    row.className = 'bt-map-row';
+    const label = document.createElement('label');
+    label.className = 'bt-map-label';
+    label.textContent = field;
+    const sel = document.createElement('select');
+    sel.className = 'bt-map-select';
+    sel.setAttribute('aria-label', t('batch.map.field.aria', { field }));
+    const ignore = document.createElement('option');
+    ignore.value = '';
+    ignore.textContent = t('batch.map.ignore');
+    sel.appendChild(ignore);
+    for (const h of headers) {
+      const o = document.createElement('option');
+      o.value = h;
+      o.textContent = h;
+      sel.appendChild(o);
+    }
+    const cur = bsMapping[field];
+    if (cur && headers.includes(cur)) sel.value = cur;
+    sel.addEventListener('change', () => {
+      bsMapping[field] = sel.value;
+      bsRecompute();
+    });
+    row.append(label, sel);
+    host.appendChild(row);
+  }
+}
+
+function renderBatchWarnings(warnings) {
+  const el = $('bt-warnings');
+  if (!el) return;
+  el.innerHTML = '';
+  const list = Array.isArray(warnings) ? warnings : [];
+  if (!list.length) return;
+  const head = document.createElement('b');
+  head.textContent = t('batch.warnings.head');
+  el.appendChild(head);
+  for (const w of list) {
+    const line = document.createElement('div');
+    line.textContent = t('batch.warnline', { w });
+    el.appendChild(line);
+  }
+}
+
+// The first-N preview: row badge + CSV line reference + the row's fields and
+// the mapped params the appliers will receive (previewVariations copies -
+// the preview can never touch the spec).
+function renderBatchPreview() {
+  const host = $('bt-preview');
+  if (!host) return;
+  host.innerHTML = '';
+  const nEl = $('bt-preview-n');
+  let n = nEl ? parseInt(nEl.value, 10) : 5;
+  if (!Number.isFinite(n) || n < 1) n = 5;
+  const rows = previewVariations(bsLastSpec, n);
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bt-preview-empty';
+    empty.textContent = t('batch.preview.empty');
+    host.appendChild(empty);
+    return;
+  }
+  for (const v of rows) {
+    const row = document.createElement('div');
+    row.className = 'bt-preview-row';
+    row.setAttribute('role', 'listitem');
+    const badge = document.createElement('span');
+    badge.className = 'bt-preview-order';
+    badge.textContent = String(v.rowIndex + 1);
+    const main = document.createElement('div');
+    main.className = 'bt-preview-main';
+    const lineRef = document.createElement('div');
+    lineRef.className = 'bt-preview-line';
+    lineRef.textContent = t('batch.preview.row', { n: v.rowIndex + 1, line: v.line });
+    const fields = document.createElement('div');
+    fields.className = 'bt-preview-chips';
+    const fieldKeys = Object.keys(v.fields || {});
+    if (!fieldKeys.length) {
+      const dash = document.createElement('span');
+      dash.className = 'bt-preview-chip';
+      dash.textContent = '—';
+      fields.appendChild(dash);
+    }
+    for (const k of fieldKeys) {
+      const chip = document.createElement('span');
+      chip.className = 'bt-preview-chip';
+      const raw = String((v.fields || {})[k] == null ? '' : v.fields[k]);
+      chip.textContent = `${k}=${raw.length > 28 ? raw.slice(0, 28) + '…' : raw}`;
+      fields.appendChild(chip);
+    }
+    const params = document.createElement('div');
+    params.className = 'bt-preview-chips';
+    const pk = Object.keys(v.params || {});
+    if (!pk.length) {
+      const none = document.createElement('span');
+      none.className = 'bt-preview-chip bt-preview-param-none';
+      none.textContent = t('batch.preview.noparams');
+      params.appendChild(none);
+    }
+    for (const k of pk) {
+      const chip = document.createElement('span');
+      chip.className = 'bt-preview-chip bt-preview-param';
+      let shown;
+      try { shown = JSON.stringify(v.params[k]); } catch (e) { shown = String(v.params[k]); }
+      chip.textContent = `${k}=${shown && shown.length > 28 ? shown.slice(0, 28) + '…' : shown}`;
+      params.appendChild(chip);
+    }
+    main.append(lineRef, fields, params);
+    row.append(badge, main);
+    host.appendChild(row);
+  }
+}
+
+function renderBatchNameFieldOptions(headers) {
+  const sel = $('bt-namefield');
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = '';
+  const o0 = document.createElement('option');
+  o0.value = '';
+  o0.textContent = t('batch.namefield.rownum');
+  sel.appendChild(o0);
+  for (const h of headers) {
+    const o = document.createElement('option');
+    o.value = h;
+    o.textContent = h;
+    sel.appendChild(o);
+  }
+  if (cur && headers.includes(cur)) sel.value = cur;
+}
+
+function renderBatchOutputHint() {
+  const el = $('bt-output');
+  if (!el) return;
+  const dir = ppPickedDir();
+  const n = bsLastSpec ? bsLastSpec.variations.length : 0;
+  el.textContent = (dir ? t('batch.output.dir', { dir }) : t('batch.output.ask'))
+    + (n ? ` (${n})` : '');
+}
+
+// The live recompute: parse the CSV -> auto-map -> buildBatchSpec (the
+// engine's refusal/warning policies surface verbatim) -> preview + warnings
+// + queue-button state.
+function bsRecompute() {
+  const src = bsCurrentSource();
+  const parsed = parseCsv(bsCsvText());
+  const meta = $('bt-csvmeta');
+  if (meta) {
+    meta.textContent = parsed.headers.length
+      ? t('batch.csv.meta', { h: parsed.headers.length, r: parsed.rows.length })
+      : t('batch.csv.empty');
+  }
+  bsAutoMapHeaders(parsed.headers);
+  renderBatchNameFieldOptions(parsed.headers);
+  // The source feeds buildBatchSpec as its object form (template entry /
+  // recipe record) - batchSourceKind resolves both.
+  bsLastSpec = src
+    ? buildBatchSpec(src.kind === 'template' ? src.template : src.recipe, parsed, bsMappingObj())
+    : { variations: [], warnings: [] };
+  renderBatchWarnings(bsLastSpec.warnings);
+  renderBatchPreview();
+  const q = $('bt-queue');
+  if (q) q.disabled = !bsLastSpec.variations.length;
+  renderBatchOutputHint();
+}
+
+// 📂 Browse: the house file-read pattern (S12-B word-timings precedent) -
+// the project picker (All-Files escape hatch) + the text-read IPC. A cancel
+// keeps the paste box as the source of truth; a read failure is a toast.
+async function batchBrowseCsv() {
+  let p = null;
+  try { p = await window.api.openProjectDialog(); } catch (e) { p = null; }
+  if (!p) return;
+  try {
+    const text = await window.api.readProject(p);
+    $('bt-csv').value = typeof text === 'string' ? text : '';
+    bsRecompute();
+  } catch (e) {
+    toast(t('batch.readfail'), 'warn', 4600);
+  }
+}
+
+// ---------- per-row snapshot application (deliverable 3) ----------
+// The queue renders job.project snapshots (the S24-B/S32-B mechanism), so
+// every row gets its OWN view of the project with the variation applied -
+// the live timeline stays untouched. Clips are cloned per snapshot (a
+// mid-render library change can never corrupt an in-flight job, the 24B
+// contract) including the nested title/chroma/color/keyframes models.
+function batchCloneClip(c) {
+  const out = { ...c, transform: { ...(c.transform || { x: 0, y: 0, scale: 1, rotation: 0 }) } };
+  out.title = c.title ? { ...c.title } : c.title;
+  if (c.chroma && typeof c.chroma === 'object') {
+    out.chroma = { ...c.chroma, bg: c.chroma.bg ? { ...c.chroma.bg } : c.chroma.bg };
+  }
+  if (c.color && typeof c.color === 'object') {
+    out.color = { ...c.color, lut: (c.color.lut && typeof c.color.lut === 'object') ? { ...c.color.lut } : c.color.lut };
+  }
+  if (Array.isArray(c.keyframes)) out.keyframes = c.keyframes.map(k => ({ ...k }));
+  return out;
+}
+
+function batchBaseSnapshot() {
+  const p = state.project;
+  return {
+    ...p,
+    media: Array.isArray(p.media) ? p.media.slice() : [],
+    tracks: (Array.isArray(p.tracks) ? p.tracks : []).map(tr => ({
+      ...tr,
+      clips: (Array.isArray(tr.clips) ? tr.clips : []).map(batchCloneClip)
+    })),
+    subtitles: Array.isArray(p.subtitles) ? p.subtitles.slice() : []
+  };
+}
+
+// Snapshot-local twin of store.splitClipAt's geometry: the live split pushes
+// history and resolves the track against state.project, so the batch
+// reproduces the cut on a detached track (same halves, same detached
+// transform/title/chroma/color copies, same task-24 keyframe remap).
+function batchSplitSnapshotClip(track, clip, t) {
+  const local = (t - clip.start) * clip.speed;
+  if (local <= 0.05 || local >= clip.duration * clip.speed - 0.05) return null;
+  const idx = track.clips.indexOf(clip);
+  if (idx < 0) return null;
+  // The LEFT half keeps its object (the snapshot clones are already detached
+  // from the live project - the store's copy dance is unnecessary here).
+  const b = {
+    ...clip, id: uid(),
+    start: t,
+    inPoint: clip.inPoint + local,
+    duration: clip.duration - (t - clip.start),
+    transform: { ...clip.transform },
+    title: clip.title ? { ...clip.title } : clip.title,
+    transition: null
+  };
+  if (clip.chroma && typeof clip.chroma === 'object') {
+    a.chroma = { ...clip.chroma, bg: clip.chroma.bg ? { ...clip.chroma.bg } : clip.chroma.bg };
+    b.chroma = { ...clip.chroma, bg: clip.chroma.bg ? { ...clip.chroma.bg } : clip.chroma.bg };
+  }
+  if (clip.color && typeof clip.color === 'object') {
+    const cc = (c) => ({ ...c, lut: (c.lut && typeof c.lut === 'object') ? { ...c.lut } : c.lut });
+    a.color = cc(clip.color);
+    b.color = cc(clip.color);
+  }
+  if (Array.isArray(clip.keyframes)) {
+    // task-24 keyframe remap: timeline-relative split point, keys at/after
+    // the boundary move to the right half shifted by -splitLocal.
+    const splitLocal = t - clip.start;
+    a.keyframes = clip.keyframes.filter(k => k.t < splitLocal).map(k => ({ ...k }));
+    b.keyframes = clip.keyframes.filter(k => k.t >= splitLocal).map(k => ({ ...k, t: k.t - splitLocal }));
+  }
+  track.clips.splice(idx + 1, 0, b);
+  return b;
+}
+
+// The overlay-template batch applier: the two-phase lower-third precedent
+// (split the underlying clip so each phase owns its own clip, then
+// Object.assign(clip.title, titlePatch)) reproduced on the snapshot. The
+// footage target is the clip covering the overlay window's start on the
+// first unlocked video track (the one-off applier keys off the playhead; the
+// batch window is plan-driven). Returns { ok } - false = no footage under
+// the window (the caller surfaces a per-row warning).
+function batchApplyOverlayPlan(snapshot, plan) {
+  const overlayClips = (Array.isArray(plan.clips) ? plan.clips : []).filter(c => c && c.mediaKind === 'overlay');
+  if (!overlayClips.length) return { ok: true };
+  const track = (Array.isArray(snapshot.tracks) ? snapshot.tracks : []).find(tr => tr && tr.kind === 'video' && !tr.locked);
+  if (!track) return { ok: false };
+  const winStart = Number(overlayClips[0].start) || 0;
+  const last = overlayClips[overlayClips.length - 1];
+  const winEnd = (Number(last.start) || 0) + (Number(last.duration) || 0);
+  let target = getClipAt(track, winStart + 0.05);
+  if (!target) return { ok: false };
+  // the footage may begin UNDER the window start: split so the lower third
+  // only owns its own slot (the sponsor-block precedent).
+  if (target.start < winStart - 0.05) {
+    const second = batchSplitSnapshotClip(track, target, winStart);
+    if (second) target = second;
+  }
+  // phase pieces: split at every phase boundary strictly inside the piece.
+  const pieces = [];
+  let cur = target;
+  for (let i = 0; i < overlayClips.length; i++) {
+    pieces.push(cur);
+    if (i + 1 < overlayClips.length) {
+      const b = Number(overlayClips[i + 1].start) || 0;
+      const end = clipEnd(cur);
+      if (b > cur.start + 0.05 && b < end - 0.05) {
+        const second = batchSplitSnapshotClip(track, cur, b);
+        if (second) cur = second;
+      }
+    }
+  }
+  // trim the tail past the window so the overlay does not outlive its slot.
+  const lastPiece = pieces[pieces.length - 1];
+  if (lastPiece && winEnd < clipEnd(lastPiece) - 0.05) {
+    batchSplitSnapshotClip(track, lastPiece, winEnd);
+    indexClips();
+  }
+  for (let i = 0; i < overlayClips.length; i++) {
+    const piece = pieces[i];
+    if (piece && piece.title && typeof piece.title === 'object') {
+      Object.assign(piece.title, overlayClips[i].titlePatch || {});
+    }
+  }
+  reconcileTrack(track);
+  return { ok: true };
+}
+
+// Template-kind row: variation.params IS the opts shape buildTemplate
+// accepts (the engine's mirror of the templates.js build() contract) - the
+// SAME applier call as the one-off Templates dialog, applied to the snapshot.
+// Card clips ride the house card pipeline (drawCard -> saveCard ->
+// importMedia -> clip-on-track); the outro lands at the timeline end (the
+// batch twin of the Templates dialog's at-end convention).
+async function batchApplyTemplateRow(tpl, variation, snapshot) {
+  const n = variation.rowIndex + 1;
+  const plan = buildTemplate(tpl.id, variation.params);
+  const warnings = (plan && Array.isArray(plan.warnings)) ? plan.warnings.slice() : [];
+  if (!plan || !Array.isArray(plan.clips) || !plan.clips.length) {
+    return { ok: false, warnings: warnings.concat([t('batch.row.noclip', { n })]) };
+  }
+  const hasOverlay = plan.clips.some(c => c && c.mediaKind === 'overlay');
+  for (const item of plan.clips) {
+    if (!item || item.mediaKind !== 'card') continue;
+    const at = tpl.id === 'outro' ? timelineDuration() : Math.max(0, Number(item.start) || 0);
+    const track = (Array.isArray(snapshot.tracks) ? snapshot.tracks : []).find(tr => tr && tr.kind === 'video' && !tr.locked);
+    if (!track) return { ok: false, warnings: warnings.concat([t('batch.overlay.nofound', { n })]) };
+    try {
+      const dataUrl = drawCard(item.cardOpts);
+      const p = await window.api.saveCard(dataUrl, cardFileName(item.cardOpts.title));
+      const [media] = await importMedia([p]);
+      const norm = (s) => String(s || '').replace(/[\\/]+/g, '/').toLowerCase();
+      // importMedia dedupes by path: a repeated card file is already in the
+      // library, so the entry resolves through the live bin either way.
+      const entry = media || (Array.isArray(state.project.media) ? state.project.media : [])
+        .find(m => m && norm(m.path) === norm(p));
+      if (!entry) return { ok: false, warnings: warnings.concat([t('batch.card.importfail', { n })]) };
+      // importMedia added the card to the LIVE library AFTER this row's
+      // snapshot sliced its media array - the snapshot needs the entry too
+      // (the exporter resolves the clip's mediaId against job.project.media;
+      // the array is the snapshot's own copy, the live bin never sees it).
+      if (!snapshot.media.some(m => m && m.id === entry.id)) snapshot.media.push(entry);
+      const clip = makeClip(entry, at);
+      clip.duration = Math.max(0.5, Number(item.duration) || 3);
+      clip.fadeIn = 0.25;
+      clip.fadeOut = 0.25;
+      track.clips.push(clip);
+      reconcileTrack(track);
+    } catch (e) {
+      return { ok: false, warnings: warnings.concat([t('batch.card.createfail', { n, message: (e && e.message) || String(e) })]) };
+    }
+  }
+  if (hasOverlay) {
+    const res = batchApplyOverlayPlan(snapshot, plan);
+    if (!res.ok) warnings.push(t('batch.overlay.nofound', { n }));
+  }
+  return { ok: true, warnings };
+}
+
+// The recipe-kind props fan-out: the GUI's props scope:"all" on a DETACHED
+// snapshot. Mirrors the CLI's buildPropsPatch field map (cli/cli.mjs: the
+// engine's kebab-case patch keys -> store clip fields) + recipePropsStep's
+// locked-track skip. Values arrive coerced by the S55-A engine (number/
+// integer/boolean/enum/pattern mirrors of OP_SPECS.props).
+function batchPropsFanout(snapshot, args) {
+  const warnings = [];
+  const patch = [];
+  const num = (v) => Number(v);
+  if (args.speed !== undefined) { const v = num(args.speed); if (Number.isFinite(v) && v > 0) patch.push(['speed', v]); }
+  if (args.volume !== undefined) patch.push(['volume', num(args.volume)]);
+  if (args.opacity !== undefined) patch.push(['opacity', num(args.opacity)]);
+  if (args['fade-in'] !== undefined) patch.push(['fadeIn', num(args['fade-in'])]);
+  if (args['fade-out'] !== undefined) patch.push(['fadeOut', num(args['fade-out'])]);
+  if (args.scale !== undefined) patch.push(['transform.scale', num(args.scale)]);
+  if (args.rotation !== undefined) patch.push(['transform.rotation', num(args.rotation)]);
+  if (args.x !== undefined) patch.push(['transform.x', num(args.x)]);
+  if (args.y !== undefined) patch.push(['transform.y', num(args.y)]);
+  if (args.muted !== undefined) patch.push(['muted', !!args.muted]);
+  const titlePatch = {};
+  if (args.title !== undefined) titlePatch.text = String(args.title);
+  if (args['title-on'] !== undefined) titlePatch.on = !!args['title-on'];
+  if (args['title-size'] !== undefined) titlePatch.size = num(args['title-size']);
+  if (Object.keys(titlePatch).length) patch.push(['title', titlePatch]);
+  const chromaPatch = {};
+  if (args['chroma-on'] !== undefined) chromaPatch.on = !!args['chroma-on'];
+  if (args['chroma-color'] !== undefined) chromaPatch.color = String(args['chroma-color']);
+  if (args['chroma-similarity'] !== undefined) chromaPatch.similarity = num(args['chroma-similarity']);
+  if (args['chroma-blend'] !== undefined) chromaPatch.blend = num(args['chroma-blend']);
+  const bgPatch = {};
+  let bgMediaRef = null;
+  if (args['chroma-bg-media'] !== undefined) {
+    bgMediaRef = String(args['chroma-bg-media']);
+    if (bgMediaRef === 'none' || bgMediaRef === '') { bgPatch.type = 'none'; bgPatch.mediaId = null; }
+  }
+  if (args['chroma-bg-color'] !== undefined) { bgPatch.type = 'color'; bgPatch.color = String(args['chroma-bg-color']); }
+  if (bgMediaRef !== null && bgMediaRef !== 'none' && bgMediaRef !== '') {
+    // the CLI resolves the bg media inside the project lock; the snapshot
+    // resolves it against its own media list by id or name (unresolved =
+    // warning, the row still renders).
+    const media = (Array.isArray(snapshot.media) ? snapshot.media : [])
+      .find(m => m && (m.id === bgMediaRef || m.name === bgMediaRef));
+    if (media) { bgPatch.type = 'image'; bgPatch.mediaId = media.id; }
+    else warnings.push(t('batch.props.bgmedia.missing', { ref: bgMediaRef }));
+  }
+  if (Object.keys(bgPatch).length) chromaPatch.bg = bgPatch;
+  if (Object.keys(chromaPatch).length) patch.push(['chroma', chromaPatch]);
+  const fit = args.fit !== undefined ? String(args.fit) : null;
+  let applied = 0;
+  for (const track of (Array.isArray(snapshot.tracks) ? snapshot.tracks : [])) {
+    if (!track) continue;
+    if (track.locked) {
+      if (Array.isArray(track.clips) && track.clips.length) {
+        warnings.push(t('batch.props.lockedtrack', { name: track.name || '' }));
+      }
+      continue;
+    }
+    for (const clip of (Array.isArray(track.clips) ? track.clips : [])) {
+      if (fit && FIT_IDS.includes(fit)) clip.fit = fit;
+      for (const [field, value] of patch) {
+        if (field.startsWith('transform.')) {
+          if (!clip.transform || typeof clip.transform !== 'object') clip.transform = { x: 0, y: 0, scale: 1, rotation: 0 };
+          clip.transform[field.slice(10)] = value;
+        } else if (field === 'title') {
+          if (!clip.title || typeof clip.title !== 'object') clip.title = { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' };
+          Object.assign(clip.title, value);
+        } else if (field === 'chroma') {
+          if (!clip.chroma || typeof clip.chroma !== 'object') {
+            clip.chroma = { on: false, color: '#00ff00', similarity: 0.3, blend: 0.1, bg: { type: 'none', color: '#000000', mediaId: null } };
+          }
+          for (const [k, v] of Object.entries(value)) {
+            if (k === 'bg' && v && typeof v === 'object') {
+              if (!clip.chroma.bg || typeof clip.chroma.bg !== 'object') clip.chroma.bg = { type: 'none', color: '#000000', mediaId: null };
+              Object.assign(clip.chroma.bg, v);
+            } else {
+              clip.chroma[k] = v;
+            }
+          }
+        } else {
+          clip[field] = value;
+        }
+      }
+      applied++;
+    }
+  }
+  if (!applied) warnings.push(t('batch.props.noclips'));
+  return { applied, warnings };
+}
+
+// Recipe-kind row: THE applier contract from the engine header - the GUI
+// feeds each patch through the EXISTING recipe applier:
+// executeRecipe(projectApi, recipe) with a projectApi whose run('props',
+// { scope: 'all', ...patch }) applies it (the BatchEdits "apply one style to
+// all, per-row values" pattern). The row recipe merges the coerced patch into
+// the recipe's first props step (synthesized when the recipe carries none);
+// ops the GUI batch cannot run announce themselves once per batch instead of
+// failing the row.
+async function batchApplyRecipeRow(recipe, snapshot, params) {
+  const steps = Array.isArray(recipe.steps) ? recipe.steps.slice() : [];
+  const idx = steps.findIndex(s => s && s.op === 'props');
+  if (idx >= 0) steps[idx] = { ...steps[idx], args: { ...steps[idx].args, scope: 'all', ...params } };
+  else steps.unshift({ op: 'props', args: { scope: 'all', ...params } });
+  const rowRecipe = { ...recipe, steps };
+  const skippedOps = new Set();
+  const projectApi = {
+    run: async (op, args) => {
+      if (op === 'props') return batchPropsFanout(snapshot, (args && typeof args === 'object') ? args : {});
+      skippedOps.add(String(op || '?'));
+      return { warnings: [] };
+    }
+  };
+  const res = await executeRecipe(projectApi, rowRecipe);
+  const warnings = [];
+  const failed = res.failedStep !== null && res.failedStep !== undefined;
+  if (failed) {
+    const fail = Array.isArray(res.results) ? res.results[res.failedStep] : null;
+    warnings.push(t('batch.recipe.stepfail', { op: (fail && fail.op) || '?', message: (fail && fail.error) || '?' }));
+  }
+  for (const w of (Array.isArray(res.warnings) ? res.warnings : [])) warnings.push(String(w));
+  return { ok: !failed, warnings, skippedOps: [...skippedOps] };
+}
+
+function openBatch() {
+  if (!state.project) return;
+  // Same timeline guard as the publish pack: the variations decorate real
+  // footage (card/overlay/props patches) - an empty timeline has nothing to
+  // vary.
+  if (timelineDuration() <= 0) { toast(t('export.empty'), 'warn'); return; }
+  if (!bsSourceId || !bsSources().some(s => s.id === bsSourceId)) {
+    bsSourceId = 'tpl:' + TEMPLATE_CATALOG[0].id;
+  }
+  bsMapping = {};
+  $('bt-csv').value = '';
+  $('bt-basename').value = state.project.name || '';
+  renderBatchSourceChips();
+  renderBatchSourceNote();
+  renderBatchMapping();
+  bsRecompute();
+  $('batch-modal').classList.remove('hidden');
+}
+
+function closeBatch() {
+  const m = $('batch-modal');
+  if (m) m.classList.add('hidden');
+}
+
+// "📊 Queue batch": one variation -> one queue job. The specs ride the S53-B
+// funnel (the documented choice at the section header); each job carries its
+// own per-row project snapshot (the S24-B/S32-B mechanism - the timeline
+// stays untouched).
+async function queueBatch() {
+  if (bsQueueing || !state.project) return;
+  bsQueueing = true;
+  try {
+    bsRecompute(); // the freshest spec + warnings (the dialog state is live)
+    const src = bsCurrentSource();
+    const spec = bsLastSpec;
+    for (const w of (spec && Array.isArray(spec.warnings) ? spec.warnings : [])) {
+      toast(t('batch.warnline', { w }), 'warn', 5200);
+    }
+    if (!src || !spec || !spec.variations.length) { toast(t('batch.queue.none'), 'warn'); return; }
+    // Output dir: the export dialog's picked file dir when present (the
+    // startExport route); otherwise the S24 export-all pattern - ask for a
+    // file and take its directory. Cancel = nothing queued.
+    let dir = ppPickedDir();
+    if (!dir) {
+      const picked = await window.api.exportDialog('batch.mp4');
+      if (!picked) { toast(t('batch.nooutput'), 'warn'); return; }
+      const slash = Math.max(picked.lastIndexOf('\\'), picked.lastIndexOf('/'));
+      dir = slash >= 0 ? picked.slice(0, slash) : '';
+    }
+    // Queue-time encode settings (the engine never invents them - the
+    // variationQueueSpec opts contract): project geometry + the export
+    // dialog's fps/encoder state, high quality (social uploads re-encode,
+    // the shorts export-all stance), the project mix riding loudnorm/ducking.
+    const fps = fpsForExport();
+    const loudnorm = !!(state.project.mix && state.project.mix.loudnorm);
+    const ducking = !!(state.project.mix && state.project.mix.ducking);
+    const enc = selectedEncoderForExport();
+    const settings = {
+      width: state.project.width, height: state.project.height, fps,
+      quality: 'high', format: 'mp4', loudnorm, ducking,
+      encoder: enc ? enc.name : undefined,
+      encoderPreset: enc && enc.preset ? enc.preset : undefined
+    };
+    const baseName = ($('bt-basename') && String($('bt-basename').value).trim()) || state.project.name || 'batch';
+    const nameField = $('bt-namefield') ? String($('bt-namefield').value || '') : '';
+    await loadMediaToken(); // card media rides /__media/ URLs like the shorts sidecars
+    const specs = [];
+    const rowFailMsgs = [];
+    const planWarns = new Set();   // template clamp warnings repeat per row: once each
+    const skippedOps = new Set();  // recipe ops the GUI batch cannot run: once each
+    for (const variation of spec.variations) {
+      const qSpec = variationQueueSpec(variation, {
+        baseName, nameField: nameField || null, format: 'mp4', dir, settings
+      });
+      if (!qSpec) { rowFailMsgs.push(t('batch.row.skipbad', { n: variation.rowIndex + 1, line: variation.line })); continue; }
+      const snapshot = batchBaseSnapshot();
+      let res;
+      try {
+        res = src.kind === 'template'
+          ? await batchApplyTemplateRow(src.template, variation, snapshot)
+          : await batchApplyRecipeRow(src.recipe, snapshot, variation.params);
+      } catch (e) {
+        res = { ok: false, warnings: [t('batch.row.fail', { n: variation.rowIndex + 1, line: variation.line, message: (e && e.message) || String(e) })] };
+      }
+      for (const w of (res && Array.isArray(res.warnings) ? res.warnings : [])) planWarns.add(w);
+      if (res && Array.isArray(res.skippedOps)) for (const op of res.skippedOps) skippedOps.add(op);
+      if (!res || !res.ok) {
+        rowFailMsgs.push(res && res.warnings && res.warnings.length
+          ? res.warnings[0]
+          : t('batch.row.fail', { n: variation.rowIndex + 1, line: variation.line, message: '?' }));
+        continue;
+      }
+      qSpec.project = snapshot; // the per-row variation rides the job snapshot
+      specs.push(qSpec);
+    }
+    // Surface the collected warnings once: row failures cap at 3 toasts (a
+    // huge batch must not spam), plan warnings + skipped ops ride as one
+    // toast each.
+    for (const m of rowFailMsgs.slice(0, 3)) toast(t('batch.warnline', { w: m }), 'warn', 5600);
+    if (rowFailMsgs.length > 3) toast(t('batch.rows.more', { n: rowFailMsgs.length - 3 }), 'warn', 5600);
+    for (const w of planWarns) toast(t('batch.warnline', { w }), 'warn', 5200);
+    if (skippedOps.size) toast(t('batch.recipe.opsskipped', { ops: [...skippedOps].join(', ') }), 'warn', 6000);
+    if (!specs.length) { toast(t('batch.queue.none'), 'bad', 4200); return; }
+    enqueueQueueJobs(specs); // Sprint 53B (task-96): the v2 funnel
+    closeBatch();
+    toast(specs.length === 1 ? t('batch.queue.one') : t('batch.queue.many', { n: specs.length }), 'info', 4200);
+    setStatus(t('batch.queue.status', { n: specs.length }));
+  } finally {
+    bsQueueing = false;
+  }
+}
+
+function wireBatch() {
+  $('btn-batch').addEventListener('click', openBatch);
+  $('bt-close').addEventListener('click', closeBatch);
+  $('bt-cancel').addEventListener('click', closeBatch);
+  $('bt-queue').addEventListener('click', queueBatch);
+  $('bt-browse').addEventListener('click', batchBrowseCsv);
+  $('bt-csv').addEventListener('input', bsRecompute);
+  $('bt-preview-n').addEventListener('input', renderBatchPreview);
 }
 
 // ---------- Sprint 42 (task-81): Transcript Round 2 ----------
@@ -15789,6 +16582,7 @@ function wireKeys() {
       $('shorts-modal').classList.add('hidden');
       $('publishpack-modal').classList.add('hidden'); // Sprint 31B
       $('find-modal').classList.add('hidden'); // Sprint 37B
+      $('batch-modal').classList.add('hidden'); // Sprint 55B
       $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
       $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
@@ -16443,6 +17237,7 @@ async function boot() {
   wireShorts();
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
+  wireBatch();       // Sprint 55B (task-98): batch-from-data dialog (CSV -> variations -> queue)
   wireBeatSync();    // Sprint 38B (task-77): beat-grid lane scan + snap/montage dialogs
   wirePacing();      // Sprint 39B (task-78): pacing panel + overlay checkbox + marker click + popover
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
@@ -16593,6 +17388,13 @@ async function boot() {
       openFindMoment, closeFindMoment,
       getFindMomentResults: () => fmLastResults,
       getFindMomentIndex: () => fmLastIndex,
+      // Sprint 55B (task-98): batch from data - open/close/queue + session
+      // inspection (last spec, selected source, current mapping) for
+      // automation parity
+      openBatch, closeBatch, queueBatch,
+      getBatchSpec: () => bsLastSpec,
+      getBatchSource: () => bsSourceId,
+      getBatchMapping: () => ({ ...bsMapping }),
       // Sprint 38B (task-77): beat-sync GUI - open the two dialogs + session
       // inspection (beat-grid lane cache, last snap preview, last montage plan)
       openSnapPreview, openBeatMontage,
