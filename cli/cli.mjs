@@ -100,6 +100,15 @@ try {
   highlightsLib = await import(pathToFileURL(CORE + 'highlights.js').href);
 } catch { /* optional module */ }
 
+// Repurposing Pipeline engine (renderer/js/shortspipeline.js, Sprint 24A).
+// Loaded optionally like the engines above: `shorts` then reports "shorts
+// pipeline module unavailable" (exit 2) only when --materialize/--export-queue
+// need it; plain planning keeps working with highlights.js alone.
+let shortsPipelineLib = null;
+try {
+  shortsPipelineLib = await import(pathToFileURL(CORE + 'shortspipeline.js').href);
+} catch { /* optional module */ }
+
 // Word-timing engine (renderer/js/wordtiming.js, Sprint 11A). Loaded
 // optionally like the engines above: an older install may not ship it, and
 // `transcript-import` then reports "wordtiming module unavailable" (exit 2)
@@ -589,6 +598,7 @@ function cmdHelp() {
       'node cli/cli.mjs scenes --project project.ncproj --media clip1.mp4',
       'node cli/cli.mjs autocut --project project.ncproj --dry-run',
       'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
+      'node cli/cli.mjs shorts --project project.ncproj --materialize --export-queue --count 2',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
       'node cli/cli.mjs transcript-import --project project.ncproj --file words.json',
       'node cli/cli.mjs transcript-clean --project project.ncproj --fillers en --min-pause 0.5 --dry-run',
@@ -619,7 +629,8 @@ function cmdHelp() {
       'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text,id?}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached twice - as project markers labelled "💬 author · label: text" (kept for click-to-seek jump-compat; the 120-char label cap can truncate long text) AND as full-fidelity project.comments entries ({id,time,author,label,text,annotations?}: full 500-char text, doc comment ids preserved when they do not collide, annotations matched pinId -> exact time -> nearest comment within 2s and persisted, orphans warned). Re-imports dedupe on r3 time + author + text against the existing comment store - skipped entries are counted in commentsSkipped, not silently dropped (markers still ride along for jump-compat). Legacy projects without a comments array are seeded only when a comment actually lands. data { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }. --dry-run previews without writing (--no-save also works).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
-      'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; it is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
+      'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; plain planning is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
+      'shorts Sprint 24A (Repurposing Pipeline): --materialize applies each planned short to the project as its own new video track (GUI semantics mirrored: track named after the suggested title, clips contiguous from 0, speed/volume/opacity/muted/transform copied from the source clip, duration clamped to the remaining media source, missing media skips the sub-range with a warning); each materialized clip gets its 9:16 reframe fit from the pipeline plan - blur by default when the project aspect differs from the 1080x1920 target, cover crops, --fit blur|cover overrides. Saves unless --no-save; --dry-run previews the counts (materialized.applied=false) without writing. --export-queue emits per-short export job specs into data.jobs ({order,targetName,score,start,end,duration,suggestedTitle,captionStyle,clips:[{clipId,start,duration,inPoint,fit,transform?}],exportSpec:{targetName,width,height,fps,codec:"auto"},warnings}) - actual queue execution is GUI-side (the export queue owns rendering; the CLI never renders jobs). data shape: { shorts, summary, materialized?, jobs?, warnings }.',
       'recipe --list prints the built-in packs + the .ncrecipe schema; --check validates one recipe file (STRICT: exit 2 and every error listed for ANY validation problem); --run replays a recipe step-by-step through the matching commands (fail-fast: a failing step aborts the run, earlier steps stay applied). --dry-run/--no-save preview against a throwaway copy - the project file is never written.',
       'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip.'
     ]
@@ -2583,16 +2594,39 @@ async function cmdScenes(args, command) {
   };
 }
 
-// ---------- shorts (Shorts Factory planning) - Sprint 7 ----------
-// Core engine: renderer/js/highlights.js (HIGHLIGHT_DEFAULTS, collectSignals,
+// ---------- shorts (Shorts Factory planning) - Sprint 7, Sprint 24A ----------
+// Core engines: renderer/js/highlights.js (HIGHLIGHT_DEFAULTS, collectSignals,
 // scoreSegments, planShorts, shortsSummary), loaded optionally at startup as
-// highlightsLib. Planning is read-only and deterministic: the command never
-// writes the project; --dry-run is accepted for symmetry with autocut and
-// suppresses the --out plan file.
+// highlightsLib, and renderer/js/shortspipeline.js (buildShortExportPlan,
+// planShortsBatch), loaded optionally as shortsPipelineLib. Planning is pure
+// and deterministic. Plain `shorts` never writes the project; --dry-run is
+// accepted for symmetry with autocut and suppresses the --out plan file.
+//
+// Sprint 24A (Repurposing Pipeline 2.0) adds:
+//   --materialize   apply each planned short to the project as its own new
+//                   video track, mirroring the GUI semantics documented in
+//                   app.js createShortTracks(): one track per short named
+//                   after its suggested title, sub-range clips placed
+//                   contiguously from 0 (first clip at 0, cursor += duration),
+//                   speed/volume/opacity/muted/transform copied from the source
+//                   clip, duration clamped to the media's remaining source
+//                   (min 0.1s), missing media skips the sub-range with a
+//                   warning, a short with no usable clips is dropped. PLUS the
+//                   S24 reframe: each clip's fit comes from the export plan
+//                   ('blur' by default when the project aspect differs from
+//                   the 1080x1920 target - see shortspipeline.js). History is
+//                   not applicable CLI-side (no undo stack in the headless
+//                   flow); the mutation follows this file's patterns and
+//                   auto-saves unless --dry-run/--no-save.
+//   --export-queue  emit per-short export job specs (planShortsBatch) into
+//                   data.jobs for GUI-side queue execution (the S8 export
+//                   queue owns actual rendering - the CLI never renders jobs).
+//   --fit blur|cover  reframe fit override (default: blur when aspects differ).
 
 const SHORTS_FLAGS = new Set([
   'project', 'count', 'target-sec', 'min-sec', 'max-sec',
-  'scenes', 'silences', 'dry-run', 'out', 'no-save'
+  'scenes', 'silences', 'dry-run', 'out', 'no-save',
+  'materialize', 'export-queue', 'fit'
 ]);
 
 function requireHighlights() {
@@ -2601,6 +2635,14 @@ function requireHighlights() {
     throw new CliError('highlight module unavailable (renderer/js/highlights.js)');
   }
   return highlightsLib;
+}
+
+function requireShortsPipeline() {
+  if (!shortsPipelineLib || typeof shortsPipelineLib.buildShortExportPlan !== 'function'
+    || typeof shortsPipelineLib.planShortsBatch !== 'function') {
+    throw new CliError('shorts pipeline module unavailable (renderer/js/shortspipeline.js)');
+  }
+  return shortsPipelineLib;
 }
 
 // Validated shorts flags -> engine opts. Defaults come from HIGHLIGHT_DEFAULTS
@@ -2642,7 +2684,107 @@ function shortsOptions(args, command) {
   if (args.out !== undefined && args.out !== true && extOf(String(args.out)) !== '.json') {
     throw new CliError(`--out must be a .json path for shorts (got ${args.out})`);
   }
-  return { count, targetSec, minSec, maxSec };
+  // Sprint 24A: --fit picks the reframe mode. Only the two reframe ids are
+  // meaningful here (contain would pillarbox hard, stretch distorts); the
+  // strict-command policy makes anything else a usage error.
+  let fit = null;
+  if (args.fit !== undefined && args.fit !== true) {
+    fit = String(args.fit);
+    const refit = shortsPipelineLib && Array.isArray(shortsPipelineLib.SHORT_REFIT_IDS)
+      ? shortsPipelineLib.SHORT_REFIT_IDS
+      : ['blur', 'cover'];
+    if (!refit.includes(fit)) {
+      throw new CliError(`invalid --fit "${fit}" for shorts (expected ${refit.join('|')})`);
+    }
+  }
+  return { count, targetSec, minSec, maxSec, fit };
+}
+
+// Sprint 24A: pipeline opts handed to shortspipeline.js (project is passed
+// separately at call sites). --fit override only; the rest are engine
+// defaults (1080x1920 @ 30, 'punchy' captions).
+function shortsPipelineOpts(opts) {
+  const o = {};
+  if (opts.fit) o.fit = opts.fit;
+  return o;
+}
+
+// Pre-flight for --materialize, mirroring app.js createShortTracks(): per
+// short, resolve each sub-range's media (missing media skips the sub-range
+// with a warning), copy speed, clamp the duration to the media's remaining
+// source (floor 0.1s), and take the reframe fit from the short's export plan.
+// Shorts with no usable clips are dropped (CLI adds a warning for that drop;
+// the GUI drops silently). Returns prepared [{ short, items }] in plan order.
+function prepareShortTracks(plan, project, pOpts, warnings) {
+  const lib = requireShortsPipeline();
+  const prepared = [];
+  for (const short of Array.isArray(plan.shorts) ? plan.shorts : []) {
+    const exportPlan = lib.buildShortExportPlan(short, project, pOpts);
+    warnings.push(...exportPlan.warnings);
+    const items = [];
+    const subs = Array.isArray(short.clips) ? short.clips : [];
+    for (let i = 0; i < subs.length; i++) {
+      const sub = subs[i];
+      const media = sub && sub.mediaId !== undefined && sub.mediaId !== null && sub.mediaId !== ''
+        ? store.getMedia(sub.mediaId) : null;
+      if (!media) {
+        warnings.push(`"${short.suggestedTitle}": skipped a clip — its media is no longer in the library.`);
+        continue;
+      }
+      const dur = Number(sub.end) - Number(sub.start);
+      if (!(dur > 0)) continue;
+      const src = store.getClip(sub.clipId);
+      const speed = src && Number.isFinite(src.speed) && src.speed > 0 ? src.speed : 1;
+      // keep the fragment inside the media's remaining source (store invariant)
+      let d = dur;
+      const maxDur = (Number(media.duration) - Number(sub.inPoint)) / speed;
+      if (Number.isFinite(maxDur) && maxDur > 0 && d > maxDur) d = maxDur;
+      const fit = (Array.isArray(exportPlan.clips) && exportPlan.clips[i] && exportPlan.clips[i].fit)
+        ? exportPlan.clips[i].fit
+        : ((src && src.fit) || 'contain');
+      items.push({ media, sub, src, dur: Math.max(0.1, d), speed, fit });
+    }
+    if (items.length) prepared.push({ short, items });
+    else warnings.push(`"${short && short.suggestedTitle}": dropped — no usable clips (source media missing).`);
+  }
+  return prepared;
+}
+
+// Apply the prepared tracks to the loaded project. Mirrors app.js: video
+// tracks spliced in at index 1 in plan order (insertAt walks up so the plan
+// order is kept), clips contiguous from 0, source props copied, reframe fit
+// applied, track reconciled. No history on the CLI side (documented).
+function applyShortTracks(prepared) {
+  const tracks = store.state.project.tracks;
+  const created = [];
+  let insertAt = 1; // app.js splices video tracks at index 1; keep plan order
+  for (const { short, items } of prepared) {
+    const track = {
+      id: util.uid(), kind: 'video',
+      name: String((short && short.suggestedTitle) || 'Short').slice(0, 120),
+      height: 64, muted: false, locked: false, visible: true, clips: []
+    };
+    tracks.splice(Math.min(insertAt, tracks.length), 0, track);
+    insertAt++;
+    let cursor = 0; // first clip at 0, subsequent clips contiguous
+    for (const { media, sub, src, dur, speed, fit } of items) {
+      const clip = store.makeClip(media, cursor, Math.max(0, Number(sub.inPoint) || 0));
+      clip.duration = dur; // timeline seconds; the speed-aware source range is clamped above
+      clip.speed = speed;
+      if (src) {
+        clip.volume = Number.isFinite(src.volume) ? src.volume : 1;
+        clip.opacity = Number.isFinite(src.opacity) ? src.opacity : 1;
+        clip.muted = !!src.muted;
+        clip.transform = { ...(src.transform || { x: 0, y: 0, scale: 1, rotation: 0 }) };
+      }
+      clip.fit = fit; // S24 reframe: blur/cover per the export plan (or source fit when aspects match)
+      track.clips.push(clip);
+      cursor += dur;
+    }
+    store.reconcileTrack(track);
+    created.push(track);
+  }
+  return created;
 }
 
 async function cmdShorts(args, command) {
@@ -2650,77 +2792,156 @@ async function cmdShorts(args, command) {
   const opts = shortsOptions(args, command);
   const wantScenes = bool(args.scenes, 'scenes');
   const wantSilences = bool(args.silences, 'silences');
+  const wantMaterialize = bool(args['materialize']);
+  const wantQueue = bool(args['export-queue']);
   const dryRun = bool(args['dry-run']);
-  loadProject(args, command); // read-only: the project file is never written
-  const p = store.state.project;
-  const warnings = [];
+  if (wantMaterialize || wantQueue) requireShortsPipeline();
 
-  // media ids referenced by video-track clips (the signals highlights.js scores)
-  const mediaIds = new Set();
-  for (const t of Array.isArray(p.tracks) ? p.tracks : []) {
-    if (!t || t.kind === 'audio') continue;
-    for (const c of Array.isArray(t.clips) ? t.clips : []) {
-      if (c && c.mediaId !== undefined && c.mediaId !== null && c.mediaId !== '') mediaIds.add(String(c.mediaId));
-    }
-  }
+  // Shared planning path: runs against whatever project the caller loaded
+  // (mutateProject deserializes under the lock; the read path uses loadProject).
+  const planEverything = async () => {
+    const p = store.state.project;
+    const warnings = [];
 
-  // Scenes are OPTIONAL. The engine already falls back to the on-disk project
-  // cache (project.shortsScenes, the shape scenes.js allSceneData() produces)
-  // when opts.scenesByMedia is absent, so the default path reads that cache
-  // and stays ffmpeg-free. --scenes true re-detects per clip media via the
-  // scenes module and overrides the cache (like cmdScenes).
-  let scenesByMedia = null;
-  if (wantScenes) {
-    if (!scenesLib || typeof scenesLib.detectScenes !== 'function') {
-      throw new CliError('scene module unavailable (renderer/js/scenes.js) - required for --scenes true');
-    }
-    scenesByMedia = {};
-    for (const mediaId of mediaIds) {
-      const media = store.getMedia(mediaId);
-      if (!media || media.kind === 'image') continue; // photos carry no scene changes
-      if (!media.path || !fs.existsSync(media.path)) {
-        warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; scene data skipped for it.`);
-        continue;
-      }
-      try {
-        scenesByMedia[mediaId] = await scenesLib.detectScenes({
-          ffmpegPath: FFMPEG,
-          mediaPath: media.path,
-          mediaDuration: Number.isFinite(media.duration) ? media.duration : undefined
-        });
-      } catch (e) {
-        if (e instanceof CliError) throw e;
-        throw new CliError(`scene detection failed for ${media.name}: ${(e && e.message) || e}`, 3);
+    // media ids referenced by video-track clips (the signals highlights.js scores)
+    const mediaIds = new Set();
+    for (const t of Array.isArray(p.tracks) ? p.tracks : []) {
+      if (!t || t.kind === 'audio') continue;
+      for (const c of Array.isArray(t.clips) ? t.clips : []) {
+        if (c && c.mediaId !== undefined && c.mediaId !== null && c.mediaId !== '') mediaIds.add(String(c.mediaId));
       }
     }
-  }
 
-  // Silences are OPTIONAL too (--silences true re-runs autocut detectSilences
-  // per unique clip media, like cmdAutocut; default false keeps the command
-  // fast and ffmpeg-free). Same warn-and-skip policy for missing files.
-  let silencesByMedia = null;
-  if (wantSilences) {
-    const acOpts = autocutSettings({}); // engine defaults, no CLI overrides here
-    silencesByMedia = {};
-    for (const mediaId of mediaIds) {
-      const media = store.getMedia(mediaId);
-      if (!media || media.kind === 'image') continue;
-      if (!media.path || !fs.existsSync(media.path)) {
-        warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; silence data skipped for it.`);
-        continue;
+    // Scenes are OPTIONAL. The engine already falls back to the on-disk project
+    // cache (project.shortsScenes, the shape scenes.js allSceneData() produces)
+    // when opts.scenesByMedia is absent, so the default path reads that cache
+    // and stays ffmpeg-free. --scenes true re-detects per clip media via the
+    // scenes module and overrides the cache (like cmdScenes).
+    let scenesByMedia = null;
+    if (wantScenes) {
+      if (!scenesLib || typeof scenesLib.detectScenes !== 'function') {
+        throw new CliError('scene module unavailable (renderer/js/scenes.js) - required for --scenes true');
       }
-      silencesByMedia[mediaId] = await runSilenceDetect(media, acOpts); // ffmpeg failures surface as exit 3
+      scenesByMedia = {};
+      for (const mediaId of mediaIds) {
+        const media = store.getMedia(mediaId);
+        if (!media || media.kind === 'image') continue; // photos carry no scene changes
+        if (!media.path || !fs.existsSync(media.path)) {
+          warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; scene data skipped for it.`);
+          continue;
+        }
+        try {
+          scenesByMedia[mediaId] = await scenesLib.detectScenes({
+            ffmpegPath: FFMPEG,
+            mediaPath: media.path,
+            mediaDuration: Number.isFinite(media.duration) ? media.duration : undefined
+          });
+        } catch (e) {
+          if (e instanceof CliError) throw e;
+          throw new CliError(`scene detection failed for ${media.name}: ${(e && e.message) || e}`, 3);
+        }
+      }
     }
+
+    // Silences are OPTIONAL too (--silences true re-runs autocut detectSilences
+    // per unique clip media, like cmdAutocut; default false keeps the command
+    // fast and ffmpeg-free). Same warn-and-skip policy for missing files.
+    let silencesByMedia = null;
+    if (wantSilences) {
+      const acOpts = autocutSettings({}); // engine defaults, no CLI overrides here
+      silencesByMedia = {};
+      for (const mediaId of mediaIds) {
+        const media = store.getMedia(mediaId);
+        if (!media || media.kind === 'image') continue;
+        if (!media.path || !fs.existsSync(media.path)) {
+          warnings.push(`Media file missing on disk: ${media ? media.name : mediaId}; silence data skipped for it.`);
+          continue;
+        }
+        silencesByMedia[mediaId] = await runSilenceDetect(media, acOpts); // ffmpeg failures surface as exit 3
+      }
+    }
+
+    const planOpts = { count: opts.count, targetSec: opts.targetSec, minSec: opts.minSec, maxSec: opts.maxSec };
+    // Only pass the keys we actually filled: an empty scenesByMedia would shadow
+    // the project cache inside collectSignals (opts wins over project.shortsScenes).
+    if (scenesByMedia) planOpts.scenesByMedia = scenesByMedia;
+    if (silencesByMedia) planOpts.silencesByMedia = silencesByMedia;
+
+    const plan = highlightsLib.planShorts(p, planOpts);
+    const summary = highlightsLib.shortsSummary(plan);
+    return { p, plan, summary, warnings };
+  };
+
+  // --export-queue job specs (actual queue execution is GUI-side: the S8
+  // export queue owns rendering; the CLI only emits the specs).
+  const queueJobs = (p, plan, warnings) => {
+    const lib = requireShortsPipeline();
+    const batch = lib.planShortsBatch(plan, { project: p, ...shortsPipelineOpts(opts) });
+    warnings.push(...batch.warnings);
+    return batch.jobs;
+  };
+
+  // --materialize on a real run: mutate under the lock, apply, validate the
+  // way cmdAutocut does (only errors the mutation introduces block the save).
+  if (wantMaterialize && !dryRun) {
+    return mutateProject(args, command, async () => {
+      const { p, plan, summary, warnings } = await planEverything();
+      const data = {
+        dryRun: false,
+        summary,
+        shorts: plan.shorts,
+        warnings
+      };
+      if (wantQueue) data.jobs = queueJobs(p, plan, data.warnings);
+      const pOpts = shortsPipelineOpts(opts);
+      const prepared = prepareShortTracks(plan, p, pOpts, data.warnings);
+      // Only errors the mutation itself introduces block the save (cmdAutocut
+      // policy): a project that was already invalid stays as invalid as it was.
+      const errorsBefore = (store.validateProject(JSON.parse(store.serialize())).errors || []).slice();
+      const created = applyShortTracks(prepared);
+      const errorsAfter = store.validateProject(JSON.parse(store.serialize())).errors || [];
+      const newErrors = errorsAfter.filter(e => !errorsBefore.includes(e));
+      if (newErrors.length) {
+        throw new CliError(`shorts materialize left the project invalid: ${newErrors.join('; ')}`);
+      }
+      data.materialized = {
+        applied: true,
+        tracks: created.length,
+        clips: created.reduce((n, t) => n + t.clips.length, 0),
+        names: created.map(t => t.name)
+      };
+      data.warnings = [
+        ...data.warnings,
+        ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+        ...(store.state.lastWarnings || [])
+      ];
+      // --out writes the plan JSON (atomic tmp+rename like every other write);
+      // the project save itself happens in mutateProject unless --no-save.
+      if (args.out !== undefined && args.out !== true) {
+        const outPath = String(args.out);
+        atomicWrite(outPath, JSON.stringify({ ...data, out: outPath }, null, 2));
+        data.out = outPath;
+      }
+      return data;
+    });
   }
 
-  const planOpts = { count: opts.count, targetSec: opts.targetSec, minSec: opts.minSec, maxSec: opts.maxSec };
-  // Only pass the keys we actually filled: an empty scenesByMedia would shadow
-  // the project cache inside collectSignals (opts wins over project.shortsScenes).
-  if (scenesByMedia) planOpts.scenesByMedia = scenesByMedia;
-  if (silencesByMedia) planOpts.silencesByMedia = silencesByMedia;
-
-  const plan = highlightsLib.planShorts(p, planOpts);
-  const summary = highlightsLib.shortsSummary(plan);
+  // Read path (plain planning, --export-queue only, or --dry-run previews):
+  // the project file is never written.
+  loadProject(args, command);
+  const { p, plan, summary, warnings } = await planEverything();
+  const jobs = wantQueue ? queueJobs(p, plan, warnings) : null;
+  let materialized = null;
+  if (wantMaterialize) {
+    // --dry-run + --materialize: preview the counts without touching anything.
+    const prepared = prepareShortTracks(plan, p, shortsPipelineOpts(opts), warnings);
+    materialized = {
+      applied: false,
+      tracks: prepared.length,
+      clips: prepared.reduce((n, s) => n + s.items.length, 0),
+      names: prepared.map(s => String(s.short.suggestedTitle || 'Short').slice(0, 120))
+    };
+  }
   const data = {
     dryRun,
     summary,
@@ -2731,6 +2952,8 @@ async function cmdShorts(args, command) {
       ...(store.state.lastWarnings || [])
     ]
   };
+  if (materialized) data.materialized = materialized;
+  if (jobs) data.jobs = jobs;
 
   // --out writes the plan JSON (atomic tmp+rename like every other write).
   // --dry-run never writes anything, even with --out (read-only symmetry).

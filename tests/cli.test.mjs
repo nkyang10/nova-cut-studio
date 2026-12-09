@@ -2497,3 +2497,141 @@ test('transcript-clean --no-save plans without writing', () => {
   assert.equal(r.json.data.cutCount, 2);
   assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write');
 });
+
+// ---------------------------------------------------------------------------
+// Repurposing Pipeline 2.0 flags on `shorts` - Sprint 24A, task-51.
+// Engine: renderer/js/shortspipeline.js (buildShortExportPlan/planShortsBatch).
+// --materialize mirrors the GUI createShortTracks semantics (app.js): one new
+// video track per short named after its suggested title, clips contiguous from
+// 0, source props copied, duration clamped to the remaining media source, and
+// the S24 reframe fit applied per clip (blur by default: the fixture project is
+// 1920x1080, the pipeline target is 1080x1920). --export-queue emits job specs
+// only - rendering stays GUI-side. Fixture: shortsFixture (clip1+clip2+hook
+// marker), planning flags tuned like the Sprint 7 tests above.
+// ---------------------------------------------------------------------------
+
+const shortsPipelineFixture = (name) => shortsFixture(name);
+const SH_PLAN_ARGS = ['--count', '1', '--target-sec', '8', '--min-sec', '4', '--max-sec', '20'];
+
+test('help documents the Sprint 24A shorts flags', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const blob = JSON.stringify(r.json.data);
+  for (const flag of ['--materialize', '--export-queue', '--fit']) {
+    assert.ok(blob.includes(flag), `help must mention ${flag}`);
+  }
+});
+
+test('shorts --materialize applies reframe tracks and saves', () => {
+  const p = shortsPipelineFixture('t-shorts-materialize.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--materialize']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.dryRun, false);
+  assert.equal(r.json.data.materialized.applied, true);
+  assert.equal(r.json.data.materialized.tracks, 1);
+  assert.ok(r.json.data.materialized.clips >= 1);
+  assert.deepEqual(r.json.data.materialized.names, ['hook']);
+  assert.notEqual(fs.readFileSync(p, 'utf8'), before, '--materialize must save');
+
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8')).project;
+  const track = saved.tracks.find(t => t.name === 'hook');
+  assert.ok(track, 'the short track must exist, named after the suggested title');
+  assert.equal(track.kind, 'video');
+  assert.ok(track.clips.length >= 1);
+  // GUI semantics: first clip at 0, subsequent clips contiguous
+  let cursor = 0;
+  for (const c of track.clips) {
+    assert.ok(Math.abs(c.start - cursor) < 1e-3, `clip start ${c.start} must equal cursor ${cursor}`);
+    assert.ok(c.duration > 0);
+    assert.ok(Number.isFinite(c.inPoint) && c.inPoint >= 0);
+    // S24 reframe: 1920x1080 project -> 1080x1920 target differs -> blur fit
+    assert.equal(c.fit, 'blur', 'the reframe fit must be applied to materialized clips');
+    cursor += c.duration;
+  }
+  // the source edit is untouched: the original tracks keep their clips
+  const original = saved.tracks.filter(t => t.name !== 'hook');
+  assert.equal(original.reduce((n, t) => n + t.clips.length, 0), 2, 'source tracks must not be modified');
+});
+
+test('shorts --materialize --fit cover applies the cover reframe', () => {
+  const p = shortsPipelineFixture('t-shorts-materialize-cover.ncproj');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--materialize', '--fit', 'cover']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8')).project;
+  const track = saved.tracks.find(t => t.name === 'hook');
+  assert.ok(track);
+  for (const c of track.clips) assert.equal(c.fit, 'cover');
+});
+
+test('shorts --materialize --dry-run is byte-identical and previews counts', () => {
+  const p = shortsPipelineFixture('t-shorts-materialize-dry.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--materialize', '--dry-run']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.dryRun, true);
+  assert.equal(r.json.data.materialized.applied, false);
+  assert.equal(r.json.data.materialized.tracks, 1);
+  assert.ok(r.json.data.materialized.clips >= 1);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+});
+
+test('shorts --materialize --no-save applies in memory without writing', () => {
+  const p = shortsPipelineFixture('t-shorts-materialize-nosave.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--materialize', '--no-save']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.materialized.applied, true);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--no-save must not write');
+});
+
+test('shorts --export-queue emits job specs without writing the project', () => {
+  const p = shortsPipelineFixture('t-shorts-queue.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--export-queue']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.ok(Array.isArray(r.json.data.jobs), 'data.jobs must be an array');
+  assert.equal(r.json.data.jobs.length, 1);
+  const j = r.json.data.jobs[0];
+  assert.equal(j.order, 0);
+  assert.equal(j.targetName, 'hook');
+  assert.equal(j.suggestedTitle, 'hook');
+  assert.equal(j.captionStyle, 'punchy');
+  assert.deepEqual(j.exportSpec, { targetName: 'hook', width: 1080, height: 1920, fps: 30, codec: 'auto' });
+  assert.ok(Array.isArray(j.clips) && j.clips.length >= 1);
+  for (const c of j.clips) {
+    assert.ok(Number.isFinite(c.start) && Number.isFinite(c.duration) && c.duration > 0);
+    assert.ok(Number.isFinite(c.inPoint) && c.inPoint >= 0);
+    assert.equal(c.fit, 'blur');
+  }
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--export-queue alone must not write the project');
+});
+
+test('shorts --materialize --export-queue combined', () => {
+  const p = shortsPipelineFixture('t-shorts-combined.ncproj');
+  const r = run(['shorts', '--project', p, ...SH_PLAN_ARGS, '--materialize', '--export-queue']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.materialized.applied, true);
+  assert.ok(Array.isArray(r.json.data.jobs) && r.json.data.jobs.length === 1);
+  assert.equal(r.json.data.jobs[0].targetName, 'hook');
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8')).project;
+  assert.ok(saved.tracks.some(t => t.name === 'hook'), 'the track must still be saved');
+});
+
+test('shorts Sprint 24A usage errors exit 2 without writing', () => {
+  const p = shortsPipelineFixture('t-shorts-s24-bad.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  for (const args of [
+    [...SH_PLAN_ARGS, '--fit', 'stretch'],   // not a reframe id
+    [...SH_PLAN_ARGS, '--fit', 'contain'],   // not a reframe id
+    [...SH_PLAN_ARGS, '--materialize', '--nope', '1'] // unknown flag (strict command)
+  ]) {
+    const r = run(['shorts', '--project', p, ...args]);
+    assert.equal(r.code, 2, `${args.join(' ')} should exit 2, got ${r.code}: ${r.json && r.json.error}`);
+    assert.equal(r.json.ok, false);
+  }
+  // missing project file with --materialize (mutating path) is also exit 2
+  const missing = run(['shorts', '--project', nodePath.join(TMP, 't-shorts-nope.ncproj'), '--materialize']);
+  assert.equal(missing.code, 2);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'rejected shorts calls must not write anything');
+});
