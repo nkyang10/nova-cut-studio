@@ -58,7 +58,7 @@ Full QA sweep (all suites + export-smoke + perf-probe + live CDP smoke over phas
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 29 | Auto Cut Review Flow | ⚪ planned (engine dispatched wave 1) |
+| 29 | Auto Cut Review Flow | 🟡 engine ✅ (task-60: autocut.js — per-media protected pauses (byte-stable, ±pad skip w/ precedence over maxCutSec), review-list model (pure accept/reject state), AUTOCUT_PRESETS talkinghead/vlog/podcast, plan.cuts additive; store.js protected-pause APIs one-history-step; CLI --presets/--list + recipe forwarding; 250/250; commit 3125425); GUI 🔨 in progress (task-64) |
 | 30 | CJK/Bilingual Subtitles | 🟡 engine ✅ (task-61: subtitles.js — kinsoku-aware breakCjkLine (CJK/fullwidth punctuation only, Latin semantics pinned byte-identical), SUBTITLE_PROFILES (youtubeSrt 42/20, reelsBurned 32/16, genericSrt fallback — cited calibration), cuesToSrtProfiled pure generator, CJK_FONT_FALLBACK via existing fontFor (no bundling); exporter.js profile-aware ASS/SRT wiring + CJK gap rule; 95/95; commit c5d2048); GUI queued (S30-B, wave 2) |
 | 31 | Publish Pack Export | ⚪ planned (after S30-A) |
 | 32 | Shorts Factory v2 | ⚪ planned (wave 2) |
