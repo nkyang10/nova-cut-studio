@@ -141,14 +141,19 @@ test('app.js boot() anchors still exist where the registry says (source pin)', (
 // only shrinks; the feed is ~21 performance.now() deltas), so no structural
 // startup regression is possible from them - the two AFTER figures sitting
 // inside/below the pre-surgery band is the expected outcome. The pins below
-// carry the FINAL refreshed figures the current PERF.md holds (the
-// 2026-12-09T22:13:10.751Z AFTER run: **597 ms** real path / 910 ms dev
-// harness). The engine's frozen CALIBRATION (576/895) is engine DATA - it
-// stays untouched, and the deepEqual below still pins it.
+// carry the CURRENT refreshed figures the PERF.md measured section holds
+// (the tool refreshes it on every probe run; the series on this host:
+// 576 (S88-A baseline) -> 597/910 (S88-B AFTER 22:13Z) -> 604/? (v2.9.0
+// gate) -> **601 ms** real path / 911 ms dev harness (gate run
+// 2026-12-09T22:34:19.961Z) - all inside the 553-696 single-run variance
+// band, none near the 2500 budget). REFRESH RULE: when a probe run moves
+// these literals, update the pin + the series comment here (measured-data
+// refresh, never pin-weakening); the engine's frozen CALIBRATION (576/895)
+// is engine DATA - it stays untouched, and the deepEqual below still pins it.
 test('budget + anchor pins against the read-only sources', () => {
   assert.ok(/BUDGET_STARTUP_MS = 2500/.test(probeSrc), 'perf-probe budget pin');
-  assert.ok(perfSrc.includes('**597 ms**'), 'PERF.md real-path anchor pin (S88-B refreshed: was **576 ms** - see the refresh comment above)');
-  assert.ok(perfSrc.includes('910 ms'), 'PERF.md dev-harness anchor pin (S88-B refreshed: was 895 ms - see the refresh comment above)');
+  assert.ok(perfSrc.includes('**601 ms**'), 'PERF.md real-path anchor pin (gate-run refreshed: was **597 ms** S88-B, **576 ms** S88-A - see the refresh rule above)');
+  assert.ok(perfSrc.includes('911 ms'), 'PERF.md dev-harness anchor pin (gate-run refreshed: was 910 ms S88-B, 895 ms S88-A - see the refresh rule above)');
   assert.deepEqual(ST.CALIBRATION.anchors, {
     startupBudgetMs: 2500, realPathMs: 576, devHarnessMs: 895, headroomMs: 1924
   });
