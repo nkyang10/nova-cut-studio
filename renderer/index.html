@@ -1270,6 +1270,91 @@
           <div id="txe-status" class="txe-status" aria-live="polite"></div>
         </div>
 
+        <!-- Sprint 82B (task-140): Text Presets Browser GUI on top of the
+             S82-A engine (renderer/js/textpresets.js - READ-ONLY:
+             TEXT_PRESET_LIBRARY_FORMAT / TEXT_PRESET_LIBRARY_VERSION /
+             TEXT_PRESET_LIMITS / TEXT_PRESET_SURFACES / TEXT_PRESETS 8
+             built-ins / TEXT_PRESET_IDS / textPresetById /
+             normalizeTextPreset / presetToPatches /
+             serializeTextPresetLibrary / deserializeTextPresetLibrary /
+             applyTextPresetsToGroup). SURFACE DECISION (documented): rides
+             the Studio panel's text cluster as its own 🎴 card directly
+             under ✦ Text effects (the S69-B/.../S81-B card precedent) - the
+             phase-10 text wave's FINAL GUI: a TEXT PRESET is a named
+             combination of the five text surfaces (animation / title /
+             subtitleStyle / layout / effects) applied in ONE click where
+             before five panels had to be touched. The card browses the
+             eight built-ins grouped by their surface composition (the
+             target-family groups: titles / titles+captions / captions -
+             every row carries its surface chips + the engine's own
+             name/description), the custom library
+             (<userData>/text-presets.json, the text-templates.json
+             precedent) below, a filter box narrowing BOTH groups, previews
+             the composed patch WYSIWYG (the SAME presetToPatches call the
+             apply rides) and applies to a GROUP (selection / track /
+             sequence, the S74-B resolveGroup bridge) in ONE undo step: the
+             preset's surfaces decide clip vs cue targets (title-side
+             surfaces ride clip titles; the subtitleStyle surface rides the
+             targeted cues' additive stylePatch key - a documented seam; a
+             no-title preset's layout composes onto caption position), the
+             kinetic motion rides the legacy knob or the title.kinetic
+             carrier per the documented mapping. ICON DECISION: 🎴 - the
+             cluster's glyphs are taken (✨/🔤/📐/✦) and 🎴 (a preset card
+             in a deck) is free across renderer/. The list rows are
+             runtime-built in app.js (renderTpBrowser - direct element refs,
+             no dynamic ids); only the fixed containers live here. The
+             status + warn lines carry aria-live="polite" (the S59-B/S67
+             announce contract; the preview lines repaint per selection and
+             deliberately carry NO aria-live). -->
+        <div class="card" id="tp-card">
+          <div class="card-head" data-i18n="tp.title">🎴 Text presets</div>
+          <div class="beats-info" data-i18n="tp.hint">A text preset is a named combination of the five text surfaces — animation, title, caption style, layout and effects — applied in ONE click where before five panels had to be touched. Browse the eight built-in presets grouped by what they target (titles / titles + captions / captions), save your own from the current selection, and apply to a group — the current selection, one track's clips or the whole sequence — in ONE undo step. The preset's surfaces decide what applies where: title-side surfaces ride clip titles, the caption-style surface rides the targeted cues (per-cue styling persists on an additive stylePatch key — today's caption renderers consume the project caption style, so per-cue rendering is a documented seam, never a silent drop). Kinetic motion rides the legacy animation knob or the additive kinetic carrier per the documented mapping; a kinetic title does not render effects alongside it (the caveat shows live).</div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="tp.group.label">Group</span>
+              <select id="tp-group" data-i18n-title="tp.group.title" title="Which clips form the group: the current selection, one track's clips or the whole sequence (the cue group follows the group's clips)">
+                <option value="selection" data-i18n="gg.group.modes.selection">Current selection</option>
+                <option value="track" data-i18n="gg.group.modes.track">A track's clips</option>
+                <option value="sequence" data-i18n="gg.group.modes.sequence">Whole sequence</option>
+              </select>
+            </label>
+            <label class="fld"><span data-i18n="tp.track.label">Track</span>
+              <select id="tp-track" data-i18n-title="tp.track.title" title="The track whose clips form the group (live in “A track's clips” mode)"></select>
+            </label>
+          </div>
+          <div id="tp-group-count" class="tp-group-count"></div>
+
+          <label class="fld"><span data-i18n="tp.filter">Filter</span>
+            <input type="text" id="tp-filter" data-i18n-ph="tp.filter.ph" placeholder="Filter by name, description or surface">
+          </label>
+
+          <div id="tp-list" class="tp-list" role="list" data-i18n-aria="tp.list.aria" aria-label="Available text presets"></div>
+          <div id="tp-empty" class="tp-empty hidden" data-i18n="tp.empty">No presets match the filter.</div>
+          <div id="tp-state" class="tp-state"></div>
+
+          <div class="tp-block">
+            <div class="tp-block-head" data-i18n="tp.preview.head">What this preset changes</div>
+            <div id="tp-preview-body" class="tp-preview-body"></div>
+            <div id="tp-kinetic-note" class="tp-note tp-note-alert hidden" data-i18n="tp.kinetic.fx">This preset pairs a kinetic animation with title effects — the effects ride the additive title.effects key but do not render alongside the kinetic title (the exporter warns at render too).</div>
+            <div id="tp-cue-note" class="tp-note hidden" data-i18n="tp.cue.seam">Per-cue styling persists on the targeted cues (the additive stylePatch key); today's caption renderers consume the project caption style — per-cue rendering is a documented seam for a later export sprint.</div>
+            <div class="tp-note" data-i18n="tp.preview.note">The preview rides the SAME engine call the apply does — the composed patch, frame-scaled to your project format. A knob a surface does not carry keeps the target's current value; titles switch on when a preset touches them.</div>
+          </div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="tp.entryname">Preset name</span>
+              <input type="text" id="tp-entry-name" maxlength="120" data-i18n-ph="tp.entryname.ph" placeholder="Name for the saved preset">
+            </label>
+          </div>
+
+          <div id="tp-warn" class="tp-warn hidden" aria-live="polite"></div>
+          <div id="tp-status" class="tp-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="tp-save" class="mini pill" data-i18n="tp.save" data-i18n-title="tp.save.title" title="Save the selected clip's current title style + the project's current caption style (+ the clip's layout/effects carriers) as a custom preset (persisted in the app data folder)">💾 Save from selection</button>
+            <span class="tb-spacer"></span>
+            <button id="tp-apply" class="mini pill accent" data-i18n="tp.apply" data-i18n-title="tp.apply.title" title="Apply the selected preset to the group in ONE undo step — the preset's surfaces decide clip vs cue targets; a knob a surface does not carry keeps the target's current value">💧 Apply to group</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

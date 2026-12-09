@@ -4080,3 +4080,88 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 82B (task-140): Text Presets Browser GUI ===== */
+/* Namespaced .tp-* and appended at the END of this file (the S47/S69-B/
+   .../S81-B collision-guard convention - the .sc-, .csc-, .lut-, .cm-,
+   .ag-, .lk-, .gg-, .kt-, .tt-, .cs-, .tl-, .tly- and .txe-* namespaces
+   belong to the scene-cut rows + the earlier cards; the .tp- CSS-class
+   census was zero before this block - the transport bar's tp-start /
+   tp-back / tp-play / tp-fwd / tp-end / tp-loop ELEMENT ids are a
+   different namespace and none of them collides with this card's tp-
+   element ids). No transitions/animations/keyframes (the S43/S67 motion
+   stance - the card's motion lives in the row re-renders, never in CSS).
+   The card reuses the house blocks (.card / .card-head / .beats-info /
+   .row-split / .fld / .macro-row family / .acb-actions); the group-count
+   line, the browser list + family heads + row chips + description, the
+   selection state, the empty note, the library state, the preview block +
+   lines, the caveat notes, the warn + status lines are new. Every color
+   rides the house tokens (no hardcoded hex, the S69-B token stance); the
+   ink tiers are the S46-audited --nc-text-soft labels / --nc-text-muted
+   notes; the kinetic caveat + warn rows ride --nc-status-warn. The
+   preview lines ride the house mono stack (the looks/match/advanced
+   filter-preview precedent). */
+.tp-group-count {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-soft);
+  margin-top: 4px; font-variant-numeric: tabular-nums;
+}
+.tp-list {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; max-height: 300px; overflow-y: auto;
+}
+.tp-group-head {
+  font-size: 10px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-top: 4px;
+}
+.tp-row { cursor: pointer; }
+/* the browser rows stack their info column (the S56-B template-row /
+   S58-B chain-row precedent) - name + family meta, chips, description */
+.tp-row .macro-row-info { flex-direction: column; align-items: flex-start; gap: 2px; }
+/* S75 contrast audit: same selection-border step as the tt/lut/looks rows
+   - the state border rides --nc-accent-deep (the S67 precedent). */
+.tp-row.selected {
+  border-color: var(--nc-accent-deep);
+  background: var(--nc-surface);
+}
+.tp-chips { display: flex; flex-wrap: wrap; gap: 3px; }
+.tp-chip {
+  font-size: 9.5px; font-weight: 700; color: var(--nc-text-soft);
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  padding: 0 5px; line-height: 1.5; white-space: nowrap;
+}
+.tp-desc {
+  font-size: 10.5px; color: var(--nc-text-muted);
+  overflow-wrap: anywhere;
+}
+.tp-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 8px;
+}
+.tp-state {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.tp-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.tp-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.tp-preview-body {
+  font-size: 10.5px; color: var(--nc-text-soft);
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.tp-preview-line { margin-top: 2px; }
+/* the per-surface head lines carry the render destination - they ride the
+   bold ink tier so the surface rows scan against their detail lines */
+.tp-preview-head { font-weight: 700; color: var(--nc-text); }
+.tp-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.tp-note-alert { color: var(--nc-status-warn); }
+.tp-warn {
+  font-size: 10.5px; color: var(--nc-status-warn); margin-top: 8px;
+}
+.tp-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

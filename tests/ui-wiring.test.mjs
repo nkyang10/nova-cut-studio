@@ -9191,3 +9191,506 @@ test('S81-B: the text-effects CSS block is token-riding, motion-free and collisi
   assert.ok(!/animation\s*:/.test(stripped), 'S81-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S81-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 82B (task-140) - Text Presets Browser GUI: the 🎴 Studio card in
+// the text cluster - the phase-10 text wave's FINAL GUI on the S82-A
+// engine (renderer/js/textpresets.js, commit 2189040, READ-ONLY): the
+// family-grouped built-in browser + the custom library + the WYSIWYG
+// composed-patch preview + the ONE-undo-step group apply whose surfaces
+// decide clip vs cue targets. Same hermetic static-assert + node-probe
+// pattern as the S77-B/.../S81-B blocks above.
+// =====================================================================
+
+test('S82-B: the section rides above the S81B marker and carries exactly one setClipProp call site', () => {
+  // the golden-pin constraint (documented in the section header): the S81-B
+  // "exactly one" census slices the S81B marker -> S80B marker band, so a
+  // one-site section may NOT ride below the S81B marker - it rides ABOVE the
+  // S81B marker and THIS slice pin stands in its place: the S82B marker ->
+  // the S81B marker, exactly one setClipProp call site. Every decorated
+  // marker string must occur exactly once (the census pins key off indexOf).
+  const s82Marker = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const s81Marker = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const s80Marker = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const s82Count = appJs.split(s82Marker).length - 1;
+  const s81Count = appJs.split(s81Marker).length - 1;
+  const s80Count = appJs.split(s80Marker).length - 1;
+  assert.equal(s82Count, 1, 'the S82B marker must occur exactly once');
+  assert.equal(s81Count, 1, 'the S81B marker must occur exactly once');
+  assert.equal(s80Count, 1, 'the S80B marker must occur exactly once');
+  const s82Start = appJs.indexOf(s82Marker);
+  const s81Start = appJs.indexOf(s81Marker, s82Start);
+  assert.ok(s82Start > 0 && s81Start > s82Start, 'the S82B section must exist and ride ABOVE the S81B section');
+  const sectionCode = appJs
+    .slice(s82Start, s81Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const clipWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(clipWrites.length, 1, 'the text-presets section carries exactly one setClipProp call site (the batch title write)');
+  // the ONE undo step rides the house BULK pattern (the S74-B gg-card
+  // precedent - unlike the single-clip cards, this section owns its history
+  // step): pushHistory() ONCE + the per-clip commit=false write + ONE
+  // emit('change') - exactly one of each in the section's code
+  const pushes = sectionCode.match(/pushHistory\(\)/g) || [];
+  assert.equal(pushes.length, 1, 'the bulk apply pushes history exactly once (the pre-pass snapshot)');
+  const emits = sectionCode.match(/emit\('change'\)/g) || [];
+  assert.equal(emits.length, 1, 'the bulk apply emits change exactly once (the repaint)');
+  // the per-clip write rides commit=false (the store still sanitises per
+  // clip; the ONE pushHistory above owns the undo step - the gg-card shape)
+  assert.match(appJs, /setClipProp\(clip\.id, 'title', composed, false\);/);
+  // the section header documents the placement stance (the S72-B/.../S81-B precedent)
+  assert.match(appJs.slice(s82Start, s81Start), /PLACEMENT: this section rides ABOVE the S81B section marker on purpose/);
+  // the golden bands stand untouched from THIS section's side: the S81B ->
+  // S80B band (the S81-B "exactly one" census) gains no setClipProp lines
+  // from it (the S82B section rides ABOVE the S81B marker)
+  const s80Start = appJs.indexOf(s80Marker, s81Start);
+  const bandCode = appJs
+    .slice(s81Start, s80Start)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((bandCode.match(/setClipProp\(/g) || []).length, 1, 'the S81B -> S80B band census stands (the S81-B pin)');
+  // the S41 import adjacency stands: the cuesToVttProfiled -> profileById
+  // pair inside the S30-B import block is untouched (the new engine imports
+  // ride SEPARATE statements - the isCjkChar precedent)
+  assert.match(appJs, /cuesToVttProfiled,\s*\n\s*profileById/, 'the S41 adjacency pin stands');
+  assert.match(appJs, /\} from '\.\/textpresets\.js';/, 'the S82-A engine rides a separate named import');
+  assert.match(appJs, /import \{ layoutToSubtitlePosition \} from '\.\/textlayout\.js';/, 'the caption-position composition rides a separate statement (the textlayout block stays byte-identical)');
+});
+
+test('S82-B: the card ships in the Studio text cluster with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel's text cluster, LAST of the five (the
+  // 🎴 card directly under the ✦ txe-card, before the S62B ducking comment)
+  const txeAt = html.indexOf('id="txe-card"');
+  const tpAt = html.indexOf('id="tp-card"');
+  const s62At = html.indexOf('<!-- Sprint 62B (task-110)');
+  assert.ok(txeAt > 0 && tpAt > txeAt && s62At > tpAt, 'the 🎴 card rides after the ✦ card in the Studio text cluster');
+  // the documented element ids all exist in index.html
+  for (const id of ['tp-card', 'tp-group', 'tp-track', 'tp-group-count', 'tp-filter', 'tp-list', 'tp-empty', 'tp-state', 'tp-preview-body', 'tp-kinetic-note', 'tp-cue-note', 'tp-entry-name', 'tp-save', 'tp-apply', 'tp-warn', 'tp-status']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the card head + hint carry data-i18n (static markup extraction)
+  assert.match(html, /<div class="card-head" data-i18n="tp\.title">🎴 Text presets<\/div>/);
+  assert.match(html, /class="beats-info" data-i18n="tp\.hint"/);
+  // the browser list carries list semantics + the status/warn lines are
+  // polite live regions (the S19-B house contract)
+  assert.match(html, /<div id="tp-list" class="tp-list" role="list"/);
+  assert.match(html, /<div id="tp-status" class="tp-status" aria-live="polite"><\/div>/);
+  assert.match(html, /<div id="tp-warn" class="tp-warn hidden" aria-live="polite"><\/div>/);
+  // the browser rows are keyboard-operable (the S75 a11y round-6 precedent:
+  // click-to-select, Tab-discoverable, Enter/Space-operable, focus handed back)
+  assert.match(appJs, /row\.tabIndex = 0;/);
+  assert.match(appJs, /row\.setAttribute\('role', 'listitem'\); \/\/ #tp-list is role="list"/);
+  assert.match(appJs, /if \(e\.key === 'Enter' \|\| e\.key === ' '\) \{\s*\n\s*e\.preventDefault\(\); e\.stopPropagation\(\);\s*\n\s*tpSelectRow\(r\);/);
+  assert.match(appJs, /const again = \[\.\.\.host\.children\]\.find\(\(el\) => el\.dataset && el\.dataset\.tp === key\);/);
+  // boot wiring: the library restores BEFORE the first render (the 🔤
+  // text-templates precedent), the card wires after the ✦ card, the first
+  // paint rides renderTpAll
+  assert.match(appJs, /try \{ await loadTextPresetLibrary\(\); \} catch \(e\) \{ \/\* library restore must never block boot \*\/ \}/);
+  // the BOOT call sites (comment-anchored - the sections' own internal calls
+  // ride earlier in file order): wire after + paint after the ✦ card
+  assert.ok(appJs.indexOf('wireTextPresetsCard(); // Sprint 82B') > appJs.indexOf('wireTextEffectsCard(); // Sprint 81B'), 'boot wires the 🎴 card after the ✦ card');
+  assert.ok(appJs.indexOf('renderTpAll(); // Sprint 82B') > appJs.indexOf('renderTxeAll(); // Sprint 81B'), 'boot paints the 🎴 card after the ✦ card');
+  // the library file + IPC ride the EXISTING userData pair (no new IPC -
+  // the 🔤/🎭/🎨 library precedent)
+  assert.match(appJs, /tpLibPath = ud \+ '\\\\text-presets\.json';/);
+  assert.match(appJs, /window\.api\.readProject\(await getPresetsLibraryPath\(\)\)/);
+  assert.match(appJs, /window\.api\.writeProject\(await getPresetsLibraryPath\(\), json\)/);
+});
+
+test('S82-B: the library file shape round-trips through serialize/deserialize (the save shape)', async () => {
+  // THE EMPIRICAL PROOF of the save shape (the task's library file-shape
+  // probe): what tpSaveFromSelectionNow composes (title knobs + a kinetic
+  // animation surface + the project style keys + the layout + the effects
+  // carrier in the AUTHORING BARE form - off slots as the boolean false,
+  // the txeSerialize lesson) is a fixed point of normalizeTextPreset, the
+  // serialize/deserialize round-trip is byte-stable, and the envelope is
+  // ALL-OR-NOTHING (a duplicate id or a corrupt file refuses everything).
+  const TP = await import('../renderer/js/textpresets.js');
+  const SAVE = {
+    id: 's82b-save-probe', name: 'Probe Save',
+    animation: 'scalebounce', // a kinetic-only carrier id (the save captures it)
+    title: { x: 960, y: 540, size: 64, color: '#ffffff', animation: 'fade', bg: true, bgColor: '#FF5C93', bgOpacity: 0.9, uppercase: true, font: 'rounded' },
+    subtitleStyle: { size: 48, bottom: 60, color: '#ffffff', highlightColor: '#FF5C93', outlineColor: '#000000', outline: true, outlineWidth: 2, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, bold: false, italic: false, uppercase: false, font: 'rounded', fontFamily: '' },
+    layout: { hAlign: 'center', vAlign: 'bottom', margin: { top: 48, right: 48, bottom: 90, left: 48 }, safeZone: 'none', lineHeight: 1.2, letterSpacing: 0, wordSpacing: 0, maxCharsPerLine: 0 },
+    effects: { shadow: { on: true, x: 0, y: 4, color: '#000000', opacity: 0.45 }, gradient: false, stroke: false, background: false }
+  };
+  const warns = [];
+  const norm = TP.normalizeTextPreset(SAVE, (m) => warns.push(m));
+  assert.ok(norm !== null, 'the save shape normalizes');
+  assert.deepEqual(warns, [], 'the save shape normalizes with zero warnings');
+  // the kinetic-only animation surface rides the entry (the save's carrier capture)
+  assert.equal(norm.animation.id, 'scalebounce');
+  // normalizeTextPreset is a fixed point of the saved entry (byte-stable)
+  const again = TP.normalizeTextPreset(JSON.parse(JSON.stringify(norm)), () => {});
+  assert.equal(JSON.stringify(again), JSON.stringify(norm), 'normalizeTextPreset is a fixed point of the saved entry');
+  // the effects bare form survives the round-trip (the txeSerialize lesson:
+  // off slots persist as the boolean false - a stored FULL model would flip
+  // its off slots back on on the next pass)
+  assert.equal(norm.effects.gradient, false, 'an off slot persists as the boolean false');
+  assert.equal(typeof norm.effects.shadow, 'object', 'an on slot persists as its object');
+  // the serialize/deserialize round-trip is byte-stable + re-serialization identical
+  const json = TP.serializeTextPresetLibrary([norm]);
+  const back = TP.deserializeTextPresetLibrary(json);
+  assert.equal(back.length, 1);
+  assert.equal(JSON.stringify(back[0]), JSON.stringify(norm), 'the library round-trip is byte-stable');
+  assert.equal(TP.serializeTextPresetLibrary(back), json, 're-serialization is byte-identical');
+  // the envelope shape (the S78 envelope precedent)
+  const doc = JSON.parse(json);
+  assert.equal(doc.format, TP.TEXT_PRESET_LIBRARY_FORMAT);
+  assert.equal(doc.version, TP.TEXT_PRESET_LIBRARY_VERSION);
+  // ALL-OR-NOTHING: a duplicate id refuses the WHOLE library (the engine's contract)
+  assert.throws(() => TP.serializeTextPresetLibrary([{ id: 'dup', name: 'A' }, { id: 'dup', name: 'B' }]), /duplicate/);
+  // a corrupt/missing file refuses (the GUI degrades to built-ins-only WITH the surfaced warning)
+  assert.throws(() => TP.deserializeTextPresetLibrary('not json at all'), /not valid JSON/);
+  assert.throws(() => TP.deserializeTextPresetLibrary('{"format":"wrong","version":1,"presets":[]}'), /format/);
+  // the built-in registry is junk-free by construction (every built-in is a
+  // fixed point of its own normalizer - the S82-A engine contract)
+  for (const p of TP.TEXT_PRESETS) {
+    const w2 = [];
+    const fixed = TP.normalizeTextPreset(p, (m) => w2.push(m));
+    assert.deepEqual(w2, [], `built-in ${p.id} re-normalizes with zero warnings`);
+    assert.equal(JSON.stringify(fixed), JSON.stringify(p), `built-in ${p.id} is a fixed point`);
+  }
+});
+
+test('S82-B: the target split rides the preset surfaces (caption-only -> cues; both -> both)', async () => {
+  const TP = await import('../renderer/js/textpresets.js');
+  // THE SPLIT RULE (the section header's documented judgment call), pinned
+  // as the GUI's source: title-side surfaces (title / animation / effects)
+  // target clips; the subtitleStyle surface targets cues; a layout surface
+  // rides titles WHEN the preset carries a title surface, caption position
+  // otherwise (the engine's layoutToSubtitlePosition composition)
+  assert.match(appJs, /const titleSide = hasTitle \|\| patches\.animation !== undefined \|\| patches\.effects !== undefined;/);
+  assert.match(appJs, /const cueSide = patches\.subtitleStyle !== undefined \|\| \(patches\.layout !== undefined && !hasTitle\);/);
+  // the family grouping (the browse heads) rides the SAME rule on the entry
+  assert.match(appJs, /const titleSide = hasTitle \|\| entry\.animation !== undefined \|\| entry\.effects !== undefined;/);
+  assert.match(appJs, /const cueSide = entry\.subtitleStyle !== undefined \|\| \(entry\.layout !== undefined && !hasTitle\);/);
+  // every built-in splits exactly as documented (the engine's own patches)
+  const expected = {
+    socialCaption: [true, true], cinematicTitle: [true, false], lowerThirdBold: [true, false],
+    quoteElegant: [true, true], neonPop: [true, false], typewriterIntro: [true, false],
+    captionKaraoke: [false, true], cleanMinimal: [true, true]
+  };
+  const splitOf = (patches) => {
+    const hasTitle = patches.title !== undefined;
+    return [
+      hasTitle || patches.animation !== undefined || patches.effects !== undefined,
+      patches.subtitleStyle !== undefined || (patches.layout !== undefined && !hasTitle)
+    ];
+  };
+  for (const [id, want] of Object.entries(expected)) {
+    const got = splitOf(TP.presetToPatches(id));
+    assert.deepEqual(got, want, `the ${id} split is titles=${want[0]} cues=${want[1]}`);
+  }
+  // the captionKaraoke shape the split keys off: subtitleStyle + layout, NO
+  // title/animation/effects surface (the S82-A caption-ish preset)
+  const karaoke = TP.presetToPatches('captionKaraoke');
+  assert.equal(karaoke.title, undefined);
+  assert.equal(karaoke.animation, undefined);
+  assert.equal(karaoke.effects, undefined);
+  assert.ok(karaoke.subtitleStyle && karaoke.layout);
+  // THE S82-A GUIDANCE: apply forces on:true per clip it receives, so
+  // caption-ish presets get CUE-ONLY targets - the GUI passes the sides per
+  // the split (never a title-less preset's clips)
+  assert.match(appJs, /if \(plan\.titleSide\) targets\.clips = plan\.clips;/);
+  assert.match(appJs, /if \(plan\.cueSide\) targets\.cues = plan\.cues;/);
+  const res = TP.applyTextPresetsToGroup('captionKaraoke', { cues: [{ start: 0, end: 2, text: 'x' }] });
+  assert.equal(res.titleStates.length, 0, 'a cue-only target produces zero title states');
+  assert.equal(res.cues.length, 1);
+  assert.ok(res.cues[0].stylePatch !== null, 'the cue carries the preset subtitleStyle patch');
+  // the no-title layout composition: layoutToSubtitlePosition turns the
+  // captionKaraoke layout into the S79-A stylePatch vocabulary (bottom
+  // center, 90 vertical) - the GUI rides it for cue-side layouts
+  const TL = await import('../renderer/js/textlayout.js');
+  const pos = TL.layoutToSubtitlePosition(karaoke.layout, { width: 1920, height: 1080 }, { warnings: [] });
+  assert.equal(pos.alignment, 2);
+  assert.equal(pos.margins.vertical, 90);
+  assert.match(appJs, /layoutToSubtitlePosition\(patches\.layout, tpProjectFrame\(\), \{ warnings: \[\] \}\)\.stylePatch/);
+  // the cue span follows the group's clips (SEQUENCE: every cue)
+  assert.match(appJs, /if \(tpGroupMode === 'sequence'\) return all\.slice\(\);/);
+  assert.match(appJs, /return all\.filter\(\(cue\) => cue\.start < span\.end && cue\.end > span\.start\);/);
+});
+
+test('S82-B: apply is ONE undo step (the house bulk pattern) + the kinetic mapping', async () => {
+  const TP = await import('../renderer/js/textpresets.js');
+  // the bulk discipline (the S74-B gg-card precedent): the engine call rides
+  // ONE applyTextPresetsToGroup, then pushHistory() ONCE + the per-clip
+  // commit=false write + ONE emit('change')
+  assert.match(appJs, /result = applyTextPresetsToGroup\(tpSelected\.item\.id, targets, \{/);
+  assert.match(appJs, /pushHistory\(\);\s*\n\s*const animSpec = patches\.animation;/);
+  assert.match(appJs, /emit\('change'\); \/\/ ONE repaint \(the bulk pattern's single emit\)/);
+  // THE KINETIC MAPPING (the documented judgment call): kinetic-only ids
+  // ride the additive title.kinetic carrier; legacy ids ride the title
+  // animation knob (the engine's mirror) and CLEAR the carrier so nothing
+  // masks it; no animation surface re-rides the clip's carrier untouched
+  assert.match(appJs, /if \(animSpec && !KINETIC_LEGACY_IDS\.includes\(animSpec\.id\)\) \{/);
+  assert.match(appJs, /composed\.kinetic = animSpec\.id;/);
+  assert.match(appJs, /\} else if \(animSpec\) \{/);
+  assert.match(appJs, /composed\.kinetic = null;/);
+  assert.match(appJs, /\} else if \(clip\.title && typeof clip\.title\.kinetic === 'string' && KINETIC_NEW_IDS\.has\(clip\.title\.kinetic\)\) \{/);
+  assert.match(appJs, /composed\.kinetic = clip\.title\.kinetic;/);
+  // the engine's mirror composes the legacy id into the title patch itself
+  // (the socialCaption 'pop' rides the knob - the GUI never re-derives it)
+  const social = TP.presetToPatches('socialCaption');
+  assert.equal(social.title.animation, 'pop', 'the legacy mirror fills the title patch animation knob');
+  const neon = TP.presetToPatches('neonPop');
+  assert.equal(neon.title.animation, undefined, 'a kinetic-only id never touches the legacy knob');
+  assert.equal(neon.animation.id, 'scalebounce');
+  // the layout rides as-is (normalizeTextLayout already ran inside the
+  // engine) + the effects ride the S81-B canonical persisted shape (off
+  // slots as false - the txeSerialize lesson)
+  assert.match(appJs, /if \(patches\.layout !== undefined\) composed\.layout = patches\.layout;/);
+  assert.match(appJs, /if \(patches\.effects !== undefined\) composed\.effects = txeSerialize\(patches\.effects\);/);
+  // the composed write carries the carriers ON TOP of the engine's state
+  // (normalizeTitleState's canonical key set drops them - the 🔤 precedent)
+  assert.match(appJs, /const composed = \{ \.\.\.result\.titleStates\[i\] \};/);
+  // the text is NEVER touched (the engine's contract - pinned on the state)
+  const res = TP.applyTextPresetsToGroup('socialCaption', { clips: [{ id: 'c', title: { text: 'keep me', on: false } }] });
+  assert.equal(res.titleStates[0].text, 'keep me');
+  assert.equal(res.titleStates[0].on, true, 'applying a preset forces the title on (composition rule 2)');
+  // unknown id: the engine throws (never half-applies) + the GUI catches it
+  // BEFORE any write (the refusal toasts, nothing commits)
+  assert.match(appJs, /\} catch \(e\) \{\s*\n\s*\/\/ the engine refuses loudly/);
+  assert.match(appJs, /toast\(t\('tp\.apply\.unknown', \{ name: tpRowName\(tpSelected\) \}\), 'bad', 6000\);/);
+  assert.throws(() => TP.applyTextPresetsToGroup('nope-not-a-preset', { clips: [{ id: 'c', title: null }] }), /refuses/);
+  // the per-cue write rides the direct-mutation seam (the 🎨 cs-card
+  // precedent - the store's cue API always pushes history per cue; the ONE
+  // pushHistory above owns the undo step)
+  assert.match(appJs, /plan\.cues\[j\]\.stylePatch = merged;/);
+});
+
+test('S82-B: the cue model is additive and rides validate.js untouched (byte-stable round-trip)', async () => {
+  // THE EMPIRICAL PROOF (the task's cue-model gate, run against the real
+  // modules): the project's cue model has NO per-cue style key today, so
+  // the per-cue patch rides a NEW ADDITIVE cue.stylePatch key. validate.js
+  // repairs the KNOWN cue keys (id/start/end/text/words) and pushes the
+  // SAME object through - unknown top-level cue keys pass untouched (the
+  // title.kinetic / title.layout / title.effects carrier precedent at the
+  // clip level). Probed: junk-free + byte-stable round-trip + absent stays
+  // absent.
+  const V = await import('../renderer/js/validate.js');
+  const project = {
+    name: 's82b-cue-probe', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+    media: [{ id: 'm1', path: 'C:\\probe\\a.mp4', name: 'a.mp4', kind: 'video', duration: 5 }],
+    tracks: [{
+      id: 't1', kind: 'video', visible: true, clips: [{
+        id: 'c1', mediaId: 'm1', start: 0, duration: 3, inPoint: 0, speed: 1,
+        volume: 1, opacity: 1, muted: false, fit: 'contain',
+        transform: { x: 0, y: 0, scale: 1, rotation: 0 },
+        fadeIn: 0, fadeOut: 0, transition: null,
+        title: { on: true, text: 'Hello', x: 960, y: 540, size: 64, color: '#ffffff', animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded' }
+      }]
+    }],
+    subtitles: [
+      { id: 'q1', start: 0, end: 2, text: 'one', stylePatch: { size: 52, bold: true, karaoke: 'auto', alignment: 2, marginLeft: 48, marginRight: 48, bottom: 90 } },
+      { id: 'q2', start: 2, end: 4, text: 'two' }
+    ],
+    subtitleStyle: { size: 48, bottom: 60, color: '#ffffff', highlightColor: '#FF5C93', outlineColor: '#000000', outline: true, outlineWidth: 2, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, bold: false, italic: false, uppercase: false, font: 'rounded', fontFamily: '' }
+  };
+  const p1 = V.normalizeProject(structuredClone(project));
+  const w1 = Array.isArray(p1.warnings) ? p1.warnings : [];
+  assert.deepEqual(p1.subtitles[0].stylePatch, project.subtitles[0].stylePatch, 'normalizeProject carries cue.stylePatch through untouched');
+  assert.deepEqual(w1, [], 'zero warnings from the stylePatch cue');
+  // pass 2: the JSON round-trip is byte-stable (save/autosave/history are
+  // whole-project JSON - the key survives like every project field)
+  const j1 = JSON.stringify(p1);
+  const p2 = V.normalizeProject(JSON.parse(j1));
+  assert.equal(JSON.stringify(p2), j1, 'byte-stable round-trip with the cue.stylePatch key');
+  assert.deepEqual(p2.subtitles[0].stylePatch, project.subtitles[0].stylePatch, 'stylePatch survives the round-trip');
+  // absent stays absent: a cue WITHOUT the key never grows one
+  assert.equal('stylePatch' in p2.subtitles[1], false, 'absent stays absent');
+  // validateProject: clean (no error about the additive cue key)
+  const v = V.validateProject(JSON.parse(j1));
+  assert.equal(v.valid, true, 'validateProject clean: ' + JSON.stringify({ errors: v.errors }).slice(0, 300));
+  // the HONESTY gate: the UI names who consumes the key today (the task's
+  // "wire the render/preview honesty" requirement - the seam is documented
+  // in the hint + the live cue note + the preview's caption line, never a
+  // silent drop): the markup fallback text + BOTH catalogs carry it
+  assert.match(html, /Per-cue styling persists on the targeted cues/);
+  assert.match(I18N.CATALOGS.en['tp.cue.seam'], /additive stylePatch key/);
+  assert.match(I18N.CATALOGS['zh-CN']['tp.cue.seam'], /stylePatch/);
+  assert.match(I18N.CATALOGS.en['tp.hint'], /documented seam, never a silent drop/);
+  assert.ok(I18N.CATALOGS['zh-CN']['tp.hint'].includes('文档化的接缝'));
+});
+
+test('S82-B: save-from-selection composes through the engine normalizers (the bare effects form)', () => {
+  // the save rides the SAME normalizers presetToPatches composes through
+  // (normalizeTextPreset) - pinned as source: the ten title knobs from
+  // normalizeTitleState's repair (never text/on), the kinetic carrier
+  // captured as the animation surface (the timing caveat toasted), the
+  // project style with `on` stripped (it is not a style knob), the
+  // layout/effects carriers WHEN present (absent stays absent)
+  assert.match(appJs, /const base = normalizeTitleState\(clip\.title, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /raw\.title = \{\s*\n\s*x: base\.x, y: base\.y, size: base\.size, color: base\.color,\s*\n\s*animation: base\.animation, bg: base\.bg, bgColor: base\.bgColor,\s*\n\s*bgOpacity: base\.bgOpacity, uppercase: base\.uppercase, font: base\.font\s*\n\s*\};/);
+  assert.match(appJs, /if \(kineticCaptured\) raw\.animation = kineticCaptured;/);
+  assert.match(appJs, /toast\(t\('tp\.save\.kinetic', \{ id: kineticCaptured \}\), 'warn', 6000\);/);
+  assert.match(appJs, /if \(key !== 'on'\) patch\[key\] = style\[key\];/);
+  assert.match(appJs, /if \(clip\.title && clip\.title\.layout && typeof clip\.title\.layout === 'object'\) \{\s*\n\s*raw\.layout = clip\.title\.layout;/);
+  assert.match(appJs, /if \(clip\.title && clip\.title\.effects && typeof clip\.title\.effects === 'object'\) \{\s*\n\s*raw\.effects = clip\.title\.effects;/);
+  // the entry composes through normalizeTextPreset + strict-writes (the
+  // engine refuses a junk entry or a duplicate id - nothing is written)
+  assert.match(appJs, /const entry = normalizeTextPreset\(raw, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /json = serializeTextPresetLibrary\(entries\);/);
+  // the cap mirrors the library-cap family (TEXT_TEMPLATE_MAX et al)
+  assert.match(appJs, /const TP_LIBRARY_MAX = 64;/);
+  assert.match(appJs, /if \(\(tpLibrary \|\| \[\]\)\.length >= TP_LIBRARY_MAX\) \{/);
+  // built-ins are undeletable (the registry is frozen engine data)
+  assert.match(appJs, /function tpDeleteRow\(r\) \{\s*\n\s*if \(r\.kind !== 'custom'\) return; \/\/ built-ins are frozen engine data/);
+});
+
+test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'gg.group.modes.selection', 'gg.group.modes.sequence', 'gg.group.modes.track', 'gg.track.none',
+    'help.row.textpresets', 'help.row.textpresets.keys', 'tp.apply', 'tp.apply.done',
+    'tp.apply.nogroup', 'tp.apply.noselect', 'tp.apply.nothings', 'tp.apply.refused',
+    'tp.apply.title', 'tp.apply.unknown', 'tp.apply.warn', 'tp.count.cues',
+    'tp.count.none', 'tp.count.titles', 'tp.cue.seam', 'tp.delete.done',
+    'tp.empty', 'tp.entryname', 'tp.entryname.ph', 'tp.family.both',
+    'tp.family.cues', 'tp.family.titles', 'tp.filter', 'tp.filter.ph',
+    'tp.group.custom', 'tp.group.label', 'tp.group.title', 'tp.hint',
+    'tp.kinetic.fx', 'tp.lib.warn', 'tp.list.aria', 'tp.preview.anim.detail',
+    'tp.preview.anim.type', 'tp.preview.fx.detail', 'tp.preview.head', 'tp.preview.layout.detail',
+    'tp.preview.none', 'tp.preview.note', 'tp.preview.style.detail', 'tp.preview.surf.anim',
+    'tp.preview.surf.fx', 'tp.preview.surf.layout.cues', 'tp.preview.surf.layout.titles', 'tp.preview.surf.style',
+    'tp.preview.surf.title', 'tp.repair.warn', 'tp.row.apply.title', 'tp.row.remove.title',
+    'tp.save', 'tp.save.badentry', 'tp.save.cap', 'tp.save.done',
+    'tp.save.fail', 'tp.save.kinetic', 'tp.save.noclip', 'tp.save.noname',
+    'tp.save.title', 'tp.state', 'tp.status.noselect', 'tp.status.ready',
+    'tp.surface.animation', 'tp.surface.effects', 'tp.surface.layout', 'tp.surface.subtitleStyle',
+    'tp.surface.title', 'tp.title', 'tp.track.label', 'tp.track.title',
+    'tp.warnline', 'tt.no', 'tt.preview.animation', 'tt.preview.bg',
+    'tt.preview.bgColor', 'tt.preview.bgOpacity', 'tt.preview.color', 'tt.preview.font',
+    'tt.preview.pos', 'tt.preview.size', 'tt.preview.uppercase', 'tt.yes'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // every literal t('...') key inside the S82B section resolves in BOTH
+  // catalogs (the section-scoped extraction - the S81-B pattern)
+  const s82Start = appJs.indexOf('// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------');
+  const s81Start = appJs.indexOf('// ---------- Sprint 81B (task-139): Text Effects GUI ----------', s82Start);
+  const section = appJs.slice(s82Start, s81Start);
+  const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
+  for (const k of sectionKeys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+  }
+  assert.ok(sectionKeys.size >= 40, `expected a substantial section key set, got ${sectionKeys.size}`);
+  // the interpolation params ride BOTH catalogs
+  const paramKeys = {
+    'tp.lib.warn': ['{message}'],
+    'tp.state': ['{n}'],
+    'tp.row.apply.title': ['{name}'],
+    'tp.row.remove.title': ['{name}'],
+    'tp.preview.anim.detail': ['{id}', '{entrance}', '{duration}', '{exit}'],
+    'tp.preview.anim.type': ['{value}'],
+    'tp.preview.style.detail': ['{keys}'],
+    'tp.preview.layout.detail': ['{hAlign}', '{vAlign}', '{top}', '{right}', '{bottom}', '{left}'],
+    'tp.preview.fx.detail': ['{slots}'],
+    'tp.count.titles': ['{n}'],
+    'tp.count.cues': ['{n}'],
+    'tp.status.ready': ['{name}', '{targets}'],
+    'tp.warnline': ['{message}'],
+    'tp.apply.unknown': ['{name}'],
+    'tp.apply.refused': ['{message}'],
+    'tp.apply.done': ['{name}', '{targets}'],
+    'tp.apply.warn': ['{message}'],
+    'tp.save.cap': ['{n}'],
+    'tp.save.fail': ['{message}'],
+    'tp.save.kinetic': ['{id}'],
+    'tp.save.done': ['{name}'],
+    'tp.delete.done': ['{name}'],
+    'tp.repair.warn': ['{message}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+    assert.ok(!tokenRe.test(en[k]), `en.${k} must not carry internal sprint tokens`);
+  }
+  assert.equal(en['tp.title'], '🎴 Text presets');
+  assert.equal(zh['tp.title'], '🎴 文字预设');
+  assert.equal(zh['help.row.textpresets.keys'], '工作室面板 → 🎴 文字预设');
+  assert.notEqual(zh['tp.hint'], en['tp.hint']); // natural Chinese, not a copy
+  // the help rows ride the house fragment style (no terminal punctuation)
+  assert.ok(!en['help.row.textpresets'].endsWith('.'), 'en.help.row.textpresets must ride the house fragment style');
+  assert.ok(!zh['help.row.textpresets'].endsWith('。'), 'zh.help.row.textpresets must ride the house fragment style');
+  // THE HONESTY GATE: both catalogs carry the cue-seam stance (the additive
+  // key + the project-style consumer + the documented-seam denial)
+  for (const cat of [en, zh]) {
+    assert.ok(cat['tp.cue.seam'].includes('stylePatch'), 'the cue-seam note must name the additive key');
+    assert.ok(/seam|接缝/.test(cat['tp.cue.seam']), 'the cue-seam note must name the documented seam');
+  }
+  // the kinetic-mapping hint rides both catalogs (the legacy knob / carrier stance)
+  assert.ok(en['tp.preview.surf.anim'].includes('legacy knob') && en['tp.preview.surf.anim'].includes('kinetic carrier'), 'en names the kinetic mapping');
+  assert.ok(zh['tp.preview.surf.anim'].includes('传统旋钮') && zh['tp.preview.surf.anim'].includes('kinetic 载体'), 'zh names the kinetic mapping');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S82-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.textpresets'\), t\('help\.row\.textpresets\.keys'\)\],/);
+  // the dev hooks expose the session + the select/apply/save/delete entry
+  // points for automation parity (the S82-A engine stays a pure import; the
+  // library + card state are the GUI's)
+  assert.match(appJs, /getPresetSession: \(\) => \(\{/);
+  assert.match(appJs, /selected: tpSelected \? \{ kind: tpSelected\.kind, key: tpRowKey\(tpSelected\) \} : null,/);
+  assert.match(appJs, /patches: tpSelectedPatches\(\),/);
+  assert.match(appJs, /builtinCount: TEXT_PRESETS\.length,/);
+  assert.match(appJs, /builtinIds: TEXT_PRESET_IDS\.slice\(\),/);
+  assert.match(appJs, /format: TEXT_PRESET_LIBRARY_FORMAT,/);
+  assert.match(appJs, /version: TEXT_PRESET_LIBRARY_VERSION/);
+  assert.match(appJs, /tpSelectNow: \(kind, id\) => \{/);
+  assert.match(appJs, /tpApplyNow: \(\) => tpApplyNow\(\),/);
+  assert.match(appJs, /tpSaveNow: \(name\) => tpSaveFromSelectionNow\(name\),/);
+  assert.match(appJs, /tpDeleteNow: \(id\) => \{/);
+  // the S82B hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way -
+  // its last-key pin stands) and ABOVE the S81B hook block (which keeps its
+  // own last-key adjacency: txeSetEffectsNow stays within 400 chars of the
+  // ingest key - the S81-B pin stands untouched)
+  const m = appJs.match(/tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.ok(m, 'the S82B hooks ride above ingestLoudnessMeasure (its last-key pin stands)');
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/, 'the S81B hooks keep their own last-key adjacency');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S82-B: the text-presets CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 82B (task-140): Text Presets Browser GUI =====');
+  assert.ok(start > 0, 'the S82-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-/.tly-/.txe-*
+  // namespaces belong to the scene-cut rows + the earlier cards (the S47/
+  // S69-B/.../S81-B collision guards): the text-presets card rides .tp-*
+  // only (the .tp- and .tps- CSS-class census was zero before this block -
+  // the transport bar's tp-* ELEMENT ids are a different namespace)
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.txe-']) {
+    assert.ok(!stripped.includes(ns), `the S82-B block must not use the ${ns}* namespace`);
+  }
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S82-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance -
+  // the card's motion lives in the row re-renders, never in CSS)
+  assert.ok(!/transition\s*:/.test(stripped), 'S82-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S82-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S82-B CSS must not introduce keyframes');
+});

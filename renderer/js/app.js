@@ -153,6 +153,39 @@ import {
 import {
   TEXT_EFFECT_IDS, TEXT_EFFECT_DEFAULTS, normalizeTextEffects
 } from './texteffects.js';
+// Sprint 82B (task-140): the S82-A text presets engine (renderer/js/
+// textpresets.js - READ-ONLY this sprint, commit 2189040 - the phase-10 text
+// wave's FINAL engine). Pure ESM (its only imports are the five committed
+// phase-10 text engines + util.js TITLE_ANIM_IDS): TEXT_PRESETS (the 8
+// built-in composed presets across the five surfaces) / TEXT_PRESET_IDS /
+// TEXT_PRESET_SURFACES / TEXT_PRESET_LIMITS / TEXT_PRESET_LIBRARY_FORMAT /
+// TEXT_PRESET_LIBRARY_VERSION, textPresetById (a lookup miss is null),
+// normalizeTextPreset (the library entry shape - the save rides it),
+// presetToPatches (the composed per-surface patches - the WYSIWYG preview
+// rides the SAME call the apply does), serializeTextPresetLibrary /
+// deserializeTextPresetLibrary (the all-or-nothing
+// 'novacut-text-preset-library' envelope) and applyTextPresetsToGroup (the
+// ONE undo step's batch data - titleStates + per-cue stylePatch
+// descriptors). The engine never touches the DOM or the file system - the
+// GUI owns the browser, the library persistence and the ONE-undo-step apply.
+// NAMED imports (no collisions - every name is text-preset prefixed or
+// unique in this file). SEPARATE statement on purpose (the S41 adjacency
+// pin: the cuesToVttProfiled -> profileById adjacency inside the S30-B
+// import block stays untouched).
+import {
+  TEXT_PRESET_LIBRARY_FORMAT, TEXT_PRESET_LIBRARY_VERSION, TEXT_PRESET_LIMITS,
+  TEXT_PRESET_SURFACES, TEXT_PRESETS, TEXT_PRESET_IDS, textPresetById,
+  normalizeTextPreset, presetToPatches,
+  serializeTextPresetLibrary, deserializeTextPresetLibrary,
+  applyTextPresetsToGroup
+} from './textpresets.js';
+// Sprint 82B (task-140): layoutToSubtitlePosition - the S80-A caption
+// positioning composition (the layout model -> the S79-A \an alignment +
+// margins stylePatch vocabulary) the 🎴 card's documented target split rides
+// for NO-TITLE presets' layout surfaces. SEPARATE statement on purpose (the
+// textlayout.js block above stays byte-identical - the isCjkChar
+// separate-statement precedent).
+import { layoutToSubtitlePosition } from './textlayout.js';
 // Sprint 54B (task-97): the S54-A macro recorder engine (READ-ONLY this sprint)
 // - the GUI routes the user's editing actions through its strict wrappers while
 // a recording session is active and drives record/stop/replay from the Studio
@@ -17034,6 +17067,8 @@ function openHelp() {
       [t('help.row.textlayout'), t('help.row.textlayout.keys')],
       // Sprint 81B (task-139): Text Effects GUI (shadow / gradient fill / stroke / rounded background slots over a live sample + ONE-undo-step live writes on the additive title.effects key)
       [t('help.row.texteffects'), t('help.row.texteffects.keys')],
+      // Sprint 82B (task-140): Text Presets Browser GUI (the phase-10 text wave's final GUI - eight built-in composed presets grouped by target family + custom library + WYSIWYG composed-patch preview + ONE-undo-step group apply splitting titles vs cues per surface)
+      [t('help.row.textpresets'), t('help.row.textpresets.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22340,6 +22375,929 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------
+// PLACEMENT: this section rides ABOVE the S81B section marker on purpose -
+// the golden slice pins bound the setClipProp census: the S81-B "exactly one"
+// pin is the S81B marker -> the S80B marker slice, and this section carries
+// ONE setClipProp call site (the batch title write - the ONE undo-step
+// contract), so it may NOT ride below the S81B marker (that would push the
+// S81-B census to two) and may not ride below the S71B marker either. The
+// only pin-safe slot is ABOVE the S81B marker: the S82-B slice pin is this
+// marker -> the S81B marker, exactly one. The Studio CARD order is unaffected
+// - the HTML carries the placement (the 🎴 card rides after the ✦ effects
+// card), and boot wires wireTextPresetsCard() after wireTextEffectsCard().
+// The dev hooks ride ABOVE the S81B hook block (which keeps its own
+// last-key adjacency to ingestLoudnessMeasure - the S62-B/S71-B way).
+//
+// ICON DECISION (documented): 🎴 - the text cluster's glyphs are taken
+// (✨ animation / 🔤 templates / 📐 layout / ✦ effects; 🎭 grading looks,
+// 🎬 montage/macro recorder, 🎨 caption style/LUT, 🎯/🎛/🧩/📋/🔗 taken
+// app-wide) and the 🎴 census across renderer/ was zero: a preset reads as
+// "a named card in a deck" - you play one card (one click) where five panels
+// used to be touched.
+//
+// The GUI half of renderer/js/textpresets.js (the S82-A engine, READ-ONLY,
+// commit 2189040 - the phase-10 text wave's FINAL GUI): a 🎴 Text presets
+// card in the Studio panel's text cluster, directly under ✦ Text effects. A
+// TEXT PRESET is a named combination of the five text surfaces - animation /
+// title / subtitleStyle / layout / effects - the unit a creator applies in
+// ONE click. The card browses the eight built-ins grouped by their surface
+// composition (the target-family groups: titles / titles+captions / captions
+// - every row carries its surface chips + the engine's own name/description),
+// the custom library ('Your presets') below (the 🔤 text-templates precedent),
+// a filter box narrowing BOTH groups.
+//
+// FLOWS
+//   - PREVIEW: selecting a row resolves the preset through presetToPatches
+//     (opts.presets = the custom library, opts.frame = the PROJECT frame,
+//     warn: null - the engine's resolution contract) and prints the composed
+//     patch summary line by line - THE SAME engine call the apply rides
+//     (the 🔤 WYSIWYG precedent), one line per carried surface with its
+//     render destination named (titles / cues / title placement / caption
+//     position / title effects). The preview drops the warnings (the apply
+//     toasts the first - the 🔤/🎯 precedent).
+//   - TARGETS: the S74-B gg-card group resolution (selection / track /
+//     sequence - the engine's resolveGroup bridge, deduped + validated)
+//     resolves the CLIP group; the CUE group is the cues overlapping the
+//     group's clip span (SEQUENCE mode: every cue). The count line prints
+//     what will change (titles vs cues) per the preset's surfaces.
+//   - THE TARGET SPLIT (documented judgment call, pinned by tests): the
+//     preset's surfaces decide clip vs cue targets - title-side surfaces
+//     (title / animation / effects) target CLIPS; the subtitleStyle surface
+//     targets CUES; a layout surface rides title placement (the additive
+//     title.layout carrier) WHEN the preset carries a title surface, and
+//     composes onto CAPTION position through the engine's own
+//     layoutToSubtitlePosition (alignment + margins -> the stylePatch
+//     vocabulary) when it carries NO title surface (the captionKaraoke
+//     case). BOTH surfaces -> BOTH targets. The S82-A guidance is honored:
+//     applyTextPresetsToGroup FORCES title.on = true per clip it receives,
+//     so caption-ish presets get CUE-ONLY targets - a title-less preset
+//     NEVER touches a clip it does not target.
+//   - APPLY (💧, the ONE-undo-step contract): ONE applyTextPresetsToGroup
+//     call shapes the whole group (titleStates + per-cue stylePatch
+//     descriptors), then the house bulk pattern commits it EXACTLY once
+//     (the S74-B ggApplyNow / relinkMediaBatch precedent): pushHistory()
+//     ONCE (the pre-pass snapshot), ONE setClipProp(clip.id, 'title', ...)
+//     per clip with commit=false (the store still sanitises per clip), the
+//     per-cue patches ride the direct-mutation seam (the 🎨 cs-card
+//     precedent - the store's cue API always pushes history per cue, and
+//     the ONE pushHistory above owns the undo step), ONE emit('change')
+//     repaints. Counts + the engine's warnings ride the toast + the inline
+//     warn row. An unknown id refuses LOUDLY (the engine throws - the
+//     catch toasts; nothing half-applies). An empty group refuses (the
+//     🧩 gg.apply.nogroup stance - the group resolves to clips, and the cue
+//     span derives from them).
+//   - SAVE (💾 Save from selection): the SELECTED clip's current title knobs
+//     (the ten style knobs from normalizeTitleState's repair - NEVER `text`,
+//     never `on`) + the project's CURRENT caption style (the 🎨 read path's
+//     normalized model, `on` stripped - it is not a style knob) + the clip's
+//     layout/effects carriers WHEN present, composed through
+//     normalizeTextPreset (the engine's own normalizer - the save rides the
+//     SAME normalizers presetToPatches composes through) and strict-written
+//     to the library. The effects carrier rides in the AUTHORING BARE form
+//     (off slots as the boolean `false` - the txeSerialize lesson: the
+//     engine's normalizeTextPreset validates each slot against exactly that
+//     shape). A kinetic-only carrier is captured as the preset's ANIMATION
+//     surface (the preset data model CAN carry kinetic specs - unlike the
+//     🔤 template model): the carrier holds an id only, so the save toasts
+//     the timing caveat instead of silently losing the motion.
+//   - DELETE: 🗑 removes a CUSTOM entry (persisted delete - the 🔤/🎭 house
+//     direct pattern; built-in rows carry none - the registry is frozen
+//     engine data, and the built-in registry wins over a same-id library
+//     entry anyway).
+//
+// THE KINETIC MAPPING (documented judgment call - the section header's
+// contract, mirrored by the hint string): the engine composes the animation
+// surface through normalizeKineticSpec and applies the LEGACY-ANIMATION
+// MIRROR inside presetToPatches (a legacy kinetic id - none/fade/pop/slideup
+// - fills the title patch's animation knob ONLY when the title surface
+// carries no explicit one; an explicit knob always wins; kinetic-only ids
+// NEVER touch the legacy knob). The GUI's render wiring maps the composed
+// surfaces onto the two render paths:
+//   - a LEGACY kinetic id rides the title.animation KNOB (the engine's mirror
+//     already put it there when the title patch carried no explicit one) and
+//     the title.kinetic carrier is CLEARED (null = absent, the S77-B
+//     legacy-pick contract) so no surviving carrier masks the knob - the
+//     preview + exporter gates route a known kinetic carrier id OVER
+//     title.animation, exactly as the 🔤 card's caveat documents;
+//   - a KINETIC-ONLY id rides the ADDITIVE title.kinetic CARRIER (the S77-B
+//     contract - validate.js whitelists title.animation to the four legacy
+//     ids and would repair a kinetic value to 'fade' anyway), and the
+//     kinetic render path (the exporter's additive gate) consumes it. The
+//     carrier holds the ID only - the export path DERIVES the timing
+//     (entrance stays derived, duration rides the clip - the S77-B exporter
+//     contract), so the spec's timing params surface in the preview but the
+//     render takes them from the clip/engine defaults (documented, never
+//     silent). The preview also names the S81-B kinetic boundary live: a
+//     kinetic-only pick + active effect slots -> the effects carrier rides
+//     but does not render alongside the kinetic title (the exporter warns
+//     at render too).
+//   - NO animation surface: the clip's carrier is re-ridden untouched when
+//     valid (absent-stays-absent - a clip without a carrier never grows the
+//     key; the S72-B stance).
+// The layout/effects carriers ride as the engine composed them: layout rides
+// title.layout AS-IS (normalizeTextLayout already ran inside the engine -
+// the S80-B carrier), effects rides title.effects through the S81-B
+// canonical persisted shape (off slots as `false` - txeSerialize, the S81-B
+// quirk the card honors). NOTHING is silently dropped: every surface the
+// patch carries either renders or the UI names it (the preview's destination
+// lines + the count line + the cue-seam note + the kinetic caveat).
+//
+// THE CUE-MODEL DECISION (investigated, decided, PROBED - node probe against
+// the real modules this sprint): applyTextPresetsToGroup returns per-cue
+// stylePatch descriptors, but the project's cue model has NO per-cue style
+// key today (validate.js repairs cue.id/start/end/text/words and pushes the
+// SAME object through; subtitles.js parses cues without style; the 🎨 card
+// writes PROJECT-level project.subtitleStyle only). Decision: the per-cue
+// patch rides a NEW ADDITIVE cue.stylePatch key - validate.js carries
+// unknown cue keys through untouched (PROVEN: junk-free + byte-stable
+// round-trip + absent-stays-absent against normalizeProject/validateProject,
+// zero warnings), the whole-project JSON history snapshots + save/autosave
+// ride it like every project field, and the 🔤-style all-or-nothing library
+// is untouched by it. HONESTY ABOUT CONSUMERS (the task's gate): today's
+// caption renderers (the 🎨 card's preview + the exporter's subtitle path)
+// consume the PROJECT caption style - the per-cue stylePatch is the
+// documented data seam for a later export-wiring sprint (the S79-B
+// project.subtitleBurn / S79-A extension-key precedent: "writing them
+// changes nothing today"). The UI says exactly this (the hint + the
+// preview's caption line + the live cue-seam note) - the surface is NAMED,
+// never silently dropped. The per-cue granularity is kept anyway because
+// the engine's contract promises it (applying to a cue subset must not
+// restyle every caption in the project) and a later sprint consumes the
+// key without a migration.
+//
+// PERSISTENCE (documented choice): <userData>/text-presets.json - a
+// dedicated file read/written through the EXISTING userData IPC
+// (window.api.readProject/writeProject, the same pair the 🔤 text-templates
+// library, the 🎭 looks library, the 🎨 LUT library and the 🧩 grade-recipe
+// library ride), so NO new main.js/preload IPC was needed. Write is STRICT
+// (serializeTextPresetLibrary refuses a junk entry or a duplicate id - the
+// write never happens); read DEGRADES an unreadable/missing/corrupt file to
+// BUILT-INS-ONLY with a surfaced warning (the engine never half-loads - one
+// bad entry refuses the whole library, exactly as documented; the 🔤
+// text-templates precedent + the task's corrupt-file warning requirement).
+// Cap: TP_LIBRARY_MAX = 64 mirrors TEXT_TEMPLATE_MAX / LOOK_MAX /
+// CHAINS_MAX / TEMPLATES_MAX / LUT_MAX / GG_RECIPE_MAX (32 - the recipe
+// cap family is smaller; the PRESET cap follows the library family).
+//
+// ESCAPE SWEEP: the card opens NO dialog/overlay (no new surface for the
+// S19-B sweep) - its controls are plain Studio-panel card controls; the
+// global Esc sweep (wireKeys) is untouched. The S19-B [data-autofocus]
+// convention applies to dialog roots only (the 🔤/🎨/📐/✦ card precedent:
+// a panel card carries none). The card reads NO playhead state (no
+// sentinel-guarded playhead handling needed).
+const TP_LIBRARY_MAX = 64; // mirrors TEXT_TEMPLATE_MAX / LOOK_MAX / CHAINS_MAX / TEMPLATES_MAX / LUT_MAX
+const TP_GROUP_MODES = ['selection', 'track', 'sequence']; // the S74-B gg-card group modes
+
+// The surface-chip + target-family labels ride EXPLICIT literal-key maps (the
+// i18n extraction scans literal t() call keys in this file - the 🔤
+// TT_CAT_KEYS / 🎭 GG_LOOK_CAT_KEYS stance). The chips follow the engine's
+// canonical TEXT_PRESET_SURFACES order; the family labels ride the target
+// split (titles / titles+captions / captions).
+const TP_SURFACE_KEYS = {
+  animation: 'tp.surface.animation',
+  title: 'tp.surface.title',
+  subtitleStyle: 'tp.surface.subtitleStyle',
+  layout: 'tp.surface.layout',
+  effects: 'tp.surface.effects'
+};
+const TP_FAMILY_KEYS = {
+  titles: 'tp.family.titles',
+  both: 'tp.family.both',
+  cues: 'tp.family.cues'
+};
+
+let tpLibrary = null;          // frozen entry array (engine) or null (never loaded)
+let tpLibPath = null;
+let tpSelected = null;         // { kind: 'builtin'|'custom', item } | null
+let tpFilter = '';             // the filter box (narrows BOTH groups)
+let tpGroupMode = 'selection'; // 'selection' | 'track' | 'sequence' (the 🧩 gg-card modes)
+let tpTrackId = null;          // the track picked in 'track' mode (null = none)
+let tpLastWarns = [];          // the last apply's engine warnings (the inline warn row)
+let tpLibWarn = null;          // the corrupt/missing library file's message (the surfaced degrade)
+
+async function getPresetsLibraryPath() {
+  if (!tpLibPath) {
+    const ud = await window.api.userData();
+    tpLibPath = ud + '\\text-presets.json';
+  }
+  return tpLibPath;
+}
+
+async function loadTextPresetLibrary() {
+  tpLibrary = [];
+  tpLibWarn = null;
+  try {
+    const text = await window.api.readProject(await getPresetsLibraryPath());
+    // ALL-OR-NOTHING (the engine contract): one bad entry or a duplicate id
+    // throws and the whole library refuses - the catch degrades to
+    // BUILT-INS-ONLY with the surfaced warning (the task's corrupt-file
+    // requirement; the 🔤 text-templates precedent for the empty degrade).
+    tpLibrary = deserializeTextPresetLibrary(text);
+  } catch (e) {
+    tpLibrary = []; // unreadable/missing/corrupt file: built-ins only
+    tpLibWarn = (e && e.message) || String(e);
+  }
+}
+
+// STRICT write (the 🔤/🎭 library precedent): serializeTextPresetLibrary
+// refuses a junk entry or a duplicate id - nothing is written. `entries` is
+// the next library state; it commits only after the write succeeded.
+async function persistTpLibrary(entries) {
+  if (!tpLibrary) return false;
+  let json;
+  try {
+    json = serializeTextPresetLibrary(entries);
+  } catch (e) {
+    toast(t('tp.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getPresetsLibraryPath(), json);
+    tpLibrary = entries; // committed only after the write succeeded
+    tpLibWarn = null;
+    return true;
+  } catch (e) {
+    toast(t('tp.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+// ---------- browse ----------
+// The project frame for the WYSIWYG preview/apply (the 🔤 ttProjectFrame
+// shape - presetToPatches scales title x/y/size from the 1920x1080 reference
+// frame exactly the way the apply writes them).
+function tpProjectFrame() {
+  const p = state.project;
+  return { width: p ? Math.max(2, p.width) : 1920, height: p ? Math.max(2, p.height) : 1080 };
+}
+
+// The surfaces a preset entry carries, in the engine's canonical order (the
+// row chips + the preview lines ride it).
+function tpSurfaceKeys(entry) {
+  const out = [];
+  for (const s of TEXT_PRESET_SURFACES) {
+    if (entry[s] !== undefined && entry[s] !== null) out.push(s);
+  }
+  return out;
+}
+
+// THE TARGET SPLIT on an entry (the same rule the apply rides - documented
+// above): title-side surfaces (title / animation / effects) target clips;
+// the subtitleStyle surface targets cues; a layout surface rides titles when
+// the entry carries a title surface, caption position otherwise.
+function tpFamilyOf(entry) {
+  const hasTitle = entry.title !== undefined;
+  const titleSide = hasTitle || entry.animation !== undefined || entry.effects !== undefined;
+  const cueSide = entry.subtitleStyle !== undefined || (entry.layout !== undefined && !hasTitle);
+  if (titleSide && cueSide) return 'both';
+  if (titleSide) return 'titles';
+  return 'cues';
+}
+
+function tpRowMatches(entry) {
+  if (!tpFilter) return true;
+  const f = tpFilter;
+  if (entry.name.toLowerCase().includes(f)) return true;
+  if (typeof entry.description === 'string' && entry.description.toLowerCase().includes(f)) return true;
+  if (entry.id.toLowerCase().includes(f)) return true;
+  return tpSurfaceKeys(entry).some((k) => t(TP_SURFACE_KEYS[k]).toLowerCase().includes(f));
+}
+
+function tpRowKey(r) {
+  return r.kind === 'custom' ? 'cust:' + r.item.id : 'bin:' + r.item.id;
+}
+
+function tpRowName(r) { return r.item.name; }
+
+// The browse groups: the built-ins grouped by target family (the
+// TP_FAMILY order - titles / titles+captions / captions), then the custom
+// library as its own group (family null). The filter box narrows BOTH
+// (name / description / id / surface-chip label). Empty groups drop out.
+function tpBrowseGroups() {
+  const groups = [];
+  for (const fam of ['titles', 'both', 'cues']) {
+    const rows = [];
+    for (const p of TEXT_PRESETS) {
+      if (tpFamilyOf(p) === fam && tpRowMatches(p)) rows.push({ kind: 'builtin', item: p });
+    }
+    if (rows.length) groups.push({ family: fam, rows });
+  }
+  const custom = [];
+  for (const entry of tpLibrary || []) {
+    if (tpRowMatches(entry)) custom.push({ kind: 'custom', item: entry });
+  }
+  if (custom.length) groups.push({ family: null, rows: custom });
+  return groups;
+}
+
+function buildTpRow(r) {
+  const row = document.createElement('div');
+  row.className = 'macro-row tp-row';
+  row.setAttribute('role', 'listitem'); // #tp-list is role="list"
+  // The S75 a11y round-6 browser-row precedent (the 🔤 tt-row / 🎭 lk-row /
+  // 🎨 LUT row): click-to-SELECT (+ previews), Tab-discoverable +
+  // Enter/Space-operable. dataset.tp lets the re-render hand focus back.
+  row.tabIndex = 0;
+  row.dataset.tp = tpRowKey(r);
+  if (tpSelected && tpRowKey(tpSelected) === tpRowKey(r)) row.classList.add('selected');
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = tpRowName(r);
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  // the family label: custom rows speak their family per row (the built-in
+  // groups already speak it through their head)
+  meta.textContent = r.kind === 'custom' ? t(TP_FAMILY_KEYS[tpFamilyOf(r.item)]) : '';
+  const chips = document.createElement('span');
+  chips.className = 'tp-chips';
+  for (const s of tpSurfaceKeys(r.item)) {
+    const chip = document.createElement('span');
+    chip.className = 'tp-chip';
+    chip.textContent = t(TP_SURFACE_KEYS[s]);
+    chips.appendChild(chip);
+  }
+  const desc = document.createElement('span');
+  desc.className = 'tp-desc';
+  desc.textContent = typeof r.item.description === 'string' ? r.item.description : '';
+  info.append(nameEl, meta, chips, desc);
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  };
+  // ▶ applies the row directly (the row click selects + previews); 🗑
+  // removes a CUSTOM entry (persisted delete - the 🔤/🎭 house direct
+  // pattern; built-in rows carry none, the registry is frozen engine data).
+  actions.appendChild(mkBtn('▶', t('tp.row.apply.title', { name: tpRowName(r) }), () => tpApplyRow(r)));
+  if (r.kind === 'custom') {
+    actions.appendChild(mkBtn('🗑', t('tp.row.remove.title', { name: tpRowName(r) }), () => tpDeleteRow(r)));
+  }
+
+  row.append(info, actions);
+  row.addEventListener('click', () => tpSelectRow(r));
+  // The 🔤 tt-row precedent: Enter/Space run the row click (select +
+  // preview). stopPropagation keeps the global wireKeys shortcuts from
+  // double-firing; the e.target guard lets the nested ▶/🗑 buttons own
+  // their keys.
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation();
+      tpSelectRow(r);
+    }
+  });
+  return row;
+}
+
+function renderTpBrowser() {
+  const host = $('tp-list');
+  const empty = $('tp-empty');
+  const stateEl = $('tp-state');
+  if (!host || !empty) return;
+  const groups = tpBrowseGroups();
+  host.innerHTML = '';
+  let total = 0;
+  for (const g of groups) {
+    total += g.rows.length;
+    const head = document.createElement('div');
+    head.className = 'tp-group-head';
+    head.textContent = g.family ? t(TP_FAMILY_KEYS[g.family]) : t('tp.group.custom');
+    host.appendChild(head);
+    for (const r of g.rows) host.appendChild(buildTpRow(r));
+  }
+  empty.classList.toggle('hidden', total > 0);
+  if (stateEl) {
+    // the library state line: the custom count + the corrupt-file warning
+    // (the task's built-ins-only degrade is surfaced, never silent)
+    stateEl.textContent = tpLibWarn
+      ? t('tp.lib.warn', { message: tpLibWarn })
+      : t('tp.state', { n: (tpLibrary || []).length });
+  }
+}
+
+function tpSelectRow(r) {
+  tpSelected = r;
+  tpLastWarns = [];
+  renderTpAll();
+  tpRenderWarn();
+  // The 🔤 tt-row precedent: the re-render rebuilds every row - hand focus
+  // back to the same row so the keyboard flow survives.
+  const host = $('tp-list');
+  if (host) {
+    const key = tpRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.tp === key);
+    if (again) again.focus();
+  }
+}
+
+function tpApplyRow(r) {
+  tpSelected = r;
+  tpApplyNow();
+}
+
+// ---------- preview (the WYSIWYG composed patch) ----------
+// The resolved patches of the current selection: presetToPatches with the
+// custom library fed in + the PROJECT frame (the engine's opts contract -
+// the title knobs scale from the 1920x1080 reference frame exactly the way
+// the apply writes them, so the preview is WYSIWYG). warn: null per the
+// task's contract - the preview drops the warnings (the apply toasts the
+// first - the 🔤 precedent). An unknown preset is null (the engine's
+// lookup-miss stance).
+function tpSelectedPatches() {
+  if (!tpSelected) return null;
+  return presetToPatches(tpSelected.item.id, {
+    presets: tpLibrary || [],
+    frame: tpProjectFrame(),
+    warn: null
+  });
+}
+
+// The caption-position composition for a NO-TITLE preset's layout surface
+// (the documented target split): the engine's own layoutToSubtitlePosition
+// turns the layout model into the stylePatch vocabulary (alignment + margins
+// - the S79-A \an grid). null when the preset carries a title surface (its
+// layout rides title placement instead) or no layout.
+function tpCaptionLayoutPatch(patches) {
+  if (!patches || patches.title !== undefined || patches.layout === undefined) return null;
+  return layoutToSubtitlePosition(patches.layout, tpProjectFrame(), { warnings: [] }).stylePatch;
+}
+
+// The composed-patch preview: one line per carried surface with its render
+// destination named, then the surface's detail lines (the title knobs ride
+// the 🔤 tt.preview.* literal keys through the SAME reuse stance the 🔤 card
+// took with the ✨ kt.anim.* keys). The line repaints per selection and
+// deliberately carries NO aria-live (the S59-B/S67/S73-B stance - the
+// announce contract lives on the status line, which repaints on explicit
+// actions only).
+function renderTpPreview() {
+  const body = $('tp-preview-body');
+  if (!body) return;
+  body.innerHTML = '';
+  const mkLine = (text, cls) => {
+    const line = document.createElement('div');
+    line.className = cls || 'tp-preview-line';
+    line.textContent = text;
+    body.appendChild(line);
+  };
+  const patches = tpSelectedPatches();
+  if (!patches) {
+    mkLine(t('tp.preview.none'), 'tp-preview-line tp-preview-head');
+    return;
+  }
+  const r2 = (n) => Math.round(Number(n) * 100) / 100;
+  // title patch: the knob lines (the 🔤 tt.preview.* reuse) + the destination
+  if (patches.title !== undefined) {
+    mkLine(t('tp.preview.surf.title'), 'tp-preview-line tp-preview-head');
+    const patch = patches.title;
+    if (patch.x !== undefined || patch.y !== undefined) {
+      mkLine(t('tt.preview.pos', { x: patch.x === undefined ? '—' : patch.x, y: patch.y === undefined ? '—' : patch.y }));
+    }
+    if (patch.size !== undefined) mkLine(t('tt.preview.size', { value: patch.size }));
+    if (patch.color !== undefined) mkLine(t('tt.preview.color', { value: patch.color }));
+    if (patch.animation !== undefined) mkLine(t('tt.preview.animation', { value: t(TT_ANIM_KEYS[patch.animation] || 'kt.anim.fade') }));
+    if (patch.bg !== undefined) mkLine(t('tt.preview.bg', { value: patch.bg ? t('tt.yes') : t('tt.no') }));
+    if (patch.bgColor !== undefined) mkLine(t('tt.preview.bgColor', { value: patch.bgColor }));
+    if (patch.bgOpacity !== undefined) mkLine(t('tt.preview.bgOpacity', { value: patch.bgOpacity }));
+    if (patch.uppercase !== undefined) mkLine(t('tt.preview.uppercase', { value: patch.uppercase ? t('tt.yes') : t('tt.no') }));
+    if (patch.font !== undefined) mkLine(t('tt.preview.font', { value: patch.font }));
+  }
+  // animation surface: the kinetic spec + the mapping destination
+  if (patches.animation !== undefined) {
+    const spec = patches.animation;
+    mkLine(t('tp.preview.surf.anim'), 'tp-preview-line tp-preview-head');
+    mkLine(t('tp.preview.anim.detail', { id: spec.id, entrance: r2(spec.entrance), duration: r2(spec.duration), exit: spec.exit }));
+    if (spec.typeDuration !== null && spec.typeDuration !== undefined) {
+      mkLine(t('tp.preview.anim.type', { value: r2(spec.typeDuration) }));
+    }
+  }
+  // subtitleStyle surface: the carried keys (the engine's patch vocabulary)
+  if (patches.subtitleStyle !== undefined) {
+    mkLine(t('tp.preview.surf.style'), 'tp-preview-line tp-preview-head');
+    mkLine(t('tp.preview.style.detail', { keys: Object.keys(patches.subtitleStyle).join(' · ') }));
+  }
+  // layout surface: the destination depends on the target-split rule (titles
+  // when the preset carries a title surface, caption position otherwise)
+  if (patches.layout !== undefined) {
+    const L = patches.layout;
+    mkLine(patches.title !== undefined ? t('tp.preview.surf.layout.titles') : t('tp.preview.surf.layout.cues'), 'tp-preview-line tp-preview-head');
+    mkLine(t('tp.preview.layout.detail', {
+      hAlign: L.hAlign, vAlign: L.vAlign,
+      top: L.margin.top, right: L.margin.right, bottom: L.margin.bottom, left: L.margin.left
+    }));
+  }
+  // effects surface: the active slots (the full canonical model rides)
+  if (patches.effects !== undefined) {
+    mkLine(t('tp.preview.surf.fx'), 'tp-preview-line tp-preview-head');
+    const onSlots = TEXT_EFFECT_IDS.filter((id) => patches.effects[id] && patches.effects[id].on === true);
+    if (onSlots.length) mkLine(t('tp.preview.fx.detail', { slots: onSlots.join(' · ') }));
+  }
+}
+
+// ---------- targets (the S74-B gg-card group resolution + the cue span) ----------
+// The RAW clip ids per mode (the 🧩 ggGroupRawIds mirror): the selection
+// (the house multi-select surface), the picked track's clips (clipsSorted's
+// deterministic order) or the whole sequence (every clip).
+function tpGroupRawIds() {
+  if (!state.project) return [];
+  if (tpGroupMode === 'track') {
+    const track = tpTrackId ? getTrack(tpTrackId) : null;
+    if (!track) return [];
+    return clipsSorted(track).map((c) => c.id);
+  }
+  if (tpGroupMode === 'sequence') return allClips().map((c) => c.id);
+  return [...state.selection];
+}
+
+// The cue span the group covers: [min clip start, max clip end). null when
+// the group resolves to no clips (the apply refuses - the 🧩 stance).
+function tpCueSpan(clips) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (const c of clips) {
+    const s = Number(c.start);
+    const e = clipEnd(c);
+    if (Number.isFinite(s)) min = Math.min(min, s);
+    if (Number.isFinite(e)) max = Math.max(max, e);
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max) || max <= min) return null;
+  return { start: min, end: max };
+}
+
+// The CUE group per mode (documented): SEQUENCE targets EVERY cue;
+// SELECTION / TRACK target the cues OVERLAPPING the group's clip span
+// (a cue counts when its window intersects the span - the natural
+// "captions under these clips" semantics).
+function tpCueTargetsFor(clips) {
+  const all = state.project && Array.isArray(state.project.subtitles) ? state.project.subtitles : [];
+  if (tpGroupMode === 'sequence') return all.slice();
+  const span = tpCueSpan(clips);
+  if (!span) return [];
+  return all.filter((cue) => cue.start < span.end && cue.end > span.start);
+}
+
+// THE target plan: the resolved clip group + the cue group + the split, all
+// derived from the selected preset's composed patches (the count line, the
+// apply and the dev hook ride the SAME plan - one resolver, no drift).
+function tpTargetPlan() {
+  const empty = { clips: [], cues: [], groupCount: 0, titleSide: false, cueSide: false, patches: null };
+  if (!tpSelected) return empty;
+  const patches = tpSelectedPatches();
+  if (!patches) return empty;
+  const hasTitle = patches.title !== undefined;
+  const titleSide = hasTitle || patches.animation !== undefined || patches.effects !== undefined;
+  const cueSide = patches.subtitleStyle !== undefined || (patches.layout !== undefined && !hasTitle);
+  const group = resolveGroup(tpGroupRawIds(), state.project);
+  const clips = group.ids.map((id) => getClip(id)).filter(Boolean);
+  return {
+    clips: titleSide ? clips : [],
+    cues: cueSide ? tpCueTargetsFor(clips) : [],
+    groupCount: clips.length,
+    titleSide, cueSide, patches
+  };
+}
+
+// The counts text (titles vs cues - the count line + the status + the apply
+// toast share it).
+function tpCountsText(plan) {
+  const parts = [];
+  if (plan.titleSide) parts.push(t('tp.count.titles', { n: plan.clips.length }));
+  if (plan.cueSide) parts.push(t('tp.count.cues', { n: plan.cues.length }));
+  return parts.join(' · ');
+}
+
+function tpRenderTargetCount() {
+  const el = $('tp-group-count');
+  if (!el) return;
+  const plan = tpTargetPlan();
+  el.textContent = tpSelected && (plan.titleSide || plan.cueSide)
+    ? tpCountsText(plan)
+    : t('tp.count.none');
+}
+
+// ---------- apply (the ONE-undo-step commit) ----------
+// The one-undo-step contract: ONE applyTextPresetsToGroup call shapes the
+// WHOLE group, then the house bulk pattern commits it EXACTLY once (the
+// 🧩 ggApplyNow / relinkMediaBatch precedent). An unknown id refuses loudly
+// (the engine throws - nothing half-applies); an empty group refuses (the
+// 🧩 gg.apply.nogroup stance). The kinetic mapping + the carrier re-rides
+// are the documented judgment calls (section header).
+function tpApplyNow() {
+  if (!tpSelected) { toast(t('tp.apply.noselect'), 'warn'); return; }
+  const plan = tpTargetPlan();
+  if (!plan.titleSide && !plan.cueSide) {
+    // a surface-less preset (or a junk resolution) carries nothing to apply -
+    // the refusal explains itself, nothing is written
+    toast(t('tp.apply.nothings'), 'warn');
+    return;
+  }
+  if (!plan.groupCount) { toast(t('tp.apply.nogroup'), 'warn'); return; }
+  const warns = [];
+  let result;
+  try {
+    // THE TARGET SPLIT (documented): title-side surfaces ride clips, the
+    // subtitleStyle surface rides cues - caption-ish presets get CUE-ONLY
+    // targets (the S82-A guidance: the engine FORCES title.on = true per
+    // clip it receives, so a title-less preset NEVER touches a clip).
+    const targets = {};
+    if (plan.titleSide) targets.clips = plan.clips;
+    if (plan.cueSide) targets.cues = plan.cues;
+    result = applyTextPresetsToGroup(tpSelected.item.id, targets, {
+      presets: tpLibrary || [],
+      frame: tpProjectFrame(),
+      warn: (m) => warns.push(m)
+    });
+  } catch (e) {
+    // the engine refuses loudly (unknown id / empty targets / malformed
+    // targets) - the refusal + its message ride the toasts; nothing was
+    // applied (all-or-nothing, the engine's contract).
+    toast(t('tp.apply.unknown', { name: tpRowName(tpSelected) }), 'bad', 6000);
+    toast(t('tp.apply.refused', { message: (e && e.message) || String(e) }), 'bad', 8000);
+    return;
+  }
+  tpLastWarns = warns;
+  const patches = result.patches;
+  // ONE undo step for the whole group (the house bulk pattern - the
+  // 🧩 ggApplyNow / relinkMediaBatch precedent): pushHistory() ONCE (the
+  // pre-pass snapshot), every title's composed state commits with
+  // commit=false (the store still sanitises per clip), ONE emit('change')
+  // repaints. The per-cue patches ride the direct-mutation seam below (the
+  // 🎨 cs-card precedent - the store's cue API always pushes history per
+  // cue; the ONE pushHistory above owns this undo step).
+  pushHistory();
+  const animSpec = patches.animation; // the full canonical kinetic spec or ABSENT
+  for (let i = 0; i < plan.clips.length; i++) {
+    const clip = plan.clips[i];
+    // the engine's canonical composed state (normalizeTitleState's repair +
+    // the patch merged over + on forced true, text NEVER touched) - copied
+    // because the carrier keys ride ON TOP (normalizeTitleState's canonical
+    // key set drops them, the 🔤 ttApplyNow precedent).
+    const composed = { ...result.titleStates[i] };
+    // THE KINETIC MAPPING (documented judgment call - section header):
+    if (animSpec && !KINETIC_LEGACY_IDS.includes(animSpec.id)) {
+      // kinetic-only id: the ADDITIVE title.kinetic carrier (the S77-B
+      // contract - validate.js whitelists title.animation to the four legacy
+      // ids). The carrier gates the kinetic render path; the export derives
+      // the timing from the clip (documented above).
+      composed.kinetic = animSpec.id;
+    } else if (animSpec) {
+      // legacy kinetic id: the engine's mirror already filled the title
+      // patch's animation knob (when the title surface carried no explicit
+      // one), so the legacy render path consumes it; the carrier is CLEARED
+      // (null = absent, the S77-B legacy-pick contract) so no surviving
+      // carrier masks the knob (the preview + exporter gates route a known
+      // kinetic carrier id OVER title.animation).
+      composed.kinetic = null;
+    } else if (clip.title && typeof clip.title.kinetic === 'string' && KINETIC_NEW_IDS.has(clip.title.kinetic)) {
+      // no animation surface: the clip's carrier re-rides untouched (the
+      // S72-B stance - a clip without a carrier never grows the key).
+      composed.kinetic = clip.title.kinetic;
+    }
+    // the layout rides AS-IS (normalizeTextLayout already ran inside the
+    // engine - the S80-B carrier; the frame-relative model survives formats)
+    if (patches.layout !== undefined) composed.layout = patches.layout;
+    // the effects ride the S81-B canonical persisted shape (off slots as the
+    // boolean `false` - the txeSerialize lesson, the hoisted S81-B serializer
+    // owns it; the engine quirk: an object slot is always ON)
+    if (patches.effects !== undefined) composed.effects = txeSerialize(patches.effects);
+    // the ONE setClipProp site - every clip's composed title commits with
+    // commit=false (the store still sanitises size/x/y + merges per clip;
+    // the ONE pushHistory above owns the undo step - the 🧩 bulk pattern)
+    setClipProp(clip.id, 'title', composed, false);
+  }
+  // the per-cue stylePatch (the documented cue-model decision - additive
+  // cue.stylePatch key, probed through validate.js this sprint). The
+  // descriptors map 1:1 onto plan.cues by index (the engine preserves the
+  // input order). The caption-only layout composition rides here (the
+  // documented target split): a NO-TITLE preset's layout composes onto
+  // caption position through the engine's layoutToSubtitlePosition.
+  if (plan.cueSide && result.cues.length) {
+    const layoutPatch = tpCaptionLayoutPatch(patches);
+    for (let j = 0; j < plan.cues.length; j++) {
+      const desc = result.cues[j]; // { index, start, end, text, stylePatch }
+      const merged = { ...(desc.stylePatch || {}), ...(layoutPatch || {}) };
+      if (!Object.keys(merged).length) continue; // nothing carried: absent stays absent
+      plan.cues[j].stylePatch = merged;
+    }
+  }
+  emit('change'); // ONE repaint (the bulk pattern's single emit)
+  const msg = t('tp.apply.done', { name: result.name, targets: tpCountsText(plan) });
+  toast(msg, 'good', 6000);
+  setStatus(msg);
+  if (warns.length) toast(t('tp.apply.warn', { message: warns[0] }), 'warn', 6000);
+  renderTpAll();
+  tpRenderWarn();
+}
+
+// ---------- save / delete (the custom library) ----------
+// 💾 Save from selection: the SELECTED clip's current title style (the ten
+// knobs from normalizeTitleState's repair - never `text`, never `on`,
+// applying forces it) + the project's CURRENT caption style (the 🎨 read
+// path's normalized model, `on` stripped - it is not a style knob) + the
+// clip's layout/effects carriers WHEN present, composed through
+// normalizeTextPreset (the engine's own normalizer - the save rides the
+// SAME normalizers presetToPatches composes through) and strict-written.
+// A kinetic-only carrier is captured as the ANIMATION surface (the carrier
+// holds an id only - the timing params ride the engine defaults, the toast
+// says so instead of silently losing the motion). forcedName (the ?dev=1
+// hook) overrides the save row's input; the UI path reads it.
+async function tpSaveFromSelectionNow(forcedName = null) {
+  const clip = selectedClip();
+  if (!clip) { toast(t('tp.save.noclip'), 'warn'); return; }
+  const nameEl = $('tp-entry-name');
+  const name = (forcedName !== null
+    ? String(forcedName)
+    : String((nameEl && nameEl.value) || '')).trim().slice(0, TEXT_PRESET_LIMITS.name);
+  if (!name) { toast(t('tp.save.noname'), 'warn'); return; }
+  if ((tpLibrary || []).length >= TP_LIBRARY_MAX) {
+    toast(t('tp.save.cap', { n: TP_LIBRARY_MAX }), 'warn');
+    return;
+  }
+  const warns = [];
+  const base = normalizeTitleState(clip.title, (m) => warns.push(m));
+  if (warns.length) toast(t('tp.repair.warn', { message: warns[0] }), 'warn', 6000);
+  let kineticCaptured = null;
+  if (clip.title && typeof clip.title.kinetic === 'string' && KINETIC_NEW_IDS.has(clip.title.kinetic)) {
+    kineticCaptured = clip.title.kinetic;
+    toast(t('tp.save.kinetic', { id: kineticCaptured }), 'warn', 6000); // the caveat, never silent
+  }
+  const raw = { id: uid(), name };
+  // the title surface: the ten style knobs from the repaired base (never
+  // text/on - the 🔤 save precedent)
+  raw.title = {
+    x: base.x, y: base.y, size: base.size, color: base.color,
+    animation: base.animation, bg: base.bg, bgColor: base.bgColor,
+    bgOpacity: base.bgOpacity, uppercase: base.uppercase, font: base.font
+  };
+  // the animation surface: the kinetic carrier id when the clip carries one
+  // (a kinetic-only id is the only carrier value the S77-B contract writes)
+  if (kineticCaptured) raw.animation = kineticCaptured;
+  // the subtitleStyle surface: the project's CURRENT caption style (the
+  // engine projects it onto the carried keys - patch semantics; `on` is not
+  // a style knob - the engine would warn + drop it)
+  const style = csCurrentStyle();
+  if (style) {
+    const patch = {};
+    for (const key of Object.keys(style)) {
+      if (key !== 'on') patch[key] = style[key];
+    }
+    raw.subtitleStyle = patch;
+  }
+  // the layout surface: the clip's current layout carrier, when present
+  // (absent stays absent - the S80-B carrier)
+  if (clip.title && clip.title.layout && typeof clip.title.layout === 'object') {
+    raw.layout = clip.title.layout;
+  }
+  // the effects surface: the clip's current effects carrier in the AUTHORING
+  // BARE form (the txeSerialize lesson - off slots persist as the boolean
+  // `false`, the shape normalizeTextPreset validates each slot against)
+  if (clip.title && clip.title.effects && typeof clip.title.effects === 'object') {
+    raw.effects = clip.title.effects;
+  }
+  const entry = normalizeTextPreset(raw, (m) => warns.push(m));
+  if (!entry) { toast(t('tp.save.badentry'), 'bad'); return; }
+  const ok = await persistTpLibrary([...(tpLibrary || []), entry]);
+  if (ok) {
+    toast(t('tp.save.done', { name: entry.name }));
+    if (nameEl) nameEl.value = '';
+    tpSelected = { kind: 'custom', item: entry };
+    renderTpAll();
+  }
+}
+
+function tpDeleteRow(r) {
+  if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  const next = (tpLibrary || []).filter((e) => e.id !== r.item.id);
+  void persistTpLibrary(next).then((ok) => {
+    if (!ok) return;
+    if (tpSelected && tpSelected.kind === 'custom' && tpSelected.item.id === r.item.id) tpSelected = null;
+    toast(t('tp.delete.done', { name: r.item.name }));
+    renderTpAll();
+  });
+}
+
+// ---------- status + notes + full repaint ----------
+// The card's workflow status line (aria-live polite - it repaints on explicit
+// actions only, never per filter keystroke).
+function tpRenderStatus() {
+  const el = $('tp-status');
+  if (!el) return;
+  el.textContent = tpSelected
+    ? t('tp.status.ready', { name: tpRowName(tpSelected), targets: tpCountsText(tpTargetPlan()) })
+    : t('tp.status.noselect');
+}
+
+// The inline warn row (the last apply's engine warnings - the 🎨/📐/✦
+// house shape: first message verbatim + the (+N more) tail).
+function tpRenderWarn() {
+  const el = $('tp-warn');
+  if (!el) return;
+  if (!tpLastWarns.length) {
+    el.textContent = '';
+    el.classList.add('hidden');
+    return;
+  }
+  el.textContent = t('tp.warnline', { message: tpLastWarns[0] }) + ' (+' + (tpLastWarns.length - 1) + ')';
+  el.classList.remove('hidden');
+}
+
+// The kinetic+effects caveat (the S81-B boundary, live): a kinetic-only pick
+// + active effect slots -> the effects carrier rides but does NOT render
+// alongside the kinetic title (the exporter warns at render too).
+function tpRenderKineticNote() {
+  const el = $('tp-kinetic-note');
+  if (!el) return;
+  const patches = tpSelectedPatches();
+  const show = !!(patches && patches.animation && !KINETIC_LEGACY_IDS.includes(patches.animation.id)
+    && patches.effects && TEXT_EFFECT_IDS.some((id) => patches.effects[id] && patches.effects[id].on === true));
+  el.classList.toggle('hidden', !show);
+}
+
+// The cue-seam note (the documented consumption honesty): when the apply
+// targets cues, the card says WHERE the per-cue style lands + who consumes
+// it today (never silently dropped - the task's gate).
+function tpRenderCueNote() {
+  const el = $('tp-cue-note');
+  if (!el) return;
+  const plan = tpTargetPlan();
+  el.classList.toggle('hidden', !(plan.cueSide && plan.cues.length));
+}
+
+function renderTpTrackOptions() {
+  const sel = $('tp-track');
+  if (!sel) return;
+  const tracks = state.project && Array.isArray(state.project.tracks) ? state.project.tracks : [];
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t('gg.track.none');
+  sel.appendChild(none);
+  for (const track of tracks) {
+    const o = document.createElement('option');
+    o.value = track.id;
+    o.textContent = track.name || String(track.id);
+    sel.appendChild(o);
+  }
+  // state-driven keep: the previous pick survives while the track exists
+  sel.value = tpTrackId && tracks.some((tr) => tr.id === tpTrackId) ? tpTrackId : '';
+  // the picker is live only in 'track' mode (the group picker drives it)
+  sel.disabled = tpGroupMode !== 'track';
+}
+
+function renderTpAll() {
+  renderTpTrackOptions();
+  renderTpBrowser();
+  renderTpPreview();
+  tpRenderTargetCount();
+  tpRenderKineticNote();
+  tpRenderCueNote();
+  tpRenderStatus();
+}
+
+function wireTextPresetsCard() {
+  $('tp-group').addEventListener('change', (e) => {
+    tpGroupMode = TP_GROUP_MODES.includes(e.target.value) ? e.target.value : 'selection';
+    renderTpAll();
+  });
+  $('tp-track').addEventListener('change', (e) => {
+    tpTrackId = e.target.value || null;
+    renderTpAll();
+  });
+  // the filter box narrows BOTH groups live (preview-only UI state - no
+  // store write, the 🧩 knob-input gesture precedent; the input keeps focus
+  // across the list rebuild because the card markup is static)
+  $('tp-filter').addEventListener('input', (e) => {
+    tpFilter = String(e.target.value || '').trim().toLowerCase();
+    renderTpBrowser();
+    tpRenderTargetCount();
+  });
+  $('tp-save').addEventListener('click', () => { void tpSaveFromSelectionNow(); });
+  $('tp-apply').addEventListener('click', () => tpApplyNow());
+  // the target line + status follow the selection; the pickers re-derive on
+  // clip add/move/trim/undo + media changes (the 🧩 wireGroupGradingCard
+  // precedent)
+  on('selection', () => { tpRenderTargetCount(); tpRenderStatus(); });
+  on('change', () => {
+    renderTpTrackOptions();
+    tpRenderTargetCount();
+    tpRenderStatus();
+  });
+  on('media', () => renderTpTrackOptions());
+  onLocaleChange(() => renderTpAll()); // re-translate rows + groups + preview + status
+  renderTpAll();
 }
 
 // ---------- Sprint 81B (task-139): Text Effects GUI ----------
@@ -27739,6 +28697,7 @@ async function boot() {
   wireCaptionStyleCard(); // Sprint 79B (task-137): Caption style & burn-in card (Captions tab - legacy base presets + the S79-A knobs, ONE-undo-step writes through normalizeSubtitleStyle, karaoke preview, burn-mode/format with the soft-track refusal surfaced)
   wireTitleLayoutCard(); // Sprint 80B (task-138): Title layout & positioning card (Studio text cluster - 3x3 position grid + margins + safe-zone guide overlay + wrap knobs, ONE-undo-step live writes through normalizeTextLayout on the additive title.layout key)
   wireTextEffectsCard(); // Sprint 81B (task-139): Text effects card (Studio text cluster - shadow / gradient fill / stroke / background slots over a live DOM sample, ONE-undo-step live writes through normalizeTextEffects on the additive title.effects key)
+  wireTextPresetsCard(); // Sprint 82B (task-140): Text presets card (Studio text cluster - the phase-10 wave's final GUI: family-grouped built-ins + custom library + WYSIWYG composed-patch preview + ONE-undo-step group apply splitting titles vs cues per surface, additive cue.stylePatch seam)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -27806,6 +28765,12 @@ async function boot() {
   // an unreadable/missing/corrupt file degrades to empty - the looks.json
   // precedent).
   try { await loadTextTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 82B (task-140): restore the custom text-preset library from
+  // <userData>/text-presets.json BEFORE the first card render so the list
+  // paints loaded (the engine's ALL-OR-NOTHING deserialize never half-loads;
+  // an unreadable/missing/corrupt file degrades to BUILT-INS-ONLY with the
+  // surfaced warning - the task's corrupt-file requirement).
+  try { await loadTextPresetLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -27824,6 +28789,7 @@ async function boot() {
   renderCsAll(); // Sprint 79B: the caption style & burn-in card's controls + preview + burn verdict + status
   renderTlyAll(); // Sprint 80B: the title-layout card's target + empty state + controls + status (the preview + overlay loops start in wireTitleLayoutCard)
   renderTxeAll(); // Sprint 81B: the text-effects card's target + empty state + kinetic caveat + controls + status + DOM preview (no canvas loop needed - the preview paints in renderTxeAll)
+  renderTpAll(); // Sprint 82B: the text-presets card's track options + family-grouped list + composed-patch preview + target counts + kinetic/cue notes + status (no canvas loop needed - the preview paints in renderTpAll)
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -28536,6 +29502,47 @@ async function boot() {
       tlySetLayoutNow: (patch) => {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
+      },
+      // Sprint 82B (task-140): Text Presets Browser GUI - session inspection +
+      // the select/apply/save/delete entry points for automation parity (the
+      // S82-A engine stays a pure import; the library + card state are the
+      // GUI's). The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B
+      // way - its pin stands) and ABOVE the S81B hook block (which keeps its
+      // own last-key adjacency); tpApplyNow rides the S82B section's single
+      // setClipProp site (the hook line itself carries none).
+      getPresetSession: () => ({
+        selected: tpSelected ? { kind: tpSelected.kind, key: tpRowKey(tpSelected) } : null,
+        filter: tpFilter,
+        groupMode: tpGroupMode,
+        trackId: tpTrackId,
+        library: (tpLibrary || []).map((e) => ({ id: e.id, name: e.name })),
+        patches: tpSelectedPatches(),
+        targets: (() => {
+          const p = tpTargetPlan();
+          return { groupCount: p.groupCount, titles: p.titleSide ? p.clips.length : 0, cues: p.cueSide ? p.cues.length : 0 };
+        })(),
+        limits: { id: TEXT_PRESET_LIMITS.id, name: TEXT_PRESET_LIMITS.name, description: TEXT_PRESET_LIMITS.description },
+        surfaces: TEXT_PRESET_SURFACES.slice(),
+        builtinCount: TEXT_PRESETS.length,
+        builtinIds: TEXT_PRESET_IDS.slice(),
+        format: TEXT_PRESET_LIBRARY_FORMAT,
+        version: TEXT_PRESET_LIBRARY_VERSION
+      }),
+      tpSelectNow: (kind, id) => {
+        const item = kind === 'custom'
+          ? (tpLibrary || []).find((e) => e.id === id)
+          : textPresetById(id);
+        if (!item) return false;
+        tpSelectRow({ kind: kind === 'custom' ? 'custom' : 'builtin', item });
+        return true;
+      },
+      tpApplyNow: () => tpApplyNow(),
+      tpSaveNow: (name) => tpSaveFromSelectionNow(name),
+      tpDeleteNow: (id) => {
+        const entry = (tpLibrary || []).find((e) => e.id === id);
+        if (!entry) return false;
+        tpDeleteRow({ kind: 'custom', item: entry });
+        return true;
       },
       // Sprint 81B (task-139): Text Effects GUI - session inspection + the
       // effects write entry point for automation parity (the S81-A engine
