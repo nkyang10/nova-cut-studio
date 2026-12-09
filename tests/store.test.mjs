@@ -769,3 +769,54 @@ test('S26-C: MEDIA_KIND_EXTS mirrors the main.js probeMedia classification', () 
   assert.ok(!S.MEDIA_KIND_EXTS.video.includes('.png'));
   assert.ok(!S.MEDIA_KIND_EXTS.audio.includes('.mp4'));
 });
+
+// =====================================================================
+// Sprint 30B (task-66): setSubtitleProfile - the CJK/bilingual subtitle
+// pipeline's write API (project.subtitleProfile drives the profiled .srt
+// export + burned-in caption wrapping). Contract: a known id is ONE history
+// step + 'change' emit; an unknown/blank id is REJECTED (no history, no
+// emit - the house no-op policy; the genericSrt fallback lives on the read
+// side: validate.js normalization + subtitles.js profileById); re-setting
+// the same id is a no-op.
+// =====================================================================
+
+test('S30-B: setSubtitleProfile writes a known profile in ONE history step', () => {
+  seed([]);
+  assert.equal('subtitleProfile' in state.project, false, 'legacy: absent stays absent until the first write');
+  const counts = countS26Events('change');
+  assert.equal(S.setSubtitleProfile('youtubeSrt'), true);
+  assert.equal(state.project.subtitleProfile, 'youtubeSrt');
+  assert.equal(counts.change, 1, 'one emit per successful write');
+  // ONE step: undo removes the key again (the legacy absent state), redo re-applies
+  assert.equal(S.undo(), true);
+  assert.equal('subtitleProfile' in state.project, false, 'undo restores the absent state byte-for-byte');
+  assert.equal(S.redo(), true);
+  assert.equal(state.project.subtitleProfile, 'youtubeSrt');
+});
+
+test('S30-B: setSubtitleProfile rejects unknown/blank ids without touching history', () => {
+  seed([]);
+  const before = JSON.stringify(state.project);
+  const counts = countS26Events('change');
+  for (const bad of ['definitely-not-a-profile', '', '   ', null, undefined, 42, {}, []]) {
+    assert.equal(S.setSubtitleProfile(bad), false, `${JSON.stringify(bad)} must be rejected`);
+  }
+  assert.equal(JSON.stringify(state.project), before, 'nothing mutates');
+  assert.equal(counts.change, 0, 'nothing emits');
+  assert.equal(S.undo(), false, 'no history step was pushed');
+  // the known ids still work after the rejections
+  assert.equal(S.setSubtitleProfile('genericSrt'), true);
+  assert.equal(state.project.subtitleProfile, 'genericSrt');
+});
+
+test('S30-B: setSubtitleProfile is a no-op when the profile already matches', () => {
+  seed([]);
+  assert.equal(S.setSubtitleProfile('reelsBurned'), true);
+  const snap = JSON.stringify(state.project);
+  const counts = countS26Events('change');
+  assert.equal(S.setSubtitleProfile('reelsBurned'), false, 'same id: no-op');
+  assert.equal(JSON.stringify(state.project), snap, 'a no-op never mutates');
+  assert.equal(counts.change, 0, 'a no-op never emits');
+  assert.equal(S.undo(), true, 'the history stack holds exactly the ONE successful write');
+  assert.equal('subtitleProfile' in state.project, false);
+});

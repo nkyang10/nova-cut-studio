@@ -11,9 +11,12 @@ import { normalizeClipColor } from './color.js';
 // this import cannot create a cycle.
 import { normalizeMulticamGroup, MULTICAM_MAX_GROUPS } from './multicam.js';
 // Sprint 11A: cue.words (word-level caption timings) share the pure shape
-// helpers with the rest of the caption pipeline. subtitles.js is
-// dependency-free, so this import cannot create a cycle.
-import { sanitizeWordTimings, MAX_WORDS_PER_CUE } from './subtitles.js';
+// helpers with the rest of the caption pipeline. Sprint 30B (task-66): the
+// subtitle export profile registry (SUBTITLE_PROFILE_IDS) rides the same
+// import so the load path repairs project.subtitleProfile with exactly the ids
+// the store write API accepts. subtitles.js is dependency-free, so this
+// import cannot create a cycle.
+import { sanitizeWordTimings, MAX_WORDS_PER_CUE, SUBTITLE_PROFILE_IDS } from './subtitles.js';
 // Sprint 17B: review comments (project.comments) share the feedback.js pin +
 // annotation repair helpers, so a comment loaded from disk is exactly what the
 // 💬 dialog / review-file parser would have written. feedback.js imports
@@ -689,6 +692,45 @@ export function normalizeProject(input) {
     st.bgOpacity = clampNum(finiteOr(st.bgOpacity, 0.9, null, ''), 0, 1);
     if (!CAPTION_ANIMATIONS.includes(st.animation)) st.animation = 'fade';
     if (!CAPTION_STYLE_IDS.includes(st.style)) st.style = 'custom';
+  }
+
+  // ---- subtitle export profile (Sprint 30B, task-66) ----
+  // ABSENT STAYS ABSENT (the multicamGroups/comments/keyframes precedent):
+  // legacy projects never carry project.subtitleProfile, and seeding it here
+  // would break the byte-stable round-trip - absence is a working state (the
+  // exporter defaults it to genericSrt via subtitles.js profileById), not a
+  // defect. Present values, in the engine's own terms (profileById):
+  //   - explicit null/undefined == missing (deleted, the keyframes precedent);
+  //   - a non-string is dropped with a warning (the multicamGroups "not an
+  //     array; ignored" precedent);
+  //   - a blank/whitespace string is dropped silently (profileById treats a
+  //     blank id as the genericSrt default);
+  //   - a known id (SUBTITLE_PROFILE_IDS) rides the round-trip in its
+  //     canonical trimmed form - exactly what store.setSubtitleProfile writes;
+  //   - an unknown non-empty id is repaired to genericSrt WITH a warning -
+  //     the SAME fallback profileById applies at export time, so the exporter
+  //     never sees an unknown id from a normalized project, and the repair is
+  //     idempotent (the second pass finds a known id and stays byte-stable).
+  // Complement: store.setSubtitleProfile REJECTS unknown ids on the write
+  // path, so this branch only fires on hand-edited or foreign files.
+  if ('subtitleProfile' in project) {
+    const raw = project.subtitleProfile;
+    if (raw === null || raw === undefined) {
+      delete project.subtitleProfile; // explicit null/undefined == missing
+    } else if (typeof raw !== 'string') {
+      warn('Project subtitleProfile is not a string; ignored.');
+      delete project.subtitleProfile;
+    } else {
+      const key = raw.trim();
+      if (!key) {
+        delete project.subtitleProfile; // blank == absent (profileById silent default)
+      } else if (SUBTITLE_PROFILE_IDS.includes(key)) {
+        project.subtitleProfile = key; // canonical trimmed known id
+      } else {
+        warn(`Subtitle profile "${key.slice(0, 40)}" is unknown - using genericSrt.`);
+        project.subtitleProfile = 'genericSrt';
+      }
+    }
   }
 
   // ---- markers (ruler flags used to time hooks / chapters) ----

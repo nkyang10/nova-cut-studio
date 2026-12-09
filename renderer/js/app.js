@@ -7,6 +7,7 @@ import {
   findClipTrack, reconcileTrack, removeMedia, clipEnd, addMediaInfo, getClip, getClipAt,
   addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue,
   setSubtitleStyle, replaceSubtitleCues, applyCaptionStyle,
+  setSubtitleProfile, // Sprint 30B (task-66): CJK/bilingual subtitle pipeline GUI
   setProjectPreset, setProjectFormat, setProjectName,
   addMarker, updateMarker, setBrand, setMix, setTrackRole, setClipFit,
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
@@ -18,9 +19,17 @@ import {
   getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
   addProtectedPause, removeProtectedPause, protectedPausesFor // Sprint 29B (task-64): Auto Cut Review Flow
 } from './store.js';
+// S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
+// cuesToSrtProfiled (the plain generator stays golden-pinned in subtitles.js
+// tests; the VTT path keeps cuesToVtt).
 import {
-  parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
-  attachWords, clearWords, hasWordTimings, sanitizeWordTimings
+  parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToVtt,
+  attachWords, clearWords, hasWordTimings, sanitizeWordTimings,
+  // Sprint 30B (task-66): the S30-A profile engine - cuesToSrtProfiled drives
+  // the ⬇ Export (.srt) path; the registry/lookup/breaking helpers drive the
+  // Captions-tab profile picker + the live line-break preview.
+  cuesToSrtProfiled, SUBTITLE_PROFILES, SUBTITLE_PROFILE_IDS,
+  profileById, profileMaxLineChars, breakCjkLine, hasCjk
 } from './subtitles.js';
 import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } from './wordtiming.js';
 // Sprint 22 (task-50): the shipped Transcript Editing engine (S21-A) + the
@@ -773,6 +782,139 @@ function syncCaptionControls() {
   set('sub-anim', 'value', st.animation || 'fade');
 }
 
+// ---------- S30-B (task-66): subtitle export profiles + line-break preview ----------
+// The Captions tab carries a three-profile picker (YouTube SRT / Reels-Shorts
+// burned-in / Generic SRT - the SUBTITLE_PROFILES registry in subtitles.js).
+// The selection persists per project through store.setSubtitleProfile
+// (project.subtitleProfile) and drives BOTH routes: the ⬇ Export SRT path
+// (cuesToSrtProfiled re-wraps every cue line) and burned-in captions
+// (exporter.js reads project.subtitleProfile). The legacy ABSENT state means
+// "genericSrt default" (the profileById contract); the picker marks the
+// EFFECTIVE profile active, so an untouched legacy project shows genericSrt
+// selected and a chip click always writes an explicit id.
+//
+// The line-break preview wraps the cue under the playhead (else the first
+// cue, else a built-in sample) with breakCjkLine at the profile's per-script
+// limit - the SAME per-line logic cuesToSrtProfiled applies - so what the
+// preview shows is exactly what the .srt export writes. The sample is mixed
+// EN+zh and placed to FIRE kinsoku under all three profiles (reelsBurned
+// rule B pushes 「 off line 1; youtubeSrt/genericSrt rule A pulls the closing
+// marks back onto an overflowing line 1), so the kinsoku behaviour is visible
+// even from a Latin-only project - which is also why a Latin-only source gets
+// the sample appended below it.
+const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 为什么字幕需要断行「禁则处理」，让排版更专业。';
+
+// Resolve the effective profile for rendering. No warning channel here on
+// purpose: validate.js repairs unknown ids on load and the store write API
+// rejects them, so an unknown id cannot reach this path; profileById's blank
+// default (genericSrt, silently) is the documented behaviour. exportCaptions
+// passes a warnings array instead and toasts it (the engine contract).
+function subProfileEffective() {
+  return profileById(state.project.subtitleProfile);
+}
+
+// The preview source (the cue under the playhead, else the first cue, else
+// null) + its change sentinel - shared by renderSubProfilePreview and the
+// playhead path (updateActiveCueHighlight) so the two can never diverge.
+function subPreviewSource() {
+  const cues = [...state.project.subtitles].sort((a, b) => a.start - b.start);
+  return cues.find(c => state.playhead >= c.start && state.playhead < c.end) || cues[0] || null;
+}
+function subPreviewKey(active) {
+  return (active ? active.start + '|' + active.end + '|' + active.text : '') +
+    '\u0000' + state.project.subtitleProfile;
+}
+
+function renderSubtitleProfiles() {
+  const host = $('sub-profile-row');
+  if (!host) return;
+  host.innerHTML = '';
+  const effective = subProfileEffective();
+  for (const id of SUBTITLE_PROFILE_IDS) {
+    const p = SUBTITLE_PROFILES[id];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip sub-profile-chip' + (effective.id === id ? ' active' : '');
+    b.setAttribute('aria-pressed', String(effective.id === id));
+    // S26-B data-driven label pattern: the registry stays pure data, the
+    // name/notes resolve through the catalog key map at render time.
+    const top = document.createElement('span');
+    top.className = 'sub-profile-top';
+    const name = document.createElement('span');
+    name.className = 'sub-profile-name';
+    name.textContent = dataLabel('subprofile', id, 'name', p.name);
+    const badge = document.createElement('span');
+    badge.className = 'sub-profile-badge';
+    badge.textContent = p.format.toUpperCase(); // locale-neutral format token (SRT/ASS)
+    top.append(name, badge);
+    if (p.burnIn) {
+      const burn = document.createElement('span');
+      burn.className = 'sub-profile-badge burn';
+      burn.textContent = '🔥 ' + t('subs.profile.burn.badge');
+      top.appendChild(burn);
+    }
+    const meta = document.createElement('span');
+    meta.className = 'sub-profile-meta';
+    meta.textContent = `${p.maxLineChars} / ${p.cjkMaxLineChars}`; // Latin / CJK per-line caps
+    b.append(top, meta);
+    b.title = dataLabel('subprofile', id, 'notes', p.notes);
+    b.addEventListener('click', () => {
+      if (!setSubtitleProfile(id)) return; // no-op (same id already) or unknown id: nothing changed
+      renderSubtitleProfiles();
+      renderSubProfilePreview();
+      toast(t('subs.profile.toast', { label: dataLabel('subprofile', id, 'name', p.name) }), 'good', 1800);
+    });
+    host.appendChild(b);
+  }
+}
+
+// The live line-break preview: one div per wrapped line (the dashed line
+// separators keep the breaker's structure - and any kinsoku adjustment -
+// visible). Source order: the cue under the playhead, else the first cue,
+// else the built-in sample; a Latin-only source ALSO gets the mixed EN+zh
+// sample below it so the CJK breaking stays demoable.
+let subPreviewSentinel = null;
+
+function renderSubProfilePreview() {
+  const head = $('sub-profile-preview-head');
+  const body = $('sub-profile-preview-body');
+  if (!head || !body) return;
+  const profile = subProfileEffective();
+  head.textContent = t('subs.profile.preview.head', {
+    name: dataLabel('subprofile', profile.id, 'name', profile.name),
+    latin: profile.maxLineChars,
+    cjk: profile.cjkMaxLineChars
+  });
+  body.innerHTML = '';
+  const active = subPreviewSource();
+  subPreviewSentinel = subPreviewKey(active);
+  // The same per-line wrapping cuesToSrtProfiled applies: forced segments
+  // break independently, each at the profile's per-script limit.
+  const wrap = (text) => text.split('\n').flatMap(line => breakCjkLine(line, profileMaxLineChars(profile, line)));
+  const block = (text, labelKey) => {
+    const lb = document.createElement('div');
+    lb.className = 'sub-preview-label';
+    lb.textContent = t(labelKey);
+    body.appendChild(lb);
+    const box = document.createElement('div');
+    box.className = 'sub-preview-box';
+    for (const line of wrap(text)) {
+      const ln = document.createElement('div');
+      ln.className = 'sub-preview-line';
+      ln.textContent = line; // pre-wrap per line: the breaker's output, verbatim
+      box.appendChild(ln);
+    }
+    body.appendChild(box);
+  };
+  const source = active ? String(active.text || '').trim() : '';
+  if (source) {
+    block(source, 'subs.profile.preview.cue');
+    if (!hasCjk(source)) block(SUBPROFILE_PREVIEW_SAMPLE, 'subs.profile.preview.sample');
+  } else {
+    block(SUBPROFILE_PREVIEW_SAMPLE, 'subs.profile.preview.sample');
+  }
+}
+
 function renderSubs() {
   const list = $('subs-list');
   if (!list) return;
@@ -863,6 +1005,9 @@ function renderSubs() {
   if (hintEl) hintEl.textContent = cues.length === 1 ? t('subs.hint.count.one') : t('subs.hint.count.many', { n: cues.length });
   renderCaptionStyles();
   syncCaptionControls();
+  // S30-B: the profile picker + line-break preview ride every cue/profile change
+  renderSubtitleProfiles();
+  renderSubProfilePreview();
 }
 
 // Playback fires 'playhead' ~60x/s. Rebuilding the caption list each tick
@@ -878,6 +1023,12 @@ function updateActiveCueHighlight() {
     if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
     row.classList.toggle('active', state.playhead >= start && state.playhead < end);
   }
+  // S30-B: the line-break preview sources the cue under the playhead -
+  // recompute the sentinel and re-render only when the active cue actually
+  // changes (playhead ticks run ~60x/s during playback; renderSubs already
+  // re-rendered after any cue/profile edit).
+  const key = subPreviewKey(subPreviewSource());
+  if (key !== subPreviewSentinel) renderSubProfilePreview();
 }
 
 function splitLongCues() {
@@ -1198,18 +1349,28 @@ async function importWordTimings() {
 }
 
 // ⬇ Export: download the whole cue list as .srt or .vtt (format chosen by the
-// select beside the button). cuesToSrt/cuesToVtt sort by start, clamp times
-// and strip control chars; *emphasis* markup is preserved verbatim.
+// select beside the button). Both generators sort by start, clamp times and
+// strip control chars; *emphasis* markup is preserved verbatim.
+// S30-B (task-66): the SRT path rides cuesToSrtProfiled - every cue line is
+// re-wrapped at the selected profile's per-script limit (breakCjkLine, kinsoku
+// enforced) and engine warnings (unknown profile id) land on the array we
+// surface as a toast. VTT keeps the plain cuesToVtt: the S30-A engine ships no
+// profiled VTT variant (subtitles.js is out of this sprint's write scope) and
+// VTT players reflow lines client-side, so there is no per-platform spec to
+// apply. Burned-in caption wrapping already routes through project.subtitleProfile
+// inside exporter.js - the Captions-tab profile hint explains that to the user.
 function exportCaptions() {
   const cues = state.project.subtitles;
   if (!cues.length) { toast(t('subs.export.none'), 'warn'); return; }
   const fmtEl = $('sub-export-fmt');
   const fmt = fmtEl && fmtEl.value === 'vtt' ? 'vtt' : 'srt';
-  const text = fmt === 'vtt' ? cuesToVtt(cues) : cuesToSrt(cues);
+  const warnings = [];
+  const text = fmt === 'vtt' ? cuesToVtt(cues) : cuesToSrtProfiled(cues, state.project.subtitleProfile, warnings);
   const name = (state.project.name || 'captions').replace(/[\\/:*?"<>|]+/g, '-') + '.' + fmt;
   download(name, text);
   const written = cues.filter(c => String(c.text || '').trim()).length;
   toast(written === 1 ? t('subs.export.done.one', { n: written, fmt: fmt.toUpperCase() }) : t('subs.export.done.many', { n: written, fmt: fmt.toUpperCase() }), 'good');
+  if (warnings.length) toast(t('subs.export.warnings', { list: warnings.join(' · ') }), 'warn', 5200);
   setStatus(t('subs.export.status', { name }));
 }
 
@@ -2319,6 +2480,9 @@ function wireLocale() {
     if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
       $('vs-cap-note').textContent = t('versions.capnote', { n: RETENTION_CAP });
     }
+    // Sprint 30B: the profile chips + line-break preview are t()-driven
+    // JS-built DOM in the Captions tab - re-render them on locale switch.
+    if (subsTab === 'subs') { renderSubtitleProfiles(); renderSubProfilePreview(); }
   });
   applyLocaleDom();
 }
@@ -8938,6 +9102,8 @@ function openHelp() {
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
       [t('help.row.wordtiming'), t('help.row.wordtiming.keys')],
+      // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
+      [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
       [t('help.row.transcript'), t('help.row.transcript.keys')],
       [t('help.row.sfx'), t('help.row.sfx.keys')],
@@ -9839,6 +10005,8 @@ async function boot() {
       enqueueExports, getExportQueue, cancelExportJob, cancelAllExports, clearFinishedExports,
       renderMediaBin, renderStudio, renderSubs, switchTab,
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
+      // Sprint 30B (task-66): subtitle profile picker + line-break preview
+      setSubtitleProfile, renderSubtitleProfiles, renderSubProfilePreview,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
       closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,

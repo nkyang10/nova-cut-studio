@@ -28,6 +28,12 @@ import {
 // nothing (dependency-free by contract, node: imports are lazy inside
 // detectSilences only), so this import cannot create a cycle.
 import { normalizeProtectedPause, PROTECTED_PAUSE_MAX } from './autocut.js';
+// Sprint 30B (task-66): subtitle export profiles (project.subtitleProfile)
+// share the pure profile registry with the load path (validate.js) and the
+// export generators, so setSubtitleProfile only ever writes a known id.
+// subtitles.js imports nothing (dependency-free by contract), so this import
+// cannot create a cycle.
+import { SUBTITLE_PROFILE_IDS } from './subtitles.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -1223,6 +1229,33 @@ export function setSubtitleStyle(patch) {
   pushHistory();
   Object.assign(state.project.subtitleStyle, patch);
   emit('change');
+}
+
+// Sprint 30B (task-66): subtitle export profile (project.subtitleProfile) - the
+// per-platform line-limit spec that drives BOTH the ⬇ Export SRT path
+// (cuesToSrtProfiled re-wraps every cue line at the profile's per-script
+// limit) and burned-in captions (exporter.js wraps per project.subtitleProfile).
+// ONE history step + 'change' emit on success.
+//
+// Documented choice (task-66): an unknown profile id is REJECTED here - the
+// house write-API pattern for bad input is a no-op without a history step (the
+// setTransition "unknown id: no-op, no history step" precedent), and the store
+// has no warning channel, so a silent genericSrt fallback would hide a bug.
+// The GUI picker only offers SUBTITLE_PROFILE_IDS, so rejection is unreachable
+// from the UI. The genericSrt fallback lives on the READ/repair side instead:
+// validate.js rewrites a loaded unknown id to genericSrt WITH a warning (the
+// engine profileById contract), and profileById defaults a blank/absent id to
+// genericSrt silently - the two layers compose so an unknown id never persists.
+// Returns false (no history, no emit) for an unknown/blank id, for non-strings,
+// and when the profile already equals the argument (the no-op policy above).
+export function setSubtitleProfile(profileId) {
+  const id = typeof profileId === 'string' ? profileId.trim() : '';
+  if (!SUBTITLE_PROFILE_IDS.includes(id)) return false; // unknown id: reject, no history step
+  if (state.project.subtitleProfile === id) return false; // same id: no-op, no history step
+  pushHistory();
+  state.project.subtitleProfile = id;
+  emit('change');
+  return true;
 }
 
 // Replace the whole cue list in one history step (used by "split long cues").

@@ -126,9 +126,25 @@
             <option value="vtt">VTT</option>
           </select>
         </div>
+        <!-- Sprint 30B (task-66): subtitle export profile picker + line-break preview.
+             The selection persists per project (project.subtitleProfile) and drives
+             BOTH routes: the ⬇ Export .srt path (cuesToSrtProfiled re-wraps every
+             cue line) and burned-in captions (exporter.js reads project.subtitleProfile).
+             Chips render at runtime from the SUBTITLE_PROFILES registry. -->
+        <div class="sub-profile-block">
+          <div class="sub-profile-head">
+            <span class="sub-profile-label" data-i18n="subs.profile.label">Profile</span>
+          </div>
+          <div id="sub-profile-row" class="style-row sub-profile-row" role="group" data-i18n-aria="subs.profile.aria" aria-label="Subtitle export profile"></div>
+          <div class="sub-profile-hint" data-i18n="subs.profile.hint">The profile drives both routes: ⬇ Export re-wraps the .srt at this profile's per-line limits, and burned-in captions wrap per the same profile using the system CJK font fallback stack (no fonts are bundled).</div>
+          <div id="sub-profile-preview" class="sub-profile-preview">
+            <div id="sub-profile-preview-head" class="sub-profile-preview-head"></div>
+            <div id="sub-profile-preview-body" class="sub-profile-preview-body"></div>
+          </div>
+        </div>
         <div id="sub-styles" class="style-row"></div>
         <div id="subs-style">
-          <label class="chk"><input type="checkbox" id="sub-on" checked> <span data-i18n="subs.burnin">Burn-in</span></label>
+          <label class="chk" data-i18n-title="subs.burnin.title" title="Burn captions into the video — line wrapping follows the subtitle profile above"><input type="checkbox" id="sub-on" checked> <span data-i18n="subs.burnin">Burn-in</span></label>
           <label class="chk"><input type="checkbox" id="sub-bg"> <span data-i18n="subs.sticker">Sticker</span></label>
           <label class="chk"><input type="checkbox" id="sub-outline" checked> <span data-i18n="subs.outline">Outline</span></label>
           <label class="chk"><input type="checkbox" id="sub-upper"> <span data-i18n="subs.caps">CAPS</span></label>

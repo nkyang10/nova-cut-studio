@@ -1658,7 +1658,27 @@ export const CATALOGS = {
     'health.open.versions.title': 'Open project versions — timestamped snapshots of the project file',
     'health.warnings.title': 'Diagnostics',
     'help.row.health': '🩺 Project health scan',
-    'help.row.health.keys': '📦 Disk report → 🩺 Project health'
+    'help.row.health.keys': '📦 Disk report → 🩺 Project health',
+    // ----- Sprint 30B (task-66): CJK/bilingual subtitle pipeline GUI -----
+    'subs.profile.label': 'Profile',
+    'subs.profile.aria': 'Subtitle export profile',
+    'subs.profile.hint': 'The profile drives both routes: ⬇ Export re-wraps the .srt at this profile\'s per-line limits, and burned-in captions wrap per the same profile using the system CJK font fallback stack (no fonts are bundled).',
+    'subs.profile.toast': 'Subtitle profile: {label}',
+    'subs.profile.burn.badge': 'burned in',
+    'subs.profile.preview.head': 'Line-break preview · {name} · {latin}/{cjk} chars per line',
+    'subs.profile.preview.cue': 'cue',
+    'subs.profile.preview.sample': 'sample line',
+    'subs.burnin.title': 'Burn captions into the video — line wrapping follows the subtitle profile above',
+    'subs.export.warnings': 'Export note: {list}',
+    'help.row.subprofile': 'Subtitle export profiles — per-platform line limits, live line-break preview, profiled .srt export',
+    'help.row.subprofile.keys': 'Captions tab',
+    // subtitles.js SUBTITLE_PROFILES (pure data; labels resolve via dataLabel())
+    'data.subprofile.youtubeSrt.name': 'YouTube SRT',
+    'data.subprofile.youtubeSrt.notes': '42 Latin / 20 CJK chars per line — the widely cited YouTube/Netflix caption guidance; CJK 20 sits mid-window in the zh 16–21 range.',
+    'data.subprofile.reelsBurned.name': 'Reels / Shorts burned-in',
+    'data.subprofile.reelsBurned.notes': '32 Latin / 16 CJK chars per line — tighter vertical 9:16 safe zones keep two-line captions clear of platform UI.',
+    'data.subprofile.genericSrt.name': 'Generic SRT',
+    'data.subprofile.genericSrt.notes': 'Fallback for any platform: the broadcast-standard 42 Latin / 21 CJK caps (pure 2:1 glyph-width equivalence).'
   },
 
   'zh-CN': {
@@ -3274,7 +3294,27 @@ export const CATALOGS = {
     'health.open.versions.title': '打开项目版本 — 项目文件的时间戳快照',
     'health.warnings.title': '诊断信息',
     'help.row.health': '🩺 项目体检扫描',
-    'help.row.health.keys': '📦 磁盘报告 → 🩺 项目体检'
+    'help.row.health.keys': '📦 磁盘报告 → 🩺 项目体检',
+    // ----- Sprint 30B (task-66)：CJK/双语字幕管线 GUI -----
+    'subs.profile.label': '配置',
+    'subs.profile.aria': '字幕导出配置',
+    'subs.profile.hint': '配置同时驱动两条路径：⬇ 导出按该配置的每行上限重新折行 .srt；烧录字幕也按同一配置折行，CJK 使用系统字体回退栈（不捆绑字体）。',
+    'subs.profile.toast': '字幕配置：{label}',
+    'subs.profile.burn.badge': '烧录',
+    'subs.profile.preview.head': '断行预览 · {name} · 每行 {latin}/{cjk} 字',
+    'subs.profile.preview.cue': '字幕',
+    'subs.profile.preview.sample': '示例行',
+    'subs.burnin.title': '把字幕烧录进视频 — 折行跟随上方字幕配置',
+    'subs.export.warnings': '导出提示：{list}',
+    'help.row.subprofile': '字幕导出配置 — 各平台每行上限、实时断行预览、按配置导出 .srt',
+    'help.row.subprofile.keys': '字幕标签页',
+    // subtitles.js SUBTITLE_PROFILES（纯数据；标签经 dataLabel() 解析）
+    'data.subprofile.youtubeSrt.name': 'YouTube SRT',
+    'data.subprofile.youtubeSrt.notes': '每行 42 拉丁 / 20 CJK 字 — 广泛引用的 YouTube/Netflix 字幕规范；CJK 20 位于中文 16–21 区间的中间。',
+    'data.subprofile.reelsBurned.name': 'Reels / Shorts 烧录',
+    'data.subprofile.reelsBurned.notes': '每行 32 拉丁 / 16 CJK 字 — 竖屏 9:16 安全区更紧，两行字幕避开平台界面区域。',
+    'data.subprofile.genericSrt.name': '通用 SRT',
+    'data.subprofile.genericSrt.notes': '任意平台的回退配置：广播标准的 42 拉丁 / 21 CJK 上限（2:1 字宽等价）。'
   }
 };
 

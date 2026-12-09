@@ -214,3 +214,64 @@ test('LEGACY byte-stability: media without the new fields round-trips identicall
   assert.equal(w1.media[0].rating, 4);
   assert.deepEqual(w1.media[0].keywords, ['sunset']);
 });
+
+// =====================================================================
+// Sprint 30B (task-66): project.subtitleProfile normalization.
+// Contract: ABSENT STAYS ABSENT (byte-stable legacy round-trip); known ids
+// pass through in canonical trimmed form; an unknown non-empty id is repaired
+// to genericSrt WITH a warning (the subtitles.js profileById contract - the
+// complement of store.setSubtitleProfile, which rejects unknown ids on the
+// write path); explicit null / non-string / blank values are dropped.
+// (An explicit `undefined` cannot survive parseInput's JSON deep-clone - the
+// branch is defensive, exactly like the comments/multicamGroups precedent.)
+// =====================================================================
+
+test('S30-B: subtitleProfile absent stays absent (byte-stable legacy round-trip)', () => {
+  const proj = project([track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)]);
+  assert.equal('subtitleProfile' in proj, false);
+  const p1 = V.normalizeProject(JSON.parse(JSON.stringify(proj)));
+  assert.equal('subtitleProfile' in p1, false, 'normalize never seeds the key');
+  const json = JSON.stringify(p1);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'round-trip is byte-identical');
+});
+
+test('S30-B: known subtitle profiles pass through (canonical trimmed form)', () => {
+  for (const id of ['youtubeSrt', 'reelsBurned', 'genericSrt']) {
+    const proj = project([track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], { subtitleProfile: id });
+    const p = V.normalizeProject(JSON.parse(JSON.stringify(proj)));
+    assert.equal(p.subtitleProfile, id);
+    const json = JSON.stringify(p);
+    assert.equal(JSON.stringify(V.normalizeProject(JSON.parse(json))), json, 'byte-stable');
+  }
+  // a padded known id normalizes to the canonical form the store writes
+  const padded = project([track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], { subtitleProfile: ' youtubeSrt ' });
+  assert.equal(V.normalizeProject(JSON.parse(JSON.stringify(padded))).subtitleProfile, 'youtubeSrt');
+});
+
+test('S30-B: an unknown subtitle profile is repaired to genericSrt with a warning', () => {
+  const proj = project([track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], { subtitleProfile: 'definitely-not-a-profile' });
+  const p = V.normalizeProject(JSON.parse(JSON.stringify(proj)));
+  assert.equal(p.subtitleProfile, 'genericSrt');
+  assert.ok(p.warnings.some(w => /unknown/.test(w) && /genericSrt/.test(w)),
+    'the warning names the fallback: ' + JSON.stringify(p.warnings));
+  // idempotent: the repaired project round-trips byte-stably without re-warning
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json);
+  assert.ok(!p2.warnings.some(w => /subtitle profile/i.test(w)), 'the repair does not re-warn');
+});
+
+test('S30-B: junk subtitleProfile values are dropped (null/non-string/blank)', () => {
+  const base = [track('vt', 'video', [])];
+  const mediaList = [media('m1', 'clip1.mp4', 'video', 10)];
+  for (const junk of [null, 42, {}, [], true]) {
+    const proj = project(base, mediaList, { subtitleProfile: junk });
+    const p = V.normalizeProject(JSON.parse(JSON.stringify(proj)));
+    assert.equal('subtitleProfile' in p, false, `${JSON.stringify(junk)} must drop the key`);
+  }
+  // blank/whitespace == absent (profileById treats blank as the genericSrt default)
+  const blank = project(base, mediaList, { subtitleProfile: '   ' });
+  const bp = V.normalizeProject(JSON.parse(JSON.stringify(blank)));
+  assert.equal('subtitleProfile' in bp, false);
+});

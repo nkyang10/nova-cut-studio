@@ -738,3 +738,201 @@ test('S29-B: the two-pane review styles exist (rows, chips, protected list)', ()
   assert.match(css, /\.ac-prot-row \{/, 'protected-pause rows must be styled');
   assert.match(css, /\.ac-review-summary \{/, 'the review summary line must be styled');
 });
+
+// =====================================================================
+// Sprint 30B (task-66) - CJK/Bilingual Subtitle Pipeline GUI half: the
+// Captions-tab profile picker + line-break preview, the profiled SRT export
+// wiring, the help row, the ?dev=1 hook and the export→import ROUND-TRIP
+// contract. Same hermetic static-assert pattern as the blocks above, plus
+// behavioural tests that import the pure subtitle engine (subtitles.js is
+// DOM-free, so it runs under plain node --test).
+// =====================================================================
+
+const SUBS = await import('../renderer/js/subtitles.js');
+
+const S30B_KEYS = [
+  // markup (index.html data-i18n)
+  'subs.profile.label', 'subs.profile.aria', 'subs.profile.hint', 'subs.burnin.title',
+  // runtime (app.js t())
+  'subs.profile.toast', 'subs.profile.burn.badge',
+  'subs.profile.preview.head', 'subs.profile.preview.cue', 'subs.profile.preview.sample',
+  'subs.export.warnings',
+  // help row
+  'help.row.subprofile', 'help.row.subprofile.keys',
+  // data-driven labels (subtitles.js SUBTITLE_PROFILES via dataLabel())
+  'data.subprofile.youtubeSrt.name', 'data.subprofile.youtubeSrt.notes',
+  'data.subprofile.reelsBurned.name', 'data.subprofile.reelsBurned.notes',
+  'data.subprofile.genericSrt.name', 'data.subprofile.genericSrt.notes'
+];
+
+test('S30-B: the Captions tab carries the profile picker + line-break preview surfaces', () => {
+  for (const id of ['sub-profile-row', 'sub-profile-preview', 'sub-profile-preview-head', 'sub-profile-preview-body']) {
+    assert.ok(htmlIds.has(id), '#' + id + ' missing from index.html');
+  }
+  // the chip row is a labelled group (the S29-B ac-presets precedent)
+  assert.match(html, /<div id="sub-profile-row"[^>]*role="group"/, '#sub-profile-row needs role="group"');
+  // the burn-in checkbox explains the profile routing (the dialog/copy half
+  // of the task: burned-in export already routes via project.subtitleProfile)
+  assert.match(html, /<label class="chk" data-i18n-title="subs\.burnin\.title"/,
+    'the burn-in label must carry the subs.burnin.title explainer');
+  // the picker chip + preview styles exist
+  assert.match(css, /\.sub-profile-chip \{/, 'profile chips must be styled');
+  assert.match(css, /\.sub-profile-chip\.active/, 'the active profile chip must be styled');
+  assert.match(css, /\.sub-profile-badge\.burn \{/, 'the burn-in badge must be styled');
+  assert.match(css, /\.sub-preview-line \+ \.sub-preview-line \{/, 'wrapped preview lines need visible separators');
+});
+
+test('S30-B: the profile picker + preview are wired to the store and the S30-A engine', () => {
+  // the store write API rides the app.js imports
+  assert.match(appJs, /setSubtitleProfile, \/\/ Sprint 30B/, 'setSubtitleProfile must be imported from store.js');
+  // the S30-A engine surface the GUI consumes
+  assert.match(appJs, /cuesToSrtProfiled, SUBTITLE_PROFILES, SUBTITLE_PROFILE_IDS,/,
+    'the profile registry + profiled generator must be imported');
+  assert.match(appJs, /profileById, profileMaxLineChars, breakCjkLine, hasCjk/,
+    'the lookup/preview helpers must be imported');
+  // the picker renders the registry and persists through the store
+  assert.match(appJs, /function renderSubtitleProfiles\(\) \{/, 'the profile picker renderer must exist');
+  assert.match(appJs, /for \(const id of SUBTITLE_PROFILE_IDS\) \{/, 'the picker must render every registry id');
+  assert.match(appJs, /if \(!setSubtitleProfile\(id\)\) return;/, 'chip clicks must persist via store.setSubtitleProfile');
+  // the preview wraps with the engine breaker at the profile's per-script limit
+  assert.match(appJs, /function renderSubProfilePreview\(\) \{/, 'the line-break preview must exist');
+  assert.match(appJs, /breakCjkLine\(line, profileMaxLineChars\(profile, line\)\)/,
+    'the preview must ride breakCjkLine at the per-script limit (the cuesToSrtProfiled per-line logic)');
+  assert.match(appJs, /const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 为什么字幕需要断行「禁则处理」，让排版更专业。';/,
+    'the mixed EN+zh sample must be pinned');
+  // both surfaces re-render from renderSubs (cue/profile changes) and from the
+  // locale switch (t()-driven JS-built DOM)
+  assert.match(appJs, /renderSubtitleProfiles\(\);\s*\n\s*renderSubProfilePreview\(\);/,
+    'renderSubs must re-render the picker + preview');
+  assert.match(appJs, /if \(subsTab === 'subs'\) \{ renderSubtitleProfiles\(\); renderSubProfilePreview\(\); \}/,
+    'the locale switch must re-render the picker + preview');
+  // ⬇ Export: the SRT path rides cuesToSrtProfiled with the selected profile;
+  // engine warnings surface as toasts (VTT stays the plain generator - the
+  // S30-A engine ships no profiled VTT variant, documented in exportCaptions)
+  assert.match(appJs, /cuesToSrtProfiled\(cues, state\.project\.subtitleProfile, warnings\)/,
+    'exportCaptions must ride cuesToSrtProfiled with project.subtitleProfile');
+  assert.match(appJs, /t\('subs\.export\.warnings'/, 'export warnings must surface through t()');
+  // ?dev=1 hooks: the profile APIs + the preview re-render
+  assert.match(appJs, /setSubtitleProfile, renderSubtitleProfiles, renderSubProfilePreview,/,
+    'the dev hook must expose the profile APIs');
+  // the help modal carries the profile row (label + keys column)
+  assert.match(appJs, /\[t\('help\.row\.subprofile'\), t\('help\.row\.subprofile\.keys'\)\]/,
+    'openHelp must carry the S30-B profile row');
+});
+
+test('S30-B: the S30-B keys resolve in both catalogs and the usage set is exactly the documented one', () => {
+  const missing = [];
+  for (const k of S30B_KEYS) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  // every registry profile carries resolvable data-label keys (name + notes):
+  // the records stay pure data (subtitles.js), the labels resolve at render time
+  assert.equal(SUBS.SUBTITLE_PROFILE_IDS.length, 3, 'the picker offers exactly the three shipped profiles');
+  for (const id of SUBS.SUBTITLE_PROFILE_IDS) {
+    for (const part of ['name', 'notes']) {
+      for (const loc of ['en', 'zh-CN']) {
+        const v = I18N.CATALOGS[loc][`data.subprofile.${id}.${part}`];
+        if (typeof v !== 'string' || v === '') missing.push(`${loc}:data.subprofile.${id}.${part}`);
+      }
+    }
+  }
+  assert.deepEqual(missing, [], 'S30-B keys missing from the catalogs');
+  // no drift: every quoted profile/preview/label literal in app.js + index.html
+  // is the documented set (data.subprofile.* keys resolve through the registry
+  // loop above, not through quoted literals)
+  const used = new Set();
+  const keyRe = /['"]((?:subs\.profile\.[\w.]+)|subs\.burnin\.title|subs\.export\.warnings|help\.row\.subprofile(?:\.keys)?)['"]/g;
+  for (const src of [appJs, html]) {
+    for (const m of src.matchAll(keyRe)) used.add(m[1]);
+  }
+  const literalKeys = S30B_KEYS.filter(k => !k.startsWith('data.'));
+  assert.deepEqual([...used].sort(), [...literalKeys].sort(),
+    'S30-B key usage drifted from the documented task-66 key set');
+  // natural zh-CN, not transliteration
+  assert.equal(I18N.CATALOGS['zh-CN']['subs.profile.preview.head'], '断行预览 · {name} · 每行 {latin}/{cjk} 字');
+  assert.equal(I18N.CATALOGS['zh-CN']['data.subprofile.genericSrt.name'], '通用 SRT');
+  assert.equal(I18N.CATALOGS['zh-CN']['subs.profile.burn.badge'], '烧录');
+  assert.equal(I18N.CATALOGS.en['subs.profile.label'], 'Profile');
+});
+
+test('S30-B: ROUND-TRIP - a profiled .srt export re-imports to the same cue text (table-stakes)', () => {
+  // The GUI contract (documented here per the task brief): ⬇ Export (.srt,
+  // cuesToSrtProfiled) → the existing subtitle-import path (parseSubtitles) →
+  // cue text unchanged. The profiled generator re-wraps long lines, so the
+  // contract is:
+  //   - a cue that FITS the profile comes back BYTE-identically;
+  //   - a cue that wraps comes back with the profile's line breaks as the only
+  //     difference: the code-point sequence is preserved (whitespace-insensitive
+  //     equality - a Latin break consumes the boundary space, a CJK break
+  //     inserts a newline between characters with no space);
+  //   - cue count + start/end times ride exactly (millisecond precision).
+  // Lives HERE (ui-wiring) rather than creator.test.mjs because it pins the
+  // GUI export→import pair, not the engine in isolation (the engine's own
+  // S30-A generator tests live in creator.test.mjs / exporter.test.mjs).
+  const fit = [{ start: 1, end: 3.5, text: 'fits fine 完全放得下' }];
+  const wraps = [
+    { start: 0, end: 2.5, text: 'Short latin line' },
+    { start: 2.5, end: 5, text: '欢迎收看 NovaCut Studio 的字幕教程' },
+    { start: 5, end: 9, text: 'A bilingual line 双语字幕断行示例，「禁则」与 CJK 规则都会生效。Hello world.' }
+  ];
+  const norm = (s) => s.replace(/\s+/g, '');
+  for (const id of SUBS.SUBTITLE_PROFILE_IDS) {
+    // fitting cues: byte-identical across every profile
+    const fitSrt = SUBS.cuesToSrtProfiled(fit, id, []);
+    const fitBack = SUBS.parseSubtitles(fitSrt, '.srt');
+    assert.equal(fitBack.length, 1, id);
+    assert.equal(fitBack[0].text, fit[0].text, `${id}: a fitting cue must round-trip byte-identically`);
+    // wrapping cues: text modulo line breaks + exact times
+    const warnings = [];
+    const srt = SUBS.cuesToSrtProfiled(wraps, id, warnings);
+    assert.deepEqual(warnings, [], id + ': known ids must not warn');
+    const back = SUBS.parseSubtitles(srt, '.srt');
+    assert.equal(back.length, wraps.length, id);
+    for (let i = 0; i < wraps.length; i++) {
+      assert.equal(norm(back[i].text), norm(wraps[i].text), `${id}: cue ${i} lost/duplicated code points`);
+      assert.ok(back[i].text.length >= wraps[i].text.length, `${id}: cue ${i} shrank`);
+      assert.equal(back[i].start, wraps[i].start, `${id}: cue ${i} start drifted`);
+      assert.equal(back[i].end, wraps[i].end, `${id}: cue ${i} end drifted`);
+    }
+    // the feature is active: the zh + bilingual cues genuinely wrapped
+    assert.ok(back[1].text.includes('\n'), `${id}: the zh cue must wrap`);
+    assert.ok(back[2].text.includes('\n'), `${id}: the bilingual cue must wrap`);
+    assert.ok(!back[0].text.includes('\n'), `${id}: the fitting latin cue must not wrap`);
+  }
+});
+
+test('S30-B: the preview sample fires kinsoku under every profile (compliance + visibility)', () => {
+  // Pinned against the app.js constant (drift-checked above): the sample must
+  // (a) preserve every code point through breaking, (b) produce kinsoku-compliant
+  // lines (no line-initial closing mark, no line-final opening bracket) and
+  // (c) VISIBLY adjust under all three profiles - reelsBurned rule B pushes 「
+  // off line 1; youtubeSrt/genericSrt rule A pulls the closing marks back onto
+  // an overflowing line 1 - so the kinsoku behaviour is demoable from the
+  // sample alone (the engine's own breaking tests live in creator.test.mjs).
+  const m = appJs.match(/const SUBPROFILE_PREVIEW_SAMPLE = '([^']+)';/);
+  assert.ok(m, 'the sample constant must be findable in app.js');
+  const sample = m[1];
+  const noStart = [...SUBS.KINSOKU_NO_START];
+  const noEnd = [...SUBS.KINSOKU_NO_END];
+  for (const id of SUBS.SUBTITLE_PROFILE_IDS) {
+    const p = SUBS.SUBTITLE_PROFILES[id];
+    const lines = SUBS.breakCjkLine(sample, SUBS.profileMaxLineChars(p, sample));
+    assert.equal(lines.join(''), sample, `${id}: breaking must preserve the code-point sequence`);
+    for (const l of lines) {
+      const first = [...l][0];
+      const last = [...l].pop();
+      assert.ok(!noStart.includes(first), `${id}: line starts with a kinsoku no-start char: ${l}`);
+      assert.ok(!noEnd.includes(last), `${id}: line ends with a kinsoku no-end char: ${l}`);
+    }
+  }
+  // visibility: reelsBurned (16) pushes 「 onto line 2 (rule B); the 20/21-limit
+  // profiles pull the closing mark back onto an overflowing line 1 (rule A).
+  const reels = SUBS.breakCjkLine(sample, 16);
+  assert.ok(reels[1].startsWith('「'), 'reelsBurned: rule B must move the opening bracket to the next line');
+  const yt = SUBS.breakCjkLine(sample, 20);
+  assert.ok([...yt[0]].length > 20, 'youtubeSrt: rule A must overflow line 1 rather than start with a closing mark');
+  assert.ok(yt[0].endsWith('，'), 'youtubeSrt: the pulled-back closing mark lands at the end of line 1');
+});
