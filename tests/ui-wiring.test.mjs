@@ -11124,3 +11124,228 @@ test('S89-B: the README feature stack leads with the proxy-policy bullet', () =>
   const startupIdx = readme.indexOf('- **🚀 Startup report (S88-B)**');
   assert.ok(startupIdx > 0 && idx < startupIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 90B (task-153) - Lane Virtualization + Mini-map GUI: the LAST GUI
+// of phase 11 (Performance & Scale) on the S90-A virtual-lane engine
+// (renderer/js/lanemodel.js, commit c6947e3, READ-ONLY - timeline.js is the
+// DOM-bound EXECUTOR that composes the engine's window math in its draw
+// path; the engine never touches the canvas and the threshold literal never
+// leaves the engine). Same hermetic static-assert pattern as the blocks
+// above; every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s90Marker = '// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------';
+const s89Marker90 = '// ---------- Sprint 89B (task-152): Proxy Policy GUI (Studio card) + the queue proxy routing ----------';
+const LM90 = await import('../renderer/js/lanemodel.js');
+
+test('S90-B: the section marker exists once, rides above the S89B marker + every census marker, and carries ZERO setClipProp / pushHistory call sites', () => {
+  assert.equal(appJs.split(s90Marker).length - 1, 1, 'the S90B marker must occur exactly once');
+  const s90Start = appJs.indexOf(s90Marker);
+  assert.ok(s90Start > 0, 'the S90B section must exist');
+  // the section writes NO clips and NO history: zero setClipProp AND zero
+  // pushHistory call sites in its code (the nav + hooks select and scroll -
+  // neither is a clip-prop write; the census bands do not move)
+  const s90End = appJs.indexOf(s89Marker90, s90Start);
+  assert.ok(s90End > s90Start, 'the section must close before the S89B marker');
+  const sectionCode = appJs
+    .slice(s90Start, s90End)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 0, 'the lane section carries ZERO setClipProp call sites (timeline scroll/selection are not clip-prop writes)');
+  assert.equal((sectionCode.match(/pushHistory\(/g) || []).length, 0, 'the lane section carries ZERO pushHistory call sites (it writes no history)');
+  // the census bands stand: the section rides ABOVE the S89B marker and
+  // therefore above every census marker (all census markers sit below it)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  assert.ok(s90Start < appJs.indexOf(s89Marker90) && appJs.indexOf(s89Marker90) < appJs.indexOf(M82) && appJs.indexOf(M82) < appJs.indexOf(M71),
+    'the S90B section rides above the S89B/S82B/S71B markers (newest on top)');
+});
+
+test('S90-B: the virtualization gate is COMPOSED from the lanemodel engine (never re-implemented) and routes the threshold edge', () => {
+  // timeline.js imports the engine (the executor seam contract)
+  assert.match(timelineJs, /import \{\r?\n\s*laneDrawPlan, shouldVirtualize, miniMapGeometry, miniMapDragTarget,\r?\n\s*timeToMiniMapX\r?\n\} from '\.\/lanemodel\.js';/);
+  // THE gate is the engine's predicate; the per-paint seam is the engine's
+  // laneDrawPlan (one call per paint - windows + tier + detail + metrics)
+  assert.match(timelineJs, /shouldVirtualize\(cache\.nClips\)\.virtualize/);
+  assert.match(timelineJs, /return laneDrawPlan\(cache\.layout, \{/);
+  // the cache invalidates through the store's change path + the project identity
+  assert.match(timelineJs, /on\('change', \(\) => \{ laneLayoutCache = null; \}\);/);
+  assert.match(timelineJs, /laneLayoutCache\.project !== p/);
+  // no re-implementation: the threshold literal never appears in timeline.js
+  // (the engine owns VIRTUALIZE_THRESHOLD; the >= edge is the engine's)
+  assert.ok(!/\b2000\b/.test(timelineJs), 'timeline.js must not re-implement the threshold literal');
+  assert.ok(!/VIRTUALIZE_THRESHOLD\s*=/.test(timelineJs), 'timeline.js must not re-declare the threshold constant');
+  // the legacy path below the threshold stays byte-identical (the pinned literals)
+  assert.match(timelineJs, /const lodMetrics = computeLodMetrics\(sl\);/);
+  assert.match(timelineJs, /lodTierNow = lodEffectiveTier\(lodTier\(\{/);
+  assert.match(timelineJs, /for \(const clip of clipsSorted\(track\)\) \{\r?\n\s*drawClip\(clip, track, ty, sl\);/);
+  // the windowed visit consumes the engine's windows; drawClip's own viewport
+  // cull stays the safety net (the engine's documented degradation stance)
+  assert.match(timelineJs, /for \(const w of lanePlan\.windows\) \{/);
+  assert.match(timelineJs, /drawClip\(sorted\[ci\], track, ty, sl\);/);
+  assert.match(timelineJs, /if \(x \+ w < headerRight \|\| x > sl \+ canvas\.width\) return;/);
+  // behavioural edge: the engine's >= boundary routes threshold-1 legacy /
+  // threshold windowed (the byte-stability edge the GUI rides)
+  assert.equal(LM90.shouldVirtualize(LM90.VIRTUALIZE_THRESHOLD - 1).virtualize, false, 'threshold-1 keeps the untouched full-render path');
+  assert.equal(LM90.shouldVirtualize(LM90.VIRTUALIZE_THRESHOLD).virtualize, true, 'threshold engages virtualization');
+  assert.equal(LM90.shouldVirtualize(LM90.VIRTUALIZE_THRESHOLD + 1).virtualize, true);
+});
+
+test('S90-B: the timeline.js pinned literals stay untouched (the mirror-parity source pins re-asserted here)', () => {
+  // the constants the scalemodel/lanemodel mirrors pin against timeline.js's
+  // SOURCE TEXT - virtualization is additive around them (the suites re-run
+  // these mirrors; this block re-asserts the literals directly)
+  assert.match(timelineJs, /const HEADER_W = 186;/);
+  assert.match(timelineJs, /const RULER_H = 34;/);
+  assert.match(timelineJs, /const TRACK_GAP = 6;/);
+  assert.match(timelineJs, /function pxPerSec\(\) \{ return 50 \* state\.zoom; \}/);
+  assert.match(timelineJs, /clamp\(state\.zoom \* factor, 0\.2, 8\)/);
+  assert.match(timelineJs, /HEADER_W \+ \(dur \+ 20\) \* pxPerSec\(\)/);
+  assert.match(timelineJs, /KF_KEEP_W: 16,/);
+  assert.ok(timelineJs.indexOf('// >>> LOD pure helpers') >= 0, 'the marked LOD pure block start stands');
+  assert.ok(timelineJs.indexOf('// <<< LOD pure helpers <<<') > timelineJs.indexOf('// >>> LOD pure helpers'), 'the marked LOD pure block end stands');
+});
+
+test('S90-B: the mini-map strip is wired (markup + the engine model + the gestures + the paint cadence)', () => {
+  // the surface exists (the global id census covers it) + the aria contract
+  assert.ok(htmlIds.has('lane-minimap-canvas'), '#lane-minimap-canvas must exist in index.html');
+  assert.match(html, /data-i18n-aria="lane\.minimap\.aria"/);
+  // the strip rides the timeline panel (after the scroll area, before the footer close)
+  assert.match(html, /id="timeline-scroll"[\s\S]{0,1200}?id="lane-minimap-canvas"[\s\S]{0,300}?<\/footer>/);
+  // timeline.js paints the engine's model (the strip never re-implements the math)
+  assert.match(timelineJs, /miniMapGeometry\(\{/);
+  assert.match(timelineJs, /miniMapDragTarget\(e\.clientX - rect\.left, geo\)/);
+  assert.match(timelineJs, /timeToMiniMapX\(state\.playhead, geo\)/);
+  // the gestures: drag-to-scroll (direct manipulation) + click-to-seek + the cancel path
+  assert.match(timelineJs, /minimapCanvas\.addEventListener\('pointerdown'/);
+  assert.match(timelineJs, /minimapCanvas\.addEventListener\('pointermove'/);
+  assert.match(timelineJs, /minimapCanvas\.addEventListener\('pointerup'/);
+  assert.match(timelineJs, /minimapCanvas\.addEventListener\('pointercancel'/);
+  assert.match(timelineJs, /scrollEl\.scrollLeft = miniDrag\.sl0 \+ \(dx \/ geo\.scale\) \* pxPerSec\(\);/);
+  // the strip paints on the house cadence: the END of paintTimeline (the
+  // rAF-throttled scroll repaints + the state-change repaints), never its own rAF
+  assert.match(timelineJs, /updateInfo\(\);\r?\n\s*\/\/ Sprint 90B[\s\S]{0,220}?drawMiniMap\(sl\);/);
+});
+
+test('S90-B: the keyboard nav composes the engine targets (nextClipTarget + clipScrollTarget) on the fixed [ / ] keys', () => {
+  assert.match(appJs, /function laneNavStep\(dir\) \{/);
+  assert.match(appJs, /const res = nextClipTarget\(nav\.layout, pos, dir, view\);/);
+  assert.match(appJs, /const res = clipScrollTarget\(layout\.layout, pos, view, \{ mode: 'auto' \}\);/);
+  // the fixed keys ride the fallback switch; the remappable key roster is
+  // unchanged (the map can never own '[' / ']' - no conflict surface)
+  assert.match(appJs, /case '\[': e\.preventDefault\(\); laneNavStep\(-1\); return;/);
+  assert.match(appJs, /case '\]': e\.preventDefault\(\); laneNavStep\(1\); return;/);
+  const skM = /const SHORTCUT_KEYS = new Set\(\[([\s\S]*?)\]\);/.exec(appJs);
+  assert.ok(skM, 'SHORTCUT_KEYS must exist');
+  assert.ok(!skM[1].includes("'['") && !skM[1].includes("']'"), '[ / ] stay OUTSIDE the remappable key roster');
+  // the hop rides the store's selection (never a clip-prop write) + the
+  // engine's clamped scroll target
+  assert.match(appJs, /selectClip\(clip\.id\); \/\/ the selection repaint = the brief flash/);
+  assert.match(appJs, /if \(el\) el\.scrollLeft = res\.scrollX; \/\/ the engine's clamped target/);
+  // the no-selection landing pad is documented in the section head
+  assert.match(appJs, /no selection: the documented landing pad/);
+});
+
+test('S90-B: the lane i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every lane.* / help.row.lane* literal key in app.js + every data-i18n
+  // lane.* key in index.html exists in BOTH catalogs
+  const keys = new Set([...appJs.matchAll(/'(lane\.[^']+|help\.row\.lane(?:\.keys)?)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title|-aria|-ph|-html)?="(lane\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 5, `expected the lane family across app.js + index.html, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'lane keys missing from the catalogs');
+  // the help row pair (the house pattern: every surface carries help rows)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.lane', 'help.row.lane.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the proxy-policy row (the S89B precedent)
+  assert.match(appJs, /\[t\('help\.row\.proxy-policy'\), t\('help\.row\.proxy-policy\.keys'\)\],\r?\n\s*\/\/ Sprint 90B \(task-153\)[\s\S]{0,220}?\[t\('help\.row\.lane'\), t\('help\.row\.lane\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no sprint/task tokens
+  // (BOTH catalogs - the S87-B/S88-B/S89-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S90-B zh/en strings must carry no straight quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S90-B: the dev hooks exist and ride above the S89B block (the adjacencies stand)', () => {
+  // the hook block is deliberately compact (the S86-B tlyHook->getCacheSession
+  // 3000 span crosses the whole chain - the block fits its remaining budget;
+  // the two self-named hooks ride the object shorthand, the S90B section
+  // carries the full adjacency record)
+  assert.match(appJs, /getLaneSession: \(\) => laneSessionData\(\),\r?\n      laneScrollToNow,\r?\n      laneMiniMapNow,/);
+  // my hook block rides between tlySetLayoutNow and getProxyPolicySession
+  // (the newest section on top) and every older span budget stands
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getLaneSession/);
+  assert.match(appJs, /getLaneSession[\s\S]{0,1500}?getProxyPolicySession/);
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getProxyPolicySession/, 'the S89-B pin stands');
+  assert.match(appJs, /getProxyPolicySession[\s\S]{0,2000}?getStartupLedger/, 'the S88-B pin stands');
+  assert.match(appJs, /getStartupLedger[\s\S]{0,1000}?getMemorySession/, 'the S87-B pin stands');
+  // the last-key pin + the S82B/S81B adjacencies stand
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  // the hook lines carry no setClipProp (comments stripped - the census discipline)
+  const hookStart = appJs.indexOf('getLaneSession: () => laneSessionData(),');
+  const hookEnd = appJs.indexOf('getProxyPolicySession: () => ppxSessionData(),');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the lane hooks carry no setClipProp');
+  // the session + scroll + mini-map seams compose the section's functions
+  assert.match(appJs, /function laneSessionData\(\) \{/);
+  assert.match(appJs, /function laneScrollToNow\(target\) \{/);
+  assert.match(appJs, /function laneMiniMapNow\(\) \{/);
+  // the session data composes the engine's gate + cull model (not stale state)
+  assert.match(appJs, /const gate = shouldVirtualize\(nClips\);/);
+  assert.match(appJs, /const cw = nav \? cullWindows\(nav\.layout, view\) : null;/);
+});
+
+test('S90-B: the .lane-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 90B');
+  assert.ok(start > 0, 'the S90B CSS block must be appended');
+  // the collision census (the S47+ convention): .lane-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.lane-'), 'the .lane-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.lane-minimap \{/);
+  // the other owners' namespaces stay theirs
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-', '.ppx-']) {
+    assert.ok(!stripped.includes(ns), `the S90-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/transition\s*:/.test(stripped), 'S90-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S90-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S90-B CSS must not introduce keyframes');
+});
+
+test('S90-B: the README feature stack leads with the lane-navigation bullet', () => {
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **🧭 Lane navigation + mini-map (S90-B)**');
+  assert.ok(idx > 0, 'the README must carry the S90-B feature bullet');
+  const proxyIdx = readme.indexOf('- **💧 Proxy policy (S89-B)**');
+  assert.ok(proxyIdx > 0 && idx < proxyIdx, 'the newest bullet rides on top of the feature stack');
+});

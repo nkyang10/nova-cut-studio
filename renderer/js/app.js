@@ -646,6 +646,19 @@ import {
   PROXY_AUTO_4K_MIN_DIM, PROXY_AUTO_MIN_FILESIZE_BYTES,
   PROXY_AUTO_MIN_PIXEL_SECONDS, PROXY_AUTO_MIN_DURATION_SECONDS
 } from './proxypolicy.js';
+// Sprint 90B (task-153): the S90-A virtual-lane window engine (renderer/js/
+// lanemodel.js, commit c6947e3, READ-ONLY - pure ESM, imports scalemodel.js
+// only). The LAST GUI of phase 11 "Performance & Scale": the timeline surfaces
+// (timeline.js's draw path + the mini-map strip) COMPOSE the engine's window
+// math - shouldVirtualize is THE gate (the >= VIRTUALIZE_THRESHOLD edge is the
+// engine's byte-stability boundary), laneDrawPlan is THE per-paint seam, and
+// nextClipTarget / clipScrollTarget / the mini-map model ride the keyboard-nav
+// + hook surfaces below. This file never re-implements the math (the S85-A/
+// S86-A/S87-A/S88-A/S89-A engine-import precedent - compose, never re-implement).
+import {
+  shouldVirtualize, cullWindows, nextClipTarget, clipScrollTarget,
+  miniMapGeometry, timeToMiniMapX
+} from './lanemodel.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
 // ui-prefs file below (the S8 tour flag lives there too); the data-i18n
@@ -17385,6 +17398,8 @@ function openHelp() {
       [t('help.row.cache'), t('help.row.cache.keys')],
       // Sprint 89B (task-152): Proxy policy GUI (per-source proxy recommendations + the auto-proxy thresholds as data + one-click proxy generation into the queue dock)
       [t('help.row.proxy-policy'), t('help.row.proxy-policy.keys')],
+      // Sprint 90B (task-153): Lane virtualization + mini-map GUI (extreme-N timeline paint + the overview strip + [ / ] clip navigation)
+      [t('help.row.lane'), t('help.row.lane.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20388,7 +20403,9 @@ function wireKeys() {
 
     // Fallbacks for combos the map does not own (Backspace delete alias,
     // Shift+arrows fine-step - the plain arrows are mapped - J/K/L transport,
-    // F fit-cycle).
+    // F fit-cycle, Sprint 90B: the [ / ] clip-navigation pair - fixed keys
+    // OUTSIDE SHORTCUT_KEYS, so the remappable map can never own them and
+    // this switch is their only owner).
     switch (e.key) {
       case 'Backspace': e.preventDefault(); if (deleteSelectionRouted()) { setStatus(t('status.deleted')); refreshPreviewEmpty(); } return; // S54-B: delete routing
       case 'ArrowLeft': e.preventDefault(); preview.stepFrame(-10); return;
@@ -20397,6 +20414,8 @@ function wireKeys() {
       case 'k': case 'K': preview.pause(); return;
       case 'l': case 'L': preview.play(); return;
       case 'f': case 'F': cycleFit(); return;
+      case '[': e.preventDefault(); laneNavStep(-1); return; // Sprint 90B (task-153): previous clip (engine nav target)
+      case ']': e.preventDefault(); laneNavStep(1); return; // Sprint 90B (task-153): next clip (engine nav target)
     }
   });
 }
@@ -22701,6 +22720,230 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------
+// The LAST GUI of phase 11 (Performance & Scale): the timeline surfaces grow
+// on the S90-A virtual-lane engine (renderer/js/lanemodel.js, commit c6947e3,
+// READ-ONLY - pure ESM). timeline.js (the DOM-bound EXECUTOR) owns the paint
+// side - the virtualization gate + the windowed visit + the mini-map strip
+// live in its draw path (that section's own head documents the additive
+// shape). THIS section owns the app-side surfaces the engine needs:
+//
+//   * KEYBOARD NAVIGATION AT EXTREME N (deliverable 3): '[' / ']' step the
+//     selection across clips. The two keys sit OUTSIDE SHORTCUT_KEYS - the
+//     remappable map can never own them, the wireKeys fallback switch is
+//     their only owner (no conflict detection needed, the S35 remap system
+//     stays untouched). The hop rides the engine's nextClipTarget (O(1)
+//     within a track; the track-boundary hop is O(tracks), linear-bounded by
+//     validate.js LIMITS.tracks = 64) and the scroll lands on the engine's
+//     clamped align target. With NO selection the step lands on the first /
+//     last clip of the first / last non-empty track (documented judgment -
+//     the nav is always defined; the engine's auto/align semantics ride the
+//     hook path below, where clipScrollTarget's 'auto' mode keeps the scroll
+//     when the clip is already visible).
+//   * THE HOOKS (deliverable 4): getLaneSession / laneScrollToNow /
+//     laneMiniMapNow ride ABOVE ingestLoudnessMeasure (the house adjacency -
+//     the S62-B/S71-B way) in the window.__novacut block below, ABOVE the
+//     S89B hook block (the newest section on top).
+//
+// This section writes NO clips: zero setClipProp AND zero pushHistory call
+// sites (selection + scroll are not clip-prop writes - the census bands do
+// not move).
+function laneScrollEl() {
+  // timeline.js's existing export hook, read-only (the S37B find-moment
+  // scroll-nudge precedent - window.__ncTL.scrollEl)
+  const tl = window.__ncTL;
+  return tl && tl.scrollEl ? tl.scrollEl : null;
+}
+
+// The engine layout for the nav surfaces: the SAME validity rule as
+// timeline.js's lane cache (a junk clip anywhere drops this surface to its
+// documented fallback - the engine's degradation stance, never a throw).
+// Sorted refs in the store's reconcileTrack order (the clipsSorted tie-break),
+// so the engine's window/target indices resolve back to live clips 1:1.
+function laneNavLayout() {
+  const p = state.project;
+  if (!p || !Array.isArray(p.tracks)) return null;
+  const tracks = [];
+  for (const track of p.tracks) {
+    if (!track || !Array.isArray(track.clips)) return null;
+    const sorted = [...track.clips].sort((a, b) => (a.start - b.start)
+      || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0)); // the clipsSorted tie-break
+    for (const c of sorted) {
+      if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
+      const s = Number(c.start), d = Number(c.duration);
+      if (!Number.isFinite(s) || s < 0 || !Number.isFinite(d) || d <= 0) return null; // junk -> no nav (documented)
+    }
+    tracks.push(sorted);
+  }
+  const layout = p.tracks.map((track, i) => ({
+    id: track.id, kind: track.kind, height: track.height, clips: tracks[i]
+  }));
+  return { layout, tracks };
+}
+
+function laneNavStep(dir) {
+  const nav = laneNavLayout();
+  if (!nav) return; // junk layout: the engine cannot window it - documented no-op
+  // the anchor: the most recently selected clip (Set iteration order =
+  // insertion order; the last entry is the latest selectClip call)
+  let pos = null;
+  const ids = [...state.selection];
+  if (ids.length) {
+    const selId = ids[ids.length - 1];
+    for (let ti = 0; ti < nav.tracks.length; ti++) {
+      const ci = nav.tracks[ti].findIndex((c) => c.id === selId);
+      if (ci >= 0) { pos = { trackIndex: ti, clipIndex: ci }; break; }
+    }
+  }
+  if (!pos) {
+    // no selection: the documented landing pad - dir > 0 takes the first clip
+    // of the first non-empty track, dir < 0 the last clip of the last
+    // non-empty track (the nav is always defined). The pad rides the engine's
+    // OWN boundary formula: nextClipTarget maps an out-of-range clipIndex
+    // (ci < 0 / ci >= n) to the boundary clip (0 / n-1), so -1 and n are the
+    // "before the first" / "after the last" positions - the hop never skips.
+    if (dir > 0) {
+      for (let ti = 0; ti < nav.tracks.length; ti++) {
+        if (nav.tracks[ti].length) { pos = { trackIndex: ti, clipIndex: -1 }; break; }
+      }
+    } else {
+      for (let ti = nav.tracks.length - 1; ti >= 0; ti--) {
+        if (nav.tracks[ti].length) { pos = { trackIndex: ti, clipIndex: nav.tracks[ti].length }; break; }
+      }
+    }
+    if (!pos) return; // the whole project is empty
+  }
+  const el = laneScrollEl();
+  const view = {
+    scrollX: el ? el.scrollLeft : 0,
+    zoom: state.zoom,
+    viewportWidth: el ? el.clientWidth : 0
+  };
+  // the engine's hop target (navigation always brings the clip into view -
+  // the engine composes the 'align' scroll target, clamped to the content end)
+  const res = nextClipTarget(nav.layout, pos, dir, view);
+  if (!res.found) {
+    setStatus(dir > 0 ? t('lane.nav.nonext') : t('lane.nav.noprev'));
+    return;
+  }
+  const clip = nav.tracks[res.trackIndex][res.clipIndex];
+  if (!clip) return;
+  selectClip(clip.id); // the selection repaint = the brief flash (the S37B precedent)
+  if (el) el.scrollLeft = res.scrollX; // the engine's clamped target
+}
+
+// ---------- the ?dev=1 hook implementations (the window.__novacut block
+// below carries the entries; the hook lines themselves ride ABOVE
+// ingestLoudnessMeasure, ABOVE the S89B block) ----------
+
+function laneSessionData() {
+  // the virtualization state + the window info for the CURRENT view: the
+  // engine's gate predicate + the cull window model over the live layout
+  // (a fresh composition, never the last paint's stale snapshot)
+  const p = state.project;
+  const el = laneScrollEl();
+  const scrollX = el ? el.scrollLeft : 0;
+  const viewportWidth = el ? el.clientWidth : 0;
+  const zoom = state.zoom;
+  const durationSec = timelineDuration();
+  const nClips = (p && Array.isArray(p.tracks))
+    ? p.tracks.reduce((n, t) => n + ((t && Array.isArray(t.clips)) ? t.clips.length : 0), 0)
+    : 0;
+  const gate = shouldVirtualize(nClips);
+  const nav = laneNavLayout();
+  const view = { scrollX, zoom, viewportWidth };
+  const cw = nav ? cullWindows(nav.layout, view) : null;
+  const mmEl = $('lane-minimap-canvas');
+  const mm = miniMapGeometry({
+    durationSec,
+    miniMapWidthPx: mmEl ? (mmEl.clientWidth || 0) : 0,
+    zoom,
+    viewportWidthPx: viewportWidth,
+    scrollX
+  });
+  return {
+    virtualize: gate.virtualize,
+    threshold: gate.threshold,
+    nClips,
+    tier: cw ? cw.tier : null,
+    visibleClipCount: cw ? cw.visibleClipCount : null,
+    pxPerClip: cw ? cw.pxPerClip : null,
+    windows: cw ? cw.windows.map((w) => ({
+      trackIndex: w.trackIndex, id: w.id,
+      startIdx: w.startIdx, endIdx: w.endIdx, count: w.count
+    })) : null,
+    scrollX, zoom, viewportWidth, durationSec,
+    miniMap: {
+      durationSec: mm.durationSec, scale: mm.scale, timelinePx: mm.timelinePx,
+      viewportPx: mm.viewportPx, viewportX: mm.viewportX, viewportRatio: mm.viewportRatio
+    }
+  };
+}
+
+function laneScrollToNow(target) {
+  // the clip id (string), the global clip index (integer, walk order) or
+  // { trackIndex, clipIndex }. The scroll rides clipScrollTarget's 'auto'
+  // mode: the engine keeps the scroll when the clip is already visible
+  // (no-jump stance), else aligns the left edge minus the engine's pad.
+  // Scroll-only by contract (the selection is the caller's business).
+  const layout = laneNavLayout();
+  if (!layout) return { found: false, reason: 'junk-layout' };
+  let pos = null;
+  if (typeof target === 'string' && target) {
+    for (let ti = 0; ti < layout.tracks.length; ti++) {
+      const ci = layout.tracks[ti].findIndex((c) => c.id === target);
+      if (ci >= 0) { pos = { trackIndex: ti, clipIndex: ci }; break; }
+    }
+  } else if (typeof target === 'number' && Number.isInteger(target) && target >= 0) {
+    let n = target;
+    for (let ti = 0; ti < layout.tracks.length; ti++) {
+      if (n < layout.tracks[ti].length) { pos = { trackIndex: ti, clipIndex: n }; break; }
+      n -= layout.tracks[ti].length;
+    }
+  } else if (target && typeof target === 'object'
+      && Number.isInteger(target.trackIndex) && Number.isInteger(target.clipIndex)) {
+    pos = { trackIndex: target.trackIndex, clipIndex: target.clipIndex };
+  }
+  if (!pos) return { found: false, reason: 'not-found' };
+  const el = laneScrollEl();
+  const view = {
+    scrollX: el ? el.scrollLeft : 0,
+    zoom: state.zoom,
+    viewportWidth: el ? el.clientWidth : 0
+  };
+  const res = clipScrollTarget(layout.layout, pos, view, { mode: 'auto' });
+  if (!res.found) return { found: false, reason: 'out-of-range' };
+  if (el) el.scrollLeft = res.scrollX; // the engine's clamped target
+  return {
+    found: true, trackIndex: res.trackIndex, clipIndex: res.clipIndex,
+    scrollX: res.scrollX, fullyVisible: res.fullyVisible
+  };
+}
+
+function laneMiniMapNow() {
+  // the strip's state: the engine's geometry over the live view + the
+  // playhead tick position (the same composition drawMiniMap paints from)
+  const c = $('lane-minimap-canvas');
+  const el = laneScrollEl();
+  const w = c ? (c.clientWidth || 0) : 0;
+  const scrollX = el ? el.scrollLeft : 0;
+  const viewportWidth = el ? el.clientWidth : 0;
+  const geo = miniMapGeometry({
+    durationSec: timelineDuration(),
+    miniMapWidthPx: w,
+    zoom: state.zoom,
+    viewportWidthPx: viewportWidth,
+    scrollX
+  });
+  return {
+    widthPx: w, heightPx: c ? (c.clientHeight || 0) : 0,
+    durationSec: geo.durationSec, scale: geo.scale, timelinePx: geo.timelinePx,
+    viewportPx: geo.viewportPx, viewportX: geo.viewportX, viewportRatio: geo.viewportRatio,
+    playheadX: timeToMiniMapX(state.playhead, geo),
+    scrollX, zoom: state.zoom, viewportWidth
+  };
 }
 
 // ---------- Sprint 89B (task-152): Proxy Policy GUI (Studio card) + the queue proxy routing ----------
@@ -31703,6 +31946,10 @@ async function boot() {
         const w = tlyWriteLayout(patch && typeof patch === 'object' && !Array.isArray(patch) ? patch : {});
         return w === null ? { ok: false } : { ok: true, warnings: w };
       },
+      // Sprint 90B (task-153): lane hooks - above S89B (no setClipProp).
+      getLaneSession: () => laneSessionData(),
+      laneScrollToNow,
+      laneMiniMapNow,
       // Sprint 89B (task-152): Proxy Policy GUI - session inspection + the
       // plan/generate entry points for automation parity (the S89-A engine
       // stays a pure import; the card + the executor routing are the GUI's).

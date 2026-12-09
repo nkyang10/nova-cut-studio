@@ -3702,7 +3702,13 @@ export const CATALOGS = {
     'ppx.status.plan': 'Plan: {rec} recommended · {skip} skipped.',
     'ppx.hint': 'The plan recomputes live from the media library and the target above. The executor renders through the live 480p proxy path — the recommended shape rides each queued job as its per-job contract; estimates are labeled and never promises. Exports always use your original media.',
     'help.row.proxy-policy': '💧 Proxy policy — per-source proxy recommendations + the auto-proxy thresholds + one-click proxy generation into the queue dock (Studio panel)',
-    'help.row.proxy-policy.keys': 'Studio panel · 💧 Proxy policy'
+    'help.row.proxy-policy.keys': 'Studio panel · 💧 Proxy policy',
+    // ----- Sprint 90B (task-153): lane virtualization + mini-map -----
+    'lane.minimap.aria': 'Timeline overview — drag to scroll, click to seek',
+    'lane.nav.nonext': 'No clip after this one.',
+    'lane.nav.noprev': 'No clip before this one.',
+    'help.row.lane': '🧭 Lane navigation + mini-map — the timeline overview strip (drag to scroll, click to seek) plus [ / ] clip stepping that stays fast at extreme clip counts',
+    'help.row.lane.keys': 'Timeline · 🧭 Overview strip · [ / ] Previous / next clip'
   },
 
   'zh-CN': {
@@ -7349,7 +7355,13 @@ export const CATALOGS = {
     'ppx.status.plan': '计划：{rec} 个推荐 · {skip} 个跳过。',
     'ppx.hint': '计划会随媒体库与上方目标实时重算。执行器经由现役的 480p 代理通道渲染 —— 推荐的形状作为每作业契约随每个排队作业携带；估算值均有标注，绝非承诺。导出始终使用你的原始媒体。',
     'help.row.proxy-policy': '💧 代理策略 —— 逐素材代理推荐 + 自动代理阈值数据 + 一键把代理排入队列停靠区（工作区面板）',
-    'help.row.proxy-policy.keys': '工作区面板 · 💧 代理策略'
+    'help.row.proxy-policy.keys': '工作区面板 · 💧 代理策略',
+    // ----- Sprint 90B (task-153): lane virtualization + mini-map -----
+    'lane.minimap.aria': '时间线总览 —— 拖动可滚动，点击可跳转',
+    'lane.nav.nonext': '这个片段之后没有别的片段了。',
+    'lane.nav.noprev': '这个片段之前没有别的片段了。',
+    'help.row.lane': '🧭 轨道总览与片段导航 —— 时间线总览条（拖动滚动、点击跳转），加上 [ / ] 逐步片段导航，在超多片段的时间线上依然流畅',
+    'help.row.lane.keys': '时间线 · 🧭 总览条 · [ / ] 上一个 / 下一个片段'
   }
 };
 

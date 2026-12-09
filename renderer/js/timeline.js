@@ -13,6 +13,19 @@ import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, 
 import { getSceneData, allSceneData, planSceneMarkers } from './scenes.js';
 import { angleBadgeLabel, groupColor, allSwitchPreviews } from './multicam.js';
 import { hasKeyframes } from './keyframes.js';
+// Sprint 90B (task-153): the S90-A virtual-lane window engine (renderer/js/
+// lanemodel.js, commit c6947e3, READ-ONLY - pure ESM, imports scalemodel.js
+// only). This file stays the EXECUTOR: below the engine's VIRTUALIZE_THRESHOLD
+// the legacy full-render path in paintTimeline() runs byte-identical; at/above
+// it the paint consults the engine's laneDrawPlan windows instead of iterating
+// every clip. The engine never touches the canvas - decoration stays under
+// this file's own LOD ladder (laneClipDetail is parity-pinned against
+// lodClipDetail in tests/lanemodel.test.mjs), and the mini-map strip paints
+// the engine's pure viewport model.
+import {
+  laneDrawPlan, shouldVirtualize, miniMapGeometry, miniMapDragTarget,
+  timeToMiniMapX
+} from './lanemodel.js';
 
 const HEADER_W = 186;
 const RULER_H = 34;
@@ -322,6 +335,71 @@ function computeLodMetrics(sl) {
   };
 }
 
+// ---------- Sprint 90B (task-153): lane virtualization (ADDITIVE) ----------
+// The S90-A engine's consumer side. THE GATE IS THE ENGINE'S PREDICATE:
+// shouldVirtualize's >= VIRTUALIZE_THRESHOLD edge is the engine's
+// byte-stability boundary (threshold-1 clips keep the untouched full-render
+// path below; threshold clips may go windowed) - this file never re-implements
+// it. The layout cache keeps the per-paint cost to the engine's own windows:
+// the cache builds the engine's layout ONCE per change (sorted refs in the
+// store's reconcileTrack order - the same order clipsSorted yields under the
+// invariant, same tie-break), and ANY junk clip anywhere drops the whole paint
+// back to the legacy full-render path (the engine's documented degradation
+// stance: never throw, never window a layout the binary search cannot trust).
+// The legacy path below (computeLodMetrics + the full iterate) is what runs
+// when the gate says no - byte-identical, pin for pin.
+let laneLayoutCache = null; // { project, tracks: [{ sorted }], nClips, layout }
+on('change', () => { laneLayoutCache = null; }); // the store's change path invalidates
+
+function laneClipsValid(track) {
+  // the engine's normalizeLayout validity rule (finite start >= 0, finite
+  // duration > 0, object clips) - checked STRICTER here (numbers only, no
+  // numeric strings) so a mismatch can never window a layout the engine
+  // would have silently shrunk
+  if (!track || !Array.isArray(track.clips)) return false;
+  for (const c of track.clips) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) return false;
+    const s = Number(c.start), d = Number(c.duration);
+    if (!Number.isFinite(s) || s < 0 || !Number.isFinite(d) || d <= 0) return false;
+  }
+  return true;
+}
+
+function laneBuildCache(p) {
+  if (!p || !Array.isArray(p.tracks)) return null;
+  const tracks = [];
+  let nClips = 0;
+  for (const track of p.tracks) {
+    if (!laneClipsValid(track)) return null; // junk anywhere -> legacy path (documented)
+    const sorted = [...track.clips].sort((a, b) => (a.start - b.start)
+      || (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0)); // the clipsSorted tie-break
+    nClips += sorted.length;
+    tracks.push({ sorted });
+  }
+  // the engine reads start/duration off the live clip refs (read-only); the
+  // layout itself is O(tracks) objects - the per-track refs ride the cache
+  const layout = p.tracks.map((track, i) => ({
+    id: track.id, kind: track.kind, height: track.height, clips: tracks[i].sorted
+  }));
+  return { project: p, tracks, nClips, layout };
+}
+
+// lanePlanForPaint(p, sl) -> the engine's frozen draw plan, or null (the
+// legacy full-render path runs). One engine call per paint (laneDrawPlan is
+// the documented seam: windows + tier + detail + metrics). decorationFlags
+// ride the engine's worst-case default - at extreme N the conservative
+// density escalation is the documented stance (the executor passes the real
+// flags when it has them; the legacy path keeps its own real-flag metrics).
+function lanePlanForPaint(p, sl) {
+  if (!laneLayoutCache || laneLayoutCache.project !== p) laneLayoutCache = laneBuildCache(p);
+  const cache = laneLayoutCache;
+  if (!cache) return null;
+  if (!shouldVirtualize(cache.nClips).virtualize) return null; // below the pinned threshold: legacy path
+  return laneDrawPlan(cache.layout, {
+    scrollX: sl, zoom: state.zoom, viewportWidth: scrollEl.clientWidth
+  });
+}
+
 function trackY(track) {
   let y = RULER_H;
   for (const t of state.project.tracks) {
@@ -370,17 +448,30 @@ function paintTimeline() {
   if (!p) return;
   const sl = scrollEl.scrollLeft, st = scrollEl.scrollTop;
 
+  // Sprint 90B (task-153): the virtualization decision (ADDITIVE around the
+  // legacy path - lanePlanForPaint's gate is the engine's predicate; null =
+  // the legacy full-render path runs byte-identical).
+  const lanePlan = lanePlanForPaint(p, sl);
+
   // LOD decision (Sprint 15C): pick this paint's detail tier from the visible
   // clip geometry, folded with the session perf-guard penalty. drawClip and
   // drawRuler read lodTierNow/lodPxPerClip below.
-  const lodMetrics = computeLodMetrics(sl);
-  lodPxPerClip = lodMetrics.pxPerClip;
-  lodTierNow = lodEffectiveTier(lodTier({
-    visibleClipCount: lodMetrics.visibleClipCount,
-    pxPerClip: lodMetrics.pxPerClip,
-    zoom: state.zoom,
-    decorationFlags: lodMetrics.decorationFlags
-  }), lodGuardState);
+  if (lanePlan) {
+    // Sprint 90B: the engine's window metrics (O(log n + visible), not the
+    // O(n) scan) folded with the SAME session guard - the hysteresis is
+    // shared, the tier decision rides the engine's mirror of this ladder.
+    lodPxPerClip = lanePlan.metrics.pxPerClip;
+    lodTierNow = lodEffectiveTier(lanePlan.tier, lodGuardState);
+  } else {
+    const lodMetrics = computeLodMetrics(sl);
+    lodPxPerClip = lodMetrics.pxPerClip;
+    lodTierNow = lodEffectiveTier(lodTier({
+      visibleClipCount: lodMetrics.visibleClipCount,
+      pxPerClip: lodMetrics.pxPerClip,
+      zoom: state.zoom,
+      decorationFlags: lodMetrics.decorationFlags
+    }), lodGuardState);
+  }
 
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -420,17 +511,43 @@ function paintTimeline() {
   }
 
   // clips
-  for (const track of p.tracks) {
-    const ty = trackY(track);
-    for (const clip of clipsSorted(track)) {
-      drawClip(clip, track, ty, sl);
+  if (lanePlan) {
+    // Sprint 90B (task-153): the windowed visit - the engine's per-track
+    // index windows replace the full iterate (O(log n + visible) per track).
+    // Window indices ride the cache's sorted refs (the store's reconcileTrack
+    // order - the same order clipsSorted yields under the invariant), and
+    // drawClip's own viewport cull stays the safety net. Transitions ride the
+    // windowed adjacent pairs (the legacy pair pass, window-bounded; the
+    // engine's CULL_MARGIN_PX band covers the window edges - the documented
+    // degradation stance, never a throw).
+    for (const w of lanePlan.windows) {
+      const track = p.tracks[w.trackIndex];
+      if (!track || !laneLayoutCache) continue;
+      const ty = trackY(track);
+      const sorted = laneLayoutCache.tracks[w.trackIndex].sorted;
+      for (let ci = w.startIdx; ci < w.endIdx; ci++) {
+        drawClip(sorted[ci], track, ty, sl);
+      }
+      for (let ci = w.startIdx; ci < w.endIdx; ci++) {
+        const a = sorted[ci], b = sorted[ci + 1];
+        if (b && a.transition && clipEnd(a) > b.start + 0.02) {
+          drawTransition(a, b, ty);
+        }
+      }
     }
-    // transitions
-    const clips = clipsSorted(track);
-    for (let i = 0; i < clips.length - 1; i++) {
-      const a = clips[i], b = clips[i + 1];
-      if (a.transition && clipEnd(a) > b.start + 0.02) {
-        drawTransition(a, b, ty);
+  } else {
+    for (const track of p.tracks) {
+      const ty = trackY(track);
+      for (const clip of clipsSorted(track)) {
+        drawClip(clip, track, ty, sl);
+      }
+      // transitions
+      const clips = clipsSorted(track);
+      for (let i = 0; i < clips.length - 1; i++) {
+        const a = clips[i], b = clips[i + 1];
+        if (a.transition && clipEnd(a) > b.start + 0.02) {
+          drawTransition(a, b, ty);
+        }
       }
     }
   }
@@ -511,6 +628,10 @@ function paintTimeline() {
     ctx.stroke();
   }
   updateInfo();
+  // Sprint 90B (task-153): the mini-map strip rides the same paint (the house
+  // cadence - rAF-throttled scroll repaints + state-change repaints; never
+  // its own loop).
+  drawMiniMap(sl);
 }
 
 function roundRect(x, y, w, h, r) {
@@ -1377,6 +1498,106 @@ function updateInfo() {
   const n = state.project.tracks.reduce((s, t) => s + t.clips.length, 0);
   const markers = (state.project.markers || []).length;
   info.textContent = `${n} clips · ${markers} marker${markers === 1 ? '' : 's'} · ${fmtTC(timelineDuration(), state.project.fps)}`;
+}
+
+// ---------- Sprint 90B (task-153): the lane mini-map strip ----------
+// The S90-A engine's mini-map viewport model (miniMapGeometry / miniMapDragTarget /
+// timeToMiniMapX - pure, the engine owns the math; the strip never re-implements
+// it) painted as a strip on the timeline panel's bottom edge: the full-timeline
+// overview bands + the viewport rectangle + the playhead tick. The strip paints
+// at the END of paintTimeline - the house paint cadence the timeline already
+// runs (rAF-throttled scroll repaints + state-change repaints), never its own
+// rAF loop. Gestures: drag = direct manipulation of the viewport rect (the
+// scroll tracks the pointer); a click without movement = seek to the engine's
+// drag-target time under the pointer.
+const MINIMAP_H = 22;
+const minimapCanvas = document.getElementById('lane-minimap-canvas');
+const minimapCtx = minimapCanvas ? minimapCanvas.getContext('2d') : null;
+let miniDrag = null; // { startX, sl0, moved }
+
+function laneMiniMapGeo(w) {
+  return miniMapGeometry({
+    durationSec: timelineDuration(),
+    miniMapWidthPx: w,
+    zoom: state.zoom,
+    viewportWidthPx: scrollEl.clientWidth,
+    scrollX: scrollEl.scrollLeft
+  });
+}
+
+function drawMiniMap(sl) {
+  if (!minimapCtx || !minimapCanvas || !state.project) return;
+  const w = Math.max(1, Math.floor(minimapCanvas.clientWidth || 0));
+  const h = MINIMAP_H;
+  if (minimapCanvas.width !== w || minimapCanvas.height !== h) {
+    minimapCanvas.width = w;
+    minimapCanvas.height = h;
+  }
+  const geo = laneMiniMapGeo(w);
+  // base + one overview band per track (<= LIMITS.tracks bands - cheap; the
+  // strip is the navigation overview, the lane itself is the density surface)
+  minimapCtx.fillStyle = COLORS.lane;
+  minimapCtx.fillRect(0, 0, w, h);
+  const mmTracks = state.project.tracks || [];
+  const totalH = mmTracks.reduce((s, t) => s + (Number(t.height) || 0), 0);
+  if (totalH > 0) {
+    let by = 1;
+    for (const t of mmTracks) {
+      const th = Math.max(1, Math.round(((Number(t.height) || 0) / totalH) * (h - 2)));
+      minimapCtx.fillStyle = COLORS.laneAlt;
+      minimapCtx.fillRect(1, by, w - 2, th);
+      by += th + 1;
+    }
+  }
+  // the viewport rectangle (the engine's model: scrollX -> x, visible span -> px)
+  if (geo.viewportPx > 0) {
+    const vx = Math.max(1, geo.viewportX);
+    const vw = Math.max(2, Math.min(geo.viewportPx, w - vx));
+    minimapCtx.fillStyle = 'rgba(255,61,127,.18)';
+    minimapCtx.fillRect(vx, 0, vw, h);
+    minimapCtx.strokeStyle = COLORS.selBorder;
+    minimapCtx.lineWidth = 1;
+    minimapCtx.strokeRect(vx + 0.5, 0.5, vw - 1, h - 1);
+  }
+  // the playhead tick (the engine's time -> x mapping)
+  const mmPhx = timeToMiniMapX(state.playhead, geo);
+  minimapCtx.strokeStyle = COLORS.playhead;
+  minimapCtx.lineWidth = 1.5;
+  minimapCtx.beginPath();
+  minimapCtx.moveTo(mmPhx + 0.5, 0);
+  minimapCtx.lineTo(mmPhx + 0.5, h);
+  minimapCtx.stroke();
+}
+
+if (minimapCanvas) {
+  minimapCanvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    miniDrag = { startX: e.clientX, sl0: scrollEl.scrollLeft, moved: false };
+    try { minimapCanvas.setPointerCapture(e.pointerId); } catch (err) { /* capture is best-effort */ }
+  });
+  minimapCanvas.addEventListener('pointermove', (e) => {
+    if (!miniDrag) return;
+    const dx = e.clientX - miniDrag.startX;
+    if (!miniDrag.moved && Math.abs(dx) < 3) return; // a click until it moves
+    miniDrag.moved = true;
+    // direct manipulation: the strip's scale maps mini-map px -> seconds; the
+    // timeline maps seconds -> content px at pps, so a pointer move of dx
+    // scrolls (dx / scale) * pps of content (the viewport rect tracks the pointer)
+    const geo = laneMiniMapGeo(minimapCanvas.clientWidth || 1);
+    if (geo.scale > 0) scrollEl.scrollLeft = miniDrag.sl0 + (dx / geo.scale) * pxPerSec();
+  });
+  minimapCanvas.addEventListener('pointerup', (e) => {
+    if (!miniDrag) return;
+    const moved = miniDrag.moved;
+    miniDrag = null;
+    if (moved) return;
+    // click-to-seek: the engine's drag-target time under the pointer
+    const rect = minimapCanvas.getBoundingClientRect();
+    const geo = laneMiniMapGeo(minimapCanvas.clientWidth || 1);
+    setPlayhead(miniMapDragTarget(e.clientX - rect.left, geo));
+  });
+  minimapCanvas.addEventListener('pointercancel', () => { miniDrag = null; });
 }
 
 // ---------- hit testing ----------

@@ -2038,6 +2038,10 @@
         <div data-i18n-html="timeline.empty">Drag clips here from the Media panel<br><span>or press <b>Ctrl+M</b> for an instant montage</span></div>
       </div>
     </div>
+    <!-- Sprint 90B (task-153): the lane mini-map strip - the S90-A engine's viewport model
+         painted as an overview band on the panel's bottom edge (drag to scroll, click to
+         seek). The paint rides timeline.js's draw path; the strip is a pointer surface. -->
+    <canvas id="lane-minimap-canvas" class="lane-minimap" data-i18n-aria="lane.minimap.aria" aria-label="Timeline overview"></canvas>
   </footer>
 
   <!-- ======= STATUS BAR ======= -->
