@@ -6349,3 +6349,324 @@ test('S71-B: the match CSS block is token-riding, motion-free and collision-free
   assert.ok(!/animation\s*:/.test(stripped), 'S71-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S71-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 72B (task-125) - Advanced Grading Controls GUI: the 🎛 Studio card,
+// the CURVES point editor + the 9 color-balance knobs + the 9 channel-mixer
+// gains composing the S72-A engine (color.js - READ-ONLY: the
+// curves/colorBalance/channelMixer keys + normalizeCurves +
+// buildAdvancedColorFilters + the CURVES_*/COLOR_BALANCE_*/CHANNEL_MIXER_*
+// constants), the EXPORT-ONLY preview contract (previewFilterString UNCHANGED,
+// the LUT precedent) with the composed-fragment export line, the
+// apply-one-undo-step seam (setClipProp('color') - the absent-stays-absent
+// undefined removal), i18n (BOTH catalogs, natural zh-CN) + the ?dev=1 hooks.
+// Same hermetic static-assert pattern as the S69-B/S70-B/S71-B blocks above.
+// =====================================================================
+
+test('S72-B: the advanced grading card ships as a Studio card with the documented ids + boot wiring', () => {
+  // SURFACE DECISION pin: a plain Studio card (the phase-8 + S69-B/S70-B/
+  // S71-B convention), NOT a modal/overlay root
+  assert.match(html, /class="card" id="ag-card"/);
+  // the card sits directly under the 🎯 Shot match card (the house placement:
+  // the scopes -> LUT -> match -> advanced-grading color cluster)
+  const csc = html.indexOf('id="csc-card"');
+  const lut = html.indexOf('id="lut-card"');
+  const cm = html.indexOf('id="cm-card"');
+  const ag = html.indexOf('id="ag-card"');
+  const dk = html.indexOf('id="dk-card"');
+  assert.ok(csc > 0 && lut > csc && cm > lut && ag > cm && dk > ag,
+    'the advanced grading card rides between the match + ducking cards');
+  // the target row + the four curves components + their point lists/add
+  // buttons + the balance/mixer toggles + the 9+9 knobs with value spans +
+  // the filter line + the status line + the actions exist
+  for (const id of [
+    'ag-clip-name',
+    'ag-curve-master', 'ag-curve-red', 'ag-curve-green', 'ag-curve-blue',
+    'ag-curves-master-list', 'ag-curves-red-list', 'ag-curves-green-list', 'ag-curves-blue-list',
+    'ag-curve-master-add', 'ag-curve-red-add', 'ag-curve-green-add', 'ag-curve-blue-add',
+    'ag-balance-on', 'ag-mixer-on',
+    'ag-filter-preview', 'ag-status', 'ag-reset', 'ag-apply'
+  ]) {
+    assert.ok(htmlIds.has(id), `index.html must carry #${id}`);
+  }
+  for (const key of ['rs', 'gs', 'bs', 'rm', 'gm', 'bm', 'rh', 'gh', 'bh']) {
+    assert.ok(htmlIds.has(`ag-cb-${key}`), `index.html must carry #ag-cb-${key}`);
+    assert.ok(htmlIds.has(`ag-cb-${key}-val`), `index.html must carry #ag-cb-${key}-val`);
+  }
+  for (const key of ['rr', 'rg', 'rb', 'gr', 'gg', 'gb', 'br', 'bg', 'bb']) {
+    assert.ok(htmlIds.has(`ag-cm-${key}`), `index.html must carry #ag-cm-${key}`);
+    assert.ok(htmlIds.has(`ag-cm-${key}-val`), `index.html must carry #ag-cm-${key}-val`);
+  }
+  // boot wires the card
+  assert.match(appJs, /wireAdvancedCard\(\);\s*\/\/ Sprint 72B/);
+  // the card grades the SELECTED clip: the seed re-derives when the
+  // single-clip selection changes, and re-translates on the locale switch
+  assert.match(appJs, /on\('selection', \(\) => agSeedFromClip\(false\)\);/);
+  assert.match(appJs, /onLocaleChange\(\(\) => renderAgAll\(\)\);/);
+  // a11y (the S59-B/S67 contract): the knob rows ride <label for=...>, the
+  // status line announces (it repaints on explicit actions only); the knob
+  // value spans + the filter line repaint per drag tick and deliberately
+  // carry NO aria-live (the range controls announce their own values
+  // natively); the curves point inputs get their accessible names at build
+  // time (the runtime-row pattern)
+  for (const key of ['rs', 'gs', 'bs', 'rm', 'gm', 'bm', 'rh', 'gh', 'bh']) {
+    assert.match(html, new RegExp(`<label for="ag-cb-${key}"`));
+  }
+  for (const key of ['rr', 'rg', 'rb', 'gr', 'gg', 'gb', 'br', 'bg', 'bb']) {
+    assert.match(html, new RegExp(`<label for="ag-cm-${key}"`));
+  }
+  assert.match(html, /id="ag-status" class="ag-status" aria-live="polite"/);
+  assert.ok(!/id="ag-cb-rs-val"[^>]*aria-live/.test(html));
+  assert.ok(!/id="ag-filter-preview"[^>]*aria-live/.test(html));
+  assert.match(appJs, /inp\.setAttribute\('aria-label', t\(axis === 'x' \? 'ag\.curves\.x\.aria' : 'ag\.curves\.y\.aria'\)\);/);
+  assert.match(appJs, /del\.setAttribute\('aria-label', t\('ag\.curves\.del\.aria'\)\);/);
+  // the card head + hint + the block heads ride the catalog keys
+  for (const k of ['ag.title', 'ag.hint', 'ag.target.label', 'ag.curves.head',
+                   'ag.balance.head', 'ag.mixer.head', 'ag.filter.head']) {
+    assert.match(html, new RegExp(`data-i18n="${k.replace(/\./g, '\\.')}"`));
+  }
+});
+
+test('S72-B: the curves editor rides the engine point rules (list UI + normalizeCurves cleaning)', () => {
+  // the GUI imports the PURE engine surface (color.js stays the READ-ONLY
+  // authority - no re-implemented point rules in app.js)
+  assert.match(appJs, /import \{\s*\n\s*listLuts, normalizeClipColor, normalizeCurves, buildAdvancedColorFilters,\s*\n\s*CURVES_COMPONENTS, CURVES_MAX_POINTS, CURVES_MIN_X_GAP,\s*\n\s*COLOR_BALANCE_KEYS, COLOR_BALANCE_LIMIT,\s*\n\s*CHANNEL_MIXER_KEYS, CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_DEFAULTS\s*\n\} from '\.\/color\.js';/);
+  // the identity curve every freshly-enabled component starts from
+  // (engine-safe: 2 points, gap 1 >= CURVES_MIN_X_GAP)
+  assert.match(appJs, /const AG_CURVE_DEFAULT_POINTS = \[\[0, 0\], \[1, 1\]\];/);
+  // the per-component enable checkbox drives the live state
+  assert.match(appJs, /agCurves\[comp\]\.on = e\.target\.checked;/);
+  // the point rows are runtime-built with direct element refs (the props.js
+  // pattern - no dynamic ids, the list container rebuilds on add/delete/seed)
+  assert.match(appJs, /function agBuildPointRow\(comp, index\) \{/);
+  assert.match(appJs, /row\.className = 'ag-point-row';/);
+  assert.match(appJs, /list\.innerHTML = '';/);
+  // a number-input edit clamps to 0..1 and NEVER rebuilds the list (caret
+  // stability) - it only refreshes the export-filter line
+  assert.match(appJs, /function agPointInput\(comp, index, axis, inp\) \{/);
+  assert.match(appJs, /const v = Number\.isFinite\(n\) \? clamp\(n, 0, 1\) : 0;/);
+  // ＋ Add point: the cap refusal is the engine's CURVES_MAX_POINTS (the
+  // LUT-library cap stance - the refusal explains itself) and the new point
+  // lands at the widest x gap (edges included) at y = 0.5
+  assert.match(appJs, /if \(pts\.length >= CURVES_MAX_POINTS\) \{/);
+  assert.match(appJs, /toast\(t\('ag\.curves\.cap', \{ comp: agCompName\(comp\), n: CURVES_MAX_POINTS \}\), 'warn', 6000\);/);
+  assert.match(appJs, /bestAt = \(prevX \+ p\[0\]\) \/ 2;/);
+  assert.match(appJs, /pts\.push\(\[clamp\(bestAt, 0, 1\), 0\.5\]\);/);
+  // the live composition rides the engine's cleaner: every enabled
+  // component's points pass through normalizeCurves (clamp + sort + min-x-gap
+  // + cap + the >= 2 usable points rule), so a GUI-shaped point can never
+  // reach the filter string; a component that loses every point warns and is
+  // skipped (never a flat color)
+  assert.match(appJs, /const cleaned = normalizeCurves\(\{ \[comp\]: c\.points \}, \(m\) => warns\.push\(m\)\);/);
+  assert.match(appJs, /else warns\.push\(t\('ag\.curves\.few', \{ comp: agCompName\(comp\) \}\)\);/);
+  // the apply toasts the engine's first message (the cm.sample.warn precedent)
+  assert.match(appJs, /if \(warns\.length\) toast\(t\('ag\.curves\.warn', \{ message: warns\[0\] \}\), 'warn', 6000\);/);
+});
+
+test('S72-B: the colorbalance + channel-mixer sliders ride the engine limits', () => {
+  // the 9 balance sliders: -1..1 step 0.05, disabled until the section is on
+  for (const key of ['rs', 'gs', 'bs', 'rm', 'gm', 'bm', 'rh', 'gh', 'bh']) {
+    assert.match(html, new RegExp(`id="ag-cb-${key}" min="-1" max="1" step="0\\.05" value="0" disabled`));
+  }
+  // the 9 mixer gains: -2..2 step 0.05; the diagonals default to 1, the
+  // off-diagonals to 0 (the filter's own defaults - the engine emits only
+  // non-default knobs)
+  for (const key of ['rr', 'rg', 'rb', 'gr', 'gg', 'gb', 'br', 'bg', 'bb']) {
+    const diag = key[0] === key[1] ? '1' : '0';
+    assert.match(html, new RegExp(`id="ag-cm-${key}" min="-2" max="2" step="0\\.05" value="${diag}" disabled`));
+  }
+  // the alpha gains are deliberately absent (the opacity stage owns
+  // colorchannelmixer=aa - the engine's contract; the UI has no alpha
+  // control to begin with)
+  assert.ok(!/id="ag-cm-(ra|ga|ba|ar|ag|ab|aa)"/.test(html), 'the mixer UI must not carry alpha gains');
+  assert.match(appJs, /The alpha gains are deliberately/); // the section header documents the engine's contract
+  // the section toggles enable/disable the slider groups
+  assert.match(appJs, /agBalanceOn = e\.target\.checked;/);
+  assert.match(appJs, /agMixerOn = e\.target\.checked;/);
+  assert.match(appJs, /el\.disabled = !agBalanceOn;/);
+  assert.match(appJs, /el\.disabled = !agMixerOn;/);
+  // the drag clamp rides the engine's limits (not re-hardcoded ranges)
+  assert.match(appJs, /const limit = section === 'cb' \? COLOR_BALANCE_LIMIT : CHANNEL_MIXER_LIMIT;/);
+  // the seed clamps through the engine limits too (junk degrades to the
+  // knob's neutral: 0 for balance, the filter default for the mixer)
+  assert.match(appJs, /agBalance\[key\] = Number\.isFinite\(n\) \? clamp\(n, -COLOR_BALANCE_LIMIT, COLOR_BALANCE_LIMIT\) : 0;/);
+  assert.match(appJs, /agMixer\[key\] = Number\.isFinite\(n\) \? clamp\(n, -CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_LIMIT\) : CHANNEL_MIXER_DEFAULTS\[key\];/);
+  // the S71-A midtone-mask quirk is DOCUMENTED in the card hint, not
+  // compensated (the engine's stance)
+  assert.match(I18N.CATALOGS.en['ag.balance.hint'], /HIGHLIGHT band/);
+  assert.match(I18N.CATALOGS['zh-CN']['ag.balance.hint'], /高光波段/);
+});
+
+test('S72-B: apply composes the full clip.color in ONE undo step (absent-stays-absent removal)', () => {
+  // the guard: the card grades the single selection
+  assert.match(appJs, /if \(!clip\) \{ toast\(t\('ag\.apply\.noclip'\), 'warn'\); return; \}/);
+  // the base: normalizeClipColor repair (the engine stays the authority) +
+  // on FORCED true + the basic knobs/LUT kept byte-identical
+  assert.match(appJs, /const base = normalizeClipColor\(clip\.color, \(m\) => baseWarns\.push\(m\)\);/);
+  assert.match(appJs, /const next = \{ \.\.\.base, on: true \};/);
+  // a switched-off section writes undefined: the store's merge assigns the
+  // undefined value and EVERY consumer (normalizeClipColor's !== undefined
+  // guards, buildColorFilters, JSON serialization) reads it as ABSENT - the
+  // absent-stays-absent byte-stability contract survives the round-trip
+  assert.match(appJs, /next\.curves = curves \|\| undefined;/);
+  assert.match(appJs, /next\.colorBalance = agBalanceOn \? \{ \.\.\.agBalance \} : undefined;/);
+  assert.match(appJs, /next\.channelMixer = agMixerOn \? \{ \.\.\.agMixer \} : undefined;/);
+  // ONE undo step: the composed object commits through setClipProp('color')
+  // (the S70-B/S71-B apply precedent - the store deep-merges + re-sanitises,
+  // the export rides buildColorFilters(clip.color) unchanged)
+  assert.match(appJs, /setClipProp\(clip\.id, 'color', next\); \/\/ ONE undo step/);
+  // the apply is the ONLY setClipProp call in the advanced section's CODE
+  // (the slider/point drags never write - live-edit state until Apply; the
+  // section header's prose mentions the API, so the count strips comments;
+  // the slice is bounded at the S71-B marker - the section rides ABOVE it,
+  // the documented placement that keeps the S71-B "exactly two" pin intact)
+  const agStart = appJs.indexOf('// ---------- Sprint 72B (task-125): Advanced Grading Controls GUI ----------');
+  const agEnd = appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------', agStart);
+  const sectionCode = appJs
+    .slice(agStart, agEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  const colorWrites = sectionCode.match(/setClipProp\(/g) || [];
+  assert.equal(colorWrites.length, 1, 'the advanced section carries exactly one setClipProp call site (apply)');
+  // the seed re-derives from the clip on a clip switch (the card is per-clip)
+  // and ↺ Reset re-seeds explicitly
+  assert.match(appJs, /function agResetNow\(\) \{\s*\n\s*agSeedFromClip\(true\);\s*\n\}/);
+  assert.match(appJs, /if \(!force && clip\.id === agClipId\) return; \/\/ keep the live edits/);
+});
+
+test('S72-B: the advanced stages are export-only (previewFilterString UNCHANGED) with the composed-fragment line', () => {
+  // the section header documents the S10 export-only contract (the LUT
+  // precedent): previewFilterString is UNCHANGED - the advanced stages never
+  // ride the CSS preview, the export is the reference
+  const sectionStart = appJs.indexOf('// ---------- Sprint 72B (task-125): Advanced Grading Controls GUI ----------');
+  assert.ok(sectionStart > 0, 'the S72B section must exist');
+  const sectionHead = appJs.slice(sectionStart, sectionStart + 6000);
+  assert.match(sectionHead, /previewFilterString\(\) is UNCHANGED/);
+  assert.match(sectionHead, /EXPORT-ONLY/);
+  // the GUI never extends the CSS preview path for the advanced stages (the
+  // approximation would contradict the documented contract): the section's
+  // CODE (comments stripped) never mentions previewFilterString
+  const sectionBody = appJs
+    .slice(sectionStart, appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------', sectionStart))
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.ok(!/previewFilterString/.test(sectionBody), 'the S72B section must not touch previewFilterString');
+  // the export-filter line prints the composed fragments through the engine's
+  // own builder (buildAdvancedColorFilters re-validates everything) - exactly
+  // what rides the render, never a CSS approximation
+  assert.match(appJs, /const res = buildAdvancedColorFilters\(agComposeProbe\(\)\);/);
+  assert.match(appJs, /el\.textContent = res\.filters\.length \? res\.filters\.join\(' · '\) : t\('ag\.filter\.none'\);/);
+  // the probe forces grading on (the stages emit nothing while off - the
+  // engine's contract) and rides the clip's repaired basic color as the base
+  assert.match(appJs, /const probe = \{ \.\.\.base, on: true \};/);
+  // the hint text documents the boundary in BOTH catalogs
+  assert.match(I18N.CATALOGS.en['ag.hint'], /EXPORT-ONLY/);
+  assert.match(I18N.CATALOGS['zh-CN']['ag.hint'], /仅导出/);
+});
+
+test('S72-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'ag.title', 'ag.hint', 'ag.target.label', 'ag.curves.head', 'ag.curves.hint',
+    'ag.curves.master', 'ag.curves.master.title', 'ag.curves.red', 'ag.curves.red.title',
+    'ag.curves.green', 'ag.curves.green.title', 'ag.curves.blue', 'ag.curves.blue.title',
+    'ag.curves.add', 'ag.curves.add.title', 'ag.curves.del.aria', 'ag.curves.x.aria',
+    'ag.curves.y.aria', 'ag.curves.cap', 'ag.curves.few', 'ag.curves.warn',
+    'ag.balance.head', 'ag.balance.hint', 'ag.balance.on', 'ag.balance.shadows',
+    'ag.balance.mids', 'ag.balance.highlights', 'ag.channel.r', 'ag.channel.g', 'ag.channel.b',
+    'ag.cb.title', 'ag.mixer.head', 'ag.mixer.hint', 'ag.mixer.on', 'ag.mixer.out.r',
+    'ag.mixer.out.g', 'ag.mixer.out.b', 'ag.mixer.in.r', 'ag.mixer.in.g', 'ag.mixer.in.b',
+    'ag.mixer.gain.title', 'ag.filter.head', 'ag.filter.none', 'ag.status.noclip',
+    'ag.status.ready', 'ag.apply', 'ag.apply.title', 'ag.apply.noclip', 'ag.apply.done',
+    'ag.reset', 'ag.reset.title', 'ag.repair.warn',
+    'help.row.advgraded', 'help.row.advgraded.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {name}/{message}/{comp}/
+  // {n} contract)
+  const paramKeys = {
+    'ag.curves.cap': ['{comp}', '{n}'],
+    'ag.curves.few': ['{comp}'],
+    'ag.curves.warn': ['{message}'],
+    'ag.apply.done': ['{name}'],
+    'ag.repair.warn': ['{message}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 高级调色 / 曲线 / 色彩平衡 / 通道混合器 (never a
+  // transliteration); the ffmpeg filter names stay verbatim (the house keeps
+  // industry terms, the cm.broll.hint B-roll precedent)
+  assert.equal(zh['ag.title'], '🎛 高级调色');
+  assert.equal(zh['ag.curves.head'], '曲线');
+  assert.equal(zh['ag.balance.head'], '色彩平衡');
+  assert.equal(zh['ag.mixer.head'], '通道混合器');
+  assert.equal(zh['ag.apply'], '💧 应用到片段');
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.advgraded.keys'], '工作室面板 → 🎛 高级调色');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S72-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.advgraded'\), t\('help\.row\.advgraded\.keys'\)\],/);
+  // the dev hooks expose the session + the seed/reset/apply entry points for
+  // automation parity (the S72-A engine stays a pure import; the card state
+  // is the GUI's)
+  assert.match(appJs, /getAdvancedSession: \(\) => \(\{/);
+  assert.match(appJs, /agSeedNow: \(\) => \{ agSeedFromClip\(true\); return \{ clipId: agClipId \}; \},/);
+  assert.match(appJs, /agResetNow: \(\) => \{ agResetNow\(\); return \{ clipId: agClipId \}; \},/);
+  assert.match(appJs, /agApplyNow: \(\) => agApplyNow\(\),/);
+  // the session snapshot carries the curves state + both sections + the
+  // engine limits + the composed filter fragments (the cost/rule contract)
+  assert.match(appJs, /curvesMaxPoints: CURVES_MAX_POINTS,/);
+  assert.match(appJs, /curvesMinXGap: CURVES_MIN_X_GAP,/);
+  assert.match(appJs, /balanceLimit: COLOR_BALANCE_LIMIT,/);
+  assert.match(appJs, /mixerLimit: CHANNEL_MIXER_LIMIT/);
+  assert.match(appJs, /filter: buildAdvancedColorFilters\(agComposeProbe\(\)\)\.filters/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S72B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S72-B: the advanced grading CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 72B (task-125): Advanced Grading Controls GUI =====');
+  assert.ok(start > 0, 'the S72-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-* namespaces belong to the scene-cut rows + the
+  // scopes card + the LUT browser + the match card (the S47/S69-B/S70-B/
+  // S71-B collision guards): the advanced card rides .ag-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S72-B block must not use the .sc-* namespace');
+  assert.ok(!/\.csc-/.test(stripped), 'the S72-B block must not use the .csc-* namespace');
+  assert.ok(!/\.lut-/.test(stripped), 'the S72-B block must not use the .lut-* namespace');
+  assert.ok(!/\.cm-/.test(stripped), 'the S72-B block must not use the .cm-* namespace');
+  // token guard (the phase-8 stance extends to EOF): no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S72-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S72-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S72-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S72-B CSS must not introduce keyframes');
+});

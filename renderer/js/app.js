@@ -92,8 +92,17 @@ import {
   normalizeLutEntry, serializeLutLibrary, deserializeLutLibrary,
   lutIntensityArgs, composeClipColor
 } from './lutmanager.js';
-// color.js's LUT_PACK (the browse list's pack half - 'none' first by contract).
-import { listLuts } from './color.js';
+// color.js's LUT_PACK (the browse list's pack half - 'none' first by contract)
+// + the S72-A advanced grading surface (Sprint 72B, task-125): the repair /
+// clean / build entry points the 🎛 advanced card composes with (color.js
+// stays the READ-ONLY model authority - previewFilterString is UNCHANGED, the
+// advanced stages are EXPORT-ONLY this wave, the LUT precedent).
+import {
+  listLuts, normalizeClipColor, normalizeCurves, buildAdvancedColorFilters,
+  CURVES_COMPONENTS, CURVES_MAX_POINTS, CURVES_MIN_X_GAP,
+  COLOR_BALANCE_KEYS, COLOR_BALANCE_LIMIT,
+  CHANNEL_MIXER_KEYS, CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_DEFAULTS
+} from './color.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
   BRAND_PALETTES, PRESET_IDS, // PRESET_IDS: the chain builder's preset-step selector (S58-B)
@@ -16875,6 +16884,8 @@ function openHelp() {
       [t('help.row.lut'), t('help.row.lut.keys')],
       // Sprint 71B (task-124): Shot/Color Matching GUI (reference/target match + B-roll alignment)
       [t('help.row.match'), t('help.row.match.keys')],
+      // Sprint 72B (task-125): Advanced Grading Controls GUI (curves + color balance + channel mixer composing the S72-A advanced stages)
+      [t('help.row.advgraded'), t('help.row.advgraded.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22974,6 +22985,406 @@ function wireLutBrowser() {
   renderLutBrowser();
 }
 
+// ---------- Sprint 72B (task-125): Advanced Grading Controls GUI ----------
+// PLACEMENT: this section rides ABOVE the S71-B section on purpose - the
+// S71-B apply pin counts the setClipProp call sites from its section marker
+// to EOF (its "exactly two" contract), so a section placed BELOW it may not
+// carry a setClipProp call site, and the S72-B apply needs exactly one. The
+// same "ride ABOVE ... its pin stands" stance the dev hooks take over
+// ingestLoudnessMeasure (the S62-B/S71-B way). The Studio CARD order is
+// unaffected - the HTML carries the placement (scopes -> LUT -> match ->
+// advanced grading), and boot wires wireAdvancedCard() after wireMatchCard().
+//
+// The GUI half of renderer/js/color.js's Sprint 72-A advanced grading surface
+// (the S72-A engine, READ-ONLY, commit f981fff): a 🎛 Advanced grading card
+// in the Studio panel, directly under 🎯 Shot match (the phase-8
+// dk/arp/mst/met/cln + S69-B/S70-B/S71-B card precedent). Research N44: FFmpeg
+// color-grading filters are DEEP - the engine shapes the DATA (clip.color's
+// curves/colorBalance/channelMixer keys + normalizeCurves/
+// normalizeColorBalance/normalizeChannelMixer + buildAdvancedColorFilters) and
+// this card owns the workflow on top of it:
+//   - CURVES EDITOR: master + R/G/B per-channel control points ([x, y] pairs,
+//     x/y in 0..1). A POINT-LIST UI (the task's documented simple alternative
+//     to curve-drag): each enabled component gets a list of x/y number inputs
+//     (rows are runtime-built with direct element refs - no dynamic ids, the
+//     props.js pattern) + an ＋ Add point button that drops a point at the
+//     WIDEST x gap (y = 0.5). The engine stays the authority on the point
+//     rules (≥ 2 usable points, CURVES_MIN_X_GAP spacing, CURVES_MAX_POINTS
+//     cap): every point set passes through normalizeCurves() before it rides
+//     the state or the export, so the GUI can never shape a point string the
+//     engine would reject.
+//   - COLOR BALANCE: the 9 rs/gs/bs/rm/gm/bm/rh/gh/bh knobs (-1..1) grouped
+//     shadows / midtones / highlights. The S71-A midtone-mask quirk (mid gray
+//     lands in the HIGHLIGHT band; rm/gm/bm barely act on 50% gray) is
+//     DOCUMENTED in the card hint, not compensated (the engine's stance).
+//   - CHANNEL MIXER: the 9 rr..bb gains (-2..2), row = OUTPUT channel
+//     (outR = rr*inR + rg*inG + rb*inB). The alpha gains are deliberately
+//     absent - the opacity stage owns colorchannelmixer=aa (the engine's
+//     contract); the UI has no alpha control to begin with.
+//   - COMPOSITION: the advanced stages APPEND after the basic knobs + LUT in
+//     the fixed export order eq -> colortemperature -> lut3d -> curves ->
+//     colorbalance -> colorchannelmixer (the engine's fixed order). The card
+//     never touches the basic knobs or the LUT - apply keeps them byte-identical.
+//
+// LIVE PREVIEW (the S10 export-only contract, the LUT precedent):
+//   previewFilterString() is UNCHANGED - it maps the BASIC knobs onto CSS
+//   filter functions and CSS cannot express control points / band balance /
+//   channel mixing, so the advanced stages are EXPORT-ONLY in this wave. The
+//   preview therefore shows the basic knobs only; the EXPORT is the reference.
+//   To keep that boundary visible, the card prints the composed advanced
+//   fragments through buildAdvancedColorFilters() (the 📤 export-filter line):
+//   exactly the strings that ride the render, never a CSS approximation of
+//   them.
+//
+// GESTURE (the S71-B apply precedent): every control is a LIVE-EDIT in card
+// state - NO store write until 💧 Apply. Apply composes the FULL clip.color
+// state (normalizeClipColor repair + on FORCED true + the basic knobs/LUT
+// kept + the advanced keys) and setClipProp(clip.id, 'color', next) commits
+// it as ONE undo step (the store deep-merges + re-sanitises the patch, so the
+// export path rides buildColorFilters(clip.color) unchanged). A section the
+// user switches OFF writes undefined for its key: the store's merge assigns
+// the undefined value, every consumer (normalizeClipColor's !== undefined
+// guards, buildColorFilters, JSON serialization) then treats the key as
+// ABSENT - the absent-stays-absent byte-stability contract survives the
+// round-trip (validate.js drops the undefined key on the next load repair).
+//
+// TARGET: the card grades the SELECTED clip (selectedClip(), single
+// selection). The seed re-derives from the clip on the 'selection' event when
+// the picked clip changes (live edits of the PREVIOUS clip are dropped - the
+// card is per-clip, and ↺ Reset re-seeds explicitly). A clip whose color data
+// needed repair toasts the engine's first message (the cm.sample.warn
+// precedent); the repair itself rides normalizeClipColor at apply.
+
+// The identity curve every freshly-enabled component starts from (engine-safe:
+// 2 points, x gap 1 >= CURVES_MIN_X_GAP, y endpoints on the curve).
+const AG_CURVE_DEFAULT_POINTS = [[0, 0], [1, 1]];
+// Component -> catalog key (a literal-key map: concatenating the component
+// onto the ag.curves key prefix would defeat the i18n key extraction).
+const AG_CURVE_KEY = {
+  master: 'ag.curves.master', red: 'ag.curves.red',
+  green: 'ag.curves.green', blue: 'ag.curves.blue'
+};
+const agCompName = (comp) => t(AG_CURVE_KEY[comp] || 'ag.curves.master');
+
+let agClipId = null;       // the clip the card is seeded from (null = none)
+let agCurves = {};         // { [comp]: { on: bool, points: [[x, y], ...] } }
+let agBalanceOn = false;   // the colorBalance section's enable switch
+let agBalance = {};        // the 9 rs..bh knobs (live-edited)
+let agMixerOn = false;     // the channelMixer section's enable switch
+let agMixer = {};          // the 9 rr..bb gains (live-edited)
+
+// The clip the card grades: the single selection or null.
+function agSelected() {
+  return selectedClip();
+}
+
+// Seed (or re-seed via ↺ Reset / a clip switch) the card state from the
+// selected clip's color data. The repair rides normalizeClipColor (the engine
+// stays the authority); junk the repair fixed toasts the engine's first
+// message. force=true re-seeds even when the clip id is unchanged.
+function agSeedFromClip(force = false) {
+  const clip = agSelected();
+  if (!clip) {
+    if (agClipId !== null || force) {
+      agClipId = null;
+      for (const comp of CURVES_COMPONENTS) {
+        agCurves[comp] = { on: false, points: AG_CURVE_DEFAULT_POINTS.map((p) => [p[0], p[1]]) };
+      }
+      for (const key of COLOR_BALANCE_KEYS) agBalance[key] = 0;
+      for (const key of CHANNEL_MIXER_KEYS) agMixer[key] = CHANNEL_MIXER_DEFAULTS[key];
+      agBalanceOn = false;
+      agMixerOn = false;
+      renderAgAll();
+    }
+    return;
+  }
+  if (!force && clip.id === agClipId) return; // keep the live edits
+  agClipId = clip.id;
+  const warns = [];
+  const base = normalizeClipColor(clip.color, (m) => warns.push(m));
+  if (warns.length) toast(t('ag.repair.warn', { message: warns[0] }), 'warn', 6000);
+  for (const comp of CURVES_COMPONENTS) {
+    const pts = base.curves && Array.isArray(base.curves[comp])
+      ? base.curves[comp].map((p) => [p[0], p[1]])
+      : null;
+    agCurves[comp] = {
+      on: !!pts,
+      points: pts ? pts : AG_CURVE_DEFAULT_POINTS.map((p) => [p[0], p[1]])
+    };
+  }
+  agBalanceOn = base.colorBalance !== undefined;
+  for (const key of COLOR_BALANCE_KEYS) {
+    const n = agBalanceOn ? Number(base.colorBalance[key]) : 0;
+    agBalance[key] = Number.isFinite(n) ? clamp(n, -COLOR_BALANCE_LIMIT, COLOR_BALANCE_LIMIT) : 0;
+  }
+  agMixerOn = base.channelMixer !== undefined;
+  for (const key of CHANNEL_MIXER_KEYS) {
+    const n = agMixerOn ? Number(base.channelMixer[key]) : CHANNEL_MIXER_DEFAULTS[key];
+    agMixer[key] = Number.isFinite(n) ? clamp(n, -CHANNEL_MIXER_LIMIT, CHANNEL_MIXER_LIMIT) : CHANNEL_MIXER_DEFAULTS[key];
+  }
+  renderAgAll();
+}
+
+// ---------- curves point-list rendering ----------
+// The point rows are runtime-built (the props.js direct-refs pattern - the
+// static ui-wiring id contract stays intact: no dynamic ids, no id lookups
+// for them - the rows carry direct element refs). An input edits the live
+// state WITHOUT rebuilding the list (the caret stays put); the rebuild
+// happens on add/delete/seed.
+function agBuildPointRow(comp, index) {
+  const row = document.createElement('div');
+  row.className = 'ag-point-row';
+  const mkNum = (axis) => {
+    const inp = document.createElement('input');
+    inp.type = 'number';
+    inp.min = '0';
+    inp.max = '1';
+    inp.step = '0.005';
+    inp.className = 'ag-point-num';
+    inp.setAttribute('aria-label', t(axis === 'x' ? 'ag.curves.x.aria' : 'ag.curves.y.aria'));
+    inp.value = String(agCurves[comp].points[index][axis === 'x' ? 0 : 1]);
+    inp.addEventListener('input', () => agPointInput(comp, index, axis, inp));
+    return inp;
+  };
+  const del = document.createElement('button');
+  del.type = 'button';
+  del.className = 'mini ag-point-del';
+  del.textContent = '✕';
+  del.setAttribute('aria-label', t('ag.curves.del.aria'));
+  del.title = t('ag.curves.del.aria');
+  del.addEventListener('click', () => agPointDelete(comp, index));
+  row.append(mkNum('x'), mkNum('y'), del);
+  return row;
+}
+
+// A number-input edit: clamp to 0..1 (the engine clamps anyway - the GUI
+// never shows an out-of-domain value), NO list rebuild (caret stability),
+// the export-filter line refreshes.
+function agPointInput(comp, index, axis, inp) {
+  const n = Number(inp.value);
+  const v = Number.isFinite(n) ? clamp(n, 0, 1) : 0;
+  agCurves[comp].points[index][axis === 'x' ? 0 : 1] = v;
+  renderAgFilterPreview();
+}
+
+// ＋ Add point: the point lands at the WIDEST x gap (edges included: 0 ->
+// first point, last point -> 1) at y = 0.5. The cap refusal is the engine's
+// CURVES_MAX_POINTS (the LUT-library cap stance - the refusal explains itself).
+function agPointAdd(comp) {
+  const pts = agCurves[comp].points;
+  if (pts.length >= CURVES_MAX_POINTS) {
+    toast(t('ag.curves.cap', { comp: agCompName(comp), n: CURVES_MAX_POINTS }), 'warn', 6000);
+    return;
+  }
+  const sorted = pts.slice().sort((a, b) => a[0] - b[0]);
+  let bestAt = 0.5;   // the widest-gap insertion x (default: the curve's middle)
+  let bestGap = -1;
+  let prevX = 0;
+  for (const p of sorted.concat([[1, 1]])) {
+    const gap = p[0] - prevX;
+    if (gap > bestGap) { bestGap = gap; bestAt = (prevX + p[0]) / 2; }
+    prevX = p[0];
+  }
+  pts.push([clamp(bestAt, 0, 1), 0.5]);
+  agCurves[comp].on = true; // adding a point is an intent to use the component
+  renderAgCurves();
+  renderAgFilterPreview();
+}
+
+function agPointDelete(comp, index) {
+  agCurves[comp].points.splice(index, 1);
+  renderAgCurves();
+  renderAgFilterPreview();
+}
+
+function renderAgCurves() {
+  for (const comp of CURVES_COMPONENTS) {
+    const box = $('ag-curve-' + comp);
+    const list = $('ag-curves-' + comp + '-list');
+    if (box) box.checked = !!(agCurves[comp] && agCurves[comp].on);
+    if (!list) continue;
+    list.innerHTML = '';
+    const pts = (agCurves[comp] && agCurves[comp].points) || [];
+    pts.forEach((p, i) => list.appendChild(agBuildPointRow(comp, i)));
+  }
+}
+
+// The live curves composition: every ENABLED component's points through
+// normalizeCurves (the engine's cleaner - clamp + sort + min-x-gap + cap +
+// the >= 2 usable points rule). { curves, warns }: curves is null when no
+// enabled component survives, warns carries the engine's messages (the apply
+// toasts the first; the live preview stays silent - it repaints per tick).
+function agComposeCurves() {
+  const warns = [];
+  const curves = {};
+  for (const comp of CURVES_COMPONENTS) {
+    const c = agCurves[comp];
+    if (!c || !c.on) continue;
+    const cleaned = normalizeCurves({ [comp]: c.points }, (m) => warns.push(m));
+    const pts = cleaned ? cleaned[comp] : null;
+    if (pts) curves[comp] = pts;
+    else warns.push(t('ag.curves.few', { comp: agCompName(comp) }));
+  }
+  return { curves: Object.keys(curves).length ? curves : null, warns };
+}
+
+// ---------- color balance / channel mixer controls ----------
+function agSyncBalance() {
+  const on = $('ag-balance-on');
+  if (on) on.checked = agBalanceOn;
+  for (const key of COLOR_BALANCE_KEYS) {
+    const el = $('ag-cb-' + key);
+    if (el) {
+      el.disabled = !agBalanceOn;
+      el.value = String(agBalance[key]);
+    }
+    const val = $('ag-cb-' + key + '-val');
+    if (val) val.textContent = agBalance[key].toFixed(2);
+  }
+}
+
+function agSyncMixer() {
+  const on = $('ag-mixer-on');
+  if (on) on.checked = agMixerOn;
+  for (const key of CHANNEL_MIXER_KEYS) {
+    const el = $('ag-cm-' + key);
+    if (el) {
+      el.disabled = !agMixerOn;
+      el.value = String(agMixer[key]);
+    }
+    const val = $('ag-cm-' + key + '-val');
+    if (val) val.textContent = agMixer[key].toFixed(2);
+  }
+}
+
+// A slider drag: LIVE-EDIT state only (NO store write - the Color Studio /
+// S71-B gesture precedent; the commit happens once, at Apply, as ONE undo
+// step). The section limit comes from the engine's constants.
+function agKnobInput(section, key) {
+  const el = $('ag-' + section + '-' + key);
+  const limit = section === 'cb' ? COLOR_BALANCE_LIMIT : CHANNEL_MIXER_LIMIT;
+  const n = el ? Number(el.value) : 0;
+  const v = Number.isFinite(n) ? clamp(n, -limit, limit) : 0;
+  if (section === 'cb') agBalance[key] = v;
+  else agMixer[key] = v;
+  const val = $('ag-' + section + '-' + key + '-val');
+  if (val) val.textContent = v.toFixed(2);
+  renderAgFilterPreview();
+}
+
+// ---------- the export-filter line (the reference) ----------
+// The probe state for the preview: the selected clip's repaired color (the
+// basic knobs + LUT as they are - buildAdvancedColorFilters only emits the
+// three advanced stages anyway) + on FORCED true + the LIVE advanced keys.
+function agComposeProbe() {
+  const clip = agClipId !== null ? getClip(agClipId) : null;
+  const base = normalizeClipColor(clip ? clip.color : undefined);
+  const probe = { ...base, on: true };
+  const { curves } = agComposeCurves();
+  if (curves) probe.curves = curves;
+  if (agBalanceOn) probe.colorBalance = { ...agBalance };
+  if (agMixerOn) probe.channelMixer = { ...agMixer };
+  return probe;
+}
+
+// The composed advanced filter fragments - exactly what rides the export
+// (buildAdvancedColorFilters re-validates everything), never a CSS
+// approximation. The line repaints per edit tick and deliberately carries NO
+// aria-live (the S59-B/S67 stance - the announce contract lives on the
+// status line, which repaints on explicit actions only).
+function renderAgFilterPreview() {
+  const el = $('ag-filter-preview');
+  if (!el) return;
+  const res = buildAdvancedColorFilters(agComposeProbe());
+  el.textContent = res.filters.length ? res.filters.join(' · ') : t('ag.filter.none');
+}
+
+function agRenderClipName() {
+  const el = $('ag-clip-name');
+  if (!el) return;
+  const clip = agClipId !== null ? getClip(agClipId) : null;
+  el.textContent = clip ? cmClipName(clip) : '—';
+}
+
+function agRenderStatus() {
+  const el = $('ag-status');
+  if (!el) return;
+  el.textContent = agClipId !== null ? t('ag.status.ready') : t('ag.status.noclip');
+}
+
+function renderAgAll() {
+  agRenderClipName();
+  renderAgCurves();
+  agSyncBalance();
+  agSyncMixer();
+  renderAgFilterPreview();
+  agRenderStatus();
+}
+
+// 💧 Apply to clip: the ONE-undo-step commit (documented above). The composed
+// object carries the repaired basic knobs + LUT (byte-identical), on FORCED
+// true, and the advanced keys - undefined for a section the user switched off
+// (the store's merge assigns the undefined value; every consumer reads
+// undefined as absent - the absent-stays-absent contract).
+function agApplyNow() {
+  const clip = agSelected();
+  if (!clip) { toast(t('ag.apply.noclip'), 'warn'); return; }
+  const { curves, warns } = agComposeCurves();
+  if (warns.length) toast(t('ag.curves.warn', { message: warns[0] }), 'warn', 6000);
+  const baseWarns = [];
+  const base = normalizeClipColor(clip.color, (m) => baseWarns.push(m));
+  if (baseWarns.length) toast(t('ag.repair.warn', { message: baseWarns[0] }), 'warn', 6000);
+  const next = { ...base, on: true };
+  next.curves = curves || undefined;
+  next.colorBalance = agBalanceOn ? { ...agBalance } : undefined;
+  next.channelMixer = agMixerOn ? { ...agMixer } : undefined;
+  setClipProp(clip.id, 'color', next); // ONE undo step (the S70-B/S71-B precedent)
+  agClipId = clip.id; // the live edits are exactly what just applied - keep them
+  const name = cmClipName(clip);
+  toast(t('ag.apply.done', { name }));
+  setStatus(t('ag.apply.done', { name }));
+}
+
+// ↺ Reset: re-seed every control from the selected clip's current color data.
+function agResetNow() {
+  agSeedFromClip(true);
+}
+
+function wireAdvancedCard() {
+  for (const comp of CURVES_COMPONENTS) {
+    $('ag-curve-' + comp).addEventListener('change', (e) => {
+      agCurves[comp].on = e.target.checked;
+      renderAgFilterPreview();
+    });
+    $('ag-curve-' + comp + '-add').addEventListener('click', () => agPointAdd(comp));
+  }
+  $('ag-balance-on').addEventListener('change', (e) => {
+    agBalanceOn = e.target.checked;
+    agSyncBalance();
+    renderAgFilterPreview();
+  });
+  for (const key of COLOR_BALANCE_KEYS) {
+    $('ag-cb-' + key).addEventListener('input', () => agKnobInput('cb', key));
+  }
+  $('ag-mixer-on').addEventListener('change', (e) => {
+    agMixerOn = e.target.checked;
+    agSyncMixer();
+    renderAgFilterPreview();
+  });
+  for (const key of CHANNEL_MIXER_KEYS) {
+    $('ag-cm-' + key).addEventListener('input', () => agKnobInput('cm', key));
+  }
+  $('ag-reset').addEventListener('click', () => agResetNow());
+  $('ag-apply').addEventListener('click', () => agApplyNow());
+  // the card grades the SELECTED clip: the seed re-derives when the
+  // single-clip selection changes (a clip switch drops the previous clip's
+  // live edits - the card is per-clip; ↺ Reset re-seeds explicitly). The
+  // apply's own emit('change') does NOT re-seed (the edits are the commit).
+  on('selection', () => agSeedFromClip(false));
+  onLocaleChange(() => renderAgAll());
+  agSeedFromClip(true);
+}
+
 // ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------
 // The GUI half of renderer/js/colormatch.js (the S71-A engine, READ-ONLY,
 // commit 722a672): a 🎯 Shot match card in the Studio panel, directly under
@@ -23491,6 +23902,7 @@ async function boot() {
   wireColorScopes(); // Sprint 69B (task-119): Color scopes card (histogram + waveform + vectorscope over the bounded preview-canvas sample)
   wireLutBrowser();  // Sprint 70B (task-123): LUT browser card (pack + custom .cube + library, intensity blend, validated import, ONE-undo-step apply)
   wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
+  wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -24015,6 +24427,34 @@ async function boot() {
       },
       cmApplyMatchNow: () => cmApplyNow(),
       cmMatchBRollNow: () => cmMatchBRollNow(),
+      // Sprint 72B (task-125): Advanced Grading Controls GUI - session
+      // inspection + the seed/reset/apply entry points for automation parity
+      // (the S72-A engine stays a pure import; the card state is the GUI's).
+      // The hooks ride ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its
+      // pin stands).
+      getAdvancedSession: () => ({
+        clipId: agClipId,
+        curves: Object.fromEntries(CURVES_COMPONENTS.map((c) => [
+          c,
+          agCurves[c]
+            ? { on: agCurves[c].on, points: agCurves[c].points.map((p) => [p[0], p[1]]) }
+            : null
+        ])),
+        balanceOn: agBalanceOn,
+        balance: { ...agBalance },
+        mixerOn: agMixerOn,
+        mixer: { ...agMixer },
+        limits: {
+          curvesMaxPoints: CURVES_MAX_POINTS,
+          curvesMinXGap: CURVES_MIN_X_GAP,
+          balanceLimit: COLOR_BALANCE_LIMIT,
+          mixerLimit: CHANNEL_MIXER_LIMIT
+        },
+        filter: buildAdvancedColorFilters(agComposeProbe()).filters
+      }),
+      agSeedNow: () => { agSeedFromClip(true); return { clipId: agClipId }; },
+      agResetNow: () => { agResetNow(); return { clipId: agClipId }; },
+      agApplyNow: () => agApplyNow(),
       ingestLoudnessMeasure
     };
   }

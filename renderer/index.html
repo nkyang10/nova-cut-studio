@@ -457,6 +457,202 @@
           </div>
         </div>
 
+        <!-- Sprint 72B (task-125): Advanced Grading Controls GUI on top of the
+             S72-A engine (renderer/js/color.js - READ-ONLY: clip.color's
+             curves/colorBalance/channelMixer keys + normalizeCurves/
+             normalizeColorBalance/normalizeChannelMixer/
+             buildAdvancedColorFilters + the CURVES_*/COLOR_BALANCE_*/
+             CHANNEL_MIXER_* constants). SURFACE DECISION (documented): rides
+             the Studio panel as its own 🎛 card directly under 🎯 Shot match
+             (the phase-8 dk/arp/mst/met/cln + S69-B/S70-B/S71-B card
+             precedent) instead of extending the inspector's 🎨 Color section
+             (props.js, outside this sprint's write scope) - deep color
+             grading (research N44) is a surface that needs card room: a
+             per-component CURVES point editor, the 9 color-balance knobs and
+             the 9 channel-mixer gains composing with the existing basic knobs
+             + LUT. The card grades the SELECTED clip (selectedClip(), single
+             selection): edits stay live in the card and 💧 Apply commits them
+             through setClipProp('color', ...) as ONE undo step (grading forces
+             on, the basic knobs + LUT are kept). The live preview keeps the
+             S10 contract: previewFilterString is UNCHANGED and shows the
+             BASIC knobs only - the advanced stages are EXPORT-ONLY this wave
+             (the LUT precedent); the export is the reference, and the card's
+             export-filter line prints the composed advanced fragments from
+             buildAdvancedColorFilters so the user sees exactly what rides the
+             render. The curves point rows are runtime-built in app.js
+             (renderAgCurves - direct element refs, no dynamic ids); only the
+             fixed containers live here. The status line carries
+             aria-live="polite" (it repaints on explicit actions only - the
+             S59-B/S67 announce contract; the knob value spans repaint per drag
+             tick and deliberately carry NO aria-live - the range controls
+             announce their own values natively). -->
+        <div class="card" id="ag-card">
+          <div class="card-head" data-i18n="ag.title">🎛 Advanced grading</div>
+          <div class="beats-info" data-i18n="ag.hint">Deep color grading (research N44): curves, color balance and channel mixer on top of the existing knobs + LUT. The live preview approximates the BASIC knobs only — the advanced stages are EXPORT-ONLY in this wave (the LUT precedent); the export is the reference. Edits stay in the card until 💧 Apply commits them to the selected clip in ONE undo step.</div>
+
+          <div class="ag-target">
+            <span class="ag-target-label" data-i18n="ag.target.label">Target clip</span>
+            <span id="ag-clip-name" class="ag-clip-name">—</span>
+          </div>
+
+          <div class="ag-block">
+            <div class="ag-block-head" data-i18n="ag.curves.head">Curves</div>
+            <div class="ag-note" data-i18n="ag.curves.hint">Per-channel control points on a 0…1 curve (the master composes after the per-channel curves). At least 2 points per curve, x spacing ≥ 0.005, at most 32 points — the engine drops points that break the rules with a warning.</div>
+            <div class="ag-curve-comp">
+              <label class="ag-comp-row"><input type="checkbox" id="ag-curve-master" data-i18n-title="ag.curves.master.title" title="Edit the master curve (composes after the per-channel curves)"><span data-i18n="ag.curves.master">Master</span></label>
+              <div id="ag-curves-master-list" class="ag-point-list"></div>
+              <button id="ag-curve-master-add" class="mini" data-i18n="ag.curves.add" data-i18n-title="ag.curves.add.title" title="Add a control point at the widest gap of this curve (max 32 points)">＋ Add point</button>
+            </div>
+            <div class="ag-curve-comp">
+              <label class="ag-comp-row"><input type="checkbox" id="ag-curve-red" data-i18n-title="ag.curves.red.title" title="Edit the red channel curve"><span data-i18n="ag.curves.red">Red</span></label>
+              <div id="ag-curves-red-list" class="ag-point-list"></div>
+              <button id="ag-curve-red-add" class="mini" data-i18n="ag.curves.add" data-i18n-title="ag.curves.add.title" title="Add a control point at the widest gap of this curve (max 32 points)">＋ Add point</button>
+            </div>
+            <div class="ag-curve-comp">
+              <label class="ag-comp-row"><input type="checkbox" id="ag-curve-green" data-i18n-title="ag.curves.green.title" title="Edit the green channel curve"><span data-i18n="ag.curves.green">Green</span></label>
+              <div id="ag-curves-green-list" class="ag-point-list"></div>
+              <button id="ag-curve-green-add" class="mini" data-i18n="ag.curves.add" data-i18n-title="ag.curves.add.title" title="Add a control point at the widest gap of this curve (max 32 points)">＋ Add point</button>
+            </div>
+            <div class="ag-curve-comp">
+              <label class="ag-comp-row"><input type="checkbox" id="ag-curve-blue" data-i18n-title="ag.curves.blue.title" title="Edit the blue channel curve"><span data-i18n="ag.curves.blue">Blue</span></label>
+              <div id="ag-curves-blue-list" class="ag-point-list"></div>
+              <button id="ag-curve-blue-add" class="mini" data-i18n="ag.curves.add" data-i18n-title="ag.curves.add.title" title="Add a control point at the widest gap of this curve (max 32 points)">＋ Add point</button>
+            </div>
+          </div>
+
+          <div class="ag-block">
+            <div class="ag-block-head" data-i18n="ag.balance.head">Color balance</div>
+            <div class="ag-note" data-i18n="ag.balance.hint">Nine band knobs (−1…1): shadows / midtones / highlights × red / green / blue. Documented ffmpeg quirk: the midtone band weights max+min, so mid gray lands in the HIGHLIGHT band — rm/gm/bm barely act on 50% gray while rh/gh/bh do the work (documented, not compensated).</div>
+            <label class="ag-comp-row"><input type="checkbox" id="ag-balance-on"><span data-i18n="ag.balance.on">Enable the 9 color-balance knobs</span></label>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.balance.shadows">Shadows</div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-rs" data-i18n="ag.channel.r">R</label>
+                <input type="range" id="ag-cb-rs" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-rs-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-gs" data-i18n="ag.channel.g">G</label>
+                <input type="range" id="ag-cb-gs" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-gs-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-bs" data-i18n="ag.channel.b">B</label>
+                <input type="range" id="ag-cb-bs" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-bs-val" class="ag-knob-val">0.00</span>
+              </div>
+            </div>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.balance.mids">Midtones</div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-rm" data-i18n="ag.channel.r">R</label>
+                <input type="range" id="ag-cb-rm" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-rm-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-gm" data-i18n="ag.channel.g">G</label>
+                <input type="range" id="ag-cb-gm" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-gm-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-bm" data-i18n="ag.channel.b">B</label>
+                <input type="range" id="ag-cb-bm" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-bm-val" class="ag-knob-val">0.00</span>
+              </div>
+            </div>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.balance.highlights">Highlights</div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-rh" data-i18n="ag.channel.r">R</label>
+                <input type="range" id="ag-cb-rh" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-rh-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-gh" data-i18n="ag.channel.g">G</label>
+                <input type="range" id="ag-cb-gh" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-gh-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cb-bh" data-i18n="ag.channel.b">B</label>
+                <input type="range" id="ag-cb-bh" min="-1" max="1" step="0.05" value="0" disabled data-i18n-title="ag.cb.title" title="Band color balance (−1…1): positive pushes the band toward this channel">
+                <span id="ag-cb-bh-val" class="ag-knob-val">0.00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ag-block">
+            <div class="ag-block-head" data-i18n="ag.mixer.head">Channel mixer</div>
+            <div class="ag-note" data-i18n="ag.mixer.hint">Nine gains (−2…2), row = OUTPUT channel: outR = rr·inR + rg·inG + rb·inB (the G and B rows follow the same shape). The alpha gains are deliberately absent — the opacity stage owns colorchannelmixer=aa.</div>
+            <label class="ag-comp-row"><input type="checkbox" id="ag-mixer-on"><span data-i18n="ag.mixer.on">Enable the channel mixer</span></label>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.mixer.out.r">R out</div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-rr" data-i18n="ag.mixer.in.r">in R</label>
+                <input type="range" id="ag-cm-rr" min="-2" max="2" step="0.05" value="1" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-rr-val" class="ag-knob-val">1.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-rg" data-i18n="ag.mixer.in.g">in G</label>
+                <input type="range" id="ag-cm-rg" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-rg-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-rb" data-i18n="ag.mixer.in.b">in B</label>
+                <input type="range" id="ag-cm-rb" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-rb-val" class="ag-knob-val">0.00</span>
+              </div>
+            </div>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.mixer.out.g">G out</div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-gr" data-i18n="ag.mixer.in.r">in R</label>
+                <input type="range" id="ag-cm-gr" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-gr-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-gg" data-i18n="ag.mixer.in.g">in G</label>
+                <input type="range" id="ag-cm-gg" min="-2" max="2" step="0.05" value="1" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-gg-val" class="ag-knob-val">1.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-gb" data-i18n="ag.mixer.in.b">in B</label>
+                <input type="range" id="ag-cm-gb" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-gb-val" class="ag-knob-val">0.00</span>
+              </div>
+            </div>
+            <div class="ag-group">
+              <div class="ag-group-label" data-i18n="ag.mixer.out.b">B out</div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-br" data-i18n="ag.mixer.in.r">in R</label>
+                <input type="range" id="ag-cm-br" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-br-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-bg" data-i18n="ag.mixer.in.g">in G</label>
+                <input type="range" id="ag-cm-bg" min="-2" max="2" step="0.05" value="0" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-bg-val" class="ag-knob-val">0.00</span>
+              </div>
+              <div class="ag-knob-row">
+                <label for="ag-cm-bb" data-i18n="ag.mixer.in.b">in B</label>
+                <input type="range" id="ag-cm-bb" min="-2" max="2" step="0.05" value="1" disabled data-i18n-title="ag.mixer.gain.title" title="Gain of this output channel from the input channel of the column (−2…2; 1 = unchanged diagonal)">
+                <span id="ag-cm-bb-val" class="ag-knob-val">1.00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="ag-block">
+            <div class="ag-block-head" data-i18n="ag.filter.head">Export filter (the reference)</div>
+            <div id="ag-filter-preview" class="ag-filter"></div>
+          </div>
+
+          <div id="ag-status" class="ag-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="ag-reset" class="mini pill" data-i18n="ag.reset" data-i18n-title="ag.reset.title" title="Re-seed the controls from the selected clip's current color data">↺ Reset</button>
+            <span class="tb-spacer"></span>
+            <button id="ag-apply" class="mini pill accent" data-i18n="ag.apply" data-i18n-title="ag.apply.title" title="Compose the advanced grade onto the selected clip (ONE undo step; the basic knobs + LUT are kept, grading forces on)">💧 Apply to clip</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

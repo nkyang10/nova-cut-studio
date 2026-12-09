@@ -3542,3 +3542,75 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .cm-note {
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
 }
+
+/* ===== Sprint 72B (task-125): Advanced Grading Controls GUI ===== */
+/* Namespaced .ag-* and appended at the END of this file (the S47/S69-B/
+   S70-B/S71-B collision-guard convention - the .sc-/.csc-/.lut-/.cm-*
+   namespaces belong to the scene-cut rows + the scopes card + the LUT browser
+   + the match card). No transitions/animations/keyframes (the S43/S67 motion
+   stance - the card repaints discretely per edit/apply). The card reuses the
+   house blocks (.card / .card-head / .beats-info / .mini pill(.accent) /
+   .acb-actions / .tb-spacer); only the target row, the section blocks, the
+   component rows, the curves point rows, the knob rows and the filter
+   readout are new. Every color rides the house tokens (no hardcoded hex, the
+   S69-B/S70-B/S71-B token stance); the ink tiers are the S46-audited
+   --nc-text-soft labels / --nc-text-muted notes; the filter line rides the
+   house mono stack (the ducking/match filter-preview precedent). */
+.ag-target { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+.ag-target-label {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px;
+}
+.ag-clip-name {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums;
+}
+.ag-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.ag-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.ag-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 2px;
+}
+.ag-curve-comp { margin-top: 8px; }
+.ag-comp-row {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; color: var(--nc-text);
+}
+.ag-comp-row input[type=checkbox] { accent-color: var(--nc-accent); }
+.ag-point-list { margin: 4px 0 2px 22px; }
+.ag-point-row { display: flex; align-items: center; gap: 6px; margin-top: 3px; }
+.ag-point-num {
+  width: 64px; background: var(--nc-surface); color: var(--nc-text);
+  border: 1px solid var(--nc-border); border-radius: var(--r-sm);
+  font-size: 11px; padding: 2px 4px; font-variant-numeric: tabular-nums;
+}
+.ag-point-num:focus { outline: none; border-color: var(--nc-accent); }
+.ag-point-del { flex: none; }
+.ag-group { margin-top: 8px; }
+.ag-group-label {
+  font-size: 10px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 2px;
+}
+.ag-knob-row { display: flex; align-items: center; gap: 8px; margin-top: 3px; }
+.ag-knob-row label {
+  flex: none; width: 44px; font-size: 11px; color: var(--nc-text);
+}
+.ag-knob-row input[type=range] { flex: 1; accent-color: var(--nc-accent); }
+.ag-knob-row input[type=range]:disabled { opacity: .45; }
+.ag-knob-val {
+  font-size: 11px; font-weight: 700; color: var(--nc-text);
+  font-variant-numeric: tabular-nums; flex: none;
+  min-width: 38px; text-align: right;
+}
+.ag-filter {
+  font-size: 10.5px; color: var(--nc-text-soft); margin-top: 4px;
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.ag-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}
