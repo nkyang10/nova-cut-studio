@@ -400,6 +400,27 @@
           <div id="template-empty" class="beats-info" data-i18n="template.empty">No templates yet — press 💾 Save as template to capture the current project's structure.</div>
         </div>
 
+        <!-- Sprint 58B (task-101): Automation Chains card - the S58-A chains
+             engine's library surface (renderer/js/chain.js, READ-ONLY this
+             sprint). SURFACE DECISION (documented): the LIBRARY rides the
+             Studio panel as a card (the S54-B macro-card / S56-B
+             template-card precedent) - a saved chain stays one click away
+             while the user edits; the BUILDER rides #chain-modal (the
+             S55-B/S57-B dialog precedent) - authoring is a focused session,
+             not a persistent panel. The rows are runtime-built; only the
+             fixed containers live here. #chain-state is t()-at-render
+             (dynamic library text), so it carries NO data-i18n attribute. -->
+        <div class="card" id="chain-card">
+          <div class="card-head" data-i18n="chain.title">🔗 Automation chains</div>
+          <div class="panel-hint" data-i18n="chain.hint">Compose recipe + preset steps into one deterministic chain: preview the composed patch (per-step plan + ops), then apply it as ONE undo step. A failing step refuses the whole chain — nothing partially applies. The library rides the app's chains.json file, never the .ncproj.</div>
+          <div class="macro-controls">
+            <button id="chain-build" class="mini pill" data-i18n="chain.build" data-i18n-title="chain.build.title" title="Compose an ordered recipe/preset chain with a live patch preview">🛠 Build chain…</button>
+            <span id="chain-state" class="macro-state" aria-live="polite"></span>
+          </div>
+          <div id="chain-list" class="macro-list" role="list"></div>
+          <div id="chain-empty" class="beats-info" data-i18n="chain.empty">No chains yet — press 🛠 Build chain… to compose recipe + preset steps into one previewed, one-undo chain.</div>
+        </div>
+
         <div class="card">
           <div class="card-head" data-i18n="studio.promo">✨ Promo helpers</div>
           <div class="promo-list">
@@ -1401,6 +1422,51 @@
       <button id="br-resume" class="tbtn hidden" data-i18n="batchrender.resume" data-i18n-title="batchrender.resume.title" aria-label="Resume remaining" title="Re-run the failed + skipped jobs (dependencies stay ahead of dependents)">↻ Resume remaining</button>
       <button id="br-stop" class="tbtn hidden" data-i18n="batchrender.stop" data-i18n-title="batchrender.stop.title" aria-label="Stop" title="Stop the run — the remaining jobs stay resumable">■ Stop</button>
       <button id="br-start" class="tbtn accent big" data-i18n="batchrender.start" data-i18n-title="batchrender.start.title" aria-label="Start batch" title="Plan the batch and start the unattended run">▶ Start batch</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= AUTOMATION CHAIN BUILDER (Sprint 58B): ordered steps -> composed patch preview -> ONE undo apply ======= -->
+<div id="chain-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="chain.modal.aria" aria-label="Chain builder">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="chain.modal.title">🔗 Chain builder</span> <button id="cb-close" class="mini close" data-i18n-aria="chain.close.aria" data-i18n-title="chain.close.title" aria-label="Close chain builder dialog" title="Close (Esc) — nothing applies until you press ▶ Apply chain">✕</button></div>
+    <div class="modal-body cb-body">
+      <div class="cb-left">
+        <div class="export-targets-head" data-i18n="chain.name.head">Chain</div>
+        <label class="fld wide" for="cb-name"><span data-i18n="chain.name.label">Name</span><input type="text" id="cb-name" spellcheck="false" maxlength="120" data-autofocus></label>
+        <label class="fld wide" for="cb-desc"><span data-i18n="chain.desc.label">Description</span><input type="text" id="cb-desc" spellcheck="false" maxlength="500"></label>
+        <div class="export-targets-head" id="lbl-cb-steps" data-i18n="chain.steps.head">Steps — applied in order</div>
+        <div class="cb-tools-row">
+          <button id="cb-add" class="mini pill" data-i18n="chain.step.add" data-i18n-title="chain.step.add.title" aria-label="Add a step" title="Append a step (recipe or preset) to the chain">＋ Add step</button>
+          <span id="cb-step-count" class="sh-fit-note" aria-live="polite"></span>
+        </div>
+        <!-- Step rows are JS-built (renderChainSteps): seq badge + recipe/preset
+             selector + ▲▼ reorder + 🗑 remove + the per-step params editor. -->
+        <div id="cb-steps" class="cb-steps" role="list" aria-labelledby="lbl-cb-steps"></div>
+        <div id="cb-steps-empty" class="beats-info" data-i18n="chain.steps.empty">No steps yet — ＋ Add step starts the chain.</div>
+        <div class="cb-policy-note" data-i18n="chain.policy.note">ABORT policy — if any step fails, the WHOLE chain refuses: nothing applies partially, nothing stays half-applied.</div>
+      </div>
+      <div class="cb-right">
+        <div class="export-targets-head" data-i18n="chain.preview.head">Patch preview</div>
+        <div id="cb-preview-meta" class="sh-fit-note" aria-live="polite"></div>
+        <!-- The composition refusal (chainToPatch ok:false - failedStep + errors,
+             or the unsupported-op boundary verdict) rides role="alert" like
+             #br-cycle-error. -->
+        <div id="cb-preview-error" class="eq-cycle-error hidden" role="alert"></div>
+        <!-- Plan rows are JS-built (cbRecompute): seq badge + kind chip + ref +
+             the op chips (unsupported ops badge red). -->
+        <div id="cb-plan" class="cb-plan" role="list"></div>
+        <div class="export-targets-head" data-i18n="chain.ops.head">Composed ops</div>
+        <!-- The exact patch.ops data APPLY feeds executeRecipe (step badge + op
+             + the frozen args JSON). -->
+        <div id="cb-ops" class="cb-ops"></div>
+        <div id="cb-warnings" class="export-summary" aria-live="polite"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="cb-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="cb-save" class="tbtn" data-i18n="chain.save" data-i18n-title="chain.save.title" aria-label="Save to chain library" title="Save this chain under its name (the library rides chains.json)">💾 Save to library</button>
+      <button id="cb-apply" class="tbtn accent big" data-i18n="chain.apply" data-i18n-title="chain.apply.title" aria-label="Apply chain" title="Apply the composed patch through the recipe execution path — ONE undo step">▶ Apply chain</button>
     </div>
   </div>
 </div>

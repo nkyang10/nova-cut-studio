@@ -21,7 +21,8 @@ import {
   addProtectedPause, removeProtectedPause, protectedPausesFor, // Sprint 29B (task-64): Auto Cut Review Flow
   setTrackAudioChain, getTrackAudioChain, clearTrackAudioChain, // Sprint 40B (task-79): per-track audio chain state (ONE history step each)
   saveCoverPlan, getCoverPlan, listCoverPlanIds, removeCoverPlan, // Sprint 41 (task-80 item 3): the plan-cover registry (Cover Studio save/load + Shorts 'plan' resolution)
-  replaceSegmentWithAudio // Sprint 47 (task-85): the destructive overdub segment-swap API (ONE history step)
+  replaceSegmentWithAudio, // Sprint 47 (task-85): the destructive overdub segment-swap API (ONE history step)
+  MIN_TRANSITION // Sprint 58B (task-101): the chain applier's transition mirror reads the store's own minimum
 } from './store.js';
 // S30-B: cuesToSrt dropped from this import - the ⬇ Export SRT path now rides
 // cuesToSrtProfiled. S41 (task-80 item 4): cuesToVtt dropped too - the ⬇
@@ -70,9 +71,16 @@ import * as macro from './macro.js';
 // through this namespace. Namespace import on purpose (the macro.js precedent):
 // the engine names are generic and the call sites say projectTemplate.X.
 import * as projectTemplate from './projectTemplate.js';
+// Sprint 58B (task-101): the S58-A automation-chains engine (READ-ONLY this
+// sprint) - the builder composes chains with buildChain, previews them with
+// chainToPatch and persists them with serializeChainLibrary/deserializeChainLibrary
+// through this namespace. Namespace import on purpose (the macro.js /
+// projectTemplate.js precedent): the engine names are generic and the call
+// sites say chainEngine.X.
+import * as chainEngine from './chain.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
-  BRAND_PALETTES,
+  BRAND_PALETTES, PRESET_IDS, // PRESET_IDS: the chain builder's preset-step selector (S58-B)
   presetIdFor, aspectLabel, getPreset, captionStyle, paletteById
 } from './presets.js';
 // Sprint 38B (task-77): snapClipBoundaries + beatCoverage are the pure GUI
@@ -232,6 +240,11 @@ import {
   BATCH_STATUSES, buildBatchRun, runBatch, runSummary, resumeFromFailure
 } from './batchRender.js';
 import { executeRecipe, BUILTIN_RECIPES } from './recipes.js';
+// Sprint 58B (task-101): RECIPE_FORMAT/RECIPE_VERSION wrap a composed chain
+// patch (patch.ops) into the recipe shape executeRecipe consumes - the chain
+// applier rides THE recipe execution path, ONE undo scope. (A second import
+// statement on purpose: the S55-B pin owns the line above byte-identically.)
+import { RECIPE_FORMAT, RECIPE_VERSION } from './recipes.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -3452,6 +3465,15 @@ function wireLocale() {
       renderBatchMapping();
       renderBatchNameFieldOptions(parseCsv(bsCsvText()).headers);
       bsRecompute();
+    }
+    // Sprint 58B (task-101): the chain card's rows + state text are t()-driven
+    // too; the open builder's step rows + preview re-render as well (the
+    // S55-B dialog precedent - the editor state survives in cbSteps).
+    renderChainList();
+    const cbModal = $('chain-modal');
+    if (cbModal && !cbModal.classList.contains('hidden')) {
+      renderChainSteps();
+      cbRecompute();
     }
     // Sprint 56B (task-99): the template card's rows + state text are
     // t()-driven JS-built DOM too - re-render them on locale switch.
@@ -11663,7 +11685,10 @@ const RENAME_COPY = {
   // keys ride the macro.* namespace - the task-45 rename.* drift guard owns
   // the documented rename key set.
   macroNew: { title: 'macro.new.title', label: 'macro.name.label' },
-  macro: { title: 'macro.rename.title', label: 'macro.name.label' }
+  macro: { title: 'macro.rename.title', label: 'macro.name.label' },
+  // Sprint 58B (task-101): the chain library renames an entry (the library
+  // key IS the name - serializeChainLibrary keys entries by name).
+  chain: { title: 'chain.rename.dialog.title', label: 'chain.rename.dialog.label' }
 };
 
 function openRenameDialog(mode, payload) {
@@ -11688,6 +11713,8 @@ function openRenameDialog(mode, payload) {
   // Sprint 54B (task-97): the macro modes cap at the engine's MACRO_NAME_MAX
   // (the pair above stays byte-identical - the task-45 pin owns that shape).
   if (mode === 'macroNew' || mode === 'macro') d.input.maxLength = MACRO_NAME_MAX_UI;
+  // Sprint 58B (task-101): the chain rename caps at CHAIN_LIMITS.name's mirror.
+  if (mode === 'chain') d.input.maxLength = CHAIN_NAME_MAX_UI;
   d.input.value = String((isMarker ? payload.label : payload.name) || '');
   d.root.classList.remove('hidden');
   // The S19-B focus manager moves focus to [data-autofocus] on open (next
@@ -11726,6 +11753,13 @@ function applyRenameDialog() {
   }
   if (d.mode === 'macro') {
     renameMacroEntry(d.targetId, next.slice(0, MACRO_NAME_MAX_UI));
+    closeRenameDialog();
+    return;
+  }
+  // Sprint 58B (task-101): chain renames the library entry (the key IS the
+  // name; renameChainEntry guards empties + collisions + persists).
+  if (d.mode === 'chain') {
+    renameChainEntry(d.targetId, next.slice(0, CHAIN_NAME_MAX_UI));
     closeRenameDialog();
     return;
   }
@@ -14504,6 +14538,8 @@ function openHelp() {
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
       [t('help.row.projtpl'), t('help.row.projtpl.keys')],
+      // Sprint 58B (task-101): Automation Chains GUI (ordered recipe/preset chains composed into ONE patch)
+      [t('help.row.chain'), t('help.row.chain.keys')],
       // Sprint 30B: subtitle export profiles + line-break preview (Captions tab)
       [t('help.row.subprofile'), t('help.row.subprofile.keys')],
       // Sprint 22: the transcript editor (word chips, selection delete, fillers)
@@ -17396,6 +17432,7 @@ function wireKeys() {
       $('find-modal').classList.add('hidden'); // Sprint 37B
       $('batch-modal').classList.add('hidden'); // Sprint 55B
       $('batchrender-modal').classList.add('hidden'); // Sprint 57B (hide only - an in-flight unattended run keeps going)
+      $('chain-modal').classList.add('hidden'); // Sprint 58B (the builder is a focused session - a sweep close discards nothing; the library is the persistence)
       $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
       $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
@@ -18434,6 +18471,1364 @@ function wireTemplateLibrary() {
   if (save) save.addEventListener('click', openTemplateSaveDialog);
 }
 
+// ---------- Sprint 58B (task-101): AUTOMATION CHAINS GUI ----------
+// The GUI half of the S58-A automation-chains engine (renderer/js/chain.js,
+// READ-ONLY this sprint): a CHAIN is an ordered recipe/preset workflow the
+// engine composes (chainToPatch) into a frozen, deterministic patch
+// { ops: [{step, op, args}], plan: [per-step preview] } - DATA only; the
+// engine NEVER touches the store. This section owns the three jobs the
+// engine header hands to S58-B.
+//
+//  1. PLACEMENT (house decision, documented): the CHAIN LIBRARY rides the
+//     Studio panel as a card (the S54-B macro-card / S56-B template-card
+//     precedent) - a saved chain stays one click away while the user edits.
+//     The CHAIN BUILDER rides a modal dialog (the S55-B/S57-B dialog
+//     precedent): authoring is a focused session (step list + params +
+//     preview), not a persistent panel; #chain-modal follows
+//     #batchrender-modal in index.html and its two-pane body mirrors the
+//     S57-B run-plan pane (builder left, patch preview right).
+//
+//  2. ONE UNDO SCOPE (deliverable 1): APPLY wraps the whole run in ONE
+//     pushHistory() (the S22/S47 bulk precedent) and feeds patch.ops through
+//     recipes.js executeRecipe(projectApi, recipe) - patch.ops wrapped in the
+//     recipe envelope - with a GUI projectApi whose run(op, args) is
+//     chainRunOp, the live applier below. The applier surface is
+//     HISTORY-FREE by contract: every op either rides a commit=false store
+//     mutator (props/mix/brand) or mutates state.project directly under the
+//     single history entry (the applyAutoCutPlan / S33-B multicam rebuild
+//     pattern - no per-mutator pushHistory). A failing op therefore cannot
+//     leave a partial undo stack: the refusal path undoes the ONE entry and
+//     restores the pre-apply snapshot exactly (the macro.js rollback
+//     contract; the future-stack residue is harmless - the next edit clears
+//     it, pushHistory empties the future stack).
+//
+//  3. ABORT POLICY SURFACED (FAILING_STEP_POLICY='abort'): the composed patch
+//     is previewed BEFORE applying (chainToPatch -> per-step plan + ops);
+//     ok:false refuses the WHOLE chain - the failedStep + errors surface
+//     (role="alert" banner, the #br-cycle-error precedent) and APPLY stays
+//     disabled. Mid-apply divergence (a well-formed op that no longer matches
+//     state) rolls back exactly - nothing half-applies. The ops the live
+//     applier cannot run (the documented boundary below) refuse the WHOLE
+//     chain BEFORE the first mutation - abort-consistent.
+//
+// ----------------------- THE APPLIER SURFACE (documented) ---------------------
+//  RUNNABLE (chainRunOp, history-free): preset, import, add, split, trim,
+//    move, props, transition, delete, subtitle-add, subtitle-import,
+//    subtitle-style, marker, brand, mix - each mirrors the CLI's
+//    runRecipeStep contract onto the live store (the S55-B batchPropsFanout
+//    field-map precedent for props; the recipeSubtitleStyleStep style-patch
+//    contract for subtitle-style; the store's own mutator bodies for the
+//    timeline surgery - mirrored WITHOUT their per-mutator pushHistory).
+//  UNSUPPORTED (refused before ANY mutation, CHAIN_UNSUPPORTED_OPS):
+//    autocut / filler-clean / shorts-materialize (their appliers own their
+//    own history contract + the ffmpeg/transcript/plan pipelines), and
+//    cover-generate / broll-suggest (read-only DELIVERABLE ops - they never
+//    write the project; the CLI returns data, a chain step has no project
+//    effect). A chain carrying any of them is refused WHOLE; the preview
+//    flags the offending steps and APPLY explains itself.
+//  NOOP (template-insert / scenes-info): executeRecipe skips them before
+//    projectApi.run (the engine's own v1-placeholder warnings ride).
+//
+// PERSISTENCE (documented choice): <userData>/chains.json - a dedicated file
+// read/written through the EXISTING userData IPC (window.api.readProject/
+// writeProject, the same pair the S56-B template library rides), so NO new
+// main.js/preload IPC was needed. Same rationale as templates.json: the
+// engine's serializeChainLibrary/deserializeChainLibrary operate on the whole
+// file text (ALL-OR-NOTHING), while ui-prefs is read-modify-WHOLE-file on
+// every unrelated prefs write. Write is STRICT (serializeChainLibrary refuses
+// a junk entry - the write never happens); read degrades an unreadable/
+// missing/corrupt file to an EMPTY library (the engine never half-loads - one
+// bad entry refuses the whole library, exactly as documented).
+
+const CHAINS_MAX = 64;           // mirrors TEMPLATES_MAX / MACROS_MAX (the card precedents)
+const CHAIN_NAME_MAX_UI = 120;   // mirrors CHAIN_LIMITS.name (the engine caps names itself)
+const CHAIN_DESC_MAX_UI = 500;   // mirrors CHAIN_LIMITS.description
+
+// The ops the live GUI applier cannot run inside the ONE undo scope
+// (documented boundary - a chain carrying any of them refuses WHOLE).
+const CHAIN_UNSUPPORTED_OPS = [
+  'autocut', 'filler-clean', 'shorts-materialize',
+  'cover-generate', 'broll-suggest'
+];
+
+// ---------- library state + persistence (chains.json via the userData IPC) ----------
+let chainLibrary = null; // { name: chain } map (mutable shell over the engine's frozen entries) or null (never loaded / unreadable)
+
+let chainLibPath = null;
+async function getChainLibraryPath() {
+  if (!chainLibPath) {
+    const ud = await window.api.userData();
+    chainLibPath = ud + '\\chains.json';
+  }
+  return chainLibPath;
+}
+
+async function loadChainLibrary() {
+  chainLibrary = null;
+  try {
+    const text = await window.api.readProject(await getChainLibraryPath());
+    // ALL-OR-NOTHING (the engine contract): one bad entry throws and the whole
+    // library refuses - the catch degrades to EMPTY (the templates.json
+    // precedent: an unreadable/missing file never blocks boot).
+    chainLibrary = Object.assign({}, chainEngine.deserializeChainLibrary(text));
+  } catch (e) {
+    chainLibrary = {}; // unreadable/missing/corrupt file: the library degrades to empty
+  }
+}
+
+async function persistChainLibrary() {
+  if (!chainLibrary) return false;
+  let json;
+  try {
+    json = chainEngine.serializeChainLibrary(chainLibrary); // STRICT write (refuses a junk entry)
+  } catch (e) {
+    toast(t('chain.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+  try {
+    await window.api.writeProject(await getChainLibraryPath(), json);
+    return true;
+  } catch (e) {
+    toast(t('chain.save.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+function chainListEntries() {
+  return chainLibrary && typeof chainLibrary === 'object'
+    ? Object.entries(chainLibrary).sort((a, b) => a[0].localeCompare(b[0]))
+    : [];
+}
+
+// The expanded-op count for the row preview (recipe steps fan out; a preset
+// step is ONE op - the engine's expansion contract, counted locally).
+function chainOpCount(chainDoc) {
+  let n = 0;
+  const steps = chainDoc && Array.isArray(chainDoc.steps) ? chainDoc.steps : [];
+  for (const s of steps) {
+    if (s && s.recipeId !== undefined) {
+      const rec = BUILTIN_RECIPES[s.recipeId];
+      n += (rec && Array.isArray(rec.steps) ? rec.steps.length : 1);
+    } else {
+      n += 1;
+    }
+  }
+  return n;
+}
+
+function buildChainRow(name, chainDoc) {
+  const row = document.createElement('div');
+  row.className = 'macro-row chain-row';
+  row.setAttribute('role', 'listitem'); // #chain-list is role="list"
+
+  const summary = chainEngine.chainSummary(chainDoc);
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = name;
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = t('chain.row.summary', { steps: summary.steps, ops: chainOpCount(chainDoc) });
+  info.append(nameEl, meta);
+  if (summary.description) {
+    const desc = document.createElement('span');
+    desc.className = 'template-row-desc'; // the S56-B description line chrome
+    desc.textContent = summary.description;
+    info.appendChild(desc);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  // ▶ Load opens the BUILDER with the chain loaded (the authoring surface);
+  // ✎ rename + 🗑 delete follow the house direct pattern (deleteMacroEntry:
+  // direct delete + toast, no confirm).
+  actions.appendChild(mkBtn(t('chain.load'), t('chain.load.title', { name }), () => openChainBuilder(chainDoc)));
+  actions.appendChild(mkBtn('✎', t('chain.rename.title', { name }), () => openRenameDialog('chain', { id: name, name })));
+  actions.appendChild(mkBtn('🗑', t('chain.delete.title', { name }), () => deleteChainEntry(name)));
+
+  row.append(info, actions);
+  return row;
+}
+
+function renderChainList() {
+  const host = $('chain-list');
+  const empty = $('chain-empty');
+  const stateEl = $('chain-state');
+  if (!host || !empty) return;
+  const entries = chainListEntries();
+  host.innerHTML = '';
+  empty.classList.toggle('hidden', entries.length > 0);
+  for (const [name, chainDoc] of entries) host.appendChild(buildChainRow(name, chainDoc));
+  if (stateEl) stateEl.textContent = t('chain.idle', { n: entries.length });
+}
+
+function renameChainEntry(oldName, name) {
+  if (!chainLibrary || typeof chainLibrary !== 'object') return;
+  const clean = String(name || '').trim().slice(0, CHAIN_NAME_MAX_UI);
+  if (!clean) { toast(t('rename.empty'), 'warn'); return; } // the dialog guards; belt-and-braces
+  if (clean === oldName) return;
+  if (Object.hasOwn(chainLibrary, clean)) {
+    toast(t('chain.rename.exists', { name: clean }), 'warn', 5200);
+    return;
+  }
+  const chainDoc = chainLibrary[oldName];
+  if (!chainDoc) return;
+  delete chainLibrary[oldName];
+  // the library key IS the name (serializeChainLibrary keys entries by name);
+  // the chain's own name field follows so the two never drift.
+  chainLibrary[clean] = chainDoc.name === clean ? chainDoc : { ...chainDoc, name: clean };
+  void persistChainLibrary();
+  renderChainList();
+  toast(t('chain.rename.done', { name: clean }), 'good');
+}
+
+function deleteChainEntry(name) {
+  // house pattern (deleteMacroEntry): direct delete + toast, no confirm
+  if (!chainLibrary || !Object.hasOwn(chainLibrary, name)) return;
+  delete chainLibrary[name];
+  void persistChainLibrary();
+  renderChainList();
+  toast(t('chain.deleted', { name }), 'info', 2200);
+}
+
+// ---------- the chain builder dialog (step list + params + patch preview) ----------
+// Session state: cbSteps = [{ kind: 'recipe'|'preset', id, rows: [{op,key,value}] (recipe
+// param overrides), pw/ph/pf: string (preset width/height/fps overrides) }];
+// cbLastPatch = the last chainToPatch verdict (preview + dev hook).
+let cbSteps = [];
+let cbLastPatch = null;
+let cbCanBuild = false;   // the current builder state builds a valid chain
+let cbApplying = false;   // the in-flight guard (house pattern)
+
+// A param override value rides as editable TEXT; the engine takes JSON values
+// (numbers/booleans/strings). Parse: JSON when it parses (5, true, "x"), else
+// the raw string (abc). Blank stays '' (the applier skips empty strings only
+// where the store allows - buildChain/validateChain own the arg contract).
+function cbParseValue(text) {
+  const s = String(text == null ? '' : text).trim();
+  if (!s) return '';
+  try { return JSON.parse(s); } catch { return s; }
+}
+function cbParamToText(v) {
+  return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+function cbStepSourceLabel(kind, id) {
+  if (kind === 'preset') return dataLabel('preset', id, 'label', id);
+  const rec = BUILTIN_RECIPES[id];
+  return rec && rec.name ? rec.name : id; // recipe names are the records' own product strings (the bsSources precedent)
+}
+
+function cbRenderStepParams(host, step) {
+  const wrap = document.createElement('div');
+  wrap.className = 'cb-step-params';
+  if (step.kind === 'preset') {
+    // preset params: width/height/fps overrides (blank = the preset default)
+    const row = document.createElement('div');
+    row.className = 'cb-preset-row';
+    const preset = getPreset(step.id);
+    const mk = (key, ariaKey, ph) => {
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.className = 'cb-preset-input';
+      input.setAttribute('aria-label', t(ariaKey));
+      input.title = t(ariaKey);
+      input.placeholder = ph;
+      input.value = step[key] || '';
+      input.addEventListener('input', () => { step[key] = input.value; cbRecompute(); });
+      return input;
+    };
+    row.append(
+      mk('pw', 'chain.params.width.aria', preset ? String(preset.width) : 'w'),
+      mk('ph', 'chain.params.height.aria', preset ? String(preset.height) : 'h'),
+      mk('pf', 'chain.params.fps.aria', preset && preset.fps > 0 ? String(preset.fps) : 'fps')
+    );
+    wrap.appendChild(row);
+  } else {
+    // recipe params: op-keyed arg-override rows (the engine's params contract)
+    const rec = BUILTIN_RECIPES[step.id];
+    const opNames = [...new Set(
+      (rec && Array.isArray(rec.steps) ? rec.steps : [])
+        .map(s => (s && typeof s.op === 'string') ? s.op : '')
+        .filter(op => op)
+    )];
+    const head = document.createElement('div');
+    head.className = 'cb-params-head';
+    const headLabel = document.createElement('span');
+    headLabel.className = 'cb-params-label';
+    headLabel.textContent = t('chain.params.head');
+    const addBtn = document.createElement('button');
+    addBtn.className = 'mini';
+    addBtn.type = 'button';
+    addBtn.textContent = t('chain.params.add');
+    addBtn.title = t('chain.params.add.title');
+    addBtn.addEventListener('click', () => {
+      step.rows.push({ op: opNames[0] || '', key: '', value: '' });
+      renderChainSteps();
+      cbRecompute();
+    });
+    head.append(headLabel, addBtn);
+    wrap.appendChild(head);
+    step.rows.forEach((r, ri) => {
+      const prow = document.createElement('div');
+      prow.className = 'cb-param-row';
+      const opSel = document.createElement('select');
+      opSel.className = 'cb-param-op';
+      opSel.setAttribute('aria-label', t('chain.params.op.aria', { n: ri + 1 }));
+      for (const op of opNames) {
+        const o = document.createElement('option');
+        o.value = op;
+        o.textContent = op;
+        opSel.appendChild(o);
+      }
+      opSel.value = opNames.includes(r.op) ? r.op : (opNames[0] || '');
+      r.op = opSel.value;
+      opSel.addEventListener('change', () => { r.op = opSel.value; cbRecompute(); });
+      const keyInput = document.createElement('input');
+      keyInput.type = 'text';
+      keyInput.className = 'cb-param-key';
+      keyInput.spellcheck = false;
+      keyInput.placeholder = t('chain.params.key.ph');
+      keyInput.setAttribute('aria-label', t('chain.params.op.aria', { n: ri + 1 }));
+      keyInput.value = r.key || '';
+      keyInput.addEventListener('input', () => { r.key = keyInput.value; cbRecompute(); });
+      const valInput = document.createElement('input');
+      valInput.type = 'text';
+      valInput.className = 'cb-param-value';
+      valInput.spellcheck = false;
+      valInput.placeholder = t('chain.params.value.ph');
+      valInput.setAttribute('aria-label', t('chain.params.value.aria', { n: ri + 1 }));
+      valInput.value = cbParamToText(r.value === undefined ? '' : r.value);
+      valInput.addEventListener('input', () => { r.value = valInput.value; cbRecompute(); });
+      const delBtn = document.createElement('button');
+      delBtn.className = 'mini';
+      delBtn.type = 'button';
+      delBtn.textContent = '🗑';
+      delBtn.title = t('chain.params.remove.title');
+      delBtn.setAttribute('aria-label', t('chain.params.remove.title'));
+      delBtn.addEventListener('click', () => {
+        step.rows.splice(ri, 1);
+        renderChainSteps();
+        cbRecompute();
+      });
+      prow.append(opSel, keyInput, valInput, delBtn);
+      wrap.appendChild(prow);
+    });
+  }
+  host.appendChild(wrap);
+}
+
+function renderChainSteps() {
+  const host = $('cb-steps');
+  const empty = $('cb-steps-empty');
+  const count = $('cb-step-count');
+  if (!host || !empty) return;
+  host.innerHTML = '';
+  empty.classList.toggle('hidden', cbSteps.length > 0);
+  if (count) count.textContent = t('chain.step.count', { n: cbSteps.length });
+  cbSteps.forEach((step, i) => {
+    const row = document.createElement('div');
+    row.className = 'cb-step-row';
+    row.setAttribute('role', 'listitem'); // #cb-steps is role="list"
+
+    const head = document.createElement('div');
+    head.className = 'cb-step-head';
+    const badge = document.createElement('span');
+    badge.className = 'bt-preview-order'; // the S55-B/S57-B seq badge chrome
+    badge.textContent = String(i + 1);
+    const sel = document.createElement('select');
+    sel.className = 'cb-step-select';
+    sel.setAttribute('aria-label', t('chain.step.select.aria', { n: i + 1 }));
+    const gRec = document.createElement('optgroup');
+    gRec.label = t('chain.step.recipe.group');
+    const gPre = document.createElement('optgroup');
+    gPre.label = t('chain.step.preset.group');
+    for (const [rid] of Object.entries(BUILTIN_RECIPES)) {
+      const o = document.createElement('option');
+      o.value = 'rec:' + rid;
+      o.textContent = cbStepSourceLabel('recipe', rid);
+      gRec.appendChild(o);
+    }
+    for (const pid of PRESET_IDS) {
+      const o = document.createElement('option');
+      o.value = 'pre:' + pid;
+      o.textContent = cbStepSourceLabel('preset', pid);
+      gPre.appendChild(o);
+    }
+    sel.append(gRec, gPre);
+    sel.value = (step.kind === 'preset' ? 'pre:' : 'rec:') + step.id;
+    sel.addEventListener('change', () => {
+      const ci = sel.value.indexOf(':');
+      const kind = sel.value.slice(0, ci) === 'pre' ? 'preset' : 'recipe';
+      const id = sel.value.slice(ci + 1);
+      if (step.kind === kind && step.id === id) return;
+      step.kind = kind;
+      step.id = id;
+      step.rows = []; // the override rows belong to the previous recipe's op set
+      step.pw = ''; step.ph = ''; step.pf = '';
+      renderChainSteps();
+      cbRecompute();
+    });
+    const mkBtn = (label, title, onClick, disabled) => {
+      const b = document.createElement('button');
+      b.className = 'mini';
+      b.type = 'button';
+      b.textContent = label;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.disabled = !!disabled;
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    head.append(
+      badge, sel,
+      mkBtn('▲', t('chain.step.up.title', { n: i + 1 }), () => cbMoveStep(i, -1), i === 0),
+      mkBtn('▼', t('chain.step.down.title', { n: i + 1 }), () => cbMoveStep(i, 1), i === cbSteps.length - 1),
+      mkBtn('🗑', t('chain.step.remove.title', { n: i + 1 }), () => cbRemoveStep(i))
+    );
+    row.append(head);
+    cbRenderStepParams(row, step);
+    host.appendChild(row);
+  });
+}
+
+function cbAddStep() {
+  if (cbSteps.length >= chainEngine.CHAIN_LIMITS.steps) {
+    toast(t('chain.steps.full', { max: chainEngine.CHAIN_LIMITS.steps }), 'warn', 5200);
+    return;
+  }
+  const firstRecipe = Object.keys(BUILTIN_RECIPES)[0] || '';
+  cbSteps.push({ kind: 'recipe', id: firstRecipe, rows: [], pw: '', ph: '', pf: '' });
+  renderChainSteps();
+  cbRecompute();
+}
+
+function cbRemoveStep(i) {
+  cbSteps.splice(i, 1);
+  renderChainSteps();
+  cbRecompute();
+}
+
+function cbMoveStep(i, delta) {
+  const j = i + delta;
+  if (j < 0 || j >= cbSteps.length) return;
+  const [step] = cbSteps.splice(i, 1);
+  cbSteps.splice(j, 0, step);
+  renderChainSteps();
+  cbRecompute();
+}
+
+// The builder state -> the engine chain. THROWS on junk (buildChain is the
+// strict constructor surface - the caller renders the message).
+function cbBuildChain() {
+  const steps = cbSteps.map(s => {
+    const step = {};
+    if (s.kind === 'preset') {
+      step.presetId = s.id;
+      const params = {};
+      if (String(s.pw || '').trim()) params.width = Number(s.pw);
+      if (String(s.ph || '').trim()) params.height = Number(s.ph);
+      if (String(s.pf || '').trim()) params.fps = Number(s.pf);
+      if (Object.keys(params).length) step.params = params;
+    } else {
+      step.recipeId = s.id;
+      const params = {};
+      for (const r of s.rows) {
+        const op = String(r.op || '');
+        const key = String(r.key || '').trim();
+        if (!op || !key) continue; // blank rows drop out (the engine owns the value contract)
+        if (!params[op]) params[op] = {};
+        params[op][key] = cbParseValue(r.value);
+      }
+      if (Object.keys(params).length) step.params = params;
+    }
+    return step;
+  });
+  const nameEl = $('cb-name');
+  const descEl = $('cb-desc');
+  const name = nameEl ? String(nameEl.value || '').trim() : '';
+  const description = descEl ? String(descEl.value || '').trim() : '';
+  const opts = {};
+  if (name) opts.name = name;
+  if (description) opts.description = description;
+  return chainEngine.buildChain(steps, opts);
+}
+
+// The unsupported-op verdict for a composed patch (the documented boundary):
+// the distinct op ids the live applier cannot run, in patch order.
+function chainUnsupportedOps(patch) {
+  const ops = patch && Array.isArray(patch.ops) ? patch.ops : [];
+  const out = [];
+  for (const o of ops) {
+    if (o && CHAIN_UNSUPPORTED_OPS.includes(o.op) && !out.includes(o.op)) out.push(o.op);
+  }
+  return out;
+}
+
+function cbWarnLine(host, text) {
+  const line = document.createElement('div');
+  line.className = 'cb-warn-line';
+  line.textContent = text;
+  host.appendChild(line);
+}
+
+// Live recompute: build -> compose -> preview (the S55-B bsRecompute pattern).
+// Every builder mutation (name/description/steps/params/kind) rides here.
+function cbRecompute() {
+  const metaEl = $('cb-preview-meta');
+  const errEl = $('cb-preview-error');
+  const planHost = $('cb-plan');
+  const opsHost = $('cb-ops');
+  const warnHost = $('cb-warnings');
+  if (!metaEl || !planHost || !opsHost) return;
+  planHost.innerHTML = '';
+  opsHost.innerHTML = '';
+  if (warnHost) warnHost.innerHTML = '';
+  if (errEl) { errEl.classList.add('hidden'); errEl.textContent = ''; }
+  cbCanBuild = false;
+  let res = null;
+  try {
+    const chain = cbBuildChain();
+    cbCanBuild = true;
+    // The default registry = BUILTIN_RECIPES (the GUI has no user-recipe
+    // surface; the engine's opts.recipes injection stays available).
+    res = chainEngine.chainToPatch(chain, state.project);
+  } catch (e) {
+    cbLastPatch = null;
+    metaEl.textContent = '';
+    if (errEl) {
+      errEl.textContent = t('chain.build.fail', { message: (e && e.message) || String(e) });
+      errEl.classList.remove('hidden');
+    }
+    cbWarnLine(opsHost, t('chain.ops.empty'));
+    cbUpdateApplyState();
+    return;
+  }
+  cbLastPatch = res;
+  const patch = res.ok ? res.patch : null;
+  const unsupported = patch ? chainUnsupportedOps(patch) : [];
+  if (metaEl) {
+    metaEl.textContent = patch
+      ? t('chain.preview.meta', { steps: patch.stepCount, ops: patch.ops.length, policy: patch.policy })
+      : '';
+  }
+  if (!res.ok) {
+    // ABORT policy surfaced (deliverable 1): the engine's errors name every
+    // failed step ("step N ..."); the banner refuses the whole chain.
+    if (errEl) {
+      errEl.textContent = t('chain.preview.refused', { errors: res.errors.join(' · ') });
+      errEl.classList.remove('hidden');
+    }
+    cbWarnLine(opsHost, t('chain.ops.empty'));
+  } else {
+    // The per-step plan preview (the engine's plan: kind/ref/name/opNames/overrides)
+    for (const p of patch.plan) {
+      const row = document.createElement('div');
+      const stepBad = Array.isArray(p.opNames) && p.opNames.some(op => CHAIN_UNSUPPORTED_OPS.includes(op));
+      row.className = 'cb-plan-row' + (stepBad ? ' bad' : '');
+      if (stepBad) row.title = t('chain.plan.unsupported.title');
+      const badge = document.createElement('span');
+      badge.className = 'bt-preview-order';
+      badge.textContent = String(p.index + 1);
+      const kind = document.createElement('span');
+      kind.className = 'bt-preview-chip';
+      kind.textContent = p.kind === 'preset' ? t('chain.plan.kind.preset') : t('chain.plan.kind.recipe');
+      const ref = document.createElement('span');
+      ref.className = 'cb-plan-ref';
+      ref.textContent = p.ref;
+      if (p.name && p.name !== p.ref) ref.title = p.name;
+      const chips = document.createElement('span');
+      chips.className = 'bt-preview-chips';
+      for (const op of (Array.isArray(p.opNames) ? p.opNames : [])) {
+        const chip = document.createElement('span');
+        chip.className = 'bt-preview-chip' + (CHAIN_UNSUPPORTED_OPS.includes(op) ? ' cb-chip-bad' : '');
+        chip.textContent = op;
+        chips.appendChild(chip);
+      }
+      if (p.overrides) {
+        const chip = document.createElement('span');
+        chip.className = 'bt-preview-chip bt-preview-param';
+        chip.textContent = t('chain.plan.overrides', { n: p.overrides });
+        chips.appendChild(chip);
+      }
+      row.append(badge, kind, ref, chips);
+      planHost.appendChild(row);
+    }
+    // The composed op list (patch.ops - the exact data APPLY feeds executeRecipe)
+    for (const o of patch.ops) {
+      const row = document.createElement('div');
+      row.className = 'cb-op-row';
+      const badge = document.createElement('span');
+      badge.className = 'cb-op-step';
+      badge.textContent = '#' + (o.step + 1);
+      const code = document.createElement('code');
+      code.textContent = o.op;
+      const args = document.createElement('span');
+      args.className = 'cb-op-args';
+      try { args.textContent = JSON.stringify(o.args); } catch { args.textContent = ''; }
+      row.append(badge, code, args);
+      opsHost.appendChild(row);
+    }
+    if (unsupported.length) {
+      if (errEl) {
+        errEl.textContent = t('chain.preview.unsupported', { ops: unsupported.join(', ') });
+        errEl.classList.remove('hidden');
+      }
+    }
+    for (const w of (Array.isArray(res.warnings) ? res.warnings : [])) {
+      if (warnHost) cbWarnLine(warnHost, t('batch.warnline', { w: String(w) })); // the S55-B warnline precedent
+    }
+  }
+  cbUpdateApplyState();
+}
+
+function cbUpdateApplyState() {
+  const apply = $('cb-apply');
+  const save = $('cb-save');
+  if (apply) {
+    const patch = cbLastPatch && cbLastPatch.ok ? cbLastPatch.patch : null;
+    apply.disabled = cbApplying || !patch || chainUnsupportedOps(patch).length > 0;
+  }
+  if (save) save.disabled = cbApplying || !cbCanBuild;
+}
+
+function openChainBuilder(chainDoc) {
+  if (!state.project) return;
+  // A library load maps the engine's canonical steps back onto the editor
+  // state (params ride as text rows / preset fields).
+  if (chainDoc && Array.isArray(chainDoc.steps) && chainDoc.steps.length) {
+    cbSteps = chainDoc.steps.map(s => {
+      const base = { rows: [], pw: '', ph: '', pf: '' };
+      if (s && s.recipeId !== undefined) {
+        base.kind = 'recipe';
+        base.id = s.recipeId;
+        const params = s.params && typeof s.params === 'object' ? s.params : {};
+        for (const [op, overrides] of Object.entries(params)) {
+          if (!overrides || typeof overrides !== 'object') continue;
+          for (const [key, value] of Object.entries(overrides)) {
+            base.rows.push({ op, key, value });
+          }
+        }
+      } else {
+        base.kind = 'preset';
+        base.id = (s && s.presetId !== undefined) ? s.presetId : PRESET_IDS[0];
+        const params = s && s.params && typeof s.params === 'object' ? s.params : {};
+        if (params.width !== undefined) base.pw = String(params.width);
+        if (params.height !== undefined) base.ph = String(params.height);
+        if (params.fps !== undefined) base.pf = String(params.fps);
+      }
+      return base;
+    });
+  } else {
+    cbSteps = [{ kind: 'recipe', id: Object.keys(BUILTIN_RECIPES)[0] || '', rows: [], pw: '', ph: '', pf: '' }];
+  }
+  const nameEl = $('cb-name');
+  const descEl = $('cb-desc');
+  if (nameEl) nameEl.value = chainDoc && typeof chainDoc.name === 'string' ? chainDoc.name : '';
+  if (descEl) descEl.value = chainDoc && typeof chainDoc.description === 'string' ? chainDoc.description : '';
+  renderChainSteps();
+  cbRecompute();
+  $('chain-modal').classList.remove('hidden');
+}
+
+function closeChainBuilder() {
+  const m = $('chain-modal');
+  if (m) m.classList.add('hidden');
+}
+
+// 💾 Save to library: the builder state -> a named chain entry. Same name =
+// overwrite (the cover-plans precedent: saving over an existing name replaces
+// it); a NEW name respects the CHAINS_MAX cap.
+async function saveChainToLibrary() {
+  const nameEl = $('cb-name');
+  const name = nameEl ? String(nameEl.value || '').trim() : '';
+  if (!name) { toast(t('chain.name.empty'), 'warn'); return; } // keep the dialog open
+  let chain;
+  try {
+    chain = cbBuildChain(); // STRICT: junk refuses with the engine's message
+  } catch (e) {
+    toast(t('chain.build.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return;
+  }
+  const lib = chainLibrary && typeof chainLibrary === 'object' ? chainLibrary : (chainLibrary = {});
+  const keys = Object.keys(lib);
+  if (!Object.hasOwn(lib, name) && keys.length >= CHAINS_MAX) {
+    toast(t('chain.library.full', { max: CHAINS_MAX }), 'warn', 5200);
+    return;
+  }
+  lib[name] = chain;
+  const ok = await persistChainLibrary();
+  if (!ok) {
+    // the write failed: the entry stays out (honest in-memory state)
+    if (keys.indexOf(name) < 0) delete lib[name];
+    return;
+  }
+  renderChainList();
+  toast(t('chain.saved', { name }), 'good', 5200);
+  setStatus(t('chain.saved.status', { name }));
+}
+
+// ---------- the live applier (chainRunOp - HISTORY-FREE by contract) ----------
+// Every op applies to state.project without pushing history: the ONE
+// pushHistory() in applyChain is the whole run's undo scope (documented at
+// the section header). Each branch mirrors the CLI's runRecipeStep contract
+// (cli.mjs) onto the live store; a refusal THROWS (executeRecipe captures it
+// as the failed step - the rollback path restores exactly).
+
+// Track resolution like the CLI: id -> name -> kind words; 'first' resolves
+// by the caller's kind preference (cmdAdd/pickTrack precedent).
+function chainResolveTrack(ref) {
+  const tracks = Array.isArray(state.project.tracks) ? state.project.tracks : [];
+  if (ref === undefined || ref === null || String(ref) === '') {
+    return { track: null, first: true };
+  }
+  const s = String(ref);
+  const track = getTrack(s)
+    || tracks.find(t => t && t.name === s)
+    || ((s === 'video' || s === 'audio') ? tracks.find(t => t && t.kind === s) : null);
+  return { track: track || null, first: false };
+}
+
+function chainResolveMedia(ref) {
+  const s = String(ref);
+  const media = Array.isArray(state.project.media) ? state.project.media : [];
+  return media.find(m => m && m.name === s) || getMedia(s) || null;
+}
+
+// Mirror of store.js rescaleProjectElements (PRIVATE to the store): the chain
+// applier applies the preset op history-free inside ONE undo scope, so the
+// frame-change rescale (titles/captions/watermark margins) rides here. If the
+// store's contract changes, both must change together (documented coupling).
+function chainRescaleFrame(oldW, oldH, newW, newH) {
+  const ow = Number(oldW), oh = Number(oldH), nw = Number(newW), nh = Number(newH);
+  if (!(ow > 0 && oh > 0 && nw > 0 && nh > 0)) return;
+  const sx = nw / ow, sy = nh / oh, s = Math.min(sx, sy);
+  if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6) return;
+  for (const track of state.project.tracks || []) {
+    for (const clip of track.clips || []) {
+      const title = clip.title;
+      if (title && title.on) {
+        title.x = Math.round((Number(title.x) || 0) * sx);
+        title.y = Math.round((Number(title.y) || 0) * sy);
+        title.size = Math.max(8, Math.round((Number(title.size) || 64) * s));
+      }
+      if (clip.transform && (clip.transform.x || clip.transform.y)) {
+        clip.transform.x = Math.round((Number(clip.transform.x) || 0) * sx);
+        clip.transform.y = Math.round((Number(clip.transform.y) || 0) * sy);
+      }
+    }
+  }
+  const st = state.project.subtitleStyle;
+  if (st) {
+    st.size = Math.max(8, Math.round((Number(st.size) || 48) * s));
+    st.bottom = Math.max(0, Math.round((Number(st.bottom) || 0) * sy));
+  }
+  const br = state.project.brand;
+  if (br) br.margin = Math.max(0, Math.round((Number(br.margin) || 0) * s));
+}
+
+// Detached-copy mirrors of the store's private chromaCopy/colorCopy (the
+// split-fragment contract: the nested bg/lut objects must never be shared).
+function chainChromaCopy(chroma) {
+  return chroma && typeof chroma === 'object'
+    ? { ...chroma, bg: { ...(chroma.bg || {}) } }
+    : null;
+}
+function chainColorCopy(color) {
+  if (!color || typeof color !== 'object' || Array.isArray(color)) return null;
+  const out = { ...color };
+  if (out.lut && typeof out.lut === 'object' && !Array.isArray(out.lut)) out.lut = { ...out.lut };
+  return out;
+}
+
+// The props field map (the CLI buildPropsPatch mirror - the S55-B
+// batchPropsFanout precedent): recipe kebab-case patch keys -> the [field,
+// value] pairs the appliers write. Returns { patch, bgMediaRef, fit, warnings }.
+function chainPropsPatch(args) {
+  const warnings = [];
+  const patch = [];
+  const num = (v) => Number(v);
+  if (args.speed !== undefined) { const v = num(args.speed); if (Number.isFinite(v) && v > 0) patch.push(['speed', v]); }
+  if (args.volume !== undefined) patch.push(['volume', num(args.volume)]);
+  if (args.opacity !== undefined) patch.push(['opacity', num(args.opacity)]);
+  if (args['fade-in'] !== undefined) patch.push(['fadeIn', num(args['fade-in'])]);
+  if (args['fade-out'] !== undefined) patch.push(['fadeOut', num(args['fade-out'])]);
+  if (args.scale !== undefined) patch.push(['transform.scale', num(args.scale)]);
+  if (args.rotation !== undefined) patch.push(['transform.rotation', num(args.rotation)]);
+  if (args.x !== undefined) patch.push(['transform.x', num(args.x)]);
+  if (args.y !== undefined) patch.push(['transform.y', num(args.y)]);
+  if (args.muted !== undefined) patch.push(['muted', !!args.muted]);
+  const titlePatch = {};
+  if (args.title !== undefined) titlePatch.text = String(args.title);
+  if (args['title-on'] !== undefined) titlePatch.on = !!args['title-on'];
+  if (args['title-size'] !== undefined) titlePatch.size = num(args['title-size']);
+  if (Object.keys(titlePatch).length) patch.push(['title', titlePatch]);
+  const chromaPatch = {};
+  if (args['chroma-on'] !== undefined) chromaPatch.on = !!args['chroma-on'];
+  if (args['chroma-color'] !== undefined) chromaPatch.color = String(args['chroma-color']);
+  if (args['chroma-similarity'] !== undefined) chromaPatch.similarity = num(args['chroma-similarity']);
+  if (args['chroma-blend'] !== undefined) chromaPatch.blend = num(args['chroma-blend']);
+  const bgPatch = {};
+  let bgMediaRef = null;
+  if (args['chroma-bg-media'] !== undefined) {
+    bgMediaRef = String(args['chroma-bg-media']);
+    if (bgMediaRef === 'none' || bgMediaRef === '') { bgPatch.type = 'none'; bgPatch.mediaId = null; }
+  }
+  if (args['chroma-bg-color'] !== undefined) { bgPatch.type = 'color'; bgPatch.color = String(args['chroma-bg-color']); }
+  if (bgMediaRef !== null && bgMediaRef !== 'none' && bgMediaRef !== '') {
+    const media = chainResolveMedia(bgMediaRef); // id or name (the engine pre-pass already resolved it)
+    if (media) { bgPatch.type = 'image'; bgPatch.mediaId = media.id; }
+    else { warnings.push(t('batch.props.bgmedia.missing', { ref: bgMediaRef })); bgPatch.type = 'none'; bgPatch.mediaId = null; }
+  }
+  if (Object.keys(bgPatch).length) chromaPatch.bg = bgPatch;
+  if (Object.keys(chromaPatch).length) patch.push(['chroma', chromaPatch]);
+  const fit = args.fit !== undefined ? String(args.fit) : null;
+  return { patch, bgMediaRef, fit, warnings };
+}
+
+// Write the props patch pairs onto ONE live clip (the batchPropsFanout field
+// writer, live-project edition).
+function chainPropsApplyToClip(clip, built) {
+  if (built.fit && FIT_IDS.includes(built.fit)) clip.fit = built.fit;
+  for (const [field, value] of built.patch) {
+    if (field.startsWith('transform.')) {
+      if (!clip.transform || typeof clip.transform !== 'object') clip.transform = { x: 0, y: 0, scale: 1, rotation: 0 };
+      clip.transform[field.slice(10)] = value;
+    } else if (field === 'title') {
+      if (!clip.title || typeof clip.title !== 'object') clip.title = { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' };
+      Object.assign(clip.title, value);
+    } else if (field === 'chroma') {
+      if (!clip.chroma || typeof clip.chroma !== 'object') {
+        clip.chroma = { on: false, color: '#00ff00', similarity: 0.3, blend: 0.1, bg: { type: 'none', color: '#000000', mediaId: null } };
+      }
+      for (const [k, v] of Object.entries(value)) {
+        if (k === 'bg' && v && typeof v === 'object') {
+          if (!clip.chroma.bg || typeof clip.chroma.bg !== 'object') clip.chroma.bg = { type: 'none', color: '#000000', mediaId: null };
+          Object.assign(clip.chroma.bg, v);
+        } else {
+          clip.chroma[k] = v;
+        }
+      }
+    } else {
+      clip[field] = value;
+    }
+  }
+}
+
+// ONE op of the composed patch against the LIVE project. Returns the step's
+// data (executeRecipe merges data.warnings into the run warnings) or THROWS
+// (the refusal the rollback path catches). HISTORY-FREE by contract.
+async function chainRunOp(op, args) {
+  const a = (args && typeof args === 'object') ? args : {};
+  switch (op) {
+    case 'preset': {
+      // name -> the preset's frame; explicit width/height/fps win (the recipe
+      // 'preset' op contract). The store's setProjectPreset/setProjectFormat
+      // each push their own history entry - the chain mirrors them
+      // history-free instead (the rescale mirror keeps the store contract).
+      let w = null, h = null, fps = null;
+      if (a.name !== undefined) {
+        const p = getPreset(String(a.name)); // the engine pre-pass guaranteed the id
+        if (!p) throw new Error(`preset "${a.name}" not found`);
+        w = p.width; h = p.height;
+        if (p.fps > 0) fps = p.fps;
+      }
+      if (a.width !== undefined) w = a.width;
+      if (a.height !== undefined) h = a.height;
+      if (a.fps !== undefined) fps = a.fps;
+      if (w === null || h === null) throw new Error('preset: needs a preset name or width+height');
+      chainRescaleFrame(state.project.width, state.project.height, w, h);
+      state.project.width = Math.round(clamp(Number(w), 2, 16384));
+      state.project.height = Math.round(clamp(Number(h), 2, 16384));
+      if (Number.isFinite(Number(fps)) && Number(fps) > 0) state.project.fps = clamp(Number(fps), 1, 240);
+      state.project.preset = presetIdFor(state.project.width, state.project.height);
+      emit('change'); emit('preset');
+      return { width: state.project.width, height: state.project.height, fps: state.project.fps };
+    }
+    case 'import': {
+      // The CLI's comma-joined contract arrives as files[]; each file rides
+      // the importMedia probe path (addMediaInfo is history-free).
+      const files = Array.isArray(a.files) ? a.files : [];
+      const added = [];
+      const warnings = [];
+      const normPath = (p) => String(p || '').replace(/[\\/]+/g, '/').toLowerCase();
+      for (const p of files) {
+        if (state.project.media.some(m => normPath(m.path) === normPath(p))) {
+          warnings.push(t('chain.import.dup', { path: String(p) }));
+          continue;
+        }
+        try {
+          const info = await window.api.probe(p);
+          const m = addMediaInfo(info);
+          added.push(m);
+          void generateThumb(m); // thumbnails are optional (the importMedia precedent)
+        } catch (e) {
+          warnings.push(t('chain.import.fail', { path: String(p), message: (e && e.message) || String(e) }));
+        }
+      }
+      if (added.length) {
+        emit('media');
+        renderMediaBin();
+        renderBrandPicker();
+      }
+      return { added: added.length, warnings };
+    }
+    case 'add': {
+      const media = chainResolveMedia(a.media);
+      if (!media) throw new Error(`media not found (by name or id): ${a.media}`);
+      const resolved = chainResolveTrack(a.track);
+      let track = resolved.track;
+      if (!track) {
+        // pickTrack 'first' fallback: the media's kind, else any track (the CLI contract)
+        const tracks = Array.isArray(state.project.tracks) ? state.project.tracks : [];
+        const kind = media.kind === 'audio' ? 'audio' : 'video';
+        track = tracks.find(t => t && t.kind === kind) || tracks[0] || null;
+      }
+      if (!track) throw new Error(`no suitable track for --track ${a.track || 'first'}`);
+      if (track.locked) throw new Error(`track "${track.name}" is locked`);
+      if (!compatible(track, media)) {
+        throw new Error(`media "${media.name}" (${media.kind}) is not compatible with track "${track.name}" (${track.kind})`);
+      }
+      const clip = makeClip(media, a.at); // makeClip is history-free (the store's own contract)
+      track.clips.push(clip);
+      reconcileTrack(track);
+      selectClip(clip.id);
+      emit('change');
+      return { clipId: clip.id, start: clip.start, trackName: track.name };
+    }
+    case 'split': {
+      // Mirror of store.splitClipAt WITHOUT its pushHistory (the fragment
+      // contract verbatim: the halves detach chroma/color, the keyframes
+      // remap at the boundary, the left keeps the original id).
+      const clip = getClip(String(a.clip));
+      if (!clip) throw new Error(`clip not found: ${a.clip}`);
+      const t0 = Number(a.at);
+      const media = getMedia(clip.mediaId);
+      if (!media) throw new Error(`clip ${clip.id} has no media`);
+      const local = (t0 - clip.start) * clip.speed;
+      if (local <= 0.05 || local >= clip.duration * clip.speed - 0.05) {
+        throw new Error(`split point ${t0}s is not strictly inside clip ${clip.id} (${clip.start}..${clipEnd(clip)})`);
+      }
+      const track = findClipTrack(clip.id);
+      const left = { ...clip, transform: { ...clip.transform }, title: { ...clip.title } };
+      const right = {
+        ...clip, id: uid(),
+        start: t0,
+        inPoint: clip.inPoint + local,
+        duration: clip.duration - (t0 - clip.start),
+        transform: { ...clip.transform }, title: { ...clip.title },
+        transition: null
+      };
+      const chromaL = chainChromaCopy(clip.chroma);
+      const chromaR = chainChromaCopy(clip.chroma);
+      if (chromaL) left.chroma = chromaL;
+      if (chromaR) right.chroma = chromaR;
+      const colorL = chainColorCopy(clip.color);
+      const colorR = chainColorCopy(clip.color);
+      if (colorL) left.color = colorL;
+      if (colorR) right.color = colorR;
+      if (Array.isArray(clip.keyframes)) {
+        const splitLocal = t0 - clip.start;
+        const keysLeft = [];
+        const keysRight = [];
+        for (const k of clip.keyframes) {
+          const kt = Number(k && k.t);
+          if (k && Number.isFinite(kt) && kt >= splitLocal) keysRight.push({ ...k, t: kt - splitLocal });
+          else keysLeft.push({ ...k });
+        }
+        left.keyframes = keysLeft;
+        right.keyframes = keysRight;
+      }
+      left.duration = t0 - clip.start;
+      left.transition = null;
+      const idx = track.clips.indexOf(clip);
+      track.clips.splice(idx, 1, left, right);
+      reconcileTrack(track);
+      selectClip(right.id);
+      emit('change');
+      return { newClipId: right.id, clipIds: [left.id, right.id] };
+    }
+    case 'trim': {
+      // Mirror of cmdTrim (moveClip + setClipDuration semantics, history-free)
+      const clip = getClip(String(a.clip));
+      if (!clip) throw new Error(`clip not found: ${a.clip}`);
+      const track = findClipTrack(clip.id);
+      if (!track || track.locked) throw new Error(`cannot trim a clip on a locked track`);
+      const start = Number(a.start);
+      const end = Number(a.end);
+      const dur = end - start;
+      if (!Number.isFinite(dur) || dur < 0.1) throw new Error(`trimmed duration would be ${dur}s (minimum 0.1s)`);
+      const media = getMedia(clip.mediaId);
+      clip.start = clamp(start, 0, media ? media.duration : Infinity); // moveClip's clamp
+      const maxDur = media ? (media.duration - clip.inPoint) / clip.speed : Infinity;
+      clip.duration = clamp(dur, Math.min(0.1, maxDur), maxDur); // setClipDuration's clamp
+      reconcileTrack(track);
+      emit('change');
+      return { clipId: clip.id, start: clip.start, duration: clip.duration };
+    }
+    case 'move': {
+      // Mirror of moveClip (history-free): clamp + optional track move + reconcile
+      const clip = getClip(String(a.clip));
+      if (!clip) throw new Error(`clip not found: ${a.clip}`);
+      const fromTrack = findClipTrack(clip.id);
+      if (!fromTrack) throw new Error(`clip ${clip.id} has no track`);
+      let toTrack = fromTrack;
+      if (a.track !== undefined && String(a.track) !== '') {
+        const resolved = chainResolveTrack(a.track);
+        const target = resolved.track;
+        if (!target) throw new Error(`track not found: ${a.track}`);
+        if (target.locked || fromTrack.locked) throw new Error(`track is locked`);
+        const media = getMedia(clip.mediaId);
+        if (!media || !compatible(target, media)) {
+          throw new Error(`media of clip ${clip.id} is not compatible with track "${target.name}" (${target.kind})`);
+        }
+        toTrack = target;
+      }
+      const media = getMedia(clip.mediaId);
+      clip.start = clamp(Number(a.to), 0, media ? media.duration : Infinity);
+      if (toTrack !== fromTrack) {
+        fromTrack.clips = fromTrack.clips.filter(c => c.id !== clip.id);
+        toTrack.clips.push(clip);
+        reconcileTrack(fromTrack);
+        reconcileTrack(toTrack);
+      } else {
+        reconcileTrack(fromTrack);
+      }
+      emit('change');
+      return { clipId: clip.id, start: clip.start, trackId: toTrack.id };
+    }
+    case 'props': {
+      // The CLI recipePropsStep contract on the live store: an explicit clip
+      // targets one clip; scope:"all" fans the patch over the target track's
+      // unlocked clips (recipeScopeTracks mirror). Locked tracks are skipped
+      // like every mutator (the batchPropsFanout precedent).
+      const built = chainPropsPatch(a);
+      const targets = [];
+      if (a.scope === 'all') {
+        const resolved = a.track !== undefined ? chainResolveTrack(a.track) : { track: null, first: true };
+        const tracks = !resolved.first && resolved.track
+          ? [resolved.track]
+          : (Array.isArray(state.project.tracks) ? state.project.tracks : []);
+        for (const tr of tracks) {
+          if (!tr) continue;
+          if (tr.locked) {
+            if (Array.isArray(tr.clips) && tr.clips.length) {
+              built.warnings.push(t('batch.props.lockedtrack', { name: tr.name || '' }));
+            }
+            continue;
+          }
+          for (const c of (Array.isArray(tr.clips) ? tr.clips : [])) targets.push(c);
+        }
+      } else {
+        const clip = getClip(String(a.clip));
+        if (!clip) throw new Error(`clip not found: ${a.clip}`);
+        const tr = findClipTrack(clip.id);
+        if (tr && tr.locked) built.warnings.push(t('batch.props.lockedtrack', { name: tr.name || '' }));
+        else targets.push(clip);
+      }
+      for (const clip of targets) chainPropsApplyToClip(clip, built);
+      emit('change');
+      return { applied: targets.length, warnings: built.warnings };
+    }
+    case 'transition': {
+      // Mirror of store.setTransition (history-free): the outgoing transition
+      // lives on the earlier clip; the following clip re-spaces.
+      const clip = getClip(String(a.clip));
+      if (!clip) throw new Error(`clip not found: ${a.clip}`);
+      const track = findClipTrack(clip.id);
+      if (!track) throw new Error(`clip ${clip.id} has no track`);
+      const clips = clipsSorted(track);
+      const idx = clips.findIndex(c => c.id === clip.id);
+      const next = idx >= 0 ? clips[idx + 1] : null;
+      const warnings = [];
+      if (!next) {
+        // last clip on the track: an outgoing transition is meaningless (the
+        // store's no-op policy - clear an existing one, never push history)
+        if (clip.transition) {
+          clip.transition = null;
+          reconcileTrack(track);
+          emit('change');
+        }
+        warnings.push(t('chain.transition.nonext', { clip: clip.id }));
+        return { applied: false, warnings };
+      }
+      const type = String(a.type);
+      if (!TRANSITION_LIST.includes(type)) throw new Error(`unknown transition type "${type}"`);
+      let requested = a.duration !== undefined ? Number(a.duration)
+        : (clip.transition && Number(clip.transition.duration)) || MIN_TRANSITION;
+      if (!Number.isFinite(requested) || requested <= 0) requested = MIN_TRANSITION;
+      if (track.locked) throw new Error(`track "${track.name}" is locked`);
+      if (a.duration !== undefined) {
+        next.start = Math.max(0, Math.max(clip.start, clipEnd(clip) - requested));
+      }
+      const overlap = clipEnd(clip) - next.start;
+      const maxDur = Math.min(overlap, clip.duration, next.duration);
+      if (!(maxDur > 0)) {
+        clip.transition = null;
+        reconcileTrack(track);
+        emit('change');
+        return { applied: false, warnings };
+      }
+      clip.transition = { type, duration: Math.min(requested, maxDur) };
+      reconcileTrack(track);
+      emit('change');
+      return { applied: !!clip.transition, warnings };
+    }
+    case 'delete': {
+      const clip = getClip(String(a.clip));
+      if (!clip) throw new Error(`clip not found: ${a.clip}`);
+      const track = findClipTrack(clip.id);
+      if (!track) throw new Error(`clip ${clip.id} has no track`);
+      if (track.locked) throw new Error(`track "${track.name}" is locked`);
+      track.clips = track.clips.filter(c => c.id !== clip.id);
+      if (state.selection.has(clip.id)) state.selection.delete(clip.id);
+      if (state.selectedTransition === clip.id) state.selectedTransition = null;
+      reconcileTrack(track);
+      emit('change'); emit('selection');
+      return { deleted: clip.id };
+    }
+    case 'subtitle-add': {
+      // Mirror of store.addSubtitleCue (history-free)
+      const start = Number(a.start) || 0;
+      state.project.subtitles.push({
+        id: uid(),
+        start,
+        end: Number(a.end) || (start + 3),
+        text: String(a.text || '')
+      });
+      emit('change');
+      return { added: 1 };
+    }
+    case 'subtitle-import': {
+      // The file rides the house text-read IPC; parseSubtitles owns the shapes.
+      const file = String(a.file || '');
+      if (!file) throw new Error('subtitle-import: needs a file');
+      let text = '';
+      try {
+        text = await window.api.readProject(file);
+      } catch (e) {
+        throw new Error(`could not read subtitle file "${file}"`);
+      }
+      const ext = /\.(srt|vtt|ass|ssa)$/i.exec(file);
+      const cues = parseSubtitles(text, ext ? ext[1].toLowerCase() : 'srt');
+      if (!Array.isArray(cues) || !cues.length) throw new Error(`no cues parsed from "${file}"`);
+      for (const c of cues) {
+        state.project.subtitles.push({ id: uid(), start: c.start, end: c.end, text: c.text });
+      }
+      state.project.subtitles.sort((x, y) => x.start - y.start);
+      emit('change');
+      return { imported: cues.length };
+    }
+    case 'subtitle-style': {
+      // Mirror of recipeSubtitleStyleStep: a known style id applies that
+      // style's patch fields (the GUI caption-style contract); explicit keys
+      // win; the style id lands last (applyCaptionStyle's order).
+      let patch = {};
+      if (a.style !== undefined) {
+        const st = CAPTION_STYLES.find(s => s && s.id === a.style);
+        if (!st) throw new Error(`invalid subtitle style "${a.style}" (expected ${CAPTION_STYLES.map(s => s.id).join('|')})`);
+        patch = { ...(st.patch || {}) };
+      }
+      const KEYS = [
+        ['size', 'size'], ['color', 'color'], ['bottom', 'bottom'], ['outline', 'outline'],
+        ['bg', 'bg'], ['bg-color', 'bgColor'], ['bg-opacity', 'bgOpacity'],
+        ['animation', 'animation'], ['uppercase', 'uppercase']
+      ];
+      for (const [flag, field] of KEYS) {
+        if (a[flag] !== undefined) patch[field] = a[flag];
+      }
+      Object.assign(state.project.subtitleStyle, patch);
+      if (a.style !== undefined) state.project.subtitleStyle.style = String(a.style);
+      emit('change');
+      return { style: state.project.subtitleStyle.style };
+    }
+    case 'marker': {
+      // Mirror of the marker store APIs (history-free), engine cross-rule:
+      // exactly one of add/rename/remove/clear (validateRecipe already checked).
+      const mk = Array.isArray(state.project.markers) ? state.project.markers : (state.project.markers = []);
+      if (a.clear === true) {
+        state.project.markers = [];
+        emit('change');
+        return { cleared: true };
+      }
+      if (a.add !== undefined) {
+        const marker = {
+          id: uid(),
+          time: Math.round(Math.max(0, Number(a.add) || 0) * 1000) / 1000,
+          label: String(a.label || '').slice(0, 120)
+        };
+        mk.push(marker);
+        mk.sort((x, y) => x.time - y.time);
+        emit('change');
+        return { id: marker.id };
+      }
+      if (a.rename !== undefined) {
+        const marker = mk.find(m => m.id === a.rename);
+        if (!marker) throw new Error(`marker not found: ${a.rename}`);
+        if (a.label !== undefined) marker.label = String(a.label).slice(0, 120);
+        emit('change');
+        return { id: marker.id };
+      }
+      if (a.remove !== undefined) {
+        const before = mk.length;
+        state.project.markers = mk.filter(m => m.id !== a.remove);
+        if (state.project.markers.length === before) throw new Error(`marker not found: ${a.remove}`);
+        emit('change');
+        return { removed: a.remove };
+      }
+      throw new Error('marker: needs exactly one of add/rename/remove/clear');
+    }
+    case 'brand': {
+      // kebab args -> the store's brand patch; 'none' is the documented
+      // sentinel (the engine pre-pass resolves every other media reference).
+      const patch = {};
+      if (a.on !== undefined) patch.on = !!a.on;
+      if (a.corner !== undefined) patch.corner = String(a.corner);
+      if (a.scale !== undefined) patch.scale = Number(a.scale);
+      if (a.opacity !== undefined) patch.opacity = Number(a.opacity);
+      if (a.margin !== undefined) patch.margin = Number(a.margin);
+      if (a.media !== undefined) {
+        const ref = String(a.media);
+        if (ref === 'none' || ref === '') {
+          patch.mediaId = null;
+        } else {
+          const m = chainResolveMedia(ref);
+          if (!m) throw new Error(`brand media not found (by name or id): ${ref}`);
+          patch.mediaId = m.id;
+        }
+      }
+      setBrand(patch, false); // commit=false: the chain's ONE history entry owns it
+      emit('change');
+      return { ok: true };
+    }
+    case 'mix': {
+      // kebab args -> the store's mix patch (noise-remove/voice-preset map).
+      const patch = {};
+      if (a.ducking !== undefined) patch.ducking = !!a.ducking;
+      if (a.loudnorm !== undefined) patch.loudnorm = !!a.loudnorm;
+      if (a.music !== undefined) patch.music = Number(a.music);
+      if (a.voice !== undefined) patch.voice = Number(a.voice);
+      if (a['noise-remove'] !== undefined) patch.noiseRemove = !!a['noise-remove'];
+      if (a['voice-preset'] !== undefined) {
+        patch.voicePreset = a['voice-preset'] === 'none' ? null : String(a['voice-preset']);
+      }
+      setMix(patch, false); // commit=false: the chain's ONE history entry owns it
+      emit('change');
+      return { ok: true };
+    }
+    default:
+      // executeRecipe only feeds validated ops; the unsupported set refuses
+      // BEFORE the run, so this is the defensive net.
+      throw new Error(`unknown op "${op}"`);
+  }
+}
+
+// ---------- APPLY: the composed patch through THE recipe execution path,
+// inside ONE undo scope (deliverable 1 + the ABORT-policy UX) ----------
+async function applyChain() {
+  if (cbApplying || !state.project) return;
+  cbRecompute(); // the freshest verdict (the dialog state is live)
+  const res = cbLastPatch;
+  if (!res || !res.ok || !res.patch) {
+    // ABORT policy surfaced: the engine refused the whole chain - toast the
+    // verdict (errors already ride the banner; the toast names the refusal).
+    toast(t('chain.apply.refused', { errors: (res && res.errors ? res.errors.join(' · ') : '') }), 'bad', 9000);
+    return;
+  }
+  const patch = res.patch;
+  const unsupported = chainUnsupportedOps(patch);
+  if (unsupported.length) {
+    // The documented applier boundary refuses the WHOLE chain BEFORE the
+    // first mutation - abort-consistent (nothing has been applied).
+    toast(t('chain.apply.unsupported', { ops: unsupported.join(', ') }), 'bad', 9000);
+    return;
+  }
+  cbApplying = true;
+  cbUpdateApplyState();
+  const before = JSON.stringify(state.project); // the rollback snapshot (the macro.js contract)
+  try {
+    pushHistory(); // ONE undo step for the whole chain (the S22/S47 bulk pattern)
+    // patch.ops ride THE recipe execution path: the composed ops wrapped in
+    // the recipe envelope executeRecipe consumes (step -> op/args verbatim).
+    const recipe = {
+      format: RECIPE_FORMAT,
+      version: RECIPE_VERSION,
+      name: patch.chainName || t('chain.unnamed'),
+      steps: patch.ops.map(o => ({ op: o.op, args: o.args }))
+    };
+    const projectApi = { run: async (op, args) => chainRunOp(op, args) };
+    const out = await executeRecipe(projectApi, recipe);
+    if (out.failedStep !== null && out.failedStep !== undefined) {
+      // ABORT: roll back EXACTLY - undo the ONE entry + restore the snapshot
+      // (the macro.js rollback contract; the future-stack residue is harmless
+      // and the next edit clears it). Nothing partial survives.
+      undo();
+      state.project = JSON.parse(before);
+      state.selection = new Set();
+      state.selectedTransition = null;
+      emit('change'); emit('selection');
+      const fail = Array.isArray(out.results) ? out.results[out.failedStep] : null;
+      toast(t('chain.apply.fail', {
+        step: out.failedStep + 1,
+        op: (fail && fail.op) || '?',
+        message: (fail && fail.error) || '?'
+      }), 'bad', 9000);
+      setStatus(t('chain.apply.fail.status'));
+      return;
+    }
+    emit('change');
+    for (const w of (Array.isArray(out.warnings) ? out.warnings : [])) {
+      toast(t('batch.warnline', { w: String(w) }), 'warn', 5200);
+    }
+    const name = patch.chainName || t('chain.unnamed');
+    toast(t('chain.apply.done', { name, ops: patch.ops.length }), 'good', 6000);
+    setStatus(t('chain.apply.done.status', { name, ops: patch.ops.length }));
+  } catch (e) {
+    // unexpected applier divergence: the same exact rollback (nothing
+    // half-applies - the engine's abort contract ends at the GUI boundary).
+    undo();
+    state.project = JSON.parse(before);
+    state.selection = new Set();
+    state.selectedTransition = null;
+    emit('change'); emit('selection');
+    toast(t('chain.apply.fail', { step: '?', op: '?', message: (e && e.message) || String(e) }), 'bad', 9000);
+    setStatus(t('chain.apply.fail.status'));
+  } finally {
+    cbApplying = false;
+    cbUpdateApplyState();
+  }
+}
+
+function wireChainLibrary() {
+  const build = $('chain-build');
+  if (build) build.addEventListener('click', () => openChainBuilder(null));
+  const close = $('cb-close');
+  if (close) close.addEventListener('click', closeChainBuilder);
+  const cancel = $('cb-cancel');
+  if (cancel) cancel.addEventListener('click', closeChainBuilder);
+  const add = $('cb-add');
+  if (add) add.addEventListener('click', cbAddStep);
+  const apply = $('cb-apply');
+  if (apply) apply.addEventListener('click', () => { void applyChain(); });
+  const save = $('cb-save');
+  if (save) save.addEventListener('click', () => { void saveChainToLibrary(); });
+  const nameEl = $('cb-name');
+  if (nameEl) nameEl.addEventListener('input', cbRecompute);
+  const descEl = $('cb-desc');
+  if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -18479,6 +19874,7 @@ async function boot() {
   wireAudioChainBuilder(); // Sprint 40B (task-79): Audio chain builder card (stage list + presets + bypass + preview + save/clear)
   wireMacroRecorder();  // Sprint 54B (task-97): macro recorder card (record/stop/replay + library rows)
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
+  wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -18529,6 +19925,11 @@ async function boot() {
   // BEFORE the first card render so the list paints loaded (LENIENT read: a
   // corrupt entry is skipped; an unreadable/missing file degrades to empty).
   try { await loadTemplateLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 58B (task-101): restore the chain library from <userData>/chains.json
+  // BEFORE the first card render so the list paints loaded (the engine's
+  // ALL-OR-NOTHING deserialize never half-loads; an unreadable/missing/corrupt
+  // file degrades to empty - the templates.json precedent).
+  try { await loadChainLibrary(); } catch (e) { /* library restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -18538,6 +19939,7 @@ async function boot() {
   updateTitle();
   renderMacroList(); // Sprint 54B: the macro card's list + idle state text
   renderTemplateList(); // Sprint 56B: the template card's list + library state text
+  renderChainList(); // Sprint 58B: the chain card's list + library state text
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -18725,7 +20127,29 @@ async function boot() {
       // engine stays a pure import; the GUI entry points ride here).
       openTemplateSaveDialog, closeTemplateSaveDialog, saveTemplateFromProject,
       newProjectFromTemplate, deleteTemplateEntry, TEMPLATES_MAX,
-      getTemplateLibrary: () => templateListEntries().map(x => ({ id: x.id, name: x.name }))
+      getTemplateLibrary: () => templateListEntries().map(x => ({ id: x.id, name: x.name })),
+      // Sprint 58B (task-101): automation chains GUI - the builder (open/close/
+      // add/remove/move/apply/save) + the library actions + session inspection
+      // for automation parity (the S58-A engine stays a pure import; the GUI
+      // entry points ride here). getChainPatch exposes the last composition
+      // verdict (ok/patch/errors/failedStep) like the plan-snapshot hooks.
+      openChainBuilder, closeChainBuilder, cbAddStep, cbRemoveStep, cbMoveStep,
+      applyChain, saveChainToLibrary, renameChainEntry, deleteChainEntry, CHAINS_MAX,
+      getChainLibrary: () => chainListEntries().map(([name, c]) => ({ name, steps: (c && Array.isArray(c.steps)) ? c.steps.length : 0 })),
+      getChainSession: () => ({
+        steps: cbSteps.map(s => ({ kind: s.kind, id: s.id, rows: s.rows.map(r => ({ op: r.op, key: r.key, value: r.value })) })),
+        name: $('cb-name') ? String($('cb-name').value || '') : '',
+        description: $('cb-desc') ? String($('cb-desc').value || '') : '',
+        patch: cbLastPatch ? {
+          ok: cbLastPatch.ok,
+          failedStep: cbLastPatch.failedStep,
+          errors: cbLastPatch.errors.slice(),
+          warnings: cbLastPatch.warnings.slice(),
+          ops: cbLastPatch.patch ? cbLastPatch.patch.ops.map(o => ({ step: o.step, op: o.op, args: o.args })) : null,
+          plan: cbLastPatch.patch ? cbLastPatch.patch.plan.map(p => ({ index: p.index, kind: p.kind, ref: p.ref, opNames: p.opNames.slice(), overrides: p.overrides })) : null
+        } : null
+      }),
+      getChainPatch: () => cbLastPatch
     };
   }
 }

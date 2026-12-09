@@ -3608,3 +3608,268 @@ test('S57-B: ?dev=1 hooks expose the batch render session for automation parity'
   assert.match(dev[1], /getBatchRenderPlan: \(\) => brLastPlan,/, 'the plan snapshot hook rides');
   assert.match(dev[1], /getBatchRenderResults: \(\) => \(brResults \? brResults\.slice\(\) : null\),/, 'the results hook rides');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 58B (task-101): Automation Chains GUI on top of the S58-A chains
+// engine (renderer/js/chain.js stays READ-ONLY): the Studio chain card, the
+// chain-builder dialog (ordered step list + params + composed-patch preview),
+// the ONE-undo apply through the recipe execution path, the surfaced ABORT
+// policy + the documented unsupported-op boundary, the chains.json library
+// persistence and the ?dev=1 hooks.
+// ---------------------------------------------------------------------------
+
+// The S58-B section slice: the app.js code between the section header and the
+// boot marker (the code-only half strips line comments so the history-free
+// assertions cannot be fooled by the documenting header).
+const s58Start = appJs.indexOf('---------- Sprint 58B (task-101): AUTOMATION CHAINS GUI ----------');
+const s58End = appJs.indexOf('// ---------- boot ----------');
+const s58Code = s58Start >= 0 && s58End > s58Start
+  ? appJs.slice(s58Start, s58End).replace(/\/\/.*$/gm, '')
+  : '';
+
+test('S58-B: the chain card + builder dialog ride the house placement', () => {
+  for (const id of [
+    'chain-card', 'chain-build', 'chain-state', 'chain-list', 'chain-empty',
+    'chain-modal', 'cb-close', 'cb-cancel', 'cb-add', 'cb-step-count',
+    'cb-steps', 'cb-steps-empty', 'cb-name', 'cb-desc', 'cb-preview-meta',
+    'cb-preview-error', 'cb-plan', 'cb-ops', 'cb-warnings', 'cb-save', 'cb-apply',
+    'lbl-cb-steps'
+  ]) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // the LIBRARY card rides the Studio panel after the template card (the
+  // S54-B/S56-B card precedents); the BUILDER dialog follows #batchrender-modal
+  // (the S55-B/S57-B dialog order)
+  const pv = html.indexOf('id="project-view"');
+  const tc = html.indexOf('id="template-card"');
+  const cc = html.indexOf('id="chain-card"');
+  const promo = html.indexOf('data-i18n="studio.promo"');
+  assert.ok(pv > 0 && tc > 0 && tc < cc && cc < promo, 'the chain card rides the Studio panel (template-card precedent)');
+  const brm = html.indexOf('id="batchrender-modal"');
+  const chm = html.indexOf('id="chain-modal"');
+  assert.ok(brm > 0 && chm > brm, 'the dialog follows #batchrender-modal');
+  // the list + state surfaces announce like the card precedents
+  assert.match(html, /id="chain-list" class="macro-list" role="list"/, 'the list announces as a list');
+  assert.match(html, /id="cb-steps" class="cb-steps" role="list"/, 'the step list announces as a list');
+  assert.match(html, /id="cb-plan" class="cb-plan" role="list"/, 'the plan preview announces as a list');
+  const stateTag = html.match(/<span id="chain-state"([^>]*)>/);
+  assert.ok(stateTag && !stateTag[1].includes('data-i18n='), '#chain-state is t()-at-render');
+  // the ABORT policy note rides the builder (deliverable 1: the policy is surfaced)
+  assert.match(html, /data-i18n="chain\.policy\.note"/, 'the policy note is extracted markup');
+  // the Esc sweep closes the dialog (the S57-B sweep line precedent)
+  assert.match(appJs, /\$\('chain-modal'\)\.classList\.add\('hidden'\); \/\/ Sprint 58B/, 'the Esc sweep closes the dialog');
+  // boot wiring + the engine imports
+  assert.match(appJs, /import \* as chainEngine from '\.\/chain\.js';/, 'the engine import must stand');
+  assert.match(appJs, /import \{ RECIPE_FORMAT, RECIPE_VERSION \} from '\.\/recipes\.js';/, 'the recipe envelope imports ride');
+  assert.match(appJs, /wireChainLibrary\(\);\s+\/\/ Sprint 58B \(task-101\)/, 'boot wires the card + dialog');
+  assert.match(css, /\.cb-body \{ display: grid; grid-template-columns: 1fr 1\.1fr; gap: 22px; \}/, 'the two-pane body mirrors the S57-B grid');
+  assert.match(css, /@media \(max-width: 900px\) \{ \.cb-body \{ grid-template-columns: 1fr; \} \}/, 'the body collapses on narrow windows');
+});
+
+test('S58-B: the step list - add/remove/reorder + the recipe/preset selector', () => {
+  assert.match(s58Code, /function cbAddStep\(\) \{/, 'the add-step action exists');
+  assert.match(s58Code, /if \(cbSteps\.length >= chainEngine\.CHAIN_LIMITS\.steps\) \{/, 'the add refuses at the engine step cap');
+  assert.match(s58Code, /toast\(t\('chain\.steps\.full', \{ max: chainEngine\.CHAIN_LIMITS\.steps \}\), 'warn', 5200\);/, 'the cap toast rides');
+  assert.match(s58Code, /cbSteps\.push\(\{ kind: 'recipe', id: firstRecipe, rows: \[\], pw: '', ph: '', pf: '' \}\);/, 'a new step starts as a recipe step');
+  assert.match(s58Code, /function cbRemoveStep\(i\) \{\r?\n\s*cbSteps\.splice\(i, 1\);/, 'remove splices the step out');
+  // reorder = splice-out + splice-in at j (the order is the chain contract)
+  assert.match(s58Code, /function cbMoveStep\(i, delta\) \{/, 'the move action exists');
+  assert.match(s58Code, /const \[step\] = cbSteps\.splice\(i, 1\);\r?\n\s*cbSteps\.splice\(j, 0, step\);/, 'reorder re-inserts at the new index');
+  // every row carries ▲/▼/🗑 (renderChainSteps builds them)
+  assert.match(s58Code, /mkBtn\('▲', t\('chain\.step\.up\.title', \{ n: i \+ 1 \}\), \(\) => cbMoveStep\(i, -1\), i === 0\)/, 'every row carries ▲');
+  assert.match(s58Code, /mkBtn\('▼', t\('chain\.step\.down\.title', \{ n: i \+ 1 \}\), \(\) => cbMoveStep\(i, 1\), i === cbSteps\.length - 1\)/, 'every row carries ▼');
+  assert.match(s58Code, /mkBtn\('🗑', t\('chain\.step\.remove\.title', \{ n: i \+ 1 \}\), \(\) => cbRemoveStep\(i\)\)/, 'every row carries 🗑');
+  // the selector is ONE select over both registries (Recipes + Presets optgroups)
+  assert.match(s58Code, /sel\.value = \(step\.kind === 'preset' \? 'pre:' : 'rec:'\) \+ step\.id;/, 'the selector value encodes kind + id');
+  assert.match(s58Code, /o\.value = 'rec:' \+ rid;/, 'recipe options ride BUILTIN_RECIPES');
+  assert.match(s58Code, /for \(const pid of PRESET_IDS\) \{/, 'preset options ride PRESET_IDS');
+  // a kind switch resets the params surface (the override rows belong to the
+  // previous recipe's op set - the comment documents it, the code resets it)
+  assert.match(s58Code, /step\.rows = \[\];/, 'the params surface resets on a kind switch');
+  // recipe param overrides: op-keyed rows (the engine's params contract)
+  assert.match(s58Code, /step\.rows\.push\(\{ op: opNames\[0\] \|\| '', key: '', value: '' \}\);/, 'an override row appends');
+  // preset params: width/height/fps overrides (blank = preset default)
+  assert.match(s58Code, /mk\('pw', 'chain\.params\.width\.aria'/, 'the preset width override rides');
+  // the builder state -> the engine chain (buildChain is the strict constructor)
+  assert.match(s58Code, /function cbBuildChain\(\) \{/, 'the chain builder exists');
+  assert.match(s58Code, /return chainEngine\.buildChain\(steps, opts\);/, 'the builder rides buildChain');
+});
+
+test('S58-B: the patch preview - chainToPatch plan + ops + warnings, recomputed live', () => {
+  assert.match(s58Code, /function cbRecompute\(\) \{/, 'the live recompute exists');
+  // compose: build -> chainToPatch (the default registry = BUILTIN_RECIPES)
+  assert.match(s58Code, /const chain = cbBuildChain\(\);/, 'the recompute builds the chain');
+  assert.match(s58Code, /res = chainEngine\.chainToPatch\(chain, state\.project\);/, 'the recompute composes against the live project');
+  // the per-step plan preview (the engine's plan: kind/ref/name/opNames/overrides)
+  assert.match(s58Code, /for \(const p of patch\.plan\) \{/, 'the plan rows ride patch.plan');
+  assert.match(s58Code, /p\.opNames\.some\(op => CHAIN_UNSUPPORTED_OPS\.includes\(op\)\)/, 'the plan flags unsupported steps');
+  assert.match(s58Code, /chip\.textContent = t\('chain\.plan\.overrides', \{ n: p\.overrides \}\);/, 'override counts ride the plan chips');
+  // the composed op list (patch.ops - the exact data APPLY feeds executeRecipe)
+  assert.match(s58Code, /for \(const o of patch\.ops\) \{/, 'the op rows ride patch.ops');
+  assert.match(s58Code, /badge\.textContent = '#' \+ \(o\.step \+ 1\);/, 'every op row carries its chain step');
+  // the meta line counts steps + ops + the engine's policy
+  assert.match(s58Code, /t\('chain\.preview\.meta', \{ steps: patch\.stepCount, ops: patch\.ops\.length, policy: patch\.policy \}\)/, 'the meta counts steps/ops/policy');
+  // the refusal verdict rides role="alert" (the #br-cycle-error precedent)
+  assert.match(html, /id="cb-preview-error" class="eq-cycle-error hidden" role="alert"/, 'the refusal banner announces');
+  assert.match(s58Code, /errEl\.textContent = t\('chain\.preview\.refused', \{ errors: res\.errors\.join\(' · '\) \}\);/, 'the engine errors surface verbatim');
+  // engine warnings ride the S55-B warnline precedent
+  assert.match(s58Code, /cbWarnLine\(warnHost, t\('batch\.warnline', \{ w: String\(w\) \}\)\);/, 'warnings ride the house line');
+  // every builder mutation recomputes (name/desc inputs + step mutations)
+  assert.match(appJs, /if \(nameEl\) nameEl\.addEventListener\('input', cbRecompute\);/, 'the name input recomputes');
+  assert.match(appJs, /if \(descEl\) descEl\.addEventListener\('input', cbRecompute\);/, 'the description input recomputes');
+  assert.match(s58Code, /function cbMoveStep\(i, delta\) \{\r?\n(?:[^\r\n]*\r?\n)*?\s*cbRecompute\(\);\r?\n\}/, 'reorder recomputes');
+});
+
+test('S58-B: APPLY - the composed patch rides executeRecipe inside ONE undo scope', () => {
+  // the section header documents the one-undo contract
+  assert.match(appJs, /ONE UNDO SCOPE \(deliverable 1\)/, 'the one-undo contract is documented');
+  // the refusal guards run BEFORE the history push (abort-consistent)
+  assert.match(s58Code, /if \(!res \|\| !res\.ok \|\| !res\.patch\) \{/, 'a refused composition never applies');
+  const unsupIdx = s58Code.indexOf('const unsupported = chainUnsupportedOps(patch);');
+  const histIdx = s58Code.indexOf('pushHistory();');
+  assert.ok(unsupIdx >= 0 && histIdx > unsupIdx, 'the unsupported-op refusal precedes the history push');
+  // ONE pushHistory wraps the whole run (the S22/S47 bulk pattern)
+  assert.match(appJs, /pushHistory\(\); \/\/ ONE undo step for the whole chain \(the S22\/S47 bulk pattern\)/, 'the run pushes ONE history entry');
+  // patch.ops ride THE recipe execution path: the ops wrapped in the recipe envelope
+  assert.match(s58Code, /format: RECIPE_FORMAT,/, 'the envelope carries RECIPE_FORMAT');
+  assert.match(s58Code, /version: RECIPE_VERSION,/, 'the envelope carries RECIPE_VERSION');
+  assert.match(s58Code, /steps: patch\.ops\.map\(o => \(\{ op: o\.op, args: o\.args \}\)\)/, 'patch.ops feed the recipe steps verbatim');
+  assert.match(s58Code, /const projectApi = \{ run: async \(op, args\) => chainRunOp\(op, args\) \};/, 'the GUI project-api rides chainRunOp');
+  assert.match(s58Code, /const out = await executeRecipe\(projectApi, recipe\);/, 'the run rides executeRecipe');
+  // the applier surface is HISTORY-FREE by contract (the code-only slice: no
+  // pushHistory call anywhere inside chainRunOp's section)
+  assert.ok(s58Code.length > 1000, 'the S58-B section slice must stand');
+  const runStart = s58Code.indexOf('async function chainRunOp(op, args) {');
+  const applyStart = s58Code.indexOf('async function applyChain() {');
+  assert.ok(runStart >= 0 && applyStart > runStart, 'chainRunOp precedes applyChain');
+  const runCode = s58Code.slice(runStart, applyStart);
+  assert.ok(!/pushHistory\(\)/.test(runCode), 'the applier never pushes history (ONE undo scope holds)');
+  // commit=false mutators ride where they exist (props/mix/brand)
+  assert.match(runCode, /setBrand\(patch, false\);/, 'brand rides setBrand commit=false');
+  assert.match(runCode, /setMix\(patch, false\);/, 'mix rides setMix commit=false');
+  // the timeline surgery mirrors the store contracts history-free
+  assert.match(runCode, /const clip = makeClip\(media, a\.at\);/, 'add mirrors addClipToTrack with makeClip');
+  assert.match(runCode, /reconcileTrack\(track\);\r?\n\s*selectClip\(right\.id\);\r?\n\s*emit\('change'\);\r?\n\s*return \{ newClipId: right\.id/, 'split mirrors splitClipAt (reconcile + select)');
+  // the runnable surface covers the CLI recipe op set minus the documented boundary
+  for (const op of ['preset', 'import', 'add', 'split', 'trim', 'move', 'props', 'transition', 'delete', 'subtitle-add', 'subtitle-import', 'subtitle-style', 'marker', 'brand', 'mix']) {
+    assert.match(runCode, new RegExp(`case '${op}': \\{`), `the applier runs the ${op} op`);
+  }
+  // APPLY disables while a refusal/unsupported verdict stands (the preview gates it)
+  assert.match(s58Code, /apply\.disabled = cbApplying \|\| !patch \|\| chainUnsupportedOps\(patch\)\.length > 0;/, 'the unsupported verdict disables APPLY');
+  assert.match(s58Code, /save\.disabled = cbApplying \|\| !cbCanBuild;/, 'save needs a buildable chain');
+});
+
+test('S58-B: the ABORT policy - failedStep + errors toast, exact rollback, nothing partial', () => {
+  assert.match(appJs, /ABORT POLICY SURFACED \(FAILING_STEP_POLICY='abort'\)/, 'the abort policy is documented');
+  // the rollback snapshot rides the macro.js contract
+  assert.match(s58Code, /const before = JSON\.stringify\(state\.project\);/, 'the pre-apply snapshot exists');
+  // mid-apply failure: undo the ONE entry + restore the snapshot exactly
+  assert.match(s58Code, /if \(out\.failedStep !== null && out\.failedStep !== undefined\) \{/, 'the failed step is detected');
+  assert.match(s58Code, /undo\(\);\r?\n\s*state\.project = JSON\.parse\(before\);\r?\n\s*state\.selection = new Set\(\);/, 'the rollback undoes + restores exactly');
+  // the refusal toast names the failed step + op + message
+  assert.match(s58Code, /toast\(t\('chain\.apply\.fail', \{\r?\n\s*step: out\.failedStep \+ 1,\r?\n\s*op: \(fail && fail\.op\) \|\| '\?',\r?\n\s*message: \(fail && fail\.error\) \|\| '\?'\r?\n\s*\}\), 'bad', 9000\);/, 'the fail toast names step/op/message');
+  assert.match(s58Code, /setStatus\(t\('chain\.apply\.fail\.status'\)\);/, 'the status bar reports the refusal');
+  // the catch path (unexpected divergence) rolls back the same way
+  assert.match(appJs, /\/\/ unexpected applier divergence: the same exact rollback/, 'the catch path rolls back exactly');
+  // the refused-composition path toasts without ever touching history
+  assert.match(s58Code, /toast\(t\('chain\.apply\.refused', \{ errors: \(res && res\.errors \? res\.errors\.join\(' · '\) : ''\) \}\), 'bad', 9000\);/, 'the refusal toast rides');
+  // the unsupported-op boundary refuses the WHOLE chain before the first mutation
+  assert.match(appJs, /const CHAIN_UNSUPPORTED_OPS = \[/, 'the boundary set is declared');
+  assert.match(appJs, /'autocut', 'filler-clean', 'shorts-materialize',/, 'the pipeline ops are the boundary');
+  assert.match(appJs, /'cover-generate', 'broll-suggest'/, 'the read-only deliverable ops are the boundary');
+  assert.match(appJs, /UNSUPPORTED \(refused before ANY mutation, CHAIN_UNSUPPORTED_OPS\)/, 'the boundary is documented');
+  assert.match(s58Code, /toast\(t\('chain\.apply\.unsupported', \{ ops: unsupported\.join\(', '\) \}\), 'bad', 9000\);/, 'the unsupported toast names the ops');
+  // the engine's own abort contract is never contradicted: the applier refuses
+  // via throws (executeRecipe captures them as the failed step)
+  assert.match(s58Code, /throw new Error\(`unknown op "\$\{op\}"`\)/, 'the defensive net throws');
+});
+
+test('S58-B: the library - chains.json via the EXISTING userData IPC + strict/all-or-nothing', () => {
+  // the documented choice: a dedicated userData file (the S56-B precedent)
+  assert.match(appJs, /PERSISTENCE \(documented choice\): <userData>\/chains\.json/, 'the persistence choice is documented');
+  assert.match(s58Code, /chainLibPath = ud \+ '\\\\chains\.json';/, 'the library is a dedicated userData file');
+  assert.match(s58Code, /window\.api\.readProject\(await getChainLibraryPath\(\)\)/, 'read rides the existing readProject IPC');
+  assert.match(s58Code, /window\.api\.writeProject\(await getChainLibraryPath\(\), json\)/, 'write rides the existing writeProject IPC');
+  // the engine owns the shapes: strict write / all-or-nothing load
+  assert.match(s58Code, /chainEngine\.serializeChainLibrary\(chainLibrary\);/, 'persist rides serializeChainLibrary (strict)');
+  assert.match(s58Code, /chainEngine\.deserializeChainLibrary\(text\)/, 'load rides deserializeChainLibrary');
+  assert.match(appJs, /ALL-OR-NOTHING \(the engine contract\)/, 'the all-or-nothing contract is documented');
+  assert.match(appJs, /the engine never half-loads - one\r?\n\/\/ bad entry refuses the whole library/, 'the load refusal is documented');
+  // boot restore before the first render + the list paint (the loadMacroLibrary precedent)
+  assert.match(appJs, /try \{ await loadChainLibrary\(\); \} catch \(e\) \{ \/\* library restore must never block boot \*\/ \}/, 'boot restores the library');
+  assert.match(appJs, /renderChainList\(\); \/\/ Sprint 58B: the chain card's list \+ library state text/, 'boot paints the list');
+  // the locale switch re-renders the rows + the open builder (the S55-B precedent)
+  assert.match(appJs, /renderChainList\(\);\r?\n\s*const cbModal = \$\('chain-modal'\);/, 'the locale switch re-renders the chain list');
+  // row actions: ▶ Load (into the builder) + ✎ rename + 🗑 delete (house direct pattern)
+  assert.match(s58Code, /actions\.appendChild\(mkBtn\(t\('chain\.load'\), t\('chain\.load\.title', \{ name \}\), \(\) => openChainBuilder\(chainDoc\)\)\);/, 'every row carries ▶ Load');
+  assert.match(s58Code, /actions\.appendChild\(mkBtn\('✎', t\('chain\.rename\.title', \{ name \}\), \(\) => openRenameDialog\('chain', \{ id: name, name \}\)\)\);/, 'every row carries ✎ rename');
+  assert.match(s58Code, /actions\.appendChild\(mkBtn\('🗑', t\('chain\.delete\.title', \{ name \}\), \(\) => deleteChainEntry\(name\)\)\);/, 'every row carries 🗑 delete');
+  assert.match(s58Code, /delete chainLibrary\[name\];\r?\n\s*void persistChainLibrary\(\);\r?\n\s*renderChainList\(\);\r?\n\s*toast\(t\('chain\.deleted'/, 'delete is the house direct pattern');
+  // the rename rides the rename dialog's chain mode (the key IS the name)
+  assert.match(appJs, /chain: \{ title: 'chain\.rename\.dialog\.title', label: 'chain\.rename\.dialog\.label' \}/, 'the chain mode rides RENAME_COPY');
+  assert.match(appJs, /if \(mode === 'chain'\) d\.input\.maxLength = CHAIN_NAME_MAX_UI;/, 'the rename input caps at the engine mirror');
+  assert.match(appJs, /if \(d\.mode === 'chain'\) \{\r?\n\s*renameChainEntry\(d\.targetId, next\.slice\(0, CHAIN_NAME_MAX_UI\)\);/, 'the chain confirm renames');
+  assert.match(s58Code, /if \(Object\.hasOwn\(chainLibrary, clean\)\) \{/, 'the rename guards collisions');
+  // save: cap on NEW names + same-name overwrite (the cover-plans precedent)
+  assert.match(s58Code, /const CHAINS_MAX = 64;/, 'the cap mirrors the card precedents');
+  assert.match(s58Code, /if \(!Object\.hasOwn\(lib, name\) && keys\.length >= CHAINS_MAX\) \{/, 'a new name respects the cap');
+  assert.match(appJs, /Same name =\r?\n\/\/ overwrite \(the cover-plans precedent/, 'the overwrite semantics are documented');
+  assert.match(appJs, /toast\(t\('chain\.name\.empty'\), 'warn'\); return; \} \/\/ keep the dialog open/, 'an empty name keeps the dialog open');
+  // the load maps the engine's canonical steps back onto the editor state
+  assert.match(s58Code, /if \(chainDoc && Array\.isArray\(chainDoc\.steps\) && chainDoc\.steps\.length\) \{/, 'the builder loads a library chain');
+  assert.match(s58Code, /base\.kind = 'recipe';\r?\n\s*base\.id = s\.recipeId;/, 'recipe steps map back');
+  assert.match(s58Code, /base\.kind = 'preset';/, 'preset steps map back');
+});
+
+test('S58-B: i18n - the chain keys resolve in BOTH catalogs + help row + README bullet', () => {
+  const keys = [
+    'chain.title', 'chain.hint', 'chain.build', 'chain.build.title', 'chain.idle',
+    'chain.empty', 'chain.row.summary', 'chain.load', 'chain.load.title',
+    'chain.rename.title', 'chain.delete.title', 'chain.saved', 'chain.saved.status',
+    'chain.deleted', 'chain.rename.done', 'chain.rename.exists',
+    'chain.rename.dialog.title', 'chain.rename.dialog.label', 'chain.library.full',
+    'chain.name.empty', 'chain.build.fail', 'chain.save.fail', 'chain.modal.aria',
+    'chain.modal.title', 'chain.close.aria', 'chain.close.title', 'chain.name.head',
+    'chain.name.label', 'chain.desc.label', 'chain.steps.head', 'chain.step.add',
+    'chain.step.add.title', 'chain.step.count', 'chain.steps.empty', 'chain.steps.full',
+    'chain.step.select.aria', 'chain.step.recipe.group', 'chain.step.preset.group',
+    'chain.step.up.title', 'chain.step.down.title', 'chain.step.remove.title',
+    'chain.params.head', 'chain.params.add', 'chain.params.add.title',
+    'chain.params.op.aria', 'chain.params.key.ph', 'chain.params.value.ph',
+    'chain.params.value.aria', 'chain.params.remove.title', 'chain.params.width.aria',
+    'chain.params.height.aria', 'chain.params.fps.aria', 'chain.policy.note',
+    'chain.preview.head', 'chain.preview.meta', 'chain.preview.refused',
+    'chain.preview.unsupported', 'chain.ops.head', 'chain.ops.empty',
+    'chain.plan.kind.recipe', 'chain.plan.kind.preset', 'chain.plan.overrides',
+    'chain.plan.unsupported.title', 'chain.apply', 'chain.apply.title',
+    'chain.save', 'chain.save.title', 'chain.apply.done', 'chain.apply.done.status',
+    'chain.apply.fail', 'chain.apply.fail.status', 'chain.apply.refused',
+    'chain.apply.unsupported', 'chain.unnamed', 'chain.import.dup',
+    'chain.import.fail', 'chain.transition.nonext',
+    'help.row.chain', 'help.row.chain.keys'
+  ];
+  for (const k of keys) {
+    // each key appears in both the en and the zh-CN catalog blocks
+    const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
+    assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
+  }
+  // the zh side is natural product Chinese, not a copy of the English
+  assert.match(i18nJs, /'chain\.apply': '▶ 应用链'/);
+  assert.match(i18nJs, /'chain\.build': '🛠 构建链…'/);
+  assert.match(i18nJs, /'chain\.row\.summary': '\{steps\} 步 · \{ops\} 个操作'/);
+  assert.notEqual(i18nJs.match(/'chain\.title': '([^']+)'/g)[1], "'chain.title': '🔗 Automation chains'");
+  // the help modal grows the chain row
+  assert.match(appJs, /\[t\('help\.row\.chain'\), t\('help\.row\.chain\.keys'\)\]/, 'the help row is wired');
+  // the README documents the feature
+  assert.match(readmeMd, /Automation chains \(S58-B\)/, 'the README bullet stands');
+});
+
+test('S58-B: ?dev=1 hooks expose the builder + library session for automation parity', () => {
+  const dev = appJs.match(/window\.__novacut = \{([\s\S]*?)\n    \};/);
+  assert.ok(dev, 'the __novacut block not found');
+  assert.match(dev[1], /openChainBuilder, closeChainBuilder, cbAddStep, cbRemoveStep, cbMoveStep,/, 'the builder entry points ride');
+  assert.match(dev[1], /applyChain, saveChainToLibrary, renameChainEntry, deleteChainEntry, CHAINS_MAX,/, 'the library actions ride');
+  assert.match(dev[1], /getChainLibrary: \(\) => chainListEntries\(\)\.map\(\(\[name, c\]\) => \(\{ name, steps:/, 'the library read hook rides');
+  assert.match(dev[1], /getChainSession: \(\) => \(\{/, 'the session-state hook rides');
+  assert.match(dev[1], /getChainPatch: \(\) => cbLastPatch/, 'the composition-verdict hook rides');
+});
