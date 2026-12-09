@@ -324,3 +324,192 @@ test('video specs compose with the S8 queue settings shape (exporter/app convent
   // job.name is a filesystem-safe slug (the S24 targetName convention)
   for (const j of jobs) assert.match(j.name, /^[A-Za-z0-9._-]+$/);
 });
+
+// =====================================================================
+// Sprint 31B (task-69) - the GUI-side pure helpers appended to
+// publishpack.js. Same hermetic contract as everything above: no DOM, no
+// ffmpeg, no file side effects, deterministic, inputs never mutated.
+// =====================================================================
+
+// ---------------------------------------------------------------- groups
+
+test('S31-B: packTargetGroups buckets every target exactly once, canonically', () => {
+  const g = pp.packTargetGroups();
+  assert.deepEqual(Object.keys(g), ['masters', 'verticals', 'subs']);
+  assert.deepEqual(g.masters, ['master4k', 'master1080']);
+  assert.deepEqual(g.verticals, ['vertical916', 'vertical1080']);
+  assert.deepEqual(g.subs, ['subsSrt', 'subsVtt', 'subsBurned']);
+  const all = [...g.masters, ...g.verticals, ...g.subs];
+  assert.equal(new Set(all).size, ALL_IDS.length, 'every target appears exactly once');
+  for (const id of all) assert.ok(pp.PACK_TARGETS[id], `${id} is a registry id`);
+  // determinism: repeated calls are deep-equal (fresh objects, same shape)
+  assert.deepEqual(pp.packTargetGroups(), g);
+});
+
+// ---------------------------------------------------------------- prefix
+
+test('S31-B: packDefaultPrefix slugifies the project name (engine rules)', () => {
+  assert.equal(pp.packDefaultPrefix({ name: 'My Weekly Show' }), 'my-weekly-show');
+  assert.equal(pp.packDefaultPrefix({ name: 'a<b>:c|d' }), 'a-b-c-d', 'illegal chars become "-"');
+  assert.equal(pp.packDefaultPrefix({ name: '   ' }), 'project', 'blank falls back');
+  assert.equal(pp.packDefaultPrefix({}), 'project', 'nameless falls back');
+  assert.equal(pp.packDefaultPrefix(null), 'project', 'junk project falls back');
+  assert.equal(pp.packDefaultPrefix('junk'), 'project');
+  // the GUI default and the engine default agree: feeding the prefix back
+  // through publishPackPlan reproduces the same slug
+  const { jobs } = pp.publishPackPlan(synthProject(), {
+    targets: ['master4k'],
+    naming: { prefix: pp.packDefaultPrefix(synthProject()) }
+  });
+  assert.equal(jobs[0].name, 'my-weekly-show-master4k');
+});
+
+// ---------------------------------------------------------------- target lists
+
+test('S31-B: packSanitizeTargetList filters junk, dedupes, keeps order', () => {
+  assert.deepEqual(
+    pp.packSanitizeTargetList(['subsSrt', 'nope', 'master4k', 'subsSrt', 42, null, ' vertical916 ', '']),
+    ['subsSrt', 'master4k', 'vertical916'], // trim + registry filter + dedupe
+  );
+  assert.deepEqual(pp.packSanitizeTargetList('master4k'), [], 'non-array -> []');
+  assert.deepEqual(pp.packSanitizeTargetList(null), []);
+  assert.deepEqual(pp.packSanitizeTargetList([]), []);
+});
+
+test('S31-B: packCustomPresetNormalize normalizes or rejects persisted presets', () => {
+  const ok = pp.packCustomPresetNormalize({ name: '  My Drop  ', targets: ['master4k', 'subsSrt', 'master4k'] });
+  assert.deepEqual(ok, { name: 'My Drop', targets: ['master4k', 'subsSrt'] });
+  // unnamed is allowed (the GUI labels it 'Custom') but junk targets are not
+  const unnamed = pp.packCustomPresetNormalize({ targets: ['vertical916'] });
+  assert.deepEqual(unnamed, { name: '', targets: ['vertical916'] });
+  assert.equal(pp.packCustomPresetNormalize({ name: 'x', targets: ['nope', 42] }), null, 'no valid target -> null');
+  assert.equal(pp.packCustomPresetNormalize({ targets: [] }), null);
+  assert.equal(pp.packCustomPresetNormalize(null), null);
+  assert.equal(pp.packCustomPresetNormalize('junk'), null);
+  // long names are capped, the list survives a round trip through prefs JSON
+  const long = pp.packCustomPresetNormalize({ name: 'n'.repeat(80), targets: ['subsSrt'] });
+  assert.equal(long.name.length, 40);
+  assert.deepEqual(JSON.parse(JSON.stringify(long)), long);
+});
+
+// ---------------------------------------------------------------- queue settings
+
+test('S31-B: packVideoQueueSettings maps the S31-A composition contract exactly', () => {
+  const { jobs } = pp.publishPackPlan(synthProject(), {
+    targets: ['master4k', 'master1080', 'vertical916'],
+    naming: { prefix: 'ep12' }
+  });
+  const byId = Object.fromEntries(jobs.map(j => [j.targetId, j]));
+  const opts = { fps: 30, loudnorm: true, ducking: false, format: 'mp4', encoder: 'h264_nvenc', encoderPreset: 'p4' };
+  const v4k = pp.packVideoQueueSettings(byId.master4k, opts);
+  assert.deepEqual(v4k, {
+    format: 'mp4', quality: 'high', loudnorm: true, ducking: false,
+    fps: 30, encoder: 'h264_nvenc', encoderPreset: 'p4',
+    width: 3840, height: 2160, fitOverride: null // masters carry no fit
+  });
+  const v916 = pp.packVideoQueueSettings(byId.vertical916, opts);
+  assert.equal(v916.width, 1080);
+  assert.equal(v916.height, 1920);
+  assert.equal(v916.fitOverride, 'blur', 'spec.fit rides as fitOverride');
+  // quality 'high' is the CRF 18 default the exporter's crfMap resolves
+  assert.equal(v916.quality, 'high');
+  // fps/encoder are OPTIONAL queue-time supplies: absent -> keys omitted
+  const lean = pp.packVideoQueueSettings(byId.master1080, { loudnorm: false });
+  assert.equal('fps' in lean, false);
+  assert.equal('encoder' in lean, false);
+  assert.equal(lean.fitOverride, null);
+  assert.equal(lean.quality, 'high');
+  // defaults: junk opts still produce a valid settings object
+  const junk = pp.packVideoQueueSettings(byId.master1080, 'junk');
+  assert.equal(junk.format, 'mp4');
+  assert.equal(junk.loudnorm, false);
+  assert.equal(junk.ducking, false);
+});
+
+test('S31-B: packVideoQueueSettings rejects subs/burn-in jobs and junk', () => {
+  const { jobs } = pp.publishPackPlan(synthProject(), { targets: ['subsSrt', 'subsVtt', 'subsBurned'] });
+  const byId = Object.fromEntries(jobs.map(j => [j.targetId, j]));
+  assert.equal(pp.packVideoQueueSettings(byId.subsSrt, {}), null, 'subs file job -> null');
+  assert.equal(pp.packVideoQueueSettings(byId.subsBurned, {}), null, 'burn-in job -> null');
+  assert.equal(pp.packVideoQueueSettings(null, {}), null);
+  assert.equal(pp.packVideoQueueSettings({ name: 'x' }, {}), null, 'no spec -> null');
+  assert.equal(pp.packVideoQueueSettings({ spec: { width: 'big' } }, {}), null, 'non-finite geometry -> null');
+});
+
+test('S31-B: packBurnInQueueSettings maps the burn-in render (no geometry keys)', () => {
+  const { jobs } = pp.publishPackPlan(synthProject(), { targets: ['subsBurned'], subtitleProfile: 'reelsBurned' });
+  const burn = jobs[0];
+  const s = pp.packBurnInQueueSettings(burn, { fps: 24, loudnorm: true });
+  // The burn-in job is a QUEUE video render of the project's own frame: the
+  // engine's subsBurned spec carries no geometry, so width/height/fitOverride
+  // must NOT appear (the exporter falls back to the project frame).
+  assert.equal('width' in s, false);
+  assert.equal('height' in s, false);
+  assert.equal('fitOverride' in s, false);
+  assert.equal(s.quality, 'high', 'burn-in renders ride the CRF 18 default');
+  assert.equal(s.fps, 24);
+  assert.equal(s.loudnorm, true);
+  assert.equal(s.ducking, false);
+  assert.equal(s.format, 'mp4');
+  // every other job kind is rejected
+  const { jobs: vjobs } = pp.publishPackPlan(synthProject(), { targets: ['master1080', 'subsSrt'] });
+  assert.equal(pp.packBurnInQueueSettings(vjobs[0], {}), null, 'video job -> null');
+  assert.equal(pp.packBurnInQueueSettings(vjobs[1], {}), null, 'plain subs job -> null');
+  assert.equal(pp.packBurnInQueueSettings(null, {}), null);
+});
+
+test('S31-B: queue settings compose with the enqueueExports job shape', () => {
+  // The S8 queue accepts { label, path, settings }; assert the full spec the
+  // GUI builds carries every key enqueueExports/buildExportArgs consume.
+  const { jobs } = pp.publishPackPlan(synthProject(), { targets: ['master1080', 'vertical916', 'subsBurned'] });
+  const video = jobs.filter(j => pp.PACK_TARGETS[j.targetId].kind === 'video');
+  const burn = jobs.find(j => j.spec.burnIn === true);
+  for (const j of video) {
+    const settings = pp.packVideoQueueSettings(j, { fps: 30, format: 'mp4' });
+    assert.ok(Number.isFinite(settings.width) && settings.width > 0);
+    assert.ok(Number.isFinite(settings.height) && settings.height > 0);
+    assert.ok(Number.isFinite(settings.fps) && settings.fps > 0);
+    assert.equal(typeof settings.quality, 'string');
+    assert.ok(settings.fitOverride === null || typeof settings.fitOverride === 'string');
+  }
+  const burnSettings = pp.packBurnInQueueSettings(burn, { fps: 30, format: 'mp4' });
+  assert.ok(Number.isFinite(burnSettings.fps));
+});
+
+// ---------------------------------------------------------------- batch paths
+
+test('S31-B: packBatchPaths composes dir + name + ext per job', () => {
+  const jobs = [
+    { name: 'show-master4k' }, { name: 'show-master1080' }, { name: 'show-vertical916' }
+  ];
+  assert.deepEqual(
+    pp.packBatchPaths(jobs, { dir: 'C:\\out', ext: 'mp4' }),
+    ['C:\\out\\show-master4k.mp4', 'C:\\out\\show-master1080.mp4', 'C:\\out\\show-vertical916.mp4']
+  );
+  // sep defaults from the dir shape; explicit sep wins
+  assert.equal(pp.packBatchPaths(jobs.slice(0, 1), { dir: '/tmp/pack' })[0], '/tmp/pack/show-master4k.mp4');
+  assert.equal(pp.packBatchPaths(jobs.slice(0, 1), { dir: 'C:\\x', sep: '/' })[0], 'C:\\x/show-master4k.mp4');
+  // no dir -> bare relative name; leading dots stripped from ext; junk jobs
+  assert.equal(pp.packBatchPaths(jobs.slice(0, 1), {})[0], 'show-master4k.mp4');
+  assert.equal(pp.packBatchPaths(jobs.slice(0, 1), { ext: '.mov' })[0], 'show-master4k.mov');
+  assert.equal(pp.packBatchPaths([{ name: '' }, null, 42], { dir: 'd', ext: 'mp4' }).join('|'),
+    'd/pack-job.mp4|d/pack-job.mp4|d/pack-job.mp4');
+  assert.deepEqual(pp.packBatchPaths(null, { dir: 'd' }), []);
+});
+
+// ---------------------------------------------------------------- determinism + purity
+
+test('S31-B: the appended helpers are deterministic and pure over frozen inputs', () => {
+  const jobs = pp.publishPackPlan(synthProject(), { targets: ['master4k', 'subsBurned'] }).jobs;
+  const frozenJobs = deepFreeze(jobs);
+  const before = JSON.stringify(frozenJobs);
+  const a = pp.packVideoQueueSettings(frozenJobs[0], deepFreeze({ fps: 30 }));
+  const b = pp.packVideoQueueSettings(frozenJobs[0], { fps: 30 });
+  assert.deepEqual(a, b, 'deterministic');
+  assert.equal(JSON.stringify(frozenJobs), before, 'inputs unchanged');
+  a.width = 1; // returned objects are fresh
+  assert.equal(pp.packVideoQueueSettings(frozenJobs[0], { fps: 30 }).width, 3840);
+  // groups/prefix/sanitize are stable across calls
+  assert.deepEqual(pp.packTargetGroups(), pp.packTargetGroups());
+  assert.equal(pp.packDefaultPrefix({ name: 'Show' }), 'show');
+});

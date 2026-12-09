@@ -2264,3 +2264,55 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .mc-drift-actions { display: flex; gap: 7px; margin-top: 6px; }
 .mc-drift-actions .tbtn { flex: 1; }
+
+/* ------------------------------------------- publish pack (Sprint 31B) */
+/* Two-pane dialog like the export/shorts modals: preset chips + target
+   groups left, naming/subs controls + live preview right. */
+.pp-body { display: grid; grid-template-columns: 1fr 1.1fr; gap: 22px; }
+.pp-left, .pp-right { min-width: 0; }
+.pp-left .export-targets-head, .pp-right .export-targets-head { margin-top: 13px; }
+.pp-left .export-targets-head:first-child, .pp-right .export-targets-head:first-child { margin-top: 0; }
+.pp-group { margin-top: 7px; }
+.pp-group-head {
+  font-size: 10.5px; font-weight: 800; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--nc-text-muted);
+  margin: 6px 0 3px;
+}
+.pp-group:first-child .pp-group-head { margin-top: 0; }
+.pp-target-row { display: flex; align-items: center; gap: 7px; padding: 2px 0; font-size: 12px; font-weight: 700; color: var(--nc-text); cursor: pointer; }
+.pp-target-row input { accent-color: var(--nc-accent); }
+.pp-save-row { display: flex; gap: 7px; margin-top: 12px; align-items: center; }
+.pp-save-row input {
+  flex: 1; min-width: 0; font-family: inherit; font-size: 11.5px;
+  padding: 6px 8px; border: 1.5px solid var(--nc-border-strong);
+  border-radius: var(--r-sm); background: var(--nc-surface); color: var(--nc-text);
+}
+.pp-save-row input:focus-visible { outline: 2px solid var(--nc-accent); outline-offset: 1px; border-color: var(--nc-accent); }
+/* Live preview: one compact row per planned job - order badge, file name,
+   spec line. role=list semantics ride the markup. */
+.pp-preview {
+  display: flex; flex-direction: column; gap: 5px; margin-top: 6px;
+  max-height: 220px; overflow-y: auto;
+}
+.pp-preview-row {
+  display: grid; grid-template-columns: 22px minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 7px; align-items: baseline;
+  background: var(--nc-surface); border: 1px solid var(--nc-border);
+  border-radius: var(--r-sm); padding: 5px 8px;
+}
+.pp-preview-order {
+  font-size: 10px; font-weight: 800; color: var(--nc-accent);
+  background: var(--blush-50); border-radius: 999px; text-align: center;
+  padding: 1px 0; font-variant-numeric: tabular-nums;
+}
+.pp-preview-name {
+  font-size: 11.5px; font-weight: 800; color: var(--nc-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: 'Consolas', 'Menlo', monospace;
+}
+.pp-preview-spec {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pp-preview-empty { font-size: 11.5px; font-weight: 700; color: var(--nc-text-muted); padding: 6px 2px; }
+@media (max-width: 900px) { .pp-body { grid-template-columns: 1fr; } }

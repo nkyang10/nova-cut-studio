@@ -277,3 +277,173 @@ export function publishPackPlan(project, rawOpts = {}) {
 
   return { jobs, warnings };
 }
+
+// ===========================================================================
+// SPRINT 31B (task-69): GUI-SIDE PURE HELPERS
+//
+// Appended (never edited above - the S31-A engine contract is frozen) for the
+// Publish pack GUI in app.js. Same module contract as everything above: pure
+// ESM, no DOM, no node: imports, deterministic, inputs never mutated. These
+// are the pieces the dialog/queue wiring needs that are NOT about turning
+// (project, opts) into a plan:
+//
+//   packTargetGroups()            - the checkbox layout buckets (masters /
+//                                   verticals / subs), derived from the
+//                                   registry so a new target never needs the
+//                                   GUI to know about it.
+//   packDefaultPrefix(project)    - the dialog's default naming prefix: the
+//                                   slugified project name ('project' junk
+//                                   fallback - the SAME sanitizeToken rules
+//                                   publishPackPlan applies, so what the input
+//                                   shows is what the plan produces).
+//   packSanitizeTargetList(raw)   - dedupe + registry-filter an arbitrary id
+//                                   list (persisted custom presets can carry
+//                                   junk from an older prefs file).
+//   packCustomPresetNormalize(raw)- one persisted custom preset -> { name,
+//                                   targets } or null when it has no valid
+//                                   target (the GUI skips + counts it).
+//   packVideoQueueSettings(job, opts)     - the S31-A COMPOSITION CONTRACT
+//                                   made callable: a video job -> the exact
+//                                   enqueueExports settings object
+//                                   ({ format, quality, loudnorm, ducking,
+//                                   width, height, fps?, fitOverride,
+//                                   encoder?, encoderPreset? }). spec.fit
+//                                   rides as fitOverride; fps is OPTIONAL and
+//                                   supplied at queue time by the GUI
+//                                   (fpsForExport(), mirroring S24) - absent
+//                                   means the exporter falls back to the
+//                                   project fps. quality 'high' = CRF 18
+//                                   (exporter.js crfMap), the social-upload
+//                                   default the registry bakes in.
+//   packBurnInQueueSettings(job, opts)    - the same mapping for a subsBurned
+//                                   job: a QUEUE video render (the burn-in
+//                                   path - the exporter's runJob already
+//                                   renders job.project with subtitles
+//                                   baked when the snapshot forces
+//                                   subtitleStyle.on), WITHOUT width/height/
+//                                   fitOverride: the engine's subsBurned spec
+//                                   carries no geometry, so the render keeps
+//                                   the project's own frame (the GUI
+//                                   documents this in the dialog).
+//   packBatchPaths(jobs, opts)    - dir + job.name + ext per job (the
+//                                   shortsBatchPaths composition; the engine
+//                                   already made the names collision-safe, so
+//                                   no extra dedupe pass is needed).
+// ===========================================================================
+
+// Checkbox layout buckets, derived from the registry (masters -> verticals ->
+// subs, canonical registry order inside each bucket). Deterministic.
+export function packTargetGroups() {
+  const groups = { masters: [], verticals: [], subs: [] };
+  for (const id of PACK_TARGET_IDS) {
+    const target = PACK_TARGETS[id];
+    if (target.kind === 'subs') groups.subs.push(id);
+    else if (CATEGORY_RANK[id] === 1) groups.verticals.push(id);
+    else groups.masters.push(id);
+  }
+  return groups;
+}
+
+// The dialog's default naming prefix: the slugified project name under the
+// SAME sanitizeToken rules publishPackPlan uses (junk/absent -> 'project').
+export function packDefaultPrefix(project) {
+  const p = (project && typeof project === 'object') ? project : null;
+  return sanitizeToken(p && p.name, 'project');
+}
+
+// Registry-filter + dedupe an arbitrary id list, input order preserved.
+// Non-string entries are dropped silently (the persisted-prefs path already
+// warned elsewhere; publishPackPlan is the channel that toasts unknown ids).
+export function packSanitizeTargetList(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const id of raw) {
+    if (typeof id !== 'string') continue;
+    const key = id.trim();
+    if (!PACK_TARGETS[key] || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+  }
+  return out;
+}
+
+// One persisted custom preset (ui-prefs publishPacks entry) -> a normalized
+// { name, targets }, or null when it carries no valid target (the GUI skips
+// it and counts the drop). Name is trimmed + capped, '' allowed (the GUI
+// labels unnamed presets 'Custom').
+export function packCustomPresetNormalize(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const targets = packSanitizeTargetList(raw.targets);
+  if (!targets.length) return null;
+  const name = (typeof raw.name === 'string' && raw.name.trim())
+    ? raw.name.trim().slice(0, 40)
+    : '';
+  return { name, targets };
+}
+
+// Shared base for the two queue-settings mappers: the keys every pack video
+// render carries. fps/encoder are OPTIONAL queue-time supplies (absent ->
+// the key is omitted and the exporter falls back: project fps / x264).
+function packQueueBase(rawOpts, quality) {
+  const o = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
+  const settings = {
+    format: typeof o.format === 'string' && o.format ? o.format : 'mp4',
+    quality: typeof quality === 'string' && quality ? quality : 'high',
+    loudnorm: o.loudnorm === true,
+    ducking: o.ducking === true
+  };
+  if (Number.isFinite(o.fps) && o.fps > 0) settings.fps = Math.round(o.fps);
+  if (typeof o.encoder === 'string' && o.encoder.trim()) settings.encoder = o.encoder.trim();
+  if (typeof o.encoderPreset === 'string' && o.encoderPreset.trim()) settings.encoderPreset = o.encoderPreset.trim();
+  return settings;
+}
+
+function isPackJob(job) {
+  return !!(job && typeof job === 'object' && job.spec && typeof job.spec === 'object');
+}
+
+// A video job -> the enqueueExports settings object (S31-A composition
+// contract): spec.width/height -> settings.width/height, spec.quality ->
+// settings.quality, spec.fit -> settings.fitOverride. Returns null for a
+// subs job, a burn-in job (use packBurnInQueueSettings) or junk.
+export function packVideoQueueSettings(job, rawOpts) {
+  if (!isPackJob(job)) return null;
+  const spec = job.spec;
+  if (spec.burnIn === true || !Number.isFinite(spec.width) || !Number.isFinite(spec.height)) return null;
+  const settings = packQueueBase(rawOpts, spec.quality);
+  settings.width = Math.max(2, Math.round(spec.width));
+  settings.height = Math.max(2, Math.round(spec.height));
+  settings.fitOverride = typeof spec.fit === 'string' && spec.fit ? spec.fit : null;
+  return settings;
+}
+
+// A subsBurned job -> the enqueueExports settings object for the burn-in
+// RENDER: same base as the video mapping but NO width/height/fitOverride -
+// the engine's subsBurned spec carries no geometry, so the queue renders the
+// project's own frame (the GUI snapshot forces subtitleStyle.on so the subs
+// bake in; the exporter's existing drawtext/ASS burn-in path does the rest -
+// no exporter change). Returns null for any other job kind or junk.
+export function packBurnInQueueSettings(job, rawOpts) {
+  if (!isPackJob(job)) return null;
+  if (job.spec.burnIn !== true) return null;
+  return packQueueBase(rawOpts, 'high');
+}
+
+// dir + job.name + '.' + ext per job (the shortsBatchPaths composition).
+// Job names are already collision-safe (the engine's -2/-3 suffixes), so the
+// paths need no extra dedupe. Junk jobs fall back to 'pack-job'; a missing
+// dir yields a bare relative name. Deterministic.
+export function packBatchPaths(jobs, rawOpts) {
+  const o = (rawOpts && typeof rawOpts === 'object') ? rawOpts : {};
+  const dir = typeof o.dir === 'string' ? o.dir : '';
+  const sep = (o.sep === '/' || o.sep === '\\')
+    ? o.sep
+    : (dir.indexOf('\\') >= 0 ? '\\' : '/');
+  const ext = (typeof o.ext === 'string' && o.ext) ? o.ext.replace(/^\.+/, '') : 'mp4';
+  const list = Array.isArray(jobs) ? jobs : [];
+  return list.map((j) => {
+    const name = (j && typeof j.name === 'string' && j.name) ? j.name : 'pack-job';
+    return dir ? `${dir}${sep}${name}.${ext}` : `${name}.${ext}`;
+  });
+}

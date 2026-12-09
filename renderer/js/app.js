@@ -107,6 +107,17 @@ import {
   shortReframeDefault, prepareShortItems, shortsBatchPaths, shortJobToQueueSpec,
   shortCoverSidecarPath, shortCoverFrameTime
 } from './shortspipeline.js';
+// Sprint 31B (task-69): the S31-A publish pack engine (commit e7bf086) + the
+// pure GUI helpers appended to it in S31-B (target groups, default prefix,
+// persisted-preset normalization, the queue-settings composition contract,
+// batch paths). The engine is pure; the GUI half lives in the publish-pack
+// section below.
+import {
+  PACK_TARGETS, PACK_TARGET_IDS, DEFAULT_PACKS, PACK_IDS, publishPackPlan,
+  packTargetGroups, packDefaultPrefix, packSanitizeTargetList,
+  packCustomPresetNormalize, packVideoQueueSettings, packBurnInQueueSettings,
+  packBatchPaths
+} from './publishpack.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
   TEMPLATE_CATALOG, templateById, buildTemplate,
@@ -9346,6 +9357,449 @@ async function exportAllShorts() {
   setStatus(specs.length === 1 ? t('shorts.queued.status.one') : t('shorts.queued.status.many', { n: specs.length }));
 }
 
+// ---------- Sprint 31B (task-69): PUBLISH PACK GUI ----------
+// The GUI half of the S31-A publish pack engine (publishpack.js): the "📦
+// Publish pack" toolbar button (export-adjacent - it is the batch twin of
+// ⬆ Export) opens a dialog that plans the whole weekly bundle from ONE
+// project and queues it in a single click.
+//
+// DIALOG (index.html #publishpack-modal; chips/checkboxes/preview are
+// JS-built on the renderExportTargets/renderSubtitleProfiles pattern):
+//   - preset chips: the engine DEFAULT_PACKS (weeklyBundle / socialPack) +
+//     the custom presets persisted in ui-prefs (publishPacks key, house
+//     readUiPrefs/writeUiPrefs pattern). Manual checkbox toggles re-sync the
+//     active chip: the selection re-matches a preset whenever it equals one,
+//     else the dialog shows the "custom" note.
+//   - target checkboxes grouped by packTargetGroups() (masters / verticals /
+//     subs), labels through dataLabel('pack', ...) like every other registry.
+//   - naming prefix input: defaults to packDefaultPrefix(project) (the
+//     slugified project name - the engine's own sanitize rules).
+//   - subtitle profile select: the S30-B SUBTITLE_PROFILES registry, default
+//     = the project's effective profile (profileById, legacy absent ->
+//     genericSrt); feeds opts.subtitleProfile into the plan.
+//   - job list preview: publishPackPlan re-runs LIVE on every change - order
+//     badge + file name + spec line per job - plus the engine warnings and
+//     the resolved output folder.
+//
+// QUEUE MAPPING (the S31-A composition contract, made callable by the pure
+// helpers appended to publishpack.js in this sprint):
+//   - VIDEO jobs -> enqueueExports with packVideoQueueSettings: spec.width/
+//     height -> settings.width/height, spec.quality ('high' = CRF 18) ->
+//     settings.quality, spec.fit -> settings.fitOverride, fps supplied at
+//     queue time via fpsForExport() (mirroring S24), loudnorm/ducking ride
+//     the project mix, the encoder rides the export dialog's selection
+//     (Auto = best available) - exactly like exportAllShorts.
+//   - OUTPUT DIR: the export dialog's picked file dir when one is present
+//     (startExport reads $('exp-output').dataset.path); otherwise the S24
+//     export-all pattern - window.api.exportDialog('pack.mp4') and take its
+//     directory. Paths are dir + job.name + '.mp4' (packBatchPaths; the
+//     engine already made the names collision-safe).
+//   - subsBurned -> a burn-in RENDER on the same queue: the engine spec
+//     carries no geometry, so the job renders the project's OWN frame (the
+//     dialog says so) with a snapshot that forces subtitleStyle.on - the
+//     exporter's existing drawtext/ASS burn-in path bakes the subs in, so
+//     NO exporter change is needed (buildAssSubtitleFile fires for marked/
+//     word-timed cues inside collectTexts; plain cues ride drawtext).
+//   - subsSrt / subsVtt -> immediate text downloads on the house path
+//     (util.js download(), the same route as the Captions tab ⬇ Export):
+//     SRT rides cuesToSrtProfiled with the plan's resolved profile, VTT
+//     keeps the plain cuesToVtt (the S30-A engine ships no profiled VTT
+//     variant - same documented reasoning as exportCaptions). These are
+//     instant file writes, not queue jobs, so they carry no queue progress;
+//     the VIDEO jobs' per-job progress rides the existing queue panel.
+let ppPresets = [];      // custom presets loaded from ui-prefs [{name, targets}]
+let ppSelected = null;   // Set of target ids for the open dialog
+let ppPresetId = 'weeklyBundle'; // active chip id (pack id | 'custom-N' | 'custom')
+let ppLastPlan = null;   // last computed {jobs, warnings} (dev hook)
+let ppQueueing = false;  // re-entrance guard for the async queue action
+
+// Registry-canonical order for the current selection (deterministic persist).
+function ppSelectedTargets() {
+  return PACK_TARGET_IDS.filter(id => ppSelected.has(id));
+}
+
+// The opts object the dialog feeds publishPackPlan right now.
+function ppCurrentOpts() {
+  return {
+    targets: ppSelectedTargets(),
+    naming: { prefix: $('pp-prefix').value },
+    subtitleProfile: $('pp-profile').value
+  };
+}
+
+// The output folder the export dialog picked (startExport's route:
+// $('exp-output').dataset.path), '' when none was picked.
+function ppPickedDir() {
+  const el = $('exp-output');
+  const picked = (el && typeof el.dataset.path === 'string') ? el.dataset.path : '';
+  if (!picked.trim()) return '';
+  const slash = Math.max(picked.lastIndexOf('\\'), picked.lastIndexOf('/'));
+  return slash >= 0 ? picked.slice(0, slash) : '';
+}
+
+function ppOutputHint() {
+  const dir = ppPickedDir();
+  return dir ? t('publishpack.output.dir', { dir }) : t('publishpack.output.ask');
+}
+
+// The spec line under each preview job name: geometry + quality + fit for
+// video jobs (the quality/fit labels ride the EXISTING export dialog keys -
+// explicit maps keep every t() call a literal), file/profile for subs jobs.
+const PP_QUALITY_KEY = { high: 'export.quality.high', medium: 'export.quality.medium', low: 'export.quality.low' };
+const PP_FIT_KEY = { blur: 'inspector.fit.blur', cover: 'inspector.fit.cover', contain: 'inspector.fit.contain' };
+function ppSpecLine(job) {
+  const target = PACK_TARGETS[job.targetId];
+  if (!target) return '';
+  const spec = job.spec || {};
+  if (target.kind === 'video') {
+    const parts = [`${spec.width}×${spec.height}`];
+    parts.push(t(PP_QUALITY_KEY[spec.quality] || 'export.quality.medium'));
+    if (spec.fit) parts.push(t(PP_FIT_KEY[spec.fit] || 'inspector.fit.blur'));
+    return parts.join(' · ');
+  }
+  const prof = spec.profile ? SUBTITLE_PROFILES[spec.profile] : null;
+  const profName = prof ? dataLabel('subprofile', spec.profile, 'name', prof.name) : '';
+  if (spec.burnIn) {
+    return profName ? t('publishpack.format.burnin') + ' · ' + profName : t('publishpack.format.burnin');
+  }
+  const fmtKey = spec.format === 'vtt' ? 'publishpack.format.vtt' : 'publishpack.format.srt';
+  return profName ? t(fmtKey) + ' · ' + profName : t(fmtKey);
+}
+
+// Which preset chip the CURRENT selection matches (engine packs first, then
+// custom presets, set equality); 'custom' when nothing matches.
+function ppMatchPresetId() {
+  const sel = new Set(ppSelectedTargets());
+  const equals = (ids) => ids.length === sel.size && ids.every(id => sel.has(id));
+  for (const pid of PACK_IDS) if (equals(DEFAULT_PACKS[pid].targets)) return pid;
+  for (let i = 0; i < ppPresets.length; i++) if (equals(ppPresets[i].targets)) return 'custom-' + i;
+  return 'custom';
+}
+
+function renderPublishPackPresets() {
+  const host = $('pp-preset-chips');
+  if (!host) return;
+  host.innerHTML = '';
+  const addChip = (id, label, onPick) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'style-chip' + (ppPresetId === id ? ' active' : '');
+    b.setAttribute('aria-pressed', String(ppPresetId === id));
+    b.textContent = label;
+    b.addEventListener('click', onPick);
+    host.appendChild(b);
+  };
+  for (const pid of PACK_IDS) {
+    const pack = DEFAULT_PACKS[pid];
+    addChip(pid, dataLabel('pack', pid, 'name', pack.name), () => {
+      ppSelected = new Set(pack.targets);
+      renderPublishPackTargets();
+      ppRecompute();
+    });
+  }
+  ppPresets.forEach((preset, i) => {
+    addChip('custom-' + i, preset.name || t('publishpack.preset.custom'), () => {
+      ppSelected = new Set(preset.targets);
+      renderPublishPackTargets();
+      ppRecompute();
+    });
+  });
+  // The note under the chips: the preset's own notes for engine packs, the
+  // custom note for an unmatched/manual selection.
+  const note = $('pp-preset-note');
+  if (note) {
+    if (DEFAULT_PACKS[ppPresetId]) {
+      const pack = DEFAULT_PACKS[ppPresetId];
+      note.textContent = dataLabel('pack', ppPresetId, 'notes', pack.notes);
+    } else {
+      note.textContent = t('publishpack.preset.customnotes');
+    }
+  }
+}
+
+const PP_GROUP_KEY = {
+  masters: 'publishpack.targets.masters',
+  verticals: 'publishpack.targets.verticals',
+  subs: 'publishpack.targets.subs'
+};
+function renderPublishPackTargets() {
+  const host = $('pp-targets');
+  if (!host) return;
+  host.innerHTML = '';
+  const groups = packTargetGroups();
+  for (const gid of Object.keys(groups)) {
+    const ids = groups[gid];
+    if (!ids.length) continue;
+    const wrap = document.createElement('div');
+    wrap.className = 'pp-group';
+    const head = document.createElement('div');
+    head.className = 'pp-group-head';
+    head.textContent = t(PP_GROUP_KEY[gid] || 'publishpack.targets.label');
+    wrap.appendChild(head);
+    for (const id of ids) {
+      const target = PACK_TARGETS[id];
+      const lab = document.createElement('label');
+      lab.className = 'chk pp-target-row';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = ppSelected.has(id);
+      box.addEventListener('change', () => {
+        if (box.checked) ppSelected.add(id); else ppSelected.delete(id);
+        ppRecompute();
+      });
+      const span = document.createElement('span');
+      span.textContent = dataLabel('pack', id, 'name', target.name);
+      lab.append(box, span);
+      wrap.appendChild(lab);
+    }
+    host.appendChild(wrap);
+  }
+}
+
+function renderPublishPackProfiles() {
+  const sel = $('pp-profile');
+  if (!sel) return;
+  sel.innerHTML = '';
+  for (const id of SUBTITLE_PROFILE_IDS) {
+    const p = SUBTITLE_PROFILES[id];
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = dataLabel('subprofile', id, 'name', p.name);
+    sel.appendChild(o);
+  }
+  // Default = the project's EFFECTIVE profile (profileById: a legacy absent
+  // state resolves to genericSrt, the same rule the Captions-tab picker uses).
+  sel.value = profileById(state.project.subtitleProfile).id;
+}
+
+// The LIVE preview: recompute the plan from the current controls, render one
+// row per job (order + name + spec), the engine warnings and the output
+// folder hint, re-sync the preset chips, and arm the Queue button.
+function ppRecompute() {
+  const plan = publishPackPlan(state.project, ppCurrentOpts());
+  ppLastPlan = plan;
+  const host = $('pp-preview');
+  if (host) {
+    host.innerHTML = '';
+    if (!plan.jobs.length) {
+      const empty = document.createElement('div');
+      empty.className = 'pp-preview-empty';
+      empty.textContent = t('publishpack.preview.empty');
+      host.appendChild(empty);
+    }
+    for (const job of plan.jobs) {
+      const row = document.createElement('div');
+      row.className = 'pp-preview-row';
+      row.setAttribute('role', 'listitem');
+      const badge = document.createElement('span');
+      badge.className = 'pp-preview-order';
+      badge.textContent = String(job.order + 1); // human 1-based order
+      const name = document.createElement('span');
+      name.className = 'pp-preview-name';
+      name.textContent = job.name;
+      const spec = document.createElement('span');
+      spec.className = 'pp-preview-spec';
+      spec.textContent = ppSpecLine(job);
+      row.append(badge, name, spec);
+      host.appendChild(row);
+    }
+  }
+  const warnEl = $('pp-warnings');
+  if (warnEl) {
+    warnEl.textContent = plan.warnings.length
+      ? t('publishpack.warnings', { list: plan.warnings.join(' · ') })
+      : '';
+  }
+  const outEl = $('pp-output');
+  if (outEl) outEl.textContent = ppOutputHint();
+  const qBtn = $('pp-queue');
+  if (qBtn) qBtn.disabled = !plan.jobs.length;
+  // Manual toggles may have matched or left a preset: re-derive the chip.
+  ppPresetId = ppMatchPresetId();
+  renderPublishPackPresets();
+}
+
+async function openPublishPack() {
+  if (!state.project) return;
+  // Same timeline guard as the export dialog: the video jobs need something
+  // to render (subs-only packs are still reachable - the queue validates).
+  if (timelineDuration() <= 0) { toast(t('export.empty'), 'warn'); return; }
+  // Persisted custom presets (ui-prefs pattern, like the smart albums): the
+  // pure engine normalizer drops junk entries; the drop count is loud.
+  let dropped = 0;
+  try {
+    const prefs = await readUiPrefs();
+    const raw = Array.isArray(prefs.publishPacks) ? prefs.publishPacks : [];
+    const normalized = raw.map(packCustomPresetNormalize);
+    dropped = normalized.filter(x => !x).length;
+    ppPresets = normalized.filter(Boolean);
+  } catch (e) { ppPresets = []; }
+  if (dropped) toast(t('publishpack.preset.junkskip', { n: dropped }), 'warn', 5200);
+  // Fresh session defaults: the weekly bundle preset + the slugified name.
+  ppSelected = new Set(DEFAULT_PACKS.weeklyBundle.targets);
+  ppPresetId = 'weeklyBundle';
+  $('pp-prefix').value = packDefaultPrefix(state.project);
+  $('pp-preset-name').value = '';
+  renderPublishPackProfiles();
+  renderPublishPackTargets();
+  ppRecompute(); // chips + notes render through here too
+  $('publishpack-modal').classList.remove('hidden');
+}
+
+function closePublishPack() {
+  const m = $('publishpack-modal');
+  if (m) m.classList.add('hidden');
+}
+
+// Save the current target selection as a custom preset (ui-prefs publishPacks:
+// same-name entries replace, the list caps at 8, junk can never persist -
+// packSanitizeTargetList filters on save AND on load).
+async function savePublishPackPreset() {
+  const name = $('pp-preset-name').value.trim();
+  if (!name) { toast(t('publishpack.preset.nameneeded'), 'warn'); return; }
+  const targets = ppSelectedTargets();
+  if (!targets.length) { toast(t('publishpack.empty'), 'warn'); return; }
+  const preset = { name: name.slice(0, 40), targets };
+  const next = ppPresets.filter(p => p.name.toLowerCase() !== name.toLowerCase());
+  next.push(preset);
+  while (next.length > 8) next.shift();
+  ppPresets = next;
+  try { await writeUiPrefs({ publishPacks: next }); } catch (e) { /* prefs must never break the app */ }
+  $('pp-preset-name').value = '';
+  ppRecompute();
+  toast(t('publishpack.preset.saved', { name: preset.name }), 'good');
+}
+
+// The burn-in render's project snapshot: the live project with the caption
+// toggle FORCED on - the exporter's existing burn-in path (drawtext for plain
+// cues, buildAssSubtitleFile for marked/word-timed cues inside collectTexts)
+// then bakes the subs in, so NO exporter change is needed. Media is
+// shallow-copied like every other snapshot so a mid-render library change
+// cannot corrupt an in-flight job; tracks stay shared (the exporter never
+// mutates the snapshot - the 24B contract). Returns null only for a junk
+// project; the caller checks the cue list itself.
+function ppBurnInSnapshot() {
+  const p = state.project;
+  if (!p) return null;
+  return {
+    ...p,
+    subtitleStyle: { ...(p.subtitleStyle || {}), on: true },
+    media: Array.isArray(p.media) ? p.media.slice() : []
+  };
+}
+
+// "📦 Queue pack": plan -> split into video / burn-in / subs-file jobs ->
+// video + burn-in join the S8 queue (per-job progress rides the queue panel),
+// subsSrt/subsVtt download immediately on the house text path.
+async function queuePublishPack() {
+  if (ppQueueing || !state.project) return;
+  ppQueueing = true;
+  try {
+    const plan = publishPackPlan(state.project, ppCurrentOpts());
+    ppLastPlan = plan;
+    for (const w of plan.warnings) toast(t('publishpack.warnline', { w }), 'warn', 5200);
+    if (!plan.jobs.length) { toast(t('publishpack.empty'), 'warn'); return; }
+
+    // Output dir: the export dialog's picked file dir when present (the
+    // startExport route); otherwise the S24 export-all pattern - ask for a
+    // file and take its directory. Cancel = nothing queued.
+    let dir = ppPickedDir();
+    if (!dir) {
+      const picked = await window.api.exportDialog('pack.mp4');
+      if (!picked) { toast(t('publishpack.nooutput'), 'warn'); return; }
+      const slash = Math.max(picked.lastIndexOf('\\'), picked.lastIndexOf('/'));
+      dir = slash >= 0 ? picked.slice(0, slash) : '';
+    }
+
+    const cues = (state.project.subtitles || [])
+      .filter(c => c && typeof c.text === 'string' && c.text.trim());
+    const fps = fpsForExport(); // queue-time supply, mirroring S24
+    const loudnorm = !!(state.project.mix && state.project.mix.loudnorm);
+    const ducking = !!(state.project.mix && state.project.mix.ducking);
+    const enc = selectedEncoderForExport(); // dialog state; Auto = best H.264
+    const encOpts = {
+      fps, loudnorm, ducking, format: 'mp4',
+      encoder: enc ? enc.name : undefined,
+      encoderPreset: enc && enc.preset ? enc.preset : undefined
+    };
+    const videoJobs = plan.jobs.filter(j => PACK_TARGETS[j.targetId] && PACK_TARGETS[j.targetId].kind === 'video');
+    const subsJobs = plan.jobs.filter(j => PACK_TARGETS[j.targetId] && PACK_TARGETS[j.targetId].kind === 'subs');
+    const burnJobs = subsJobs.filter(j => j.spec && j.spec.burnIn === true);
+    const fileJobs = subsJobs.filter(j => !(j.spec && j.spec.burnIn === true));
+
+    const specs = [];
+    let noCueSkips = 0;
+
+    // Video jobs -> plain queue specs (the live project renders at render
+    // time, exactly like startExport's batch targets).
+    const vPaths = packBatchPaths(videoJobs, { dir, ext: 'mp4' });
+    videoJobs.forEach((j, i) => {
+      const settings = packVideoQueueSettings(j, encOpts);
+      if (settings) specs.push({ label: j.name, path: vPaths[i], settings });
+    });
+
+    // Burned-in subs -> a queue RENDER of the project's own frame with the
+    // subs forced on (the engine's subsBurned spec carries no geometry -
+    // documented in the dialog + README). One snapshot serves all burn jobs.
+    const burnSnapshot = cues.length ? ppBurnInSnapshot() : null;
+    if (!burnSnapshot) noCueSkips += burnJobs.length;
+    const bPaths = packBatchPaths(burnJobs, { dir, ext: 'mp4' });
+    burnJobs.forEach((j, i) => {
+      const settings = packBurnInQueueSettings(j, encOpts);
+      if (settings && burnSnapshot) specs.push({ label: j.name, path: bPaths[i], settings, project: burnSnapshot });
+    });
+
+    // Subs FILE deliverables: immediate downloads on the house text path
+    // (util.js download(), the Captions tab ⬇ Export route). SRT rides
+    // cuesToSrtProfiled with the plan's resolved profile; VTT keeps the plain
+    // cuesToVtt (no profiled VTT variant exists - the S30-A contract).
+    let downloaded = 0;
+    for (const j of fileJobs) {
+      if (!cues.length) { noCueSkips++; continue; }
+      const warnings = [];
+      const profileId = (j.spec && j.spec.profile) || state.project.subtitleProfile || null;
+      const isVtt = !!(j.spec && j.spec.format === 'vtt');
+      const text = isVtt ? cuesToVtt(cues) : cuesToSrtProfiled(cues, profileId, warnings);
+      for (const w of warnings) toast(t('publishpack.warnline', { w }), 'warn', 5200);
+      download(j.name + '.' + (isVtt ? 'vtt' : 'srt'), text);
+      downloaded++;
+    }
+
+    if (!specs.length && !downloaded) {
+      toast(noCueSkips ? t('publishpack.nocues') : t('publishpack.empty'), 'warn', 4200);
+      return;
+    }
+    if (specs.length) {
+      enqueueExports(specs);
+      showExportDock();
+    }
+    closePublishPack();
+    const parts = [];
+    if (specs.length) {
+      parts.push(specs.length === 1 ? t('publishpack.queued.one') : t('publishpack.queued.many', { n: specs.length }));
+    }
+    if (downloaded) parts.push(t('publishpack.downloaded', { n: downloaded }));
+    if (noCueSkips) parts.push(t('publishpack.nocues'));
+    toast(parts.join(' · '), 'info', 4200);
+    setStatus(t('publishpack.status'));
+  } finally {
+    ppQueueing = false;
+  }
+}
+
+function wirePublishPack() {
+  $('btn-publishpack').addEventListener('click', openPublishPack);
+  $('pp-close').addEventListener('click', closePublishPack);
+  $('pp-cancel').addEventListener('click', closePublishPack);
+  $('pp-queue').addEventListener('click', queuePublishPack);
+  $('pp-prefix').addEventListener('input', ppRecompute);
+  $('pp-profile').addEventListener('change', ppRecompute);
+  $('pp-savepreset').addEventListener('click', savePublishPackPreset);
+  $('pp-preset-name').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); savePublishPackPreset(); }
+  });
+}
+
 function openShorts() {
   if (!state.project) return;
   $('sh-count').value = String(shCount);
@@ -9901,6 +10355,8 @@ function openHelp() {
       [t('help.row.shorts24'), t('help.row.shorts24.keys')],
       // Sprint 32B: Shorts Factory v2 - score breakdown, reframe bias, cover/title
       [t('help.row.shorts32'), t('help.row.shorts32.keys')],
+      // Sprint 31B: the publish pack - one-click weekly bundle rendering
+      [t('help.row.publishpack'), t('help.row.publishpack.keys')],
       [t('help.row.saveframe'), 'Ctrl + Shift + E'],
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
@@ -10409,6 +10865,7 @@ function wireKeys() {
       $('versions-modal').classList.add('hidden');
       $('bulk-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
+      $('publishpack-modal').classList.add('hidden'); // Sprint 31B
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
       $('sfx-modal').classList.add('hidden');
@@ -10745,6 +11202,7 @@ async function boot() {
   wireDiskReport(); // Sprint 18B: 📦 disk report
   wireVersions();   // Sprint 18B: 🕘 project versions
   wireShorts();
+  wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireCard();
   wireTemplates();
   wireSfx();
@@ -10830,6 +11288,12 @@ async function boot() {
       getShortsCoverTitle: (short) => (short && typeof short === 'object')
         ? { coverSource: short.coverSource, titleText: short.titleText } : null,
       makeItAShort, exportAllShorts,
+      // Sprint 31B (task-69): publish pack - open/close/queue + session
+      // inspection (last plan, persisted custom presets, current selection)
+      openPublishPack, closePublishPack, queuePublishPack,
+      getPublishPackPlan: () => ppLastPlan,
+      getPublishPackPresets: () => ppPresets.slice(),
+      getPublishPackSelection: () => (ppSelected ? ppSelectedTargets() : []),
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,

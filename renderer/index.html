@@ -61,6 +61,10 @@
       <!-- Sprint 19A: locale switcher - shows the locale you would SWITCH TO
            (app.js keeps the label in sync via onLocaleChange). -->
       <button id="btn-locale" class="tbtn locale" data-i18n-aria="toolbar.locale.aria" data-i18n-title="toolbar.locale.title" aria-label="Switch language" title="Switch language / 切换语言">中文</button>
+      <!-- Sprint 31B (task-69): Publish pack - one click renders the whole
+           weekly bundle (masters + verticals + subs variants). Placed
+           export-adjacent: it is the batch twin of the ⬆ Export button. -->
+      <button id="btn-publishpack" class="tbtn cute" data-i18n="toolbar.publishpack" data-i18n-title="toolbar.publishpack.title" title="Publish pack — render the whole weekly bundle in one click (masters + verticals + subs variants)">📦 Publish pack</button>
       <button id="btn-format" class="format-chip" data-i18n-title="toolbar.format.title" title="Change the video format / aspect ratio">16:9 · YouTube</button>
       <button id="btn-export" class="tbtn export" data-i18n="toolbar.export" data-i18n-title="toolbar.export.title" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
@@ -971,6 +975,52 @@
     </div>
     <div class="modal-actions">
       <button id="sh-cancel" class="tbtn" data-i18n="shorts.cancel">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======= PUBLISH PACK (Sprint 31B): one click renders the weekly bundle ======= -->
+<div id="publishpack-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="publishpack.aria" aria-label="Publish pack">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="publishpack.title">📦 Publish pack</span> <button id="pp-close" class="mini close" data-i18n-aria="publishpack.close.aria" data-i18n-title="publishpack.close.title" aria-label="Close publish pack dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body pp-body">
+      <div class="pp-left">
+        <div class="export-targets-head" id="lbl-pp-preset" data-i18n="publishpack.preset.label">Pack preset</div>
+        <!-- Chips are JS-built (renderPublishPackPresets): the two engine
+             DEFAULT_PACKS + the custom presets persisted in ui-prefs. -->
+        <div id="pp-preset-chips" class="sh-fit-chips" role="group" aria-labelledby="lbl-pp-preset"></div>
+        <div id="pp-preset-note" class="sh-fit-note" aria-live="polite"></div>
+        <div class="export-targets-head" data-i18n="publishpack.targets.label">Targets</div>
+        <!-- Checkbox groups are JS-built (renderPublishPackTargets) from the
+             engine's packTargetGroups() buckets: masters / verticals / subs. -->
+        <div id="pp-targets"></div>
+        <div class="pp-save-row">
+          <input type="text" id="pp-preset-name" maxlength="40" data-i18n-ph="publishpack.preset.name.ph" data-i18n-aria="publishpack.preset.name.aria" aria-label="Custom preset name" placeholder="preset name">
+          <button id="pp-savepreset" class="mini pill" data-i18n="publishpack.preset.save">💾 Save selection</button>
+        </div>
+      </div>
+      <div class="pp-right">
+        <div class="export-targets-head" data-i18n="publishpack.naming.label">Naming &amp; subs</div>
+        <div class="prop-row"><label id="lbl-pp-prefix" for="pp-prefix" data-i18n="publishpack.prefix.label">File name prefix</label>
+          <input type="text" id="pp-prefix" data-i18n-ph="publishpack.prefix.ph" data-i18n-aria="publishpack.prefix.aria" aria-label="File name prefix" placeholder="defaults to the project name">
+        </div>
+        <div class="prop-row"><label id="lbl-pp-profile" for="pp-profile" data-i18n="publishpack.profile.label">Subtitle profile</label>
+          <!-- Options are JS-built (renderPublishPackProfiles) from the S30-B
+               SUBTITLE_PROFILES registry; default = the project's profile. -->
+          <select id="pp-profile"></select>
+        </div>
+        <div class="export-targets-head" data-i18n="publishpack.preview.head">Pack preview</div>
+        <!-- Preview rows are JS-built (ppRecompute) from publishPackPlan:
+             order badge + file name + spec line per job, live. -->
+        <div id="pp-preview" class="pp-preview" role="list"></div>
+        <div id="pp-warnings" class="export-summary" aria-live="polite"></div>
+        <div id="pp-output" class="export-hint" aria-live="polite"></div>
+        <div class="export-hint" data-i18n="publishpack.burnin.note">Burned-in subs render at your project's own size — pair the burn-in job with a vertical target when you need a 9:16 burned drop.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="pp-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="pp-queue" class="tbtn accent big" data-i18n="publishpack.queue">📦 Queue pack</button>
     </div>
   </div>
 </div>
