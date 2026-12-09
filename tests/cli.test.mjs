@@ -3539,3 +3539,427 @@ test('help documents the Sprint 34 commands', () => {
     'an audio-for-asr example must ride in help'
   );
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 93-C (task-158): the CLI library surface (library) + the preset
+// interchange surface (bundle) - the action plane of the MCP deepening.
+// HERMETIC + FFmpeg-free: the library/bundle commands are pure Node + file
+// I/O. Fixtures are synthetic projects written directly (no ffprobe - the
+// recipe fixture precedent) + temp library dirs seeded through the engines'
+// OWN serializers (so the files are exactly what the GUI writes). The only
+// op-replay surfaces (chains/recipes) are exercised on the ffmpeg-free
+// built-in packs. Every test asserts the JSON {ok,command,data} contract and
+// the 0/2/3 exit-code stance.
+// ---------------------------------------------------------------------------
+
+// A synthetic project with two video clips + one caption cue (13s timeline,
+// known ids). color/title/style apply never touch media files, so no ffprobe
+// and no real media are needed.
+const s93cProject = (name) => {
+  const p = nodePath.join(TMP, name);
+  const clip = (id, start, duration) => ({
+    id, mediaId: 'media_a', start, inPoint: 0, duration, speed: 1, volume: 1, opacity: 1, muted: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+  });
+  const proj = {
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 's93c-fixture', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [
+        { id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+          clips: [clip('clip_a', 0, 6), clip('clip_b', 8, 5)] }
+      ],
+      media: [
+        { id: 'media_a', path: `${MEDIA}/clip1.mp4`, name: 'clip1.mp4', kind: 'video', duration: 30, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }
+      ],
+      subtitles: [{ id: 'cue_1', start: 0, end: 2, text: 'hello world' }],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' },
+      markers: [],
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 },
+      mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null },
+      beats: null
+    }
+  };
+  fs.writeFileSync(p, JSON.stringify(proj, null, 2));
+  return p;
+};
+
+const s93cLibDir = (name) => {
+  const d = nodePath.join(TMP, name);
+  // a stale dir from an earlier run must not leak into this one (the fixture
+  // dirs are fixed names under tests/.tmp; start from a clean slate)
+  fs.rmSync(d, { recursive: true, force: true });
+  fs.mkdirSync(d, { recursive: true });
+  return d;
+};
+
+const readProj = (p) => JSON.parse(fs.readFileSync(p, 'utf8'));
+const clipOf = (p, id) => readProj(p).project.tracks.flatMap(t => t.clips).find(c => c.id === id);
+
+// Seed a library dir through the engines' OWN serializers (the files are then
+// exactly what the GUI's <userData> would hold). Returns the dir.
+const seedLibDir = async (name, { looks = [], luts = [], textTemplates = [], textPresets = [], gradeRecipes = [], chains = {} } = {}) => {
+  const dir = s93cLibDir(name);
+  if (looks.length) {
+    const m = await core('looks');
+    fs.writeFileSync(nodePath.join(dir, 'looks.json'), m.serializeLookLibrary(looks));
+  }
+  if (luts.length) {
+    const m = await core('lutmanager');
+    fs.writeFileSync(nodePath.join(dir, 'luts.json'), m.serializeLutLibrary(luts));
+  }
+  if (textTemplates.length) {
+    const m = await core('texttemplates');
+    fs.writeFileSync(nodePath.join(dir, 'text-templates.json'), m.serializeTextTemplateLibrary(textTemplates));
+  }
+  if (textPresets.length) {
+    const m = await core('textpresets');
+    fs.writeFileSync(nodePath.join(dir, 'text-presets.json'), m.serializeTextPresetLibrary(textPresets));
+  }
+  if (gradeRecipes.length) {
+    fs.writeFileSync(nodePath.join(dir, 'grade-recipes.json'),
+      JSON.stringify({ format: 'novacut-grade-recipes', version: 1, recipes: gradeRecipes }));
+  }
+  if (Object.keys(chains).length) {
+    const m = await core('chain');
+    fs.writeFileSync(nodePath.join(dir, 'chains.json'), m.serializeChainLibrary(chains));
+  }
+  return dir;
+};
+
+// ---- library: mode/engine/flag validation (usage errors, exit 2) ----
+
+test('library without a mode, with an unknown engine, or with an unknown flag is exit 2', () => {
+  const noMode = run(['library']);
+  assert.equal(noMode.code, 2);
+  assert.equal(noMode.json.ok, false);
+  assert.match(noMode.json.error, /--list or --apply/);
+  const badEngine = run(['library', '--list', '--engine', 'nope']);
+  assert.equal(badEngine.code, 2);
+  assert.match(badEngine.json.error, /unknown library engine/);
+  const noEngine = run(['library', '--list']);
+  assert.equal(noEngine.code, 2);
+  assert.match(noEngine.json.error, /--engine/);
+  const badFlag = run(['library', '--list', '--engine', 'looks', '--bogus', '1']);
+  assert.equal(badFlag.code, 2);
+  assert.match(badFlag.json.error, /unknown flag/);
+});
+
+test('library --list reports a missing library dir/file loudly (never guesses, never a phantom empty)', () => {
+  const missingDir = nodePath.join(TMP, 's93c-no-such-dir');
+  const noDir = run(['library', '--list', '--engine', 'looks', '--library-dir', missingDir]);
+  assert.equal(noDir.code, 2);
+  assert.match(noDir.json.error, /library directory not found/);
+  const dir = s93cLibDir('s93c-empty-lib');
+  const noFile = run(['library', '--list', '--engine', 'looks', '--library-dir', dir]);
+  assert.equal(noFile.code, 2);
+  assert.match(noFile.json.error, /library file not found/);
+});
+
+test('library --list reads a seeded file engine + reports engine-owned catalogs', async () => {
+  const dir = await seedLibDir('s93c-list-lib', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1 } }]
+  });
+  const looks = run(['library', '--list', '--engine', 'looks', '--library-dir', dir]);
+  assert.equal(looks.code, 0, looks.json && looks.json.error);
+  assert.equal(looks.json.ok, true);
+  assert.equal(looks.json.command, 'library');
+  assert.equal(looks.json.data.engine, 'looks');
+  assert.equal(looks.json.data.source, 'library-file');
+  assert.equal(looks.json.data.count, 1);
+  assert.equal(looks.json.data.entries[0].id, 'teal-pop');
+  // engine-owned catalogs: no file, source engine-catalog
+  const presets = run(['library', '--list', '--engine', 'presets']);
+  assert.equal(presets.code, 0);
+  assert.equal(presets.json.data.source, 'engine-catalog');
+  assert.ok(presets.json.data.entries.some(e => e.id === 'punchy'));
+  const templates = run(['library', '--list', '--engine', 'templates']);
+  assert.equal(templates.code, 0);
+  assert.equal(templates.json.data.source, 'engine-catalog');
+  assert.ok(templates.json.data.entries.some(e => e.id === 'intro'));
+  const recipes = run(['library', '--list', '--engine', 'recipes']);
+  assert.equal(recipes.code, 0);
+  assert.ok(recipes.json.data.entries.some(e => e.id === 'clean-audio-pack'));
+});
+
+test('library --list refuses a corrupt library file (all-or-nothing, never half-loads)', async () => {
+  const dir = s93cLibDir('s93c-corrupt-lib');
+  fs.writeFileSync(nodePath.join(dir, 'looks.json'), '{ not valid json');
+  const r = run(['library', '--list', '--engine', 'looks', '--library-dir', dir]);
+  assert.equal(r.code, 2);
+  assert.match(r.json.error, /library file .* is invalid|not valid JSON/);
+});
+
+// ---- library --apply: the per-engine support matrix ----
+
+test('library --apply looks patches clip.color through the engine (all clips, mutateProject save)', async () => {
+  const dir = await seedLibDir('s93c-apply-looks-lib', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1, saturation: 0.05 } }]
+  });
+  const p = s93cProject('s93c-apply-looks.ncproj');
+  const r = run(['library', '--apply', '--project', p, '--engine', 'looks', '--entry', 'teal-pop', '--library-dir', dir]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.engine, 'looks');
+  assert.equal(r.json.data.applied.clips, 2, 'both clips on the unlocked track were patched');
+  const a = clipOf(p, 'clip_a');
+  assert.equal(a.color.on, true, 'applying a look forces grading on');
+  assert.equal(a.color.exposure, 0.1);
+  assert.equal(a.color.saturation, 0.05);
+});
+
+test('library --apply --dry-run previews without writing; --targets restricts the clips', async () => {
+  const dir = await seedLibDir('s93c-apply-dry-lib', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.2 } }]
+  });
+  const p = s93cProject('s93c-apply-dry.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const dry = run(['library', '--apply', '--project', p, '--engine', 'looks', '--entry', 'teal-pop', '--library-dir', dir, '--dry-run']);
+  assert.equal(dry.code, 0);
+  assert.equal(dry.json.data.dryRun, true);
+  assert.equal(dry.json.data.wouldApply.clips, 2);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+  // explicit targets: only clip_a
+  const one = run(['library', '--apply', '--project', p, '--engine', 'looks', '--entry', 'teal-pop', '--library-dir', dir, '--targets', 'clip_a']);
+  assert.equal(one.code, 0);
+  assert.equal(one.json.data.applied.clips, 1);
+  assert.equal(clipOf(p, 'clip_a').color.exposure, 0.2);
+  assert.equal(clipOf(p, 'clip_b').color, undefined, 'clip_b was not a target');
+  // an unknown target clip is a usage error
+  const bad = run(['library', '--apply', '--project', p, '--engine', 'looks', '--entry', 'teal-pop', '--library-dir', dir, '--targets', 'nope']);
+  assert.equal(bad.code, 2);
+  assert.match(bad.json.error, /clip not found/);
+});
+
+test('library --apply luts/textTemplates/gradeRecipes ride their engines', async () => {
+  const dir = await seedLibDir('s93c-apply-multi-lib', {
+    luts: [{ id: 'teal-orange', name: 'Teal & Orange (saved)', kind: 'pack', path: '' }],
+    textTemplates: [{ id: 'hook-bold', name: 'Hook Bold', category: 'titleCard', patch: { size: 72, uppercase: true } }],
+    gradeRecipes: [{ id: 'warm-patch', name: 'Warm Patch', recipe: { version: 1, kind: 'patch', patch: { temperature: 0.2, exposure: 0.05 } } }]
+  });
+  const pl = s93cProject('s93c-apply-luts.ncproj');
+  const lut = run(['library', '--apply', '--project', pl, '--engine', 'luts', '--entry', 'teal-orange', '--library-dir', dir]);
+  assert.equal(lut.code, 0, lut.json && lut.json.error);
+  assert.equal(clipOf(pl, 'clip_a').color.lut, 'teal-orange');
+  const pt = s93cProject('s93c-apply-tt.ncproj');
+  const tt = run(['library', '--apply', '--project', pt, '--engine', 'textTemplates', '--entry', 'hook-bold', '--library-dir', dir]);
+  assert.equal(tt.code, 0, tt.json && tt.json.error);
+  assert.equal(clipOf(pt, 'clip_a').title.size, 72);
+  assert.equal(clipOf(pt, 'clip_a').title.uppercase, true);
+  const pg = s93cProject('s93c-apply-gr.ncproj');
+  const gr = run(['library', '--apply', '--project', pg, '--engine', 'gradeRecipes', '--entry', 'warm-patch', '--library-dir', dir]);
+  assert.equal(gr.code, 0, gr.json && gr.json.error);
+  assert.equal(clipOf(pg, 'clip_a').color.temperature, 0.2);
+  assert.equal(clipOf(pg, 'clip_a').color.exposure, 0.05);
+});
+
+test('library --apply textPresets mirrors the GUI target split (title-side clips + cue stylePatch)', async () => {
+  const dir = await seedLibDir('s93c-apply-tp-lib', {
+    textPresets: [{ id: 'tp-bold', name: 'TP Bold', title: { size: 80, uppercase: true }, subtitleStyle: { size: 52, uppercase: true } }]
+  });
+  const p = s93cProject('s93c-apply-tp.ncproj');
+  const r = run(['library', '--apply', '--project', p, '--engine', 'textPresets', '--entry', 'tp-bold', '--library-dir', dir]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.applied.clips, 1 + 1, 'two clips carry the title-side surfaces');
+  // title-side: the preset's title patch merged over + on forced true
+  assert.equal(clipOf(p, 'clip_a').title.uppercase, true);
+  // subtitleStyle side: the cue descriptor carries the stylePatch
+  const cue = readProj(p).project.subtitles.find(c => c.id === 'cue_1');
+  assert.ok(cue.stylePatch, 'the cue received a stylePatch');
+  assert.equal(cue.stylePatch.uppercase, true);
+});
+
+test('library --apply presets applies a caption style; recipes replays a built-in pack', async () => {
+  const pp = s93cProject('s93c-apply-presets.ncproj');
+  const st = run(['library', '--apply', '--project', pp, '--engine', 'presets', '--entry', 'punchy']);
+  assert.equal(st.code, 0, st.json && st.json.error);
+  assert.equal(readProj(pp).project.subtitleStyle.style, 'punchy');
+  assert.equal(readProj(pp).project.subtitleStyle.uppercase, true);
+  const pr = s93cProject('s93c-apply-recipes.ncproj');
+  const rc = run(['library', '--apply', '--project', pr, '--engine', 'recipes', '--entry', 'clean-audio-pack']);
+  assert.equal(rc.code, 0, rc.json && rc.json.error);
+  assert.equal(rc.json.data.engine, 'recipes');
+  assert.equal(readProj(pr).project.mix.noiseRemove, true, 'the built-in mix pack landed');
+  assert.equal(readProj(pr).project.mix.ducking, true);
+});
+
+test('library --apply chains rides the op-replay path + refuses the unsupported-op boundary', async () => {
+  const chainMod = await core('chain');
+  const quick = chainMod.buildChain([{ presetId: 'shorts' }], { name: 'Quick 9:16' });
+  const bad = chainMod.buildChain([{ recipeId: 'shorts-repurpose-pack' }], { name: 'Bad Pack' });
+  const dir = await seedLibDir('s93c-apply-chains-lib', { chains: { 'quick-9-16': quick, 'bad-pack': bad } });
+  const p = s93cProject('s93c-apply-chains.ncproj');
+  const ok = run(['library', '--apply', '--project', p, '--engine', 'chains', '--entry', 'quick-9-16', '--library-dir', dir]);
+  assert.equal(ok.code, 0, ok.json && ok.json.error);
+  assert.equal(ok.json.data.engine, 'chains');
+  assert.equal(readProj(p).project.preset, 'shorts', 'the chain preset step landed');
+  // the GUI applier's CHAIN_UNSUPPORTED_OPS boundary refuses the whole chain
+  const refuse = run(['library', '--apply', '--project', p, '--engine', 'chains', '--entry', 'bad-pack', '--library-dir', dir]);
+  assert.equal(refuse.code, 2);
+  assert.match(refuse.json.error, /shorts-materialize/);
+  assert.match(refuse.json.error, /whole chain is refused/);
+});
+
+test('library --apply templates REFUSES with a precise reason (never fakes an apply)', () => {
+  const p = s93cProject('s93c-apply-templates.ncproj');
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['library', '--apply', '--project', p, '--engine', 'templates', '--entry', 'intro']);
+  assert.equal(r.code, 2);
+  assert.match(r.json.error, /engine-owned placement-plan references/);
+  assert.match(r.json.error, /no headless project-apply semantics/);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, 'a refused apply writes nothing');
+});
+
+test('library --apply an unknown entry is exit 2 listing what is known', async () => {
+  const dir = await seedLibDir('s93c-apply-unknown-lib', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1 } }]
+  });
+  const p = s93cProject('s93c-apply-unknown.ncproj');
+  const r = run(['library', '--apply', '--project', p, '--engine', 'looks', '--entry', 'no-such-look', '--library-dir', dir]);
+  assert.equal(r.code, 2);
+  assert.match(r.json.error, /library entry "no-such-look" not found/);
+  assert.match(r.json.error, /teal-pop/);
+});
+
+// ---- bundle: export / import / round trip ----
+
+test('bundle --export assembles libraries + reports the no-local-paths refusal', async () => {
+  const dir = await seedLibDir('s93c-export-lib', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1 } }],
+    // a custom .cube with a machine-local path: valid as a library entry, but
+    // the bundle's no-local-paths rule must refuse it WITH a reason.
+    luts: [{ id: 'my-cube', name: 'My Cube', kind: 'custom', path: 'C:\\Users\\someone\\my.cube' }]
+  });
+  const out = nodePath.join(TMP, 's93c-export-bundle.json');
+  const r = run(['bundle', '--export', '--library-dir', dir, '--out', out, '--creator', 'S93C Test']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.out, out);
+  assert.ok(fs.existsSync(out), 'the bundle file was written');
+  const bundle = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(bundle.format, 'novacut-preset-bundle');
+  assert.equal(bundle.version, 1);
+  assert.equal(bundle.manifest.creator, 'S93C Test');
+  assert.equal(bundle.manifest.app, 'NovaCut Studio');
+  assert.ok(bundle.manifest.engines.includes('looks'));
+  // the pack look is accepted; the local-path custom LUT is rejected with a reason
+  assert.equal(r.json.data.report.accepted, 1);
+  assert.equal(r.json.data.report.rejected.length, 1);
+  assert.equal(r.json.data.report.rejected[0].engineId, 'luts');
+  assert.match(r.json.data.report.rejected[0].reason, /local path|machine-local/i);
+  // the serialized bundle text carries no absolute-path string
+  assert.ok(!/C:\\\\Users/.test(fs.readFileSync(out, 'utf8')), 'no local path in the bundle bytes');
+});
+
+test('bundle --export refuses engine-owned catalogs + an empty dir', async () => {
+  const dir = s93cLibDir('s93c-export-empty');
+  const owned = run(['bundle', '--export', '--library-dir', dir, '--out', nodePath.join(TMP, 'x.json'), '--engines', 'templates']);
+  assert.equal(owned.code, 2);
+  assert.match(owned.json.error, /engine-owned catalog/);
+  const empty = run(['bundle', '--export', '--library-dir', dir, '--out', nodePath.join(TMP, 'y.json')]);
+  assert.equal(empty.code, 2);
+  assert.match(empty.json.error, /nothing to export/);
+});
+
+test('bundle --import previews by default, lands with --apply, dedupes re-imports', async () => {
+  const src = await seedLibDir('s93c-import-src', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1 } }]
+  });
+  const bundlePath = nodePath.join(TMP, 's93c-import-bundle.json');
+  assert.equal(run(['bundle', '--export', '--library-dir', src, '--out', bundlePath]).code, 0);
+  // default = the REPORT (nothing written)
+  const dest = s93cLibDir('s93c-import-dest');
+  const preview = run(['bundle', '--import', '--in', bundlePath, '--library-dir', dest]);
+  assert.equal(preview.code, 0);
+  assert.equal(preview.json.data.dryRun, true);
+  assert.equal(preview.json.data.report.ok, true);
+  assert.equal(preview.json.data.report.accepted.length, 1);
+  assert.equal(fs.existsSync(nodePath.join(dest, 'looks.json')), false, 'a preview writes nothing');
+  // --apply lands the accepted entries
+  const apply = run(['bundle', '--import', '--in', bundlePath, '--library-dir', dest, '--apply']);
+  assert.equal(apply.code, 0, apply.json && apply.json.error);
+  assert.equal(apply.json.data.dryRun, false);
+  assert.ok(fs.existsSync(nodePath.join(dest, 'looks.json')), 'the library file landed');
+  assert.equal(apply.json.data.landed.looks.added, 1);
+  const landed = run(['library', '--list', '--engine', 'looks', '--library-dir', dest]);
+  assert.equal(landed.json.data.entries[0].id, 'teal-pop');
+  // re-import: the identity already exists -> skipped + reported, never overwritten
+  const again = run(['bundle', '--import', '--in', bundlePath, '--library-dir', dest, '--apply']);
+  assert.equal(again.code, 0);
+  assert.equal(again.json.data.landed.looks.added, 0);
+  assert.equal(again.json.data.landed.looks.skipped.length, 1);
+  assert.match(again.json.data.landed.looks.skipped[0].reason, /already present/);
+});
+
+test('bundle --import reports engine-owned catalog entries under notLanded (never silent)', async () => {
+  const src = await seedLibDir('s93c-notlanded-src', {
+    looks: [{ id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1 } }]
+  });
+  const bundlePath = nodePath.join(TMP, 's93c-notlanded-bundle.json');
+  assert.equal(run(['bundle', '--export', '--library-dir', src, '--out', bundlePath]).code, 0);
+  // hand-add an engine-owned catalog reference (templates) to the bundle, keeping
+  // the manifest honest (engines + counts), then import with --apply.
+  const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+  bundle.libraries.templates = { entries: [{ id: 'intro' }] };
+  bundle.manifest.engines = ['looks', 'templates'];
+  bundle.manifest.counts = { looks: 1, templates: 1 };
+  fs.writeFileSync(bundlePath, JSON.stringify(bundle));
+  const dest = s93cLibDir('s93c-notlanded-dest');
+  const r = run(['bundle', '--import', '--in', bundlePath, '--library-dir', dest, '--apply']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.landed.looks.added, 1);
+  assert.equal(r.json.data.notLanded.length, 1);
+  assert.equal(r.json.data.notLanded[0].engineId, 'templates');
+  assert.match(r.json.data.notLanded[0].reason, /engine-owned catalog/);
+  assert.equal(fs.existsSync(nodePath.join(dest, 'templates.json')), false, 'no file is written for a catalog engine');
+});
+
+test('bundle --import structural breakage is exit 2 with every error listed', () => {
+  const junk = nodePath.join(TMP, 's93c-junk-bundle.json');
+  fs.writeFileSync(junk, '{ not json');
+  const r = run(['bundle', '--import', '--in', junk]);
+  assert.equal(r.code, 2);
+  assert.match(r.json.error, /bundle .* is invalid/);
+  const missing = run(['bundle', '--import', '--in', nodePath.join(TMP, 's93c-no-bundle.json')]);
+  assert.equal(missing.code, 2);
+  assert.match(missing.json.error, /bundle file not found/);
+});
+
+test('bundle round trip: export -> import into a fresh dir lands identical entries', async () => {
+  const src = await seedLibDir('s93c-roundtrip-src', {
+    looks: [
+      { id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1, saturation: 0.05 } },
+      { id: 'warm', name: 'Warm', category: 'creative', patch: { temperature: 0.2 } }
+    ],
+    luts: [{ id: 'teal-orange', name: 'Teal & Orange (saved)', kind: 'pack', path: '' }]
+  });
+  const bundlePath = nodePath.join(TMP, 's93c-roundtrip-bundle.json');
+  const ex = run(['bundle', '--export', '--library-dir', src, '--out', bundlePath]);
+  assert.equal(ex.code, 0);
+  assert.equal(ex.json.data.report.ok, true, 'a clean library exports with no rejections');
+  const dest = s93cLibDir('s93c-roundtrip-dest');
+  const im = run(['bundle', '--import', '--in', bundlePath, '--library-dir', dest, '--apply']);
+  assert.equal(im.code, 0);
+  // the round-tripped libraries deep-equal the source
+  for (const engine of ['looks', 'luts']) {
+    const a = run(['library', '--list', '--engine', engine, '--library-dir', src]);
+    const b = run(['library', '--list', '--engine', engine, '--library-dir', dest]);
+    assert.equal(a.code, 0); assert.equal(b.code, 0);
+    assert.deepEqual(b.json.data.entries, a.json.data.entries, `${engine} round-tripped identically`);
+  }
+});
+
+test('help lists library + bundle and documents the support matrix', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const cmds = r.json.data.commands;
+  assert.ok(cmds.includes('library'), 'help lists library');
+  assert.ok(cmds.includes('bundle'), 'help lists bundle');
+  const notes = (r.json.data.notes || []).join('\n');
+  assert.match(notes, /library \(Sprint 93-C\)/);
+  assert.match(notes, /bundle \(Sprint 93-C\)/);
+  assert.match(notes, /templates REFUSES/);
+  assert.ok(
+    (r.json.data.examples || []).some(e => /library --list/.test(e)),
+    'a library example must ride in help'
+  );
+});

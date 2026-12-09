@@ -184,6 +184,24 @@ try {
   mediaorgLib = await import(pathToFileURL(CORE + 'mediaorg.js').href);
 } catch { /* optional module */ }
 
+// Sprint 93-C (task-158): the LIBRARY ENGINES + the preset interchange engine
+// (the CLI library surface's heads). Loaded optionally like every engine
+// above: `library`/`bundle` then report "<engine> module unavailable" (exit 2)
+// instead of taking down every other command at startup. All are pure ESM -
+// the presetio.js validation map documents the dep-safety (looks/lutmanager/
+// texttemplates/textpresets/colorworkflow/chain/recipes/templates/presets/color
+// import nothing but pure modules, no DOM, no node built-ins).
+let looksLib = null, lutLib = null, textTemplatesLib = null, textPresetsLib = null;
+let colorWorkflowLib = null, chainLib = null, templatesLib = null, presetioLib = null;
+try { looksLib = await import(pathToFileURL(CORE + 'looks.js').href); } catch { /* optional module */ }
+try { lutLib = await import(pathToFileURL(CORE + 'lutmanager.js').href); } catch { /* optional module */ }
+try { textTemplatesLib = await import(pathToFileURL(CORE + 'texttemplates.js').href); } catch { /* optional module */ }
+try { textPresetsLib = await import(pathToFileURL(CORE + 'textpresets.js').href); } catch { /* optional module */ }
+try { colorWorkflowLib = await import(pathToFileURL(CORE + 'colorworkflow.js').href); } catch { /* optional module */ }
+try { chainLib = await import(pathToFileURL(CORE + 'chain.js').href); } catch { /* optional module */ }
+try { templatesLib = await import(pathToFileURL(CORE + 'templates.js').href); } catch { /* optional module */ }
+try { presetioLib = await import(pathToFileURL(CORE + 'presetio.js').href); } catch { /* optional module */ }
+
 // Encoder catalog engine (renderer/js/encoders.js, Sprint 11A; wired into the
 // export surface by Sprint 15B task-32). exporter.js imports it statically, so
 // a working install always has it; loaded optionally here anyway so an older
@@ -224,7 +242,8 @@ const COMMANDS = [
   'props', 'transition', 'delete', 'subtitle-import', 'subtitle-add',
   'subtitle-list', 'transcript-import', 'transcript-clean', 'transcript-search', 'feedback-import', 'export', 'frame',
   'preset', 'marker', 'brand', 'mix', 'beats', 'montage', 'silence', 'autocut', 'scenes',
-  'sfx', 'tts', 'shorts', 'recipe', 'covers', 'chapters', 'audio-for-asr'
+  'sfx', 'tts', 'shorts', 'recipe', 'covers', 'chapters', 'audio-for-asr',
+  'library', 'bundle' // Sprint 93-C (task-158): additive library/interchange surface
 ];
 const IMAGE_EXT = new Set(['.jpg', '.jpeg', '.png', '.bmp', '.webp', '.tiff', '.tif']);
 const AUDIO_EXT = new Set(['.mp3', '.wav', '.aac', '.m4a', '.flac', '.ogg', '.wma', '.opus']);
@@ -374,7 +393,9 @@ function loadProject(args, command) {
 }
 
 // Atomic project write: temp file in the same directory, then rename over the target.
-function atomicWrite(file, text) {
+// `label` only shapes the failure message (the S93-C library/bundle writes pass
+// 'library file' / 'bundle file'; the legacy default keeps project wording).
+function atomicWrite(file, text, label = 'project') {
   const abs = nodePath.resolve(file);
   const dir = nodePath.dirname(abs);
   fs.mkdirSync(dir, { recursive: true });
@@ -384,7 +405,7 @@ function atomicWrite(file, text) {
     fs.renameSync(tmp, abs);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch { /* already gone */ }
-    throw new CliError(`failed to write project ${file}: ${e.message}`);
+    throw new CliError(`failed to write ${label} ${file}: ${e.message}`);
   }
 }
 
@@ -660,7 +681,11 @@ function cmdHelp() {
       'node cli/cli.mjs covers --headline "10 Tips Tonight" --variants 3',
       'node cli/cli.mjs chapters --project project.ncproj --format md',
       'node cli/cli.mjs chapters --project project.ncproj --out description.md --handle mychannel --tags "tips,beauty"',
-      'node cli/cli.mjs audio-for-asr --project project.ncproj --media all --out asr.wav'
+      'node cli/cli.mjs audio-for-asr --project project.ncproj --media all --out asr.wav',
+      'node cli/cli.mjs library --list --engine looks --library-dir "C:\\Users\\me\\AppData\\Roaming\\NovaCut Studio"',
+      'node cli/cli.mjs library --apply --project project.ncproj --engine looks --entry teal-pop --targets clip_a,clip_b',
+      'node cli/cli.mjs bundle --export --library-dir <libdir> --out bundle.json --creator "My Studio"',
+      'node cli/cli.mjs bundle --import --in bundle.json --library-dir <libdir> --apply'
     ],
     notes: [
       'Every modifying command saves the project unless --no-save is passed.',
@@ -683,7 +708,9 @@ function cmdHelp() {
       'recipe ops mirror the mutator commands (preset, import, add, split, trim, move, props, transition, delete, subtitle-add, subtitle-import, marker, brand, mix, autocut) plus recipe-only ops: subtitle-style (caption look, e.g. {style:"punchy",uppercase:true}) and props scope:"all" (one patch for every clip on every unlocked track, e.g. {scope:"all",fit:"blur"}; optional track filter). template-insert/scenes-info are v1 no-ops: they validate, warn and skip. Sprint 25 added four engine ops: filler-clean (the transcript-clean command: filler/pause cuts planned from the caption transcript; args fillers/min-pause/pad), shorts-materialize (shorts --materialize: apply the planned shorts as 9:16 reframe tracks; args count/target-sec/min-sec/max-sec/fit), cover-generate (the covers command: the cover plan rides in the STEP RESULT - covers are deliverables, not project state, and nothing is written; args template/size/headline/subtext/number/palette/variant/before/after/caption/variants) and broll-suggest (mediaorg suggestBroll: read-only rated B-roll candidates from the media library; args rating-min/limit/kinds/exclude-media-ids).',
       'covers plans cover/thumbnail layouts with the Cover Studio engine (renderer/js/covers.js): pure + deterministic, no --project needed and nothing is ever written (covers are deliverables, not project state). --template bold-banner|face-circle|arrow-callout|split-compare|big-number and --size youtube|shorts|igSquare|igPortrait are strict (exit 2 on typos); --headline/--subtext/--caption/--before/--after/--number are text the engine caps/repairs with warnings; --palette takes a brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {from,to,accent,ink} JSON object; --variant N is the single-plan A/B index (odd -> mirrored layout); --variants N (1..5) emits the deterministic A/B variant set instead. data { mode, plan, fileName, warnings } or { mode:"variants", count, variants:[{name,fileName,plan}], warnings }.',
       'chapters --project P [--format md|txt] [--out F] [--handle H] [--tags "a,b"] turns the project markers into upload chapters (renderer/js/uploadmeta.js: sorted, mm:ss / hh:mm:ss timecodes, blank labels become "Chapter N", junk markers skipped) and builds the upload description skeleton (title, chapters block, handle/link placeholders, optional Tags line, and the sponsor-disclaimer slot when a 🤝 sponsor marker exists). READ-ONLY - the project file is never written. data { chapters: [{time, title}], description, warnings, format, out? }: --out writes the description text to the file, otherwise the command is data-only; --format other than md|txt is a usage error (exit 2).',
-      'audio-for-asr --project P --media <nameOrId|all> --out W.wav exports the speech audio as a 48 kHz mono WAV (pcm_s16le) for an EXTERNAL local ASR (whisper etc.) - no model is bundled, the wav is the hand-off. --media all selects every media referenced by clips on voice-role tracks; --out is required and must be a .wav (sfx convention); several usable media render one wav each ("<out stem>-N.wav", N = 1-based among the rendered media), a single media writes exactly to --out. data { out (string | string[]), media: [{id, name, out}], sampleRate, channels, warnings }. Exit 2 on usage problems (missing flags, unknown media, no audio stream, missing file on disk), 3 on ffmpeg failure.'
+      'audio-for-asr --project P --media <nameOrId|all> --out W.wav exports the speech audio as a 48 kHz mono WAV (pcm_s16le) for an EXTERNAL local ASR (whisper etc.) - no model is bundled, the wav is the hand-off. --media all selects every media referenced by clips on voice-role tracks; --out is required and must be a .wav (sfx convention); several usable media render one wav each ("<out stem>-N.wav", N = 1-based among the rendered media), a single media writes exactly to --out. data { out (string | string[]), media: [{id, name, out}], sampleRate, channels, warnings }. Exit 2 on usage problems (missing flags, unknown media, no audio stream, missing file on disk), 3 on ffmpeg failure.',
+      'library (Sprint 93-C) is the headless library surface: --list prints one engine\'s entries; --apply applies one entry to a project. --engine <id> is strict over the nine engines (looks|luts|textTemplates|textPresets|gradeRecipes|chains|recipes|templates|presets). LIBRARY DIRECTORY: the GUI keeps the library files (looks.json, luts.json, text-templates.json, text-presets.json, grade-recipes.json, chains.json) in its <userData> directory - the headless CLI has NO userData and NEVER guesses: pass --library-dir <path> (or set NOVACUT_LIBRARY_DIR); a missing dir/file is exit 2 with a clear message. The six file engines load STRICTLY (a corrupt file refuses the command - the engines\' all-or-nothing precedents; the CLI never half-loads); templates/presets/recipes are ENGINE-OWNED catalogs (no file - --list reports source:"engine-catalog"). APPLY SUPPORT MATRIX (per engine, honest - never faked): looks -> applyLooksToGroup -> clip.color per target clip; luts -> composeClipColor -> clip.color; textTemplates -> applyTextTemplatesToGroup -> clip.title; textPresets -> applyTextPresetsToGroup -> clip.title (title-side surfaces) + per-cue stylePatch (subtitleStyle surface), the GUI\'s target split mirrored; gradeRecipes -> parseGradeRecipe + groupGrade -> clip.color updates; chains -> chainToPatch composes the ops (the GUI applier\'s recipe envelope) then they ride the recipe execution path (fail-fast, earlier steps stay applied; the GUI\'s CHAIN_UNSUPPORTED_OPS boundary is mirrored - autocut/filler-clean/shorts-materialize/cover-generate/broll-suggest refuse the whole chain); recipes -> the built-in recipe rides executeRecipe (the same replay `recipe --run` performs; the built-ins are ffmpeg-free); presets -> caption-style reference applied as the project-level subtitleStyle patch (store.applyCaptionStyle). templates REFUSES with a precise reason (engine-owned placement-plan references; no headless project-apply semantics). --targets <clipId,...> restricts the clip targets (default: every clip on unlocked tracks; locked tracks are left untouched with a warning; an unknown clip id is exit 2). --dry-run previews without writing; --no-save skips the save. Exit 2 on usage/validation/refusal (unknown engine/entry, missing dir/file, corrupt library, engine refusal with the engine\'s reason).',
+      'bundle (Sprint 93-C) is the preset interchange surface riding renderer/js/presetio.js (S97-A). --export --library-dir D --out B [--engines csv] [--creator label] assembles the creator-data libraries from D into one versioned JSON bundle (buildBundleFromLibraries validates every entry on the way out; the no-local-paths rule refuses machine-specific paths with a reason - the report carries them, the bundle carries the accepted entries only; a missing library file is skipped WITH a warning, a corrupt file is exit 2). --engines restricts to the six file engines (engine-owned catalogs are refused: a bundle carries creator library data, not engine constants). --import --in B --library-dir D [--apply] reads the bundle and runs validatePresetBundle (the never-throws report class); DEFAULT mode is the REPORT (data.report { ok, errors, warnings, accepted, rejected } - nothing is written; structural breakage is exit 2 with every error listed, the recipe --check precedent); --apply LANDS the accepted entries into the library files - all-or-nothing per engine (existing identities are skipped + reported, re-imports never overwrite; every serialization is pre-computed BEFORE the first write), engine-owned catalog entries ride data.notLanded with a precise reason (never silent drops). data: { out|in, libraryDir?, dryRun?, engines?, manifest?, report, landed?, notLanded? }. Exit 2 on usage/validation problems.'
     ]
   };
 }
@@ -4021,6 +4048,909 @@ async function cmdAudioForAsr(args, command) {
   };
 }
 
+// ---------- library surface (library) - Sprint 93-C, task-158 ----------
+// The headless twin of the GUI's nine library engines (the MCP deepening's
+// action plane - S93-A documented the deferral, S97-A landed the interchange
+// engine, THIS command is the CLI library surface they were waiting for).
+//
+// THE LIBRARY DIRECTORY (the honest mechanism - documented judgment call):
+// the GUI writes the library files (looks.json, luts.json, text-templates.json,
+// text-presets.json, grade-recipes.json, chains.json - the app.js persistence
+// sections) into its <userData> directory. A headless CLI has NO userData: it
+// must be POINTED at the directory explicitly - --library-dir <path> (flag
+// wins) or NOVACUT_LIBRARY_DIR (env, the NOVACUT_* override precedent). There
+// is NO silent default: no dir given -> exit 2 with the explanation; a dir
+// that does not exist -> exit 2. The CLI never guesses where your libraries
+// live (the S56 placeholder-path lesson's automation twin).
+//
+// THE NINE ENGINES (presetio.js ENGINE_ORDER; the validation map is the
+// authority on each entry shape):
+//   SIX creator-data engines own a library file in the directory:
+//     looks (looks.json), luts (luts.json), textTemplates (text-templates.json),
+//     textPresets (text-presets.json), gradeRecipes (grade-recipes.json),
+//     chains (chains.json).
+//   THREE engines are ENGINE-OWNED catalogs (no file - their entries are
+//   references, the presetio mirror validators' stance): templates
+//   (templates.js TEMPLATE_CATALOG), presets (presets.js CAPTION_STYLES),
+//   recipes (recipes.js BUILTIN_RECIPES). `library --list` reports them with
+//   source:"engine-catalog"; `bundle --export` refuses them (a bundle carries
+//   creator library data, not engine constants).
+//
+// THE PER-ENGINE APPLY SUPPORT MATRIX (`library --apply`; documented in help):
+//   looks         -> applyLooksToGroup (engine) -> clip.color per target clip.
+//   luts          -> composeClipColor (engine) -> clip.color per target clip.
+//   textTemplates -> applyTextTemplatesToGroup (engine) -> clip.title.
+//   textPresets   -> applyTextPresetsToGroup (engine) -> clip.title (title-side
+//                    surfaces) + per-cue stylePatch (subtitleStyle surface);
+//                    the GUI's target split (app.js tpApplyNow) is mirrored.
+//   gradeRecipes  -> parseGradeRecipe + groupGrade (colorworkflow.js engine) ->
+//                    clip.color updates per target clip.
+//   chains        -> chainToPatch composes the ops (the GUI applier's recipe
+//                    envelope), then the ops ride runRecipeStep - the SAME
+//                    recipe execution path `recipe --run` uses (fail-fast,
+//                    earlier steps stay applied). The GUI's CHAIN_UNSUPPORTED_OPS
+//                    boundary is mirrored: a chain carrying autocut/filler-clean/
+//                    shorts-materialize/cover-generate/broll-suggest refuses
+//                    WHOLE (never faked).
+//   recipes       -> the built-in recipe object rides executeRecipe +
+//                    runRecipeStep (the same replay `recipe --run` performs;
+//                    the built-ins are ffmpeg-free).
+//   presets       -> caption-style reference: store.applyCaptionStyle(patch, id)
+//                    - the honest PROJECT-LEVEL patch (the recipe subtitle-style
+//                    op's seam). No clip targets involved.
+//   templates     -> REFUSED with a precise reason: templates.js entries are
+//                    engine-owned placement-plan references (intro/outro/
+//                    lower-third cards the GUI feeds to the insertion
+//                    machinery + card image generation); there is NO headless
+//                    project-apply semantics. The CLI never fakes an apply.
+//
+// Exit codes: 2 = usage/validation/refusal (unknown engine/entry, missing dir/
+// file, corrupt library - the all-or-nothing engine precedents refuse loudly,
+// the CLI never half-loads), 0 = ok. These commands are pure Node + file I/O:
+// NO ffmpeg is ever spawned (the chains/recipes op replay rides the same
+// ffmpeg-free op dispatch `recipe --run` uses for its built-in packs).
+
+// The nine engine ids in presetio.js ENGINE_ORDER (the CLI's strict --engine set).
+const LIBRARY_ENGINE_IDS = [
+  'looks', 'luts', 'textTemplates', 'textPresets', 'gradeRecipes',
+  'chains', 'recipes', 'templates', 'presets'
+];
+// The GUI's <userData> file names (the app.js persistence sections - kept in
+// sync by name). Only the six creator-data engines own a file.
+const LIBRARY_FILES = {
+  looks: 'looks.json',
+  luts: 'luts.json',
+  textTemplates: 'text-templates.json',
+  textPresets: 'text-presets.json',
+  gradeRecipes: 'grade-recipes.json',
+  chains: 'chains.json'
+};
+const LIBRARY_FILE_ENGINES = Object.keys(LIBRARY_FILES);
+// The GUI chain applier's refused-op boundary (app.js CHAIN_UNSUPPORTED_OPS -
+// mirrored here so `library --apply --engine chains` refuses the same chains
+// the GUI would, with the same honesty).
+const CHAIN_UNSUPPORTED_OPS = [
+  'autocut', 'filler-clean', 'shorts-materialize',
+  'cover-generate', 'broll-suggest'
+];
+
+function requireLooks() {
+  if (!looksLib || typeof looksLib.deserializeLookLibrary !== 'function'
+    || typeof looksLib.applyLooksToGroup !== 'function') {
+    throw new CliError('looks module unavailable (renderer/js/looks.js)');
+  }
+  return looksLib;
+}
+function requireLut() {
+  if (!lutLib || typeof lutLib.deserializeLutLibrary !== 'function'
+    || typeof lutLib.composeClipColor !== 'function') {
+    throw new CliError('lut manager module unavailable (renderer/js/lutmanager.js)');
+  }
+  return lutLib;
+}
+function requireTextTemplates() {
+  if (!textTemplatesLib || typeof textTemplatesLib.deserializeTextTemplateLibrary !== 'function'
+    || typeof textTemplatesLib.applyTextTemplatesToGroup !== 'function') {
+    throw new CliError('text templates module unavailable (renderer/js/texttemplates.js)');
+  }
+  return textTemplatesLib;
+}
+function requireTextPresets() {
+  if (!textPresetsLib || typeof textPresetsLib.deserializeTextPresetLibrary !== 'function'
+    || typeof textPresetsLib.applyTextPresetsToGroup !== 'function') {
+    throw new CliError('text presets module unavailable (renderer/js/textpresets.js)');
+  }
+  return textPresetsLib;
+}
+function requireColorWorkflow() {
+  if (!colorWorkflowLib || typeof colorWorkflowLib.parseGradeRecipe !== 'function'
+    || typeof colorWorkflowLib.groupGrade !== 'function') {
+    throw new CliError('color workflow module unavailable (renderer/js/colorworkflow.js)');
+  }
+  return colorWorkflowLib;
+}
+function requireChain() {
+  if (!chainLib || typeof chainLib.deserializeChainLibrary !== 'function'
+    || typeof chainLib.chainToPatch !== 'function') {
+    throw new CliError('chain module unavailable (renderer/js/chain.js)');
+  }
+  return chainLib;
+}
+function requireTemplates() {
+  if (!templatesLib || typeof templatesLib.templateById !== 'function') {
+    throw new CliError('templates module unavailable (renderer/js/templates.js)');
+  }
+  return templatesLib;
+}
+function requirePresetio() {
+  if (!presetioLib || typeof presetioLib.buildBundleFromLibraries !== 'function'
+    || typeof presetioLib.serializePresetBundle !== 'function'
+    || typeof presetioLib.validatePresetBundle !== 'function') {
+    throw new CliError('preset interchange module unavailable (renderer/js/presetio.js)');
+  }
+  return presetioLib;
+}
+
+// --library-dir / NOVACUT_LIBRARY_DIR resolution (the honest mechanism: no
+// silent default, a missing/foreign dir is a usage error with a clear message).
+function resolveLibraryDir(args, command) {
+  let dir = null;
+  if (args['library-dir'] !== undefined && args['library-dir'] !== true) {
+    dir = String(args['library-dir']);
+  }
+  if (!dir && process.env.NOVACUT_LIBRARY_DIR) dir = process.env.NOVACUT_LIBRARY_DIR;
+  if (!dir) {
+    throw new CliError(`no library directory given for command "${command}": pass --library-dir <path> (or set NOVACUT_LIBRARY_DIR). The GUI keeps the library files (looks.json, luts.json, ...) in its userData directory; the headless CLI never guesses - point it at them explicitly.`);
+  }
+  try {
+    if (!fs.statSync(dir).isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw new CliError(`library directory not found: ${dir}`);
+  }
+  return nodePath.resolve(dir);
+}
+
+// Read one library file (missing file = a loud usage error: the caller asked
+// for a library that is not there - the CLI never reports a phantom empty one).
+function readLibraryFile(engineId, dir) {
+  const file = nodePath.join(dir, LIBRARY_FILES[engineId]);
+  if (!fs.existsSync(file)) {
+    throw new CliError(`library file not found: ${file} (the GUI writes it when the first entry is saved; point --library-dir at the GUI userData directory)`);
+  }
+  let raw;
+  try {
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read library file ${file}: ${e.message}`);
+  }
+  return { file, raw };
+}
+
+// The grade-recipes library is a GUI-owned envelope ({format,version,recipes});
+// the engine serializes ONE recipe at a time (colorworkflow.js serializeGrade).
+// The CLI reads it STRICTLY (the all-or-nothing library precedent): a wrong
+// envelope or one unusable entry refuses the whole file - the GUI's lenient
+// boot-read is a boot concern, an automation surface reports loudly.
+const GRADE_RECIPE_FILE_FORMAT = 'novacut-grade-recipes';
+const GRADE_RECIPE_FILE_VERSION = 1;
+
+function loadGradeRecipeEntries(raw, file) {
+  const lib = requireColorWorkflow();
+  let doc;
+  try {
+    doc = JSON.parse(raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw);
+  } catch (e) {
+    throw new CliError(`library file ${file} is not valid JSON: ${e.message}`);
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)
+    || doc.format !== GRADE_RECIPE_FILE_FORMAT
+    || doc.version !== GRADE_RECIPE_FILE_VERSION
+    || !Array.isArray(doc.recipes)) {
+    throw new CliError(`library file ${file} is not a grade-recipes library (expected {format:"${GRADE_RECIPE_FILE_FORMAT}",version:${GRADE_RECIPE_FILE_VERSION},recipes:[...]})`);
+  }
+  const out = [];
+  for (let i = 0; i < doc.recipes.length; i++) {
+    const entry = doc.recipes[i];
+    if (!entry || typeof entry !== 'object' || typeof entry.id !== 'string' || !entry.id.trim()) {
+      throw new CliError(`library file ${file} entry ${i} has no usable id (the CLI refuses a corrupt library, it never half-loads)`);
+    }
+    const parsed = lib.parseGradeRecipe(entry.recipe);
+    if (!parsed.ok) {
+      throw new CliError(`library file ${file} entry "${entry.id}" is an invalid grade recipe: ${parsed.warnings.join(' ')}`);
+    }
+    // The RAW recipe is kept (the GUI's byte-stable storage rule); apply-time
+    // validation rides parseGradeRecipe again (the GUI's load+apply double).
+    const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : entry.id;
+    out.push({ id: entry.id, name, recipe: entry.recipe });
+  }
+  return out;
+}
+
+// Load one file engine's library (canonical engine entries; STRICT: a corrupt
+// file refuses the command - the engines' all-or-nothing deserialize precedents).
+function loadLibraryEntries(engineId, dir) {
+  const { file, raw } = readLibraryFile(engineId, dir);
+  let entries;
+  try {
+    if (engineId === 'looks') entries = requireLooks().deserializeLookLibrary(raw);
+    else if (engineId === 'luts') entries = requireLut().deserializeLutLibrary(raw);
+    else if (engineId === 'textTemplates') entries = requireTextTemplates().deserializeTextTemplateLibrary(raw);
+    else if (engineId === 'textPresets') entries = requireTextPresets().deserializeTextPresetLibrary(raw);
+    else if (engineId === 'chains') {
+      entries = Object.entries(requireChain().deserializeChainLibrary(raw))
+        .map(([name, chain]) => ({ name, chain }));
+    } else if (engineId === 'gradeRecipes') {
+      entries = loadGradeRecipeEntries(raw, file);
+    } else {
+      throw new CliError(`engine "${engineId}" has no library file (engine-owned catalog)`);
+    }
+  } catch (e) {
+    if (e instanceof CliError) throw e;
+    throw new CliError(`library file ${file} is invalid: ${(e && e.message) || e} (all-or-nothing: the CLI refuses a corrupt library, it never half-loads)`);
+  }
+  return entries;
+}
+
+// Cross-library references resolve against the OTHER library files when the
+// directory is given (a look's patch.lut -> a LUT library entry, a grade
+// recipe's look -> the looks library). A MISSING cross-referenced file is a
+// normal state and stays silent (the engine's own lookup warnings cover the
+// semantic gap - resolveLookLut/groupGrade report the unresolved reference);
+// a CORRUPT one warns (noteworthy, but never blocks the primary apply).
+function lenientLibraryEntries(engineId, dir, warnings) {
+  if (!dir || !LIBRARY_FILES[engineId]) return null;
+  const file = nodePath.join(dir, LIBRARY_FILES[engineId]);
+  if (!fs.existsSync(file)) return null;
+  try {
+    return loadLibraryEntries(engineId, dir);
+  } catch (e) {
+    warnings.push(`cross-library reference: ${e.message}`);
+    return null;
+  }
+}
+
+// The engine-owned catalogs (templates/presets/recipes): list-time descriptors.
+// templates: TEMPLATE_CATALOG entries carry build() FUNCTIONS (not data) - the
+// descriptor carries the reference fields only (the presetio mirror stance).
+function libraryCatalogEntries(engineId) {
+  if (engineId === 'templates') {
+    const lib = requireTemplates();
+    return (Array.isArray(lib.TEMPLATE_CATALOG) ? lib.TEMPLATE_CATALOG : []).map(t => ({
+      id: t.id, name: t.name || null, description: t.description || null, kind: t.kind || null
+    }));
+  }
+  if (engineId === 'presets') {
+    const list = presets && Array.isArray(presets.CAPTION_STYLES) ? presets.CAPTION_STYLES : [];
+    return list.map(s => ({ id: s.id, label: s.label || null }));
+  }
+  if (engineId === 'recipes') {
+    const lib = requireRecipes();
+    const builtins = lib.BUILTIN_RECIPES && typeof lib.BUILTIN_RECIPES === 'object' ? lib.BUILTIN_RECIPES : {};
+    return Object.keys(builtins).sort().map(id => ({ id, ...lib.recipeSummary(builtins[id]) }));
+  }
+  return [];
+}
+
+// --entry resolution: the engine's identity key first (chains are name-keyed,
+// the rest id-keyed), then a name/label fallback. An unmatched value is a
+// usage error listing what IS known (the house strict-reference convention -
+// a silent empty result would hide the typo).
+function findLibraryEntry(engineId, entries, ref, command) {
+  const wanted = String(ref || '').trim();
+  if (!wanted) throw new CliError(`empty --entry for command "${command}"`);
+  const keyOf = (e) => (engineId === 'chains' ? e.name : e.id);
+  const byId = entries.find(e => keyOf(e) === wanted);
+  if (byId) return byId;
+  const low = wanted.toLowerCase();
+  const byName = entries.find(e =>
+    String(e.name || '').toLowerCase() === low || String(e.label || '').toLowerCase() === low);
+  if (byName) return byName;
+  const known = entries.map(e => {
+    const key = keyOf(e);
+    return e.name && e.name !== key ? `${key} ("${e.name}")` : String(key);
+  }).join(', ') || 'none';
+  throw new CliError(`library entry "${wanted}" not found in engine "${engineId}" (known: ${known})`);
+}
+
+// Target clips for a clip-engine apply (the project is loaded): explicit
+// --targets csv (unknown id = usage error, house strict convention; a locked
+// track's clip is left untouched with a warning - the autocut policy), or
+// every clip on every unlocked track (default).
+function resolveApplyClipTargets(args, command) {
+  const warnings = [];
+  const spec = args.targets !== undefined && args.targets !== true
+    ? String(args.targets).split(',').map(s => s.trim()).filter(Boolean)
+    : null;
+  const clips = [];
+  if (spec) {
+    for (const ref of spec) {
+      const clip = getClipOrThrow(ref, command);
+      const track = store.findClipTrack(clip.id);
+      if (track && track.locked) {
+        warnings.push(`clip "${clip.id}" is on locked track "${track.name}"; left untouched.`);
+        continue;
+      }
+      if (!clips.includes(clip)) clips.push(clip);
+    }
+  } else {
+    for (const t of store.state.project.tracks) {
+      if (t.locked) {
+        if (t.clips.length) warnings.push(`Track "${t.name}" is locked; its clips were left untouched.`);
+        continue;
+      }
+      for (const c of store.clipsSorted(t)) clips.push(c);
+    }
+  }
+  return { clips, warnings };
+}
+
+// Compose the per-clip updates ONE engine apply function shapes (no writes:
+// the appliers are pure state-shaping; the CLI commits through setClipProp
+// under the house mutateProject lock). Updates: { clipId, field, value }.
+// `primaryEntries` is the engine's own strict library load (the entries the
+// --entry was resolved from); cross-library references load leniently.
+function composeLibraryUpdates(engineId, entry, clips, libraryDir, primaryEntries, warnings) {
+  if (engineId === 'looks') {
+    const lib = requireLooks();
+    const lutLibrary = libraryDir ? lenientLibraryEntries('luts', libraryDir, warnings) : null;
+    const patched = lib.applyLooksToGroup(entry.id, clips.map(c => c.color), {
+      looks: primaryEntries,
+      ...(lutLibrary ? { library: lutLibrary } : {}),
+      warn: (m) => warnings.push(m)
+    });
+    return clips.map((c, i) => ({ clipId: c.id, field: 'color', value: patched[i] }));
+  }
+  if (engineId === 'luts') {
+    const lib = requireLut();
+    // The entry rides the engine's compose (entryToColorLut -> normalizeLut):
+    // a pack entry maps to its pack id, a file kind to { custom: path }.
+    return clips.map(c => ({
+      clipId: c.id, field: 'color',
+      value: lib.composeClipColor(c.color, entry, { warn: (m) => warnings.push(m) })
+    }));
+  }
+  if (engineId === 'textTemplates') {
+    const lib = requireTextTemplates();
+    const patched = lib.applyTextTemplatesToGroup(entry.id, clips.map(c => c.title), {
+      templates: primaryEntries,
+      warn: (m) => warnings.push(m)
+    });
+    return clips.map((c, i) => ({ clipId: c.id, field: 'title', value: patched[i] }));
+  }
+  if (engineId === 'gradeRecipes') {
+    const lib = requireColorWorkflow();
+    const parsed = lib.parseGradeRecipe(entry.recipe);
+    if (!parsed.ok) {
+      throw new CliError(`grade recipe "${entry.id}" is invalid: ${parsed.warnings.join(' ')} (the engine refuses it; nothing was applied)`);
+    }
+    const looksLibrary = libraryDir ? lenientLibraryEntries('looks', libraryDir, warnings) : null;
+    const lutLibrary = libraryDir ? lenientLibraryEntries('luts', libraryDir, warnings) : null;
+    const result = lib.groupGrade(clips.map(c => c.id), parsed.grade, store.state.project, {
+      ...(looksLibrary ? { looks: looksLibrary } : {}),
+      ...(lutLibrary ? { library: lutLibrary } : {}),
+      warn: (m) => warnings.push(m)
+    });
+    if (!result.updates.length) {
+      throw new CliError(`grade recipe "${entry.id}" produced no updates: ${result.warnings.join(' ') || 'no usable clips'}`);
+    }
+    return result.updates.map(u => ({ clipId: u.clipId, field: 'color', value: u.color }));
+  }
+  throw new CliError(`engine "${engineId}" has no clip-state apply (see the support matrix in help)`);
+}
+
+// Op-replay execution (chains + recipes): the composed ops ride the SAME
+// recipe execution path the GUI's chain applier uses - the ops wrapped in the
+// recipe envelope executeRecipe consumes, runRecipeStep as the op dispatcher
+// (the CLI's own contract; fail-fast, earlier steps stay applied). --dry-run
+// previews against a throwaway copy; the project file is never written (the
+// recipe --run preview discipline).
+async function runOpReplay(projectPath, recipe, label, dryRun) {
+  const lib = requireRecipes();
+  let target = projectPath;
+  let tempCopy = null;
+  if (dryRun) {
+    tempCopy = nodePath.join(os.tmpdir(), `novacut-libapply-${process.pid}-${crypto.randomBytes(4).toString('hex')}.ncproj`);
+    try {
+      fs.copyFileSync(projectPath, tempCopy);
+    } catch (e) {
+      throw new CliError(`cannot copy project for preview: ${e.message}`);
+    }
+    target = tempCopy;
+  }
+  try {
+    const outcome = await lib.executeRecipe({
+      run: (op, stepArgs) => runRecipeStep(op, stepArgs, target)
+    }, recipe);
+    const warnings = [];
+    for (const w of [...outcome.warnings, ...(store.state.lastWarnings || [])]) {
+      if (!warnings.includes(w)) warnings.push(w);
+    }
+    if (outcome.failedStep !== null && outcome.failedStep !== undefined) {
+      const fail = outcome.results[outcome.failedStep];
+      const e = new CliError(
+        `${label} failed at step ${outcome.failedStep + 1}/${outcome.steps} "${fail.op}": ${fail.error}`,
+        fail.code || 2
+      );
+      const done = outcome.results.filter(r => r.ok).map((r, i) => `step ${i + 1} "${r.op}" ok`);
+      e.warnings = [...warnings, ...done];
+      throw e;
+    }
+    return { dryRun, steps: outcome.steps, results: outcome.results, warnings };
+  } finally {
+    if (tempCopy) {
+      try { fs.unlinkSync(tempCopy); } catch { /* already gone */ }
+    }
+  }
+}
+
+const LIBRARY_FLAGS = new Set([
+  'list', 'apply', 'engine', 'entry', 'project', 'targets', 'dry-run', 'no-save', 'library-dir'
+]);
+
+async function cmdLibrary(args, command) {
+  const unknown = Object.keys(args).filter(k => !LIBRARY_FLAGS.has(k));
+  if (unknown.length) {
+    throw new CliError(`unknown flag${unknown.length === 1 ? '' : 's'} for library: ${unknown.map(k => '--' + k).join(', ')} (expected --list, --apply, --engine, --entry, --project, --targets, --dry-run, --no-save, --library-dir)`);
+  }
+  const listMode = bool(args.list);
+  const applyMode = bool(args.apply);
+  if (listMode && applyMode) throw new CliError('library accepts only one mode: --list or --apply');
+  if (!listMode && !applyMode) {
+    throw new CliError('library needs --list or --apply (see help: node cli/cli.mjs help)');
+  }
+  const engineRaw = args.engine === undefined || args.engine === true ? '' : String(args.engine).trim();
+  if (!engineRaw) {
+    throw new CliError(`library needs --engine <id> (expected ${LIBRARY_ENGINE_IDS.join('|')})`);
+  }
+  if (!LIBRARY_ENGINE_IDS.includes(engineRaw)) {
+    throw new CliError(`unknown library engine "${engineRaw}" (expected ${LIBRARY_ENGINE_IDS.join('|')})`);
+  }
+  if (listMode) return cmdLibraryList(engineRaw, args, command);
+  return cmdLibraryApply(engineRaw, args, command);
+}
+
+function cmdLibraryList(engineId, args, command) {
+  const warnings = [];
+  if (LIBRARY_FILES[engineId]) {
+    const dir = resolveLibraryDir(args, command);
+    const entries = loadLibraryEntries(engineId, dir);
+    return {
+      engine: engineId,
+      source: 'library-file',
+      dir,
+      file: nodePath.join(dir, LIBRARY_FILES[engineId]),
+      entries,
+      count: entries.length,
+      warnings
+    };
+  }
+  // Engine-owned catalogs (templates/presets/recipes): no library file - the
+  // listing is the engine's own catalog data (source:"engine-catalog").
+  const entries = libraryCatalogEntries(engineId);
+  return { engine: engineId, source: 'engine-catalog', entries, count: entries.length, warnings };
+}
+
+async function cmdLibraryApply(engineId, args, command) {
+  const entryRef = need(args, 'entry', command);
+  const projectPath = requireProject(args, command);
+  const dryRun = bool(args['dry-run']);
+
+  // templates: REFUSE (documented: no headless project-apply semantics -
+  // never fake an apply). Checked BEFORE anything else loads.
+  if (engineId === 'templates') {
+    throw new CliError(`library apply refuses engine "templates": templates.js entries are engine-owned placement-plan references (intro/outro/lower-third cards the GUI feeds to the insertion machinery + card image generation); there is no headless project-apply semantics for them. \`library --list --engine templates\` lists the catalog; the interchange bundle carries template entries as references only.`);
+  }
+
+  // The library directory: REQUIRED for the six file engines; optional for
+  // the catalog engines (a given dir still resolves - loud on a bad one).
+  const hasDirArg = args['library-dir'] !== undefined || !!process.env.NOVACUT_LIBRARY_DIR;
+  let libraryDir = null;
+  if (LIBRARY_FILES[engineId] || hasDirArg) libraryDir = resolveLibraryDir(args, command);
+
+  // Load the library + resolve the entry (the engine's own loader is the
+  // authority on the entry shape; corrupt files refuse loudly).
+  const entries = LIBRARY_FILES[engineId]
+    ? loadLibraryEntries(engineId, libraryDir)
+    : libraryCatalogEntries(engineId);
+  const entry = findLibraryEntry(engineId, entries, entryRef, command);
+
+  // ---- presets: caption-style reference -> the project-level patch ----
+  if (engineId === 'presets') {
+    const style = presets && Array.isArray(presets.CAPTION_STYLES)
+      ? presets.CAPTION_STYLES.find(s => s.id === entry.id) : null;
+    if (!style) {
+      throw new CliError(`caption style "${entry.id}" is not in presets.js CAPTION_STYLES (the presets engine's entries are caption-style references)`);
+    }
+    if (dryRun) {
+      loadProject(args, command); // read-only preview path
+      return {
+        engine: 'presets', entry: entry.id, dryRun: true,
+        wouldApply: { subtitleStylePatch: style.patch }, warnings: []
+      };
+    }
+    return mutateProject(args, command, () => {
+      store.applyCaptionStyle(style.patch, style.id);
+      return {
+        engine: 'presets', entry: entry.id, dryRun: false,
+        subtitleStyle: { ...store.state.project.subtitleStyle }, warnings: []
+      };
+    });
+  }
+
+  // ---- recipes: the built-in recipe object rides executeRecipe ----
+  if (engineId === 'recipes') {
+    const lib = requireRecipes();
+    const builtins = lib.BUILTIN_RECIPES && typeof lib.BUILTIN_RECIPES === 'object' ? lib.BUILTIN_RECIPES : {};
+    const recipe = builtins[entry.id];
+    if (!recipe) {
+      throw new CliError(`built-in recipe "${entry.id}" not found (known: ${Object.keys(builtins).sort().join(', ') || 'none'})`);
+    }
+    const v = lib.validateRecipe(recipe);
+    if (!v.valid) throw recipeValidationFailure(recipe, v);
+    const replay = await runOpReplay(projectPath, recipe, `recipe "${entry.id}"`, dryRun);
+    return { engine: 'recipes', entry: entry.id, ...replay };
+  }
+
+  // ---- chains: chainToPatch composes, the ops ride the recipe path ----
+  if (engineId === 'chains') {
+    const lib = requireChain();
+    // chainToPatch validates + composes against a READ-ONLY project snapshot
+    // (the engine never touches the store); the dry-run preview snapshot rides
+    // the throwaway copy exactly like recipe --run.
+    let target = projectPath;
+    let tempCopy = null;
+    if (dryRun) {
+      tempCopy = nodePath.join(os.tmpdir(), `novacut-libchain-${process.pid}-${crypto.randomBytes(4).toString('hex')}.ncproj`);
+      try {
+        fs.copyFileSync(projectPath, tempCopy);
+      } catch (e) {
+        throw new CliError(`cannot copy project for preview: ${e.message}`);
+      }
+      target = tempCopy;
+    }
+    try {
+      loadProject({ project: target }, command);
+      const res = lib.chainToPatch(entry.chain, store.state.project, {});
+      if (!res.ok) {
+        throw new CliError(`chain "${entry.name}" was refused: ${res.errors.join('; ')} (nothing was applied - the chain is all-or-nothing)`);
+      }
+      const unsupported = [...new Set(res.patch.ops.map(o => o.op).filter(op => CHAIN_UNSUPPORTED_OPS.includes(op)))];
+      if (unsupported.length) {
+        throw new CliError(`chain "${entry.name}" carries op(s) the applier refuses (${unsupported.join(', ')}) - the whole chain is refused (the GUI chain applier's CHAIN_UNSUPPORTED_OPS boundary: those ops own their own history/pipeline contracts)`);
+      }
+      if (dryRun) {
+        return {
+          engine: 'chains', entry: entry.name, dryRun: true,
+          wouldApply: { ops: res.patch.ops.length, plan: res.patch.plan },
+          warnings: res.warnings
+        };
+      }
+      const recipe = {
+        format: requireRecipes().RECIPE_FORMAT,
+        version: requireRecipes().RECIPE_VERSION,
+        name: entry.name,
+        steps: res.patch.ops.map(o => ({ op: o.op, args: o.args }))
+      };
+      const replay = await runOpReplay(projectPath, recipe, `chain "${entry.name}"`, false);
+      return { engine: 'chains', entry: entry.name, ops: res.patch.ops.length, ...replay };
+    } finally {
+      if (tempCopy) {
+        try { fs.unlinkSync(tempCopy); } catch { /* already gone */ }
+      }
+    }
+  }
+
+  // ---- textPresets: the GUI's target split (title-side rides clips, the
+  // subtitleStyle surface rides cues - app.js tpApplyNow) ----
+  if (engineId === 'textPresets') {
+    const lib = requireTextPresets();
+    const presetsLibrary = entries; // the strict primary load above
+    const runPresets = () => {
+      const warnings = [];
+      const { clips, warnings: targetWarnings } = resolveApplyClipTargets(args, command);
+      warnings.push(...targetWarnings);
+      const cues = store.state.project.subtitles || [];
+      const patches = lib.presetToPatches(entry.id, {
+        presets: presetsLibrary,
+        frame: { width: store.state.project.width, height: store.state.project.height },
+        warn: (m) => warnings.push(m)
+      });
+      if (!patches) {
+        throw new CliError(`text preset "${entry.id}" could not be resolved (the engine returned no patches)`);
+      }
+      const titleSide = patches.title !== undefined;
+      const cueSide = patches.subtitleStyle !== undefined;
+      if (!titleSide && !cueSide) {
+        throw new CliError(`text preset "${entry.id}" carries no title or subtitleStyle surface - nothing to apply (layout/effects/animation ride GUI-side render wiring; the CLI applies the two project-state surfaces)`);
+      }
+      if (titleSide && !clips.length) {
+        throw new CliError(`no target clips for text preset "${entry.id}"${args.targets !== undefined ? '' : ' (the project has no clips on unlocked tracks; pass --targets <clipId,...> or add clips first)'}`);
+      }
+      if (cueSide && !cues.length) {
+        if (titleSide) {
+          warnings.push('the project has no caption cues; the subtitleStyle surface had no targets (title-side surfaces applied).');
+        } else {
+          throw new CliError(`text preset "${entry.id}" needs targets: the project has no caption cues for its subtitleStyle surface (add cues first)`);
+        }
+      }
+      const result = lib.applyTextPresetsToGroup(entry.id, {
+        ...(titleSide && clips.length ? { clips } : {}),
+        ...(cueSide && cues.length ? { cues } : {})
+      }, {
+        presets: presetsLibrary,
+        frame: { width: store.state.project.width, height: store.state.project.height },
+        warn: (m) => warnings.push(m)
+      });
+      if (dryRun) {
+        return {
+          engine: 'textPresets', entry: entry.id, dryRun: true,
+          wouldApply: {
+            clips: result.counts.clips, cues: result.counts.cues,
+            titleSurfaces: result.titleStates.length,
+            cueStylePatches: result.cues.filter(d => d.stylePatch).length
+          },
+          warnings
+        };
+      }
+      result.titleStates.forEach((state, i) => {
+        store.setClipProp(clips[i].id, 'title', state);
+      });
+      let cuePatches = 0;
+      for (const desc of result.cues) {
+        const cue = cues[desc.index];
+        if (cue && desc.stylePatch && Object.keys(desc.stylePatch).length) {
+          store.updateSubtitleCue(cue.id, { stylePatch: desc.stylePatch });
+          cuePatches++;
+        }
+      }
+      return {
+        engine: 'textPresets', entry: entry.id, dryRun: false,
+        applied: { clips: result.counts.clips, cues: result.counts.cues, cueStylePatches: cuePatches },
+        warnings
+      };
+    };
+    if (dryRun) {
+      loadProject(args, command); // read-only preview path
+      return runPresets();
+    }
+    return mutateProject(args, command, runPresets);
+  }
+
+  // ---- looks / luts / textTemplates / gradeRecipes: the engine's group-apply
+  // shapes the patched states; the CLI commits them through setClipProp under
+  // the house mutateProject lock (one atomic, serialized save). ----
+  const runClips = () => {
+    const { clips, warnings } = resolveApplyClipTargets(args, command);
+    if (!clips.length) {
+      throw new CliError(`no target clips for engine "${engineId}"${args.targets !== undefined ? '' : ' (the project has no clips on unlocked tracks; pass --targets <clipId,...> or add clips first)'}`);
+    }
+    const updates = composeLibraryUpdates(engineId, entry, clips, libraryDir, entries, warnings);
+    if (dryRun) {
+      return {
+        engine: engineId, entry: entry.id, dryRun: true,
+        wouldApply: { clips: updates.length }, warnings
+      };
+    }
+    for (const u of updates) {
+      if (!store.setClipProp(u.clipId, u.field, u.value)) {
+        throw new CliError(`store rejected ${u.field}=${JSON.stringify(u.value).slice(0, 80)} for clip ${u.clipId}`);
+      }
+    }
+    return {
+      engine: engineId, entry: entry.id, dryRun: false,
+      applied: { clips: updates.length },
+      warnings
+    };
+  };
+  if (dryRun) {
+    loadProject(args, command); // read-only preview path
+    return runClips();
+  }
+  return mutateProject(args, command, runClips);
+}
+
+// ---------- bundle surface (bundle) - Sprint 93-C, task-158 ----------
+// The interchange commands ride renderer/js/presetio.js (S97-A): the bundle
+// format (versioned JSON, honest manifest), the per-entry validation through
+// each engine's own normalizer, the accept/reject REPORT (never silent drops)
+// and the no-local-paths rule (a shareable bundle never carries machine-specific
+// paths). File I/O is the CLI's job (the engine is text-in/text-out - the house
+// split); every write is atomic (the atomicWrite tmp+rename discipline).
+//
+//   bundle --export --library-dir D --out B [--engines csv] [--creator label]
+//     assembles the creator-data libraries from D into one bundle file:
+//     buildBundleFromLibraries validates every entry on the way out (a refused
+//     entry - e.g. a custom .cube path - rides the report with its reason, the
+//     bundle carries the accepted entries only). A missing library file is
+//     SKIPPED WITH A WARNING (aggregating interchange: a creator may have only
+//     some libraries); a corrupt file is a loud exit-2 refusal.
+//
+//   bundle --import --in B --library-dir D [--apply]
+//     reads the bundle file and runs validatePresetBundle (the never-throws
+//     report class: { ok, errors, warnings, accepted, rejected }). DEFAULT mode
+//     is the REPORT (nothing is written - the S98-B "preview of what will land"
+//     stance); --apply LANDS the accepted entries into the library files:
+//     all-or-nothing per engine (existing identities are skipped + reported -
+//     re-imports never overwrite; every serialization is pre-computed BEFORE
+//     the first write, so any refusal aborts with nothing written). Engine-
+//     owned catalog engines (templates/presets/recipes) carry reference entries
+//     with no library file to land into - they ride data.notLanded with a
+//     precise reason, never silently dropped.
+
+const BUNDLE_FLAGS = new Set(['export', 'import', 'library-dir', 'out', 'in', 'engines', 'creator', 'apply']);
+
+async function cmdBundle(args, command) {
+  const unknown = Object.keys(args).filter(k => !BUNDLE_FLAGS.has(k));
+  if (unknown.length) {
+    throw new CliError(`unknown flag${unknown.length === 1 ? '' : 's'} for bundle: ${unknown.map(k => '--' + k).join(', ')} (expected --export, --import, --library-dir, --out, --in, --engines, --creator, --apply)`);
+  }
+  const exportMode = bool(args.export);
+  const importMode = bool(args.import);
+  if (exportMode && importMode) throw new CliError('bundle accepts only one mode: --export or --import');
+  if (!exportMode && !importMode) {
+    throw new CliError('bundle needs --export or --import (see help: node cli/cli.mjs help)');
+  }
+  return exportMode ? cmdBundleExport(args, command) : cmdBundleImport(args, command);
+}
+
+function cmdBundleExport(args, command) {
+  const lib = requirePresetio();
+  const outPath = need(args, 'out', command);
+  const dir = resolveLibraryDir(args, command);
+  // Engines: default = the six creator-data engines; --engines restricts.
+  let engines = LIBRARY_FILE_ENGINES.slice();
+  if (args.engines !== undefined && args.engines !== true) {
+    engines = String(args.engines).split(',').map(s => s.trim()).filter(Boolean);
+    if (!engines.length) throw new CliError('--engines contained no usable engine ids');
+    for (const e of engines) {
+      if (!LIBRARY_ENGINE_IDS.includes(e)) {
+        throw new CliError(`unknown engine "${e}" (expected ${LIBRARY_ENGINE_IDS.join('|')})`);
+      }
+      if (!LIBRARY_FILES[e]) {
+        throw new CliError(`engine "${e}" is an engine-owned catalog (no library file): bundles carry creator library data only. The interchange format accepts their reference entries on IMPORT from other producers - this CLI exports the six file engines: ${LIBRARY_FILE_ENGINES.join(', ')}.`);
+      }
+    }
+  }
+  const libs = {};
+  const warnings = [];
+  for (const e of engines) {
+    const file = nodePath.join(dir, LIBRARY_FILES[e]);
+    if (!fs.existsSync(file)) {
+      warnings.push(`engine "${e}": library file not found (${file}) - skipped (the engine contributes no entries)`);
+      continue;
+    }
+    libs[e] = loadLibraryEntries(e, dir); // a corrupt file refuses loudly (exit 2)
+  }
+  if (!Object.keys(libs).length) {
+    throw new CliError(`no library files found in ${dir} for engines ${engines.join(', ')} - nothing to export (the GUI writes the library files when the first entry is saved)`);
+  }
+  const opts = {};
+  if (args.creator !== undefined && args.creator !== true) opts.manifest = { creator: String(args.creator) };
+  const built = lib.buildBundleFromLibraries(libs, opts);
+  let text;
+  try {
+    text = lib.serializePresetBundle(built.bundle);
+  } catch (e) {
+    throw new CliError(`bundle serialization failed: ${(e && e.message) || e} (all-or-nothing: nothing was written)`);
+  }
+  atomicWrite(outPath, text, 'bundle file');
+  return {
+    out: outPath,
+    libraryDir: dir,
+    engines: built.bundle.manifest.engines,
+    manifest: built.bundle.manifest,
+    report: {
+      ok: built.ok,
+      accepted: built.report.accepted.length,
+      rejected: built.report.rejected,
+      warnings: [...built.report.warnings, ...warnings]
+    }
+  };
+}
+
+function cmdBundleImport(args, command) {
+  const lib = requirePresetio();
+  const inPath = need(args, 'in', command);
+  if (!fs.existsSync(inPath)) throw new CliError(`bundle file not found: ${inPath}`);
+  let raw;
+  try {
+    raw = fs.readFileSync(inPath, 'utf8');
+  } catch (e) {
+    throw new CliError(`cannot read bundle file ${inPath}: ${e.message}`);
+  }
+  // The never-throws report class: structural breakage + per-entry problems
+  // with reasons. The report IS the default deliverable (nothing is written).
+  const report = lib.validatePresetBundle(raw);
+  const data = {
+    in: inPath,
+    dryRun: !bool(args.apply),
+    report: {
+      ok: report.ok,
+      errors: report.errors,
+      warnings: report.warnings,
+      accepted: report.accepted,
+      rejected: report.rejected
+    }
+  };
+  if (report.errors.length) {
+    // Structural breakage: the recipe --check STRICT precedent - exit 2 with
+    // every error listed (they ride the error response's warnings array).
+    const e = new CliError(`bundle ${inPath} is invalid: ${report.errors[0]}${report.errors.length > 1 ? ` (+${report.errors.length - 1} more)` : ''}`);
+    e.warnings = [...report.errors, ...report.warnings];
+    throw e;
+  }
+  if (!bool(args.apply)) return data; // preview mode: the report is the deliverable
+
+  // ---- land the accepted entries (all-or-nothing per engine) ----
+  const dir = resolveLibraryDir(args, command);
+  const byEngine = {};
+  for (const a of report.accepted) {
+    (byEngine[a.engineId] = byEngine[a.engineId] || []).push(a);
+  }
+  const notLanded = [];
+  const landed = {};
+  const planned = []; // { engineId, file, text } - ALL pre-computed before any write
+  for (const engineId of LIBRARY_FILE_ENGINES.filter(e => byEngine[e])) {
+    const file = nodePath.join(dir, LIBRARY_FILES[engineId]);
+    // Merge into the existing library (strict read: a corrupt existing file
+    // refuses loudly - the CLI never overwrites a library it cannot read).
+    const existing = fs.existsSync(file) ? loadLibraryEntries(engineId, dir) : [];
+    const identityOf = (e) => (engineId === 'chains' ? e.name : e.id);
+    const merged = existing.slice();
+    const skipped = [];
+    let added = 0;
+    for (const a of byEngine[engineId]) {
+      const id = identityOf(a.entry);
+      if (merged.some(m => identityOf(m) === id)) {
+        skipped.push({ id, reason: 'already present in the library; skipped (re-imports never overwrite)' });
+        continue;
+      }
+      merged.push(a.entry);
+      added++;
+    }
+    // gradeRecipes entries from a bundle are { id, recipe } (the presetio
+    // canonical shape); the GUI envelope carries { id, name, recipe } - name
+    // falls back to the id (the GUI's loadGradeRecipes rule).
+    const rows = engineId === 'gradeRecipes'
+      ? merged.map(e => ({ id: e.id, name: typeof e.name === 'string' && e.name.trim() ? e.name.trim() : e.id, recipe: e.recipe }))
+      : merged;
+    let text;
+    try {
+      if (engineId === 'looks') text = requireLooks().serializeLookLibrary(rows);
+      else if (engineId === 'luts') text = requireLut().serializeLutLibrary(rows);
+      else if (engineId === 'textTemplates') text = requireTextTemplates().serializeTextTemplateLibrary(rows);
+      else if (engineId === 'textPresets') text = requireTextPresets().serializeTextPresetLibrary(rows);
+      else if (engineId === 'chains') {
+        text = requireChain().serializeChainLibrary(Object.fromEntries(rows.map(e => [e.name, e.chain])));
+      } else if (engineId === 'gradeRecipes') {
+        text = JSON.stringify({ format: GRADE_RECIPE_FILE_FORMAT, version: GRADE_RECIPE_FILE_VERSION, recipes: rows });
+      }
+    } catch (e2) {
+      throw new CliError(`bundle import: library "${engineId}" could not be serialized: ${(e2 && e2.message) || e2} (all-or-nothing: nothing was written)`);
+    }
+    planned.push({ engineId, file, text });
+    landed[engineId] = { file, added, skipped };
+  }
+  // Engine-owned catalog engines: reference entries with no library file to
+  // land into - reported, never silently dropped.
+  for (const engineId of Object.keys(byEngine)) {
+    if (!LIBRARY_FILES[engineId]) {
+      notLanded.push({
+        engineId,
+        count: byEngine[engineId].length,
+        reason: 'engine-owned catalog engine: the entry is a catalog reference (templates.js catalog / presets.js caption styles / recipes.js built-ins) - the CLI has no library file to land it into; nothing was written for it'
+      });
+    }
+  }
+  // Commit: every serialization was pre-computed above - any refusal aborted
+  // BEFORE the first write (all-or-nothing across engines).
+  for (const p of planned) atomicWrite(p.file, p.text, 'library file');
+  data.libraryDir = dir;
+  data.landed = landed;
+  data.notLanded = notLanded;
+  return data;
+}
+
 // ---------- dispatcher ----------
 async function run(command, args) {
   switch (command) {
@@ -4061,6 +4991,8 @@ async function run(command, args) {
     case 'covers': return cmdCovers(args, command);
     case 'chapters': return cmdChapters(args, command);
     case 'audio-for-asr': return cmdAudioForAsr(args, command);
+    case 'library': return cmdLibrary(args, command);
+    case 'bundle': return cmdBundle(args, command);
     default: {
       const e = new CliError('unknown command');
       e.warnings = COMMANDS;

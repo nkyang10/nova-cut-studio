@@ -59,6 +59,10 @@
 //   descriptions and inputSchemas are byte-stable; tests/mcp.test.mjs pins
 //   them (title/annotations are ADDITIVE metadata - the spec's Tool fields
 //   outside name/description/inputSchema - and never change tool behavior).
+//   S93-C extends the catalogue ADDITIVELY (library-list / library-apply /
+//   bundle-export / bundle-import appended after the legacy 20; the legacy
+//   entries stay byte-identical and the new entries get the same pin
+//   discipline in tests/mcp.test.mjs).
 //
 // ERROR TAXONOMY (two planes, deliberately distinct)
 //   PROTOCOL plane - JSON-RPC error frames (id null when the frame itself is
@@ -85,17 +89,29 @@
 //   own message. New tools must keep this taxonomy exactly.
 //
 // S93-A DEFERRED SURFACES (documented judgment calls - the CLI has NO commands
-// to ride; see docs/product/ROADMAP-S93-100.md §Sprint 93 / signals N54-N56):
+// to ride; see docs/product/ROADMAP-S93-100.md §Sprint 93 / signals N54-N56).
+// S93-C UPDATE (task-158): the LIBRARY class is no longer deferred - the CLI
+// library surface (library/bundle commands) landed and the four action-plane
+// tools ride it (library-list / library-apply / bundle-export / bundle-import,
+// appended below with the additive catalogue pin discipline). The remaining
+// deferrals stay accurate as written:
 //   - macro (record start/stop/play/list): macro.js is renderer-side; the CLI
-//     exposes no macro commands. Deferred until a CLI/store macro surface exists.
+//     exposes no macro commands. Deferred until a CLI/store macro surface
+//     exists (macro state is renderer session state the headless CLI cannot
+//     reach - kept deferred through S93-C).
 //   - queue/batch ops (enqueue/status): the P7 batch surface (batch.js /
 //     batchRender.js / chain.js / projectTemplate.js) is renderer-side; the CLI
 //     only EMITS shorts export job specs (legacy shorts --export-queue) - queue
-//     execution is GUI-side by design. Deferred.
-//   - library-aware preset apply (looks / grade-recipes / text-templates /
-//     text-presets / chains): the CLI's preset command is FORMAT presets only
-//     and no library command exists; the engine half lands with S97-A
-//     (presetio.js). Deferred until the CLI exposes a library surface.
+//     execution is GUI-side by design. Deferred. (S93-C note: chain COMPOSITION
+//     rides library-apply --engine chains through the recipe op path, but queue
+//     EXECUTION stays GUI-side.)
+//   - ~~library-aware preset apply~~ COVERED by S93-C: library-apply rides the
+//     nine engines through the new CLI library command with an honest
+//     per-engine support matrix (looks/luts/textTemplates/textPresets/
+//     gradeRecipes -> group-apply functions; chains/recipes -> op replay;
+//     presets -> caption-style patch; templates REFUSES - catalog references
+//     with no headless project-apply semantics; never faked). The interchange
+//     half rides bundle-export/bundle-import (presetio.js, S97-A).
 //   - report reads (health/scale/memory/startup sessions): renderer app.js
 //     state; the headless CLI cannot read them (the app may not even run).
 //     Deferred - the S93-B panel reads them via the app's dev hooks.
@@ -704,6 +720,101 @@ const TOOLS = [
       variant: ['--variant', 'num'], variants: ['--variants', 'num'],
       before: ['--before', 'str'], after: ['--after', 'str'], caption: ['--caption', 'str']
     }
+  },
+  // ---- Sprint 93-C (task-158): the action plane - library + interchange.
+  // Additive: the legacy 20 entries above stay byte-stable; these four ride
+  // the new CLI `library`/`bundle` commands (the S93-A pattern). The mode
+  // flags ride tool.fixedFlags (the CLI commands are multi-mode; each tool
+  // pins its mode). Annotations: library-list/bundle-export are READ-ONLY
+  // (the export writes ONLY its --out deliverable - never a project or an
+  // existing library; the covers deliverable precedent), library-apply
+  // mutates a project and bundle-import writes library files -> destructive.
+  {
+    name: 'library-list',
+    description: 'List the entries of one NovaCut library engine (Sprint 93-C library surface). engine: looks | luts | textTemplates | textPresets | gradeRecipes | chains | recipes | templates | presets. The six creator-data engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains) read their GUI userData library file from libraryDir (--library-dir / NOVACUT_LIBRARY_DIR; the CLI never guesses - a missing dir or file is a usage error). templates/presets/recipes are engine-owned catalogs (no file; data.source "engine-catalog"). READ-ONLY: nothing is ever written. data { engine, source, dir?, file?, entries[], count, warnings[] }.',
+    command: 'library',
+    fixedFlags: ['--list'],
+    inputSchema: {
+      type: 'object',
+      properties: {
+        engine: {
+          type: 'string',
+          enum: ['looks', 'luts', 'textTemplates', 'textPresets', 'gradeRecipes', 'chains', 'recipes', 'templates', 'presets'],
+          description: 'Library engine id (the nine engines).'
+        },
+        libraryDir: { type: 'string', description: 'Directory holding the GUI library files (looks.json, luts.json, ...). Required for the six file engines; defaults to NOVACUT_LIBRARY_DIR when absent.' }
+      },
+      required: ['engine'],
+      additionalProperties: false
+    },
+    flags: { engine: ['--engine', 'str'], libraryDir: ['--library-dir', 'str'] }
+  },
+  {
+    name: 'library-apply',
+    description: 'Apply one library entry to a project (Sprint 93-C action plane). Per-engine support matrix (honest - the CLI never fakes an apply): looks/luts/textTemplates/textPresets/gradeRecipes ride the engines\' group-apply functions through the mutateProject discipline (clip.color / clip.title / per-cue stylePatch); chains compose via chainToPatch and replay through the recipe execution path (the GUI\'s CHAIN_UNSUPPORTED_OPS boundary refuses whole chains carrying autocut/filler-clean/shorts-materialize/cover-generate/broll-suggest); recipes replay the built-in packs; presets applies a caption style as the project-level subtitleStyle patch. templates REFUSES (engine-owned placement-plan references; no headless project-apply semantics). targets: clip ids (default: every clip on unlocked tracks; locked tracks stay untouched with a warning). dryRun previews without writing. Mutates the project unless dryRun/noSave.',
+    command: 'library',
+    fixedFlags: ['--apply'],
+    inputSchema: {
+      type: 'object',
+      properties: {
+        project: projectProp,
+        engine: {
+          type: 'string',
+          enum: ['looks', 'luts', 'textTemplates', 'textPresets', 'gradeRecipes', 'chains', 'recipes', 'templates', 'presets'],
+          description: 'Library engine id.'
+        },
+        entry: { type: 'string', description: 'Entry id (chains: the chain name; recipes: the built-in pack id) or the entry name/label.' },
+        targets: { type: 'array', items: { type: 'string' }, description: 'Clip ids to apply to (default: every clip on unlocked tracks).' },
+        libraryDir: { type: 'string', description: 'Directory holding the GUI library files. Required for the six file engines; defaults to NOVACUT_LIBRARY_DIR when absent.' },
+        dryRun: { type: 'boolean', description: 'Preview the apply; never write the project.' },
+        noSave: { type: 'boolean', description: 'Skip saving even when not a dry run.' }
+      },
+      required: ['project', 'engine', 'entry'],
+      additionalProperties: false
+    },
+    flags: {
+      project: ['--project', 'str'], engine: ['--engine', 'str'], entry: ['--entry', 'str'],
+      targets: ['--targets', 'join'], libraryDir: ['--library-dir', 'str'],
+      dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
+    }
+  },
+  {
+    name: 'bundle-export',
+    description: 'Export the creator-data libraries from libraryDir into ONE interchange bundle file (Sprint 93-C, riding presetio.js: per-entry validation on the way out + the accept/reject report; the no-local-paths rule refuses machine-specific paths with a reason). Engines: the six file engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains); engines restricts; a missing library file is skipped WITH a warning, a corrupt file is a usage error. Writes ONLY the --out deliverable (atomic) - never a project or an existing library (read-only worst-mode annotation). data { out, libraryDir, engines[], manifest, report { ok, accepted, rejected[], warnings[] } }.',
+    command: 'bundle',
+    fixedFlags: ['--export'],
+    inputSchema: {
+      type: 'object',
+      properties: {
+        out: { type: 'string', description: 'Path of the bundle JSON file to write (novacut-preset-bundle v1).' },
+        libraryDir: { type: 'string', description: 'Directory holding the GUI library files. Required; defaults to NOVACUT_LIBRARY_DIR when absent.' },
+        engines: { type: 'array', items: { type: 'string' }, description: 'Restrict to these engine ids (default: all six file engines).' },
+        creator: { type: 'string', description: 'Optional honest share-manifest creator label (no telemetry).' }
+      },
+      required: ['out'],
+      additionalProperties: false
+    },
+    flags: {
+      out: ['--out', 'str'], libraryDir: ['--library-dir', 'str'],
+      engines: ['--engines', 'join'], creator: ['--creator', 'str']
+    }
+  },
+  {
+    name: 'bundle-import',
+    description: 'Import an interchange bundle file (Sprint 93-C, riding presetio.js validatePresetBundle: per-entry validation through each engine\'s own normalizer, never half-loaded, the rejection report never silent). DEFAULT mode is the REPORT (data.report { ok, errors, warnings, accepted[], rejected[] } - nothing is written; structural breakage is a usage error). apply:true LANDS the accepted entries into the libraryDir library files - all-or-nothing per engine (existing identities are skipped + reported, re-imports never overwrite; every serialization is pre-computed before the first write). Engine-owned catalog engines (templates/presets/recipes) carry reference entries - reported under data.notLanded with a precise reason. Writes library files when apply:true (destructive).',
+    command: 'bundle',
+    fixedFlags: ['--import'],
+    inputSchema: {
+      type: 'object',
+      properties: {
+        in: { type: 'string', description: 'Path of the bundle JSON file to read.' },
+        libraryDir: { type: 'string', description: 'Directory the accepted entries land in (required with apply:true; defaults to NOVACUT_LIBRARY_DIR when absent).' },
+        apply: { type: 'boolean', description: 'Land the accepted entries into the library files (default false = report only).' }
+      },
+      required: ['in'],
+      additionalProperties: false
+    },
+    flags: { in: ['--in', 'str'], libraryDir: ['--library-dir', 'str'], apply: ['--apply', 'bare'] }
   }
 ];
 
@@ -713,8 +824,11 @@ const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
 // title + ToolAnnotations, derived once from the catalogue (never per-call).
 // READ_ONLY_TOOLS = tools whose EVERY mode only reads state; everything else
 // has at least one mutating mode and gets the worst-mode annotation (see the
-// header). openWorldHint:false across the board - all tools ride the local CLI.
-const READ_ONLY_TOOLS = new Set(['help', 'status', 'validate', 'silence', 'scenes', 'covers']);
+// header). S93-C adds library-list + bundle-export: bundle-export writes ONLY
+// its --out deliverable (never a project or an existing library - the covers
+// deliverable precedent), so its worst mode is still read-only. openWorldHint:
+// false across the board - all tools ride the local CLI.
+const READ_ONLY_TOOLS = new Set(['help', 'status', 'validate', 'silence', 'scenes', 'covers', 'library-list', 'bundle-export']);
 const TOOL_TITLES = {
   help: 'CLI help',
   new: 'New project',
@@ -735,7 +849,11 @@ const TOOL_TITLES = {
   export: 'Export render',
   recipe: 'Automation recipe',
   'feedback-import': 'Import review feedback',
-  covers: 'Cover plans'
+  covers: 'Cover plans',
+  'library-list': 'Library listing',
+  'library-apply': 'Apply library entry',
+  'bundle-export': 'Export preset bundle',
+  'bundle-import': 'Import preset bundle'
 };
 for (const tool of TOOLS) {
   tool.title = TOOL_TITLES[tool.name] || tool.name;
@@ -754,6 +872,10 @@ function publicTool(tool) {
 }
 
 // ---------- argv building ----------
+// tool.fixedFlags (S93-C, additive): fixed CLI flags a tool ALWAYS passes -
+// the library/bundle tools ride the multi-mode `library`/`bundle` CLI commands
+// and pin their mode (--list/--apply/--export/--import) this way. Legacy tools
+// carry no fixedFlags, so their argv is byte-identical to the S93-A contract.
 function buildFlags(tool, args) {
   const flags = [];
   const map = tool.flags || {};
@@ -805,7 +927,7 @@ function runCliTool(tool, args, params) {
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(process.execPath, [CLI_PATH, tool.command, ...flags], {
+      child = spawn(process.execPath, [CLI_PATH, tool.command, ...(tool.fixedFlags || []), ...flags], {
         cwd: ROOT,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -945,13 +1067,19 @@ function handleInitialize(params) {
       '(deliverables - never project state), replay canned edits with recipe (its ops include ' +
       'filler-clean, shorts-materialize, cover-generate and broll-suggest), and render with export ' +
       '(a real, minutes-long render - no dry run). ' +
+      'Library + interchange (Sprint 93-C): list the GUI libraries with library-list (the CLI must be ' +
+      'pointed at the GUI userData library directory via libraryDir/NOVACUT_LIBRARY_DIR - it never ' +
+      'guesses), apply a library entry to a project with library-apply (honest per-engine support ' +
+      'matrix: looks/luts/textTemplates/textPresets/gradeRecipes group-apply, chains/recipes op ' +
+      'replay, presets caption-style patch; templates refuses - catalog references), share libraries ' +
+      'as interchange bundles with bundle-export/bundle-import (validatePresetBundle report by ' +
+      'default, apply:true lands the accepted entries all-or-nothing). ' +
       'Tool results are the CLI\'s JSON contract: {ok,command,data} or {ok:false,command,error,warnings}. ' +
        'Spec annotations (MCP 2025-06-18): every tool carries a title plus readOnlyHint/destructiveHint; ' +
        'mixed-mode tools (preset/recipe/marker/shorts) are annotated with their WORST mode, so a tool ' +
-       'without readOnlyHint=true may still write project state. Library surfaces (looks, grade recipes, ' +
-       'text templates/presets, chains), macro recording, queue/batch execution and health/memory/' +
-       'startup reports are GUI-side only - the CLI has no headless commands for them; status/validate ' +
-       'are the headless project-health proxies.'
+       'without readOnlyHint=true may still write project state. Macro recording, queue/batch ' +
+       'execution and health/memory/startup reports remain GUI-side only - the CLI has no headless ' +
+       'commands for them; status/validate are the headless project-health proxies.'
   };
 }
 

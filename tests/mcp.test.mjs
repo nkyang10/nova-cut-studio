@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import nodePath from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = nodePath.resolve(nodePath.dirname(fileURLToPath(import.meta.url)), '..');
 const SERVER = nodePath.join(ROOT, 'tools', 'mcp-server.mjs');
@@ -477,6 +477,12 @@ const LEGACY_CATALOGUE_NAMES = [
   'montage', 'shorts', 'export', 'recipe', 'feedback-import', 'covers'
 ];
 
+// Sprint 93-C (task-158): the action-plane tools APPENDED after the legacy 20
+// (the additive catalogue contract - the legacy entries stay byte-identical,
+// the new entries get the SAME pin discipline below: names in order + exact
+// inputSchema JSON bytes per tool).
+const S93C_NEW_TOOLS = ['library-list', 'library-apply', 'bundle-export', 'bundle-import'];
+
 // Exact JSON.stringify(inputSchema) bytes per legacy tool - generated from the
 // live catalogue. S93 and later sprints may ADD tools and ADD top-level Tool
 // fields (title/annotations are outside name/description/inputSchema), but any
@@ -509,15 +515,43 @@ const LEGACY_SCHEMA_BYTES = {
 test('legacy catalogue is byte-stable: 20 names in order + pinned inputSchema bytes', async () => {
   const result = await srv.request('tools/list');
   const names = result.tools.map((t) => t.name);
-  // S93-A ships metadata only: the catalogue is exactly the legacy 20 (the
-  // EXPECTED_TOOLS pin above stays a valid superset), in stable order.
-  assert.deepEqual(names, LEGACY_CATALOGUE_NAMES,
-    'the catalogue must be exactly the legacy 20 tools in order (S93-A added no tools)');
-  for (const tool of result.tools) {
+  // S93-A shipped metadata only (exactly the legacy 20). S93-C APPENDS the four
+  // action-plane tools AFTER the legacy 20 - the legacy prefix stays byte-stable
+  // and in order, the new entries are additive (the S93-C pin below pins them
+  // with the same discipline).
+  assert.deepEqual(names.slice(0, LEGACY_CATALOGUE_NAMES.length), LEGACY_CATALOGUE_NAMES,
+    'the legacy 20 tools must stay first and in order (S93-C is additive-only)');
+  assert.deepEqual(names.slice(LEGACY_CATALOGUE_NAMES.length), S93C_NEW_TOOLS,
+    'the S93-C tools must be appended after the legacy 20, in order');
+  for (const name of LEGACY_CATALOGUE_NAMES) {
+    const tool = result.tools.find((t) => t.name === name);
     assert.equal(
       JSON.stringify(tool.inputSchema),
-      LEGACY_SCHEMA_BYTES[tool.name],
-      `${tool.name}: legacy inputSchema drifted - S93+ is additive-only`
+      LEGACY_SCHEMA_BYTES[name],
+      `${name}: legacy inputSchema drifted - S93+ is additive-only`
+    );
+  }
+});
+
+// Sprint 93-C (task-158): the SAME pin discipline for the four appended tools -
+// exact JSON.stringify(inputSchema) bytes, generated from the live catalogue.
+// A later sprint that changes one of these schemas fails here ON PURPOSE.
+const S93C_SCHEMA_BYTES = {
+  "library-list": "{\"type\":\"object\",\"properties\":{\"engine\":{\"type\":\"string\",\"enum\":[\"looks\",\"luts\",\"textTemplates\",\"textPresets\",\"gradeRecipes\",\"chains\",\"recipes\",\"templates\",\"presets\"],\"description\":\"Library engine id (the nine engines).\"},\"libraryDir\":{\"type\":\"string\",\"description\":\"Directory holding the GUI library files (looks.json, luts.json, ...). Required for the six file engines; defaults to NOVACUT_LIBRARY_DIR when absent.\"}},\"required\":[\"engine\"],\"additionalProperties\":false}",
+  "library-apply": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"engine\":{\"type\":\"string\",\"enum\":[\"looks\",\"luts\",\"textTemplates\",\"textPresets\",\"gradeRecipes\",\"chains\",\"recipes\",\"templates\",\"presets\"],\"description\":\"Library engine id.\"},\"entry\":{\"type\":\"string\",\"description\":\"Entry id (chains: the chain name; recipes: the built-in pack id) or the entry name/label.\"},\"targets\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Clip ids to apply to (default: every clip on unlocked tracks).\"},\"libraryDir\":{\"type\":\"string\",\"description\":\"Directory holding the GUI library files. Required for the six file engines; defaults to NOVACUT_LIBRARY_DIR when absent.\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview the apply; never write the project.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip saving even when not a dry run.\"}},\"required\":[\"project\",\"engine\",\"entry\"],\"additionalProperties\":false}",
+  "bundle-export": "{\"type\":\"object\",\"properties\":{\"out\":{\"type\":\"string\",\"description\":\"Path of the bundle JSON file to write (novacut-preset-bundle v1).\"},\"libraryDir\":{\"type\":\"string\",\"description\":\"Directory holding the GUI library files. Required; defaults to NOVACUT_LIBRARY_DIR when absent.\"},\"engines\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Restrict to these engine ids (default: all six file engines).\"},\"creator\":{\"type\":\"string\",\"description\":\"Optional honest share-manifest creator label (no telemetry).\"}},\"required\":[\"out\"],\"additionalProperties\":false}",
+  "bundle-import": "{\"type\":\"object\",\"properties\":{\"in\":{\"type\":\"string\",\"description\":\"Path of the bundle JSON file to read.\"},\"libraryDir\":{\"type\":\"string\",\"description\":\"Directory the accepted entries land in (required with apply:true; defaults to NOVACUT_LIBRARY_DIR when absent).\"},\"apply\":{\"type\":\"boolean\",\"description\":\"Land the accepted entries into the library files (default false = report only).\"}},\"required\":[\"in\"],\"additionalProperties\":false}"
+};
+
+test('S93-C tools are pinned: names in order + exact inputSchema bytes', async () => {
+  const result = await srv.request('tools/list');
+  for (const name of S93C_NEW_TOOLS) {
+    const tool = result.tools.find((t) => t.name === name);
+    assert.ok(tool, `S93-C tool "${name}" must exist`);
+    assert.equal(
+      JSON.stringify(tool.inputSchema),
+      S93C_SCHEMA_BYTES[name],
+      `${name}: S93-C inputSchema drifted - later sprints are additive-only`
     );
   }
 });
@@ -526,8 +560,11 @@ test('every tool carries a title and spec-conformant annotations (N53)', async (
   const result = await srv.request('tools/list');
   // Tools whose EVERY mode only reads state (worst-mode annotation rule:
   // mixed-mode tools like preset/recipe/marker/shorts are NOT read-only).
-  const readOnlySet = ['help', 'status', 'validate', 'silence', 'scenes', 'covers'];
-  assert.equal(result.tools.length, LEGACY_CATALOGUE_NAMES.length);
+  // S93-C adds library-list + bundle-export: bundle-export writes ONLY its
+  // --out deliverable (never a project or an existing library - the covers
+  // deliverable precedent), so its worst mode is still read-only.
+  const readOnlySet = ['help', 'status', 'validate', 'silence', 'scenes', 'covers', 'library-list', 'bundle-export'];
+  assert.equal(result.tools.length, LEGACY_CATALOGUE_NAMES.length + S93C_NEW_TOOLS.length);
   for (const tool of result.tools) {
     assert.equal(typeof tool.title, 'string', `${tool.name} needs a title`);
     assert.ok(tool.title.length > 0, `${tool.name} title must not be empty`);
@@ -545,11 +582,14 @@ test('every tool carries a title and spec-conformant annotations (N53)', async (
   }
 });
 
-test('documented S93 deferrals stay absent (no macro/queue/library/report tools)', async () => {
-  // The CLI exposes no macro, queue/batch, library or report commands, so the
-  // roadmap's S93 tool classes ride nothing and are DOCUMENTED DEFERRALS in the
-  // server header (renderer/GUI-side surfaces). A future sprint that adds one
-  // of these tool classes updates this pin deliberately - not by accident.
+test('documented S93 deferrals stay absent (macro/queue/report tools; library is COVERED by S93-C)', async () => {
+  // S93-C update: the LIBRARY tool class is no longer a deferral - library-list/
+  // library-apply/bundle-export/bundle-import ride the new CLI library/bundle
+  // commands (pinned above). The remaining deferrals stay accurate: macro.js is
+  // renderer session state, the P7 queue/batch surface is GUI-side execution,
+  // and health/scale/memory/startup reports are renderer app.js state - none
+  // has a headless CLI command to ride. A future sprint that adds one of these
+  // tool classes updates this pin deliberately - not by accident.
   const result = await srv.request('tools/list');
   const names = new Set(result.tools.map((t) => t.name));
   for (const banned of [
@@ -558,7 +598,11 @@ test('documented S93 deferrals stay absent (no macro/queue/library/report tools)
     'reports', 'health', 'memory', 'startup'
   ]) {
     assert.ok(!names.has(banned),
-      `"${banned}" must not exist until its CLI surface exists (S93-A deferral)`);
+      `"${banned}" must not exist until its CLI surface exists (S93-A deferral, S93-C-verified)`);
+  }
+  // the library class IS present now (the S93-C action plane):
+  for (const tool of ['library-list', 'library-apply', 'bundle-export', 'bundle-import']) {
+    assert.ok(names.has(tool), `"${tool}" must exist (S93-C action plane)`);
   }
 });
 
@@ -584,4 +628,191 @@ test('error taxonomy: invalid-arguments never claims a CLI exit; protocol errors
   );
   const pong = await srv.request('ping');
   assert.deepEqual(pong, {});
+});
+
+// ---------------------------------------------------------------------------
+// Sprint 93-C (task-158): the ACTION PLANE dogfood - library-list,
+// library-apply, bundle-export, bundle-import over the server's own stdio.
+// Hermetic + FFmpeg-free: the library/bundle CLI commands are pure Node + file
+// I/O. The fixtures are a temp library dir seeded through the engines' OWN
+// serializers (imported by file URL) + a synthetic temp project written
+// directly (no ffprobe). Each tool call spawns the CLI exactly like a real
+// client would, so this exercises the fixedFlags mode pin + the two-plane
+// taxonomy end to end.
+// ---------------------------------------------------------------------------
+
+// Import one renderer/js engine by file URL (the test file has no helpers.mjs
+// `core` binding, so it resolves the module the same way the CLI does).
+const coreEngine = (name) => import(pathToFileURL(nodePath.join(ROOT, 'renderer', 'js', `${name}.js`)).href);
+
+let s93cLibDir;
+let s93cProject;
+
+before(async () => {
+  // Seed a library dir: one look + one pack LUT (the engines' serializers make
+  // the files exactly what the GUI's <userData> would hold).
+  s93cLibDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'novacut-s93c-lib-'));
+  const looks = await coreEngine('looks');
+  const lut = await coreEngine('lutmanager');
+  fs.writeFileSync(nodePath.join(s93cLibDir, 'looks.json'),
+    looks.serializeLookLibrary([
+      { id: 'teal-pop', name: 'Teal Pop', category: 'cinematic', patch: { exposure: 0.1, saturation: 0.05 } }
+    ]));
+  fs.writeFileSync(nodePath.join(s93cLibDir, 'luts.json'),
+    lut.serializeLutLibrary([{ id: 'teal-orange', name: 'Teal & Orange (saved)', kind: 'pack', path: '' }]));
+  // A synthetic project: two video clips on one unlocked track (no media files
+  // touched - color/title apply never probe). The media path must be an
+  // ABSOLUTE local path (validate.js normalizeProject drops non-absolute media
+  // - and clips referencing dropped media - the cli.test.mjs fixture precedent).
+  s93cProject = nodePath.join(os.tmpdir(), `novacut-s93c-proj-${Date.now()}.ncproj`);
+  const mediaPath = nodePath.join(ROOT, 'testmedia', 'clip1.mp4').replace(/\\/g, '/');
+  const clip = (id, start) => ({
+    id, mediaId: 'media_a', start, inPoint: 0, duration: 6, speed: 1, volume: 1, opacity: 1, muted: false,
+    transform: { x: 0, y: 0, scale: 1, rotation: 0 }, fadeIn: 0, fadeOut: 0,
+    title: { on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff' }, transition: null
+  });
+  fs.writeFileSync(s93cProject, JSON.stringify({
+    format: 'novacut-project', version: 2,
+    project: {
+      name: 's93c-mcp', width: 1920, height: 1080, fps: 30, preset: 'youtube',
+      tracks: [{ id: 'track_v1', kind: 'video', name: 'Video 1', height: 64, muted: false, locked: false, visible: true,
+        clips: [clip('clip_a', 0), clip('clip_b', 8)] }],
+      media: [{ id: 'media_a', path: mediaPath, name: 'clip1.mp4', kind: 'video', duration: 30, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true, thumbUrl: null }],
+      subtitles: [], subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true },
+      markers: [], mix: { ducking: false, loudnorm: false, musicVolume: 1, voiceVolume: 1, noiseRemove: false, voicePreset: null }
+    }
+  }));
+});
+
+after(() => {
+  if (s93cLibDir) fs.rmSync(s93cLibDir, { recursive: true, force: true });
+  if (s93cProject) { try { fs.unlinkSync(s93cProject); } catch { /* gone */ } }
+});
+
+test('S93-C library-list: reads a seeded dir, engine-catalog fallback, usage error on a missing dir', async () => {
+  const file = await srv.request('tools/call', {
+    name: 'library-list', arguments: { engine: 'looks', libraryDir: s93cLibDir }
+  });
+  assert.notEqual(file.isError, true, JSON.stringify(cliPayload(file)));
+  const fp = cliPayload(file);
+  assert.equal(fp.ok, true);
+  assert.equal(fp.command, 'library');
+  assert.equal(fp.data.engine, 'looks');
+  assert.equal(fp.data.source, 'library-file');
+  assert.equal(fp.data.entries[0].id, 'teal-pop');
+
+  // engine-owned catalog: no dir needed, source engine-catalog
+  const cat = await srv.request('tools/call', { name: 'library-list', arguments: { engine: 'presets' } });
+  assert.notEqual(cat.isError, true, JSON.stringify(cliPayload(cat)));
+  assert.equal(cliPayload(cat).data.source, 'engine-catalog');
+
+  // a missing dir is a usage error (the CLI never guesses)
+  const missing = await srv.request('tools/call', {
+    name: 'library-list', arguments: { engine: 'looks', libraryDir: nodePath.join(os.tmpdir(), 'novacut-s93c-nope') }
+  });
+  assert.equal(missing.isError, true);
+  assert.equal(cliPayload(missing).errorKind, 'usage-error');
+  assert.match(cliPayload(missing).error, /library directory not found/);
+
+  // an unknown engine enum value is rejected BEFORE any CLI spawn
+  const bad = await srv.request('tools/call', { name: 'library-list', arguments: { engine: 'nope' } });
+  assert.equal(bad.isError, true);
+  assert.equal(cliPayload(bad).errorKind, 'invalid-arguments');
+  assert.equal(cliPayload(bad).exitCode, undefined);
+});
+
+test('S93-C library-apply: mutates the temp project (looks) + dry-run previews', async () => {
+  const apply = await srv.request('tools/call', {
+    name: 'library-apply',
+    arguments: { project: s93cProject, engine: 'looks', entry: 'teal-pop', libraryDir: s93cLibDir }
+  });
+  assert.notEqual(apply.isError, true, JSON.stringify(cliPayload(apply)));
+  const ap = cliPayload(apply);
+  assert.equal(ap.ok, true);
+  assert.equal(ap.command, 'library');
+  assert.equal(ap.data.engine, 'looks');
+  assert.equal(ap.data.applied.clips, 2);
+  // the save landed: clip.color carries the look patch
+  const saved = JSON.parse(fs.readFileSync(s93cProject, 'utf8'));
+  const clipA = saved.project.tracks[0].clips.find(c => c.id === 'clip_a');
+  assert.equal(clipA.color.on, true);
+  assert.equal(clipA.color.exposure, 0.1);
+
+  // dry-run previews without writing
+  const before = fs.readFileSync(s93cProject, 'utf8');
+  const dry = await srv.request('tools/call', {
+    name: 'library-apply',
+    arguments: { project: s93cProject, engine: 'looks', entry: 'teal-pop', libraryDir: s93cLibDir, dryRun: true }
+  });
+  assert.notEqual(dry.isError, true, JSON.stringify(cliPayload(dry)));
+  assert.equal(cliPayload(dry).data.dryRun, true);
+  assert.equal(fs.readFileSync(s93cProject, 'utf8'), before, 'dry-run must not write');
+});
+
+test('S93-C library-apply: templates refuses (usage error, never faked)', async () => {
+  const r = await srv.request('tools/call', {
+    name: 'library-apply', arguments: { project: s93cProject, engine: 'templates', entry: 'intro' }
+  });
+  assert.equal(r.isError, true);
+  const p = cliPayload(r);
+  assert.equal(p.errorKind, 'usage-error');
+  assert.match(p.error, /no headless project-apply semantics/);
+});
+
+test('S93-C bundle-export -> bundle-import round trip through the server', async () => {
+  const bundlePath = nodePath.join(os.tmpdir(), `novacut-s93c-bundle-${Date.now()}.json`);
+  // export from the seeded dir
+  const ex = await srv.request('tools/call', {
+    name: 'bundle-export', arguments: { out: bundlePath, libraryDir: s93cLibDir, creator: 'MCP Round Trip' }
+  });
+  assert.notEqual(ex.isError, true, JSON.stringify(cliPayload(ex)));
+  const ep = cliPayload(ex);
+  assert.equal(ep.ok, true);
+  assert.equal(ep.command, 'bundle');
+  assert.equal(ep.data.report.ok, true, 'a clean library exports with no rejections');
+  assert.ok(fs.existsSync(bundlePath), 'the bundle file was written');
+  const bundle = JSON.parse(fs.readFileSync(bundlePath, 'utf8'));
+  assert.equal(bundle.format, 'novacut-preset-bundle');
+  assert.equal(bundle.manifest.creator, 'MCP Round Trip');
+
+  // import preview (default): the report, nothing written
+  const destDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), 'novacut-s93c-dest-'));
+  try {
+    const preview = await srv.request('tools/call', {
+      name: 'bundle-import', arguments: { in: bundlePath, libraryDir: destDir }
+    });
+    assert.notEqual(preview.isError, true, JSON.stringify(cliPayload(preview)));
+    assert.equal(cliPayload(preview).data.dryRun, true);
+    assert.equal(fs.existsSync(nodePath.join(destDir, 'looks.json')), false, 'a preview writes nothing');
+
+    // import --apply: the accepted entries land
+    const apply = await srv.request('tools/call', {
+      name: 'bundle-import', arguments: { in: bundlePath, libraryDir: destDir, apply: true }
+    });
+    assert.notEqual(apply.isError, true, JSON.stringify(cliPayload(apply)));
+    const ap = cliPayload(apply);
+    assert.equal(ap.data.dryRun, false);
+    assert.ok(fs.existsSync(nodePath.join(destDir, 'looks.json')), 'looks landed');
+    assert.ok(fs.existsSync(nodePath.join(destDir, 'luts.json')), 'luts landed');
+    assert.equal(ap.data.landed.looks.added, 1);
+
+    // the round-tripped library reads back identically through library-list
+    const back = await srv.request('tools/call', {
+      name: 'library-list', arguments: { engine: 'looks', libraryDir: destDir }
+    });
+    assert.notEqual(back.isError, true, JSON.stringify(cliPayload(back)));
+    assert.equal(cliPayload(back).data.entries[0].id, 'teal-pop');
+  } finally {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    try { fs.unlinkSync(bundlePath); } catch { /* gone */ }
+  }
+});
+
+test('S93-C bundle-import: a missing bundle file is a usage error', async () => {
+  const r = await srv.request('tools/call', {
+    name: 'bundle-import', arguments: { in: nodePath.join(os.tmpdir(), 'novacut-s93c-no-bundle.json') }
+  });
+  assert.equal(r.isError, true);
+  assert.equal(cliPayload(r).errorKind, 'usage-error');
+  assert.match(cliPayload(r).error, /bundle file not found/);
 });
