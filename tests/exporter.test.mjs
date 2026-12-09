@@ -15,6 +15,24 @@ function graph(p, extra = {}) {
   return { ...r, graph: r.filterScript || (r.args[r.args.indexOf('-filter_complex') + 1] || '') };
 }
 
+// A filter output label may feed at most one downstream filter. The ducking bug
+// re-used the voice label for both the sidechain compressor and the final mix,
+// which ffmpeg rejects ("Invalid stream specifier"). Leading bracketed tokens in
+// each ';'-separated description are that filter's inputs.
+function assertNoDoubleConsumedLabel(graphScript) {
+  const consumed = new Map();
+  for (const desc of graphScript.split(';')) {
+    let rest = desc.trim();
+    let m;
+    while ((m = /^\[([^\]]+)\]/.exec(rest))) {
+      consumed.set(m[1], (consumed.get(m[1]) || 0) + 1);
+      rest = rest.slice(m[0].length);
+    }
+  }
+  const dupes = [...consumed].filter(([, n]) => n > 1).map(([l]) => l);
+  assert.deepEqual(dupes, [], `filter labels consumed more than once: ${dupes.join(', ')}`);
+}
+
 test('transition type is honoured in the filter graph', opts, () => {
   for (const type of ['wipeleft', 'fadeblack', 'circleopen', 'zoomin']) {
     const p = project([track('vt', 'video', [clip('a', 'm1', 0, 3, { transition: { type, duration: 1 } }), clip('b', 'm2', 2, 3)])], [M1, M2]);
@@ -111,4 +129,22 @@ test('project-controlled colors cannot inject filter options', opts, () => {
   const r2 = E.buildExportArgs(p2, settings(), 'out.mp4', { warnings: [] });
   const g2 = r2.filterScript || r2.args[r2.args.indexOf('-filter_complex') + 1];
   assert.ok(!g2.includes('win.ini'));
+});
+
+test('ducking with a single music bed splits the voice instead of reusing its label', opts, () => {
+  // The video track's clip carries audio, so it is the only "music" bed; the
+  // dedicated voice track is the ducking sidechain source. Exactly one music
+  // label + one voice label exercises the single-music ducking branch.
+  const p = project(
+    [
+      track('vt', 'video', [clip('a', 'm1', 0, 3)]),
+      track('voice', 'audio', [clip('v', 'm3', 0.5, 2)], { role: 'voice' })
+    ],
+    [M1, M3],
+    { mix: { ducking: true, loudnorm: false, musicVolume: 1, voiceVolume: 1 } }
+  );
+  const g = graph(p).graph;
+  assert.match(g, /sidechaincompress/, 'ducking must engage a sidechain compressor');
+  assert.match(g, /asplit=2/, 'the single voice feed must be split for sidechain + final mix');
+  assertNoDoubleConsumedLabel(g);
 });

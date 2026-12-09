@@ -770,10 +770,10 @@ async function doSaveAs() {
 }
 
 async function doOpen() {
-  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
+  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return false;
   const p = await window.api.openProjectDialog();
-  if (!p) return;
-  await openProjectPath(p);
+  if (!p) return false;
+  return openProjectPath(p);
 }
 
 async function openProjectPath(p) {
@@ -1261,14 +1261,20 @@ function exportJobs(outPath) {
   const jobs = [{ path: withExt(outPath, ext), settings: { ...base, width, height, fps, fitOverride: primaryFit } }];
   if ($('exp-batch').checked) {
     const seen = new Set([`${width}x${height}`]);
+    const usedPaths = new Set([jobs[0].path]);
     for (const t of EXPORT_TARGETS) {
       if (!exportTargetState.get(t.id)) continue;
       const key = `${t.width}x${t.height}`;
       if (seen.has(key)) continue;
       seen.add(key);
       const aspectDiffers = Math.abs((t.width / t.height) - projectAspect()) > 0.02;
+      // A target whose suffix is empty (youtube) resolves to the primary render's
+      // path; de-duplicate by output path so the batch never overwrites it.
+      let path = withSuffix(withExt(outPath, ext), t.ext);
+      if (usedPaths.has(path)) path = withSuffix(withExt(outPath, ext), '_' + t.id);
+      usedPaths.add(path);
       jobs.push({
-        path: withSuffix(withExt(outPath, ext), t.ext),
+        path,
         settings: {
           ...base,
           width: t.width,
@@ -1869,6 +1875,9 @@ function wireKeys() {
       if (key === 'g' && e.shiftKey) { e.preventDefault(); $('btn-safe').click(); return; }
       if (key === 'a') {
         e.preventDefault();
+        // selectClip(id, true) toggles, so clear first or an existing selection
+        // would be inverted instead of extended (matches the context-menu action).
+        clearSelection();
         for (const t of state.project.tracks) for (const c of t.clips) selectClip(c.id, true);
         return;
       }

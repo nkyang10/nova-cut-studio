@@ -651,21 +651,17 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
 
     const finalInputs = [];
     if (ducking && voiceMix && musicLabels.length) {
-      if (musicLabels.length === 1) {
-        chains.push(`[${musicLabels[0]}][${voiceMix}]sidechaincompress=threshold=0.05:ratio=6:attack=18:release=420:level_sc=1:makeup=1[duck0]`);
-        finalInputs.push('duck0');
-        finalInputs.push(voiceMix);
-      } else {
-        // one sidechain feed per music bed plus one copy for the final mix:
-        // asplit consumes its input, so the voice signal must be split N+1 ways.
-        const scLabels = musicLabels.map((_, i) => `sc${i}`);
-        chains.push(`[${voiceMix}]asplit=${musicLabels.length + 1}${scLabels.map(l => `[${l}]`).join('')}[voiceSplit]`);
-        musicLabels.forEach((label, i) => {
-          chains.push(`[${label}][${scLabels[i]}]sidechaincompress=threshold=0.05:ratio=6:attack=18:release=420:level_sc=1:makeup=1[duck${i}]`);
-          finalInputs.push(`duck${i}`);
-        });
-        finalInputs.push('voiceSplit');
-      }
+      // The voice signal feeds one sidechain compressor per music bed plus one
+      // copy for the final mix. A filter output label can only be consumed once,
+      // so it must be split N+1 ways; re-using the voice label directly (the old
+      // single-music path) emitted an invalid filter graph.
+      const scLabels = musicLabels.map((_, i) => `sc${i}`);
+      chains.push(`[${voiceMix}]asplit=${musicLabels.length + 1}${scLabels.map(l => `[${l}]`).join('')}[voiceSplit]`);
+      musicLabels.forEach((label, i) => {
+        chains.push(`[${label}][${scLabels[i]}]sidechaincompress=threshold=0.05:ratio=6:attack=18:release=420:level_sc=1:makeup=1[duck${i}]`);
+        finalInputs.push(`duck${i}`);
+      });
+      finalInputs.push('voiceSplit');
       finalInputs.push(...otherLabels);
     } else {
       finalInputs.push(...musicLabels, ...voiceLabels, ...otherLabels);

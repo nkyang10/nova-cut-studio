@@ -131,6 +131,18 @@ const SCENARIOS = {
     }),
     settings: settings({ ducking: true, loudnorm: true })
   }),
+  'ducking-single-music': () => ({
+    // exactly one music bed (the video clip's own audio) + one voice track:
+    // this is the case that used to emit an invalid filter graph.
+    project: baseProject({
+      tracks: [
+        track('vt', 'video', [clip('a', 'm1', 0, 3)]),
+        track('voice', 'audio', [clip('v', 'm4', 0.5, 2)], { role: 'voice' })
+      ],
+      mix: { ducking: true, loudnorm: false, musicVolume: 1, voiceVolume: 1 }
+    }),
+    settings: settings({ ducking: true })
+  }),
   'brand-image': () => ({
     project: baseProject({
       brand: { on: true, mediaId: 'm5', corner: 'tr', margin: 40, scale: 0.2, opacity: 0.8 }

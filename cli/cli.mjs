@@ -172,6 +172,9 @@ function parseBool(v, label) {
 }
 
 function bool(v, label = 'flag') {
+  // An optional flag that was not passed is simply false; only a supplied but
+  // unparseable value ("--beat maybe") is a usage error.
+  if (v === undefined) return false;
   return parseBool(v, `--${label}`);
 }
 
