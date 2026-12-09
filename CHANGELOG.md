@@ -1,5 +1,43 @@
 # Changelog
 
+## v2.1.0 — the text-based editing release (sprints 21–27, phase 3)
+
+NovaCut Studio v2.1.0 makes talking-head and podcast editing a writing exercise: edit the transcript, the video follows. One-click filler cleanup in English and Chinese, one-action Shorts repurposing with batch export, platform-context cover previews, a deeper agent channel, 96% localized UI, batch relinking and a project health report — all local, all scriptable, no subscription.
+
+### ✍️ Sprints 21 & 22 — Transcript Editing (the headline)
+- Transcript model from cues + word timings (whisper-JSON import or envelope-estimated), rendered as a virtualized word-chip panel (10k-word transcripts scroll at ~2.5% chips rendered).
+- Select words by drag or shift-click → delete ripples the timeline in ONE undo step (min-fragment merge, speed-aware, whole-clip removal for fully-consumed clips).
+- 🧹 One-click filler cleanup: English (um/uh/like/you know…) and Chinese (嗯/那个/就是/然后…) detection from transcript text plus pause-gap fallback, language picker, highlight toggle, plan-apply in one history step.
+- CLI twin: `transcript-clean --fillers/--min-pause/--pad/--dry-run`.
+
+### 📦 Sprint 24 — Repurposing Pipeline 2.0
+- Per-short "⚡ Make it a Short": 9:16 reframe preview (blur-pillarbox default when aspect differs, cover opt-in) + punchy caption style, materialized as a track in one undo step.
+- "📦 Export all shorts": score-ordered batch through the export queue via per-job project snapshots — cues remapped with word timings, collision-safe filenames, live timeline never mutated.
+- CLI: `shorts --materialize/--export-queue/--fit`.
+
+### 🖼 Sprint 23 — Thumbnail context previews
+- The cover studio renders your design inside real platform mockups: YouTube feed/sidebar/search rows, IG 3×3 grid, Reels 2×2 grid — with crop rules and a 0.25–8× scale slider.
+- "Export context pack": every A/B variant × every context (or one), full-resolution crops, slug-safe filenames aligned with YouTube Test & Compare / TubeBuddy workflows.
+
+### 🤖 Sprint 25 — Agent surface deepening
+- MCP server grows to 20 tools: transcript-clean, feedback-import, a project-free covers command, and shorts materialize/export-queue flags.
+- Recipe ops join the party: filler-clean, shorts-materialize, cover-generate, broll-suggest — plus the `shorts-repurpose-pack` built-in and the copy-pasteable `talking-head-cleanup-pack`.
+- docs/AGENT-MCP.md: worked agent sessions and the batch-project recipe pattern.
+
+### 🌏 Sprint 26 — Backlog bundle
+- i18n extraction completed: 64.9% → **96.3%** of visible strings (1416 keys per locale), data-driven labels resolved at render time so data modules stay CLI-pure.
+- Encoder catalog completes: AMD AMF HEVC/AV1 (empirically verified — including the inverted AV1 quality scale) and libaom-av1; export dialog mirrors stay in sync.
+- 🔗 Batch relink wizard: relink many missing media in one pass with kind-matched suggestions, probe validation and a single undo step.
+
+### 🩺 Sprint 27 — Project health & performance stance
+- "🩺 Project health" report: media footprint, proxy coverage, transcript scale, timeline LOD load and save size — five sections with documented thresholds, rendering in ~5 ms on a 1000-clip project.
+- Large-project guards verified with measurements (1h+ synthetic project saves in 5.3 ms; transcript virtualization holds at 10k+ words).
+- docs/STANCE.md: the voice-isolation policy — local-first, no ML models without dependencies, and the three-part gate any future model must pass.
+
+### Quality gate
+- `npm test`: **908/908** across 28 suites; `tools/export-smoke.mjs` 10/10 real exports, 0 warnings; `tools/perf-probe.mjs` pass (startup and 1160-clip timeline budgets).
+- Live-app CDP smoke: every phase-3 surface opens (transcript, covers+contexts, shorts, relink, health, and the v2.0 set) with zero page errors.
+
 ## v2.0.0 — the launch release (sprints 13–20, phase 2 complete)
 
 NovaCut Studio v2.0.0 completes phase 2. The multicam sync and cover studio that landed in v1.4.0 are now joined by the full encoder catalog, a serverless review loop, real media & project management, a fully localized UI (English + 中文) and launch hardening — the whole phase-2 arc, still local, still private, still no subscription.

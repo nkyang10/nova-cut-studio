@@ -1,7 +1,7 @@
 {
   "name": "novacut-studio",
   "productName": "NovaCut Studio",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "NovaCut Studio - a bright, friendly video editor for creators (Shorts, Reels, YouTube, IG promos)",
   "main": "main.js",
   "author": "NovaCut",
