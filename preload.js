@@ -67,6 +67,12 @@ contextBridge.exposeInMainWorld('api', {
   sessionGet: () => ipcRenderer.invoke('session:get'),
   sessionSet: (patch) => ipcRenderer.invoke('session:set', patch),
   reveal: (p) => ipcRenderer.invoke('app:reveal', p),
+  // Sprint 20A (task-46): "View crash logs" - opens <userData>/crash-logs via
+  // shell.openPath in main. The crash toggle itself needs NO prefs IPC: it
+  // persists through the house ui-prefs pattern (writeUiPrefs ->
+  // userData/ui-prefs.json, which main.js reads directly at crash time).
+  // CONTRACT (main.js): -> { dir, error } ('' error = folder opened).
+  crashOpenLogs: () => ipcRenderer.invoke('crash:openLogs'),
   // Sprint 18A (Media & Project Management, engine half): disk-usage report
   // over the project's referenced media + project snapshot versioning.
   // Contracts (main.js): diskUsage -> { files: [{name, path, sizeBytes|null}] },

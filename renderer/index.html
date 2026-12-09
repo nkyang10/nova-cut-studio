@@ -411,6 +411,10 @@
         <div class="hero-actions">
           <button id="welcome-start" class="tbtn accent big" data-autofocus data-i18n="welcome.start">Start creating</button>
           <button id="welcome-open" class="tbtn big" data-i18n="welcome.open">Open a project</button>
+          <!-- Sprint 20A (task-46): first-run 2.0 - a scripted sample project
+               built entirely from generated content (drawCard cards + preset +
+               caption cue); no external media file is ever read. -->
+          <button id="welcome-sample" class="tbtn big" data-i18n="welcome.sample" data-i18n-title="welcome.sample.title" data-i18n-aria="welcome.sample.aria" title="Load a generated sample project — no imported files" aria-label="Load a generated sample project">🎁 Load sample project</button>
         </div>
         <div class="hero-hint" data-i18n="welcome.hint">Pick a format on the right, or just start and change it later.</div>
       </div>
@@ -437,6 +441,16 @@
   <div class="modal-box wide">
     <div class="modal-title"><span data-i18n="help.title">Shortcuts &amp; tips</span> <button id="help-close" class="mini close" data-i18n-aria="help.close.aria" data-i18n-title="help.close.title" aria-label="Close shortcuts and tips" title="Close (Esc)">✕</button></div>
     <div class="modal-body" id="help-body"></div>
+    <!-- Sprint 20A (task-46): opt-in local crash reporting. The toggle rides
+         the house ui-prefs file (userData/ui-prefs.json, crashReports key,
+         default OFF); main.js reads it directly at crash time. "View crash
+         logs" opens userData/crash-logs via the crash:openLogs IPC. -->
+    <div class="help-diagnostics">
+      <div class="help-diagnostics-head" data-i18n="help.crash.group">Privacy &amp; diagnostics</div>
+      <label class="chk"><input type="checkbox" id="crash-toggle"> <span data-i18n="help.crash.toggle">Save crash logs on this PC (opt-in — no telemetry, no network)</span></label>
+      <div class="help-diagnostics-note" data-i18n="help.crash.note">If NovaCut ever crashes unexpectedly, the stack trace is written to a small local log file you can open below. Logs stay on this PC, never contain your media, and the newest 10 are kept.</div>
+      <button id="crash-view" class="tbtn" data-i18n="help.crash.view" data-i18n-aria="help.crash.view.aria" title="Open the crash-logs folder" aria-label="Open the crash-logs folder">📂 View crash logs</button>
+    </div>
   </div>
 </div>
 
@@ -1097,8 +1111,8 @@
   </div>
 </div>
 
-<!-- ======= FIRST-RUN GUIDED TOUR (S8) ======= -->
-<div id="tour" class="tour hidden" role="dialog" aria-modal="true" aria-label="Getting started tour">
+<!-- ======= FIRST-RUN GUIDED TOUR (S8, refreshed Sprint 20A) ======= -->
+<div id="tour" class="tour hidden" role="dialog" aria-modal="true" data-i18n-aria="tour.aria" aria-label="Getting started tour">
   <div id="tour-spot" class="tour-spot hidden" aria-hidden="true"></div>
   <div id="tour-card" class="tour-card">
     <div id="tour-step" class="tour-step">Step 1 of 5</div>
@@ -1106,10 +1120,10 @@
     <div id="tour-text" class="tour-text"></div>
     <div id="tour-dots" class="tour-dots" aria-hidden="true"></div>
     <div class="tour-actions">
-      <button id="tour-skip" class="mini pill" aria-label="Skip the guided tour">Skip</button>
+      <button id="tour-skip" class="mini pill" data-i18n="tour.skip" data-i18n-aria="tour.skip.aria" aria-label="Skip the guided tour" title="Skip the guided tour">Skip</button>
       <span class="tb-spacer"></span>
-      <button id="tour-back" class="mini pill" aria-label="Previous tour step">Back</button>
-      <button id="tour-next" class="tbtn accent" data-autofocus aria-label="Next tour step">Next</button>
+      <button id="tour-back" class="mini pill" data-i18n="tour.back" data-i18n-aria="tour.back.aria" aria-label="Previous tour step" title="Previous tour step">Back</button>
+      <button id="tour-next" class="tbtn accent" data-autofocus data-i18n="tour.next" data-i18n-aria="tour.next.aria" aria-label="Next tour step" title="Next tour step">Next</button>
     </div>
   </div>
 </div>

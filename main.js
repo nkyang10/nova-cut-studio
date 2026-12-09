@@ -148,6 +148,15 @@ function createWindow() {
       showStartupError(`Failed to load ${url || 'app'}: ${desc || 'unknown error'} (${code})`);
       app.quit();
     });
+    // Sprint 20A (task-46): renderer-process crashes are the most common
+    // real-world failure; feed the reason into the same opt-in local crash
+    // logger (no-op while the toggle is OFF - see the crash-reporting section).
+    wc.on('render-process-gone', (_e, details) => {
+      const detail = details && typeof details === 'object' ? details : {};
+      captureCrash('render-process-gone', new Error(
+        `renderer process gone: reason=${String(detail.reason == null ? 'unknown' : detail.reason)} exitCode=${String(detail.exitCode == null ? 'n/a' : detail.exitCode)}`
+      ));
+    });
 
     try {
       startServer((port) => {
@@ -1703,6 +1712,174 @@ handle('app:reveal', (_e, p) => {
   }
 });
 
+// ---------- opt-in LOCAL crash reporting (Sprint 20A, task-46) ----------
+// Privacy stance (ROADMAP-S9-20 Sprint 20): NO telemetry, NO network, ever.
+// When the user opts in, unexpected main-process failures are written to
+// rotated, capped log files under <userData>/crash-logs/. A log entry carries
+// the timestamp, app version, UI locale, failure kind and the stack trace
+// ONLY - file contents and media are never read, opened or copied here (the
+// stack may name a path the failing code touched; that is the whole story).
+//
+// TOGGLE + LOCALE PERSISTENCE (the house ui-prefs pattern, documented choice):
+// prefs live in <userData>/ui-prefs.json, written by the renderer through the
+// EXISTING project:read/project:write IPC (renderer/js/app.js readUiPrefs /
+// writeUiPrefs - the same file the S8 tour flag and locale live in). Main
+// reads that file DIRECTLY with a sync fs read at crash time instead of
+// riding a prefs IPC: a crash can arrive while the renderer is dead (or the
+// process is tearing down), a sync read of a tiny JSON file is the only
+// reliable source then, and no new channel is needed for persistence. The
+// toggle defaults to OFF (opt-in): anything other than a literal `true` in
+// the crashReports key means "do not capture".
+//
+// DESIGN CHOICES (documented for the sprint report):
+//   - one file per crash (crash-<stamp>-<rand>.log), newest CRASH_LOG_RETENTION_CAP
+//     (10, the house SNAPSHOT_RETENTION_CAP precedent) kept - a crash loop can
+//     never grow the directory without bound;
+//   - each entry is capped at CRASH_ENTRY_MAX_BYTES (16 KB) so one pathological
+//     stack cannot bloat the folder;
+//   - capture NEVER exits or rethrows: after writing the log the app keeps
+//     running so the user does not lose an open edit (a crash loop is bounded
+//     by the retention cap above);
+//   - "View crash logs" (help modal) opens the folder via shell.openPath
+//     (crash:openLogs below) - chosen over an in-app list: zero new renderer
+//     state, the folder is the source of truth, and the same action serves
+//     "inspect" and "share with support".
+const CRASH_LOG_DIR_NAME = 'crash-logs';
+const CRASH_LOG_RETENTION_CAP = 10;
+const CRASH_ENTRY_MAX_BYTES = 16 * 1024;
+
+function crashLogsDir() {
+  return path.join(app.getPath('userData'), CRASH_LOG_DIR_NAME);
+}
+
+function readUiPrefsRaw() {
+  try {
+    const p = path.join(app.getPath('userData'), 'ui-prefs.json');
+    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+    return raw && typeof raw === 'object' ? raw : {};
+  } catch (e) { /* first run / unreadable: empty prefs */ }
+  return {};
+}
+
+function crashReportsEnabled() {
+  // opt-in: only a literal true turns capture on
+  return readUiPrefsRaw().crashReports === true;
+}
+
+// Keep the newest CRASH_LOG_RETENTION_CAP crash-*.log files, delete the rest
+// (same shape as enforceSnapshotRetention). Returns deleted names; best effort.
+function enforceCrashRetention(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir); } catch (e) { return []; }
+  const files = [];
+  for (const name of entries) {
+    if (!/^crash-.+\.log$/.test(name)) continue;
+    try {
+      const st = fs.statSync(path.join(dir, name));
+      if (st.isFile()) files.push({ name, mtimeMs: st.mtimeMs });
+    } catch (e) { /* vanished: skip */ }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const deleted = [];
+  for (let i = CRASH_LOG_RETENTION_CAP; i < files.length; i++) {
+    try {
+      fs.unlinkSync(path.join(dir, files[i].name));
+      deleted.push(files[i].name);
+    } catch (e) { /* best effort */ }
+  }
+  return deleted;
+}
+
+function captureCrash(kind, err) {
+  if (!crashReportsEnabled()) return false; // toggle OFF (default): nothing is written
+  try {
+    const prefs = readUiPrefsRaw();
+    const dir = crashLogsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const now = new Date();
+    const p2 = (n) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${p2(now.getMonth() + 1)}${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
+    const file = path.join(dir, `crash-${stamp}-${crypto.randomBytes(3).toString('hex')}.log`);
+    const stack = String((err && err.stack) || (err && err.message) || err || 'no error object');
+    const locale = typeof prefs.locale === 'string' && prefs.locale ? prefs.locale : app.getLocale();
+    const body = [
+      'NovaCut Studio - local crash log',
+      '================================',
+      `time:     ${now.toISOString()}`,
+      `version:  ${app.getVersion()}`,
+      `locale:   ${locale}`,
+      `kind:     ${kind}`,
+      `platform: ${process.platform} ${process.arch} / electron ${process.versions.electron}`,
+      '',
+      stack.slice(0, CRASH_ENTRY_MAX_BYTES)
+    ].join('\n');
+    fs.writeFileSync(file, body, 'utf8'); // sync: this runs on a crash path
+    enforceCrashRetention(dir);
+    return true;
+  } catch (e) {
+    return false; // the crash logger must never crash the crash path
+  }
+}
+
+// "View crash logs" affordance (help modal -> app.js wireCrashToggle).
+// CONTRACT: { dir, error } - error is '' on success (shell.openPath semantics:
+// empty string means the folder opened). The directory is created up front so
+// the affordance works before the first crash ever happens.
+handle('crash:openLogs', async () => {
+  const dir = crashLogsDir();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+  } catch (e) { /* openPath reports the failure below */ }
+  let error = '';
+  try {
+    error = await shell.openPath(dir);
+  } catch (e) {
+    error = String((e && e.message) || e);
+  }
+  return { dir, error };
+});
+
+// ---------- auto-update scaffold (Sprint 20A, task-46) ----------
+// NO dependency is installed this sprint (node_modules is a shared junction;
+// no npm install is allowed): electron-updater is deliberately NOT in
+// package.json yet. This block is the runtime scaffold around it -
+// SETUP GUIDE: docs/LAUNCH.md (the docs agent owns that file): add
+// electron-updater to dependencies, point updateFeedUrl at the release feed
+// and this code activates itself. Until then the dynamic import below
+// rejects (module not found) and the app logs a single console note and runs
+// in "no updater" mode - a missing updater is never a startup failure.
+// NOTE: the dynamic import is safe here (unlike the renderer-module imports
+// this file avoids): electron-updater is a node_modules package resolved
+// through Node's normal resolution, not an asar-packed renderer ESM module.
+const UPDATE_CONFIG = {
+  updateFeedUrl: null,     // e.g. 'https://releases.example.com/novacut-studio/' - null keeps the scaffold idle
+  updateChannel: 'stable'  // 'stable' | 'beta' (electron-updater channel semantics)
+};
+
+async function initAutoUpdater() {
+  if (!UPDATE_CONFIG.updateFeedUrl) {
+    console.log('[updater] no updateFeedUrl configured - auto-update scaffold idle (see docs/LAUNCH.md)');
+    return;
+  }
+  try {
+    const mod = await import('electron-updater');
+    const autoUpdater = mod.autoUpdater || (mod.default && mod.default.autoUpdater);
+    if (!autoUpdater) throw new Error('electron-updater loaded but exposes no autoUpdater');
+    autoUpdater.setFeedURL({ url: UPDATE_CONFIG.updateFeedUrl, channel: UPDATE_CONFIG.updateChannel });
+    if (typeof autoUpdater.on === 'function') {
+      autoUpdater.on('error', (e) => console.error('[updater] error:', e));
+    }
+    const result = await autoUpdater.checkForUpdates();
+    if (result && result.updateInfo) {
+      console.log('[updater] update available:', result.updateInfo.version);
+    }
+  } catch (e) {
+    // graceful absence: electron-updater not installed (the expected state
+    // this sprint) or the feed unreachable - never throw out of here
+    console.log('[updater] electron-updater unavailable - auto-update disabled (see docs/LAUNCH.md)');
+  }
+}
+
 // ---------- media organization + project versioning (Sprint 18A) ----------
 // The pure naming/format/plan logic lives in renderer/js/mediaorg.js (the GUI
 // imports it). main.js is CommonJS and never loads renderer ESM modules
@@ -1930,8 +2107,30 @@ function runProcess(bin, args) {
 }
 
 if (!cliMode) {
+  // Sprint 20A (task-46): process-level crash capture. Both handlers only LOG
+  // (opt-in toggle, default OFF - captureCrash no-ops while it is off) and
+  // never swallow-and-exit: after the log is written the app keeps running so
+  // the user does not lose an open edit. Registering these changes Node's
+  // default exit-on-uncaught behaviour on purpose (documented in the
+  // crash-reporting section above); a crash loop stays bounded by the
+  // CRASH_LOG_RETENTION_CAP trim. CLI mode is excluded: the CLI has its own
+  // error contract (exit codes) and no userData UI surface.
+  process.on('uncaughtException', (err) => {
+    captureCrash('uncaughtException', err);
+    console.error('[crash] uncaughtException:', err);
+  });
+  process.on('unhandledRejection', (reason) => {
+    const asError = reason instanceof Error
+      ? reason
+      : new Error(String((reason && reason.message) || reason));
+    captureCrash('unhandledRejection', asError);
+    console.error('[crash] unhandledRejection:', reason);
+  });
+
   app.whenReady().then(() => {
     createWindow();
+    // auto-update scaffold: never blocks startup, graceful without the dep
+    initAutoUpdater().catch(() => { /* initAutoUpdater swallows its own errors */ });
     app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
   }).catch((err) => {
     showStartupError(err);

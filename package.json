@@ -1,7 +1,7 @@
 {
   "name": "novacut-studio",
   "productName": "NovaCut Studio",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "NovaCut Studio - a bright, friendly video editor for creators (Shorts, Reels, YouTube, IG promos)",
   "main": "main.js",
   "author": "NovaCut",
@@ -59,16 +59,20 @@
           "target": "portable",
           "arch": [
             "x64"
-          ]
+          ],
+          "artifactName": "NovaCut-Studio-${version}-win-${arch}-portable.${ext}"
         }
       ],
       "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "shortcutName": "NovaCut Studio"
+      "createStartMenuShortcut": true,
+      "shortcutName": "NovaCut Studio",
+      "artifactName": "NovaCut-Studio-${version}-win-${arch}-setup.${ext}"
     }
   },
   "devDependencies": {

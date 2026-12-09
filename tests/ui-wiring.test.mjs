@@ -352,3 +352,178 @@ test('task-45: rename dialog strings resolve in both locales', async () => {
     I18N.resetLocale();
   }
 });
+
+// =====================================================================
+// Sprint 20A (task-46) - launch hardening, product half: the refreshed
+// first-run tour, the generated-content sample project, the opt-in local
+// crash-report toggle + view affordance, the auto-update scaffold and the
+// 2.0.0 installer config. Same hermetic, static-assert pattern as the
+// blocks above; nothing here launches Electron.
+// =====================================================================
+
+const S20_TOUR_SURFACES = ['#btn-multicam', '#btn-covers', '#btn-review', '#btn-albums', '#btn-locale'];
+const S20_TOUR_SKELETON = ['#btn-import', '#timeline-panel', '.right-tools', '#btn-export'];
+
+test('S20-A: the refreshed tour covers every S13-S19 surface and keeps the S8 skeleton', () => {
+  for (const sel of [...S20_TOUR_SKELETON, ...S20_TOUR_SURFACES]) {
+    assert.ok(appJs.includes(`target: '${sel}'`), `the tour must keep/cover ${sel}`);
+  }
+  // skip + never-show-again behaviour is untouched by the refresh
+  assert.match(appJs, /\$\('tour-skip'\)\.addEventListener\('click', \(\) => endTour\(true\)\);/, 'skip must still end the tour');
+  assert.match(appJs, /if \(markDone\) writeUiPrefs\(\{ tourDone: true \}\);/, 'the tourDone flag must still persist');
+  assert.match(appJs, /if \(prefs\.tourDone === true\) return;/, 'the never-show-again gate must still stand');
+  // step copy is locale-driven (titleKey/textKey -> t()), the tour card
+  // re-renders when the locale switches mid-tour
+  assert.match(appJs, /titleKey: 'tour\./, 'tour steps must carry catalog keys');
+  assert.match(appJs, /t\(step\.titleKey\)/, 'the tour title must route through t()');
+  assert.match(appJs, /t\(step\.textKey\)/, 'the tour text must route through t()');
+  assert.match(appJs, /if \(tourOpen\) renderTourStep\(\);/, 'a mid-tour locale switch must re-render the step');
+});
+
+test('S20-A: every tour key resolves in both catalogs (markup + JS usage)', () => {
+  const keys = new Set();
+  for (const m of appJs.matchAll(/'(tour\.[\w.]+)'/g)) keys.add(m[1]);
+  for (const m of html.matchAll(/data-i18n(?:-aria)?="(tour\.[\w.]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 25, `expected the refreshed tour key set, found ${keys.size}`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof I18N.CATALOGS.en[k] !== 'string' || I18N.CATALOGS.en[k] === '') missing.push(`en:${k}`);
+    if (typeof I18N.CATALOGS['zh-CN'][k] !== 'string' || I18N.CATALOGS['zh-CN'][k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'tour keys missing from the catalogs');
+  // spot-check the chrome the markup now delegates to t()
+  assert.equal(I18N.CATALOGS.en['tour.next.final'], 'Let’s go!');
+  assert.equal(I18N.CATALOGS['zh-CN']['tour.next.final'], '开始吧！');
+  assert.equal(I18N.CATALOGS.en['tour.counter'], 'Step {n} of {total}');
+  assert.equal(I18N.CATALOGS['zh-CN']['tour.counter'], '第 {n} 步，共 {total} 步');
+});
+
+test('S20-A: the sample-project action is wired (welcome button -> generated-content flow)', () => {
+  // the start-screen button exists and is i18n-wired
+  const m = html.match(/<button id="welcome-sample"([^>]*)>/);
+  assert.ok(m, '#welcome-sample missing from the welcome screen');
+  assert.match(m[1], /data-i18n="welcome\.sample"/);
+  // app.js wires it, and doNew now reports a declined unsaved-changes confirm
+  assert.match(appJs, /\$\('welcome-sample'\)\.addEventListener\('click', loadSampleProject\);/);
+  assert.match(appJs, /if \(!doNew\(getPreset\('shorts'\)\)\) return;/, 'the sample flow must respect a declined confirm');
+  // the documented contents: preset + two drawCard cards (intro/hook) + one cue
+  const body = appJs.match(/async function loadSampleProject\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(body, 'loadSampleProject missing');
+  const src = body[1];
+  assert.match(src, /layout: 'intro'/);
+  assert.match(src, /layout: 'hook'/);
+  assert.match(src, /window\.api\.saveCard\(/, 'cards must ride the house saveCard pipeline');
+  assert.match(src, /await importMedia\(\[p1, p2\]\)/);
+  assert.match(src, /insertCard\(m1\.id, 0, 3\.2/);
+  assert.match(src, /addSubtitleCue\(\{ start: 0\.4, end: 5\.8, text: t\('sample\.caption'\) \}\)/, 'the sample caption cue must route through t()');
+  assert.match(src, /setProjectName\(t\('sample\.name'\)\)/);
+  // NO external media: the flow never opens a file dialog nor touches test media
+  assert.ok(!/openMediaDialog|testmedia/.test(src), 'the sample flow must not import external media');
+});
+
+test('S20-A: sample-project + crash-report strings resolve in both locales', () => {
+  const keys = [
+    'welcome.sample', 'welcome.sample.title', 'welcome.sample.aria',
+    'sample.name', 'sample.toast', 'sample.status', 'sample.failed',
+    'sample.card1.title', 'sample.card1.subtitle',
+    'sample.card2.title', 'sample.card2.subtitle', 'sample.caption',
+    'help.crash.group', 'help.crash.toggle', 'help.crash.note',
+    'help.crash.view', 'help.crash.view.aria',
+    'crash.toast.on', 'crash.toast.off', 'crash.toast.openfail'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S20-A keys missing from the catalogs');
+});
+
+test('S20-A: the crash-report toggle + view affordance are wired (opt-in, local-only)', () => {
+  // markup: the toggle + view button live in the help modal, i18n-wired
+  assert.match(html, /<input type="checkbox" id="crash-toggle"/);
+  assert.match(html, /<button id="crash-view"[^>]*data-i18n="help\.crash\.view"/);
+  // renderer: default OFF (opt-in), persisted through the house ui-prefs pattern
+  assert.match(appJs, /box\.checked = prefs\.crashReports === true;/);
+  assert.match(appJs, /writeUiPrefs\(\{ crashReports: box\.checked \}\);/);
+  assert.match(appJs, /wireCrashToggle\(\);/, 'boot must wire the crash toggle');
+  // view opens the folder through IPC; preload exposes it; main handles it
+  assert.match(appJs, /window\.api\.crashOpenLogs\(\)/);
+  assert.match(preload, /crashOpenLogs: \(\) => ipcRenderer\.invoke\('crash:openLogs'\)/);
+  assert.match(main, /handle\('crash:openLogs'/);
+});
+
+test('S20-A: main.js crash capture is local-only, capped and opt-in', () => {
+  // process-level capture hooks (GUI mode only) + renderer-process crashes
+  assert.match(main, /process\.on\('uncaughtException'/);
+  assert.match(main, /process\.on\('unhandledRejection'/);
+  assert.match(main, /wc\.on\('render-process-gone'/);
+  // local destination + retention cap + entry cap
+  assert.match(main, /CRASH_LOG_DIR_NAME = 'crash-logs'/);
+  assert.match(main, /CRASH_LOG_RETENTION_CAP = 10/);
+  assert.match(main, /CRASH_ENTRY_MAX_BYTES = 16 \* 1024/);
+  // opt-in gate reads the house prefs file (main reads ui-prefs.json directly)
+  assert.match(main, /crashReports === true/);
+  assert.match(main, /ui-prefs\.json/);
+  // the log header carries version + locale + timestamp, never media contents
+  const fn = main.match(/function captureCrash\(kind, err\) \{([\s\S]*?)\n\}/);
+  assert.ok(fn, 'captureCrash missing');
+  assert.match(fn[1], /app\.getVersion\(\)/);
+  assert.match(fn[1], /app\.getLocale\(\)/);
+  assert.match(fn[1], /now\.toISOString\(\)/);
+  // privacy: the capture path must never touch the network
+  assert.ok(!/\bfetch\s*\(|\bhttps?:\/\/|net\.request|XMLHttpRequest|openExternal/.test(fn[1]),
+    'crash capture must never touch the network');
+});
+
+test('S20-A: the auto-update scaffold is config-gated, dependency-optional and documented', () => {
+  assert.match(main, /updateFeedUrl: null/);
+  assert.match(main, /updateChannel: 'stable'/);
+  assert.match(main, /async function initAutoUpdater\(\)/);
+  assert.match(main, /await import\('electron-updater'\)/, 'presence detection must be a dynamic import');
+  assert.match(main, /docs\/LAUNCH\.md/, 'the scaffold must point at the setup guide');
+  // graceful absence: the import failure path logs and returns, never throws
+  const fn = main.match(/async function initAutoUpdater\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(fn, 'initAutoUpdater missing');
+  assert.match(fn[1], /catch \(e\) \{[\s\S]*console\.log\('\[updater\] electron-updater unavailable/);
+  // and the dependency really is absent this sprint (no npm install allowed)
+  const pkg = JSON.parse(read('package.json'));
+  assert.ok(!pkg.dependencies || !pkg.dependencies['electron-updater'], 'electron-updater must not be a dependency yet');
+  assert.ok(!pkg.devDependencies || !pkg.devDependencies['electron-updater'], 'electron-updater must not be a devDependency yet');
+});
+
+test('S20-A: package.json is bumped to 2.0.0 with the polished NSIS installer config', () => {
+  const pkg = JSON.parse(read('package.json'));
+  assert.equal(pkg.version, '2.0.0');
+  const nsis = pkg.build && pkg.build.nsis;
+  assert.ok(nsis, 'nsis config missing');
+  assert.equal(nsis.perMachine, false, 'per-user install stance');
+  assert.equal(nsis.oneClick, false);
+  assert.equal(nsis.createDesktopShortcut, true, 'desktop shortcut');
+  assert.equal(nsis.createStartMenuShortcut, true, 'start-menu shortcut');
+  assert.match(nsis.artifactName || '', /NovaCut-Studio-\$\{version\}/, 'installer artifact naming');
+  // the portable target gets its own artifact name (no collision with the setup exe)
+  const portable = pkg.build.win.target.find(t => t.target === 'portable');
+  assert.match((portable && portable.artifactName) || '', /NovaCut-Studio-\$\{version\}/);
+  // icon sanity
+  assert.equal(pkg.build.win.icon, 'build/icon.ico');
+  assert.ok(fs.existsSync(nodePath.join(ROOT, 'build', 'icon.ico')), 'build/icon.ico must exist');
+  assert.ok(fs.existsSync(nodePath.join(ROOT, 'build', 'icon.png')), 'build/icon.png must exist');
+});
+
+test('S20-A: CHANGELOG carries the v2.0.0 launch entry covering the phase-2 arc', () => {
+  const log = read('CHANGELOG.md');
+  const m = log.match(/## v2\.0\.0[^\n]*\n([\s\S]*?)\n## v1\.4\.0/);
+  assert.ok(m, 'a v2.0.0 section (above v1.4.0) is missing from CHANGELOG.md');
+  const entry = m[1];
+  // every phase-2 sprint pillar 13-20 is covered (13+14 share the recap section)
+  for (const pat of [/Sprints 13 & 14/, /Sprint 15/, /Sprint 17/, /Sprint 18/, /Sprint 19/, /Sprint 20/]) {
+    assert.match(entry, pat, `the v2.0.0 entry must cover ${pat}`);
+  }
+  // the launch-hardening specifics the sprint shipped
+  assert.match(entry, /crash/i, 'crash reporting must be mentioned');
+  assert.match(entry, /telemetry/i, 'the no-telemetry stance must be visible');
+  assert.match(entry, /sample project/i, 'the sample-project action must be mentioned');
+});

@@ -1818,8 +1818,11 @@ async function openProjectPath(p) {
   }
 }
 
+// Returns true when the new project was created, false when the unsaved-changes
+// confirm was declined (Sprint 20A: loadSampleProject needs to know - the
+// other callers ignore the return value, as before).
 function doNew(preset = null) {
-  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return;
+  if (state.dirty && !confirm('Unsaved changes will be lost. Continue?')) return false;
   newProject(preset);
   clearSceneData(); // a new project has no analyzed media yet
   clearWordAudioCache(); // a new project has no decoded audio yet
@@ -1831,6 +1834,60 @@ function doNew(preset = null) {
   updateTitle();
   refreshPreviewEmpty();
   setStatus('New project');
+  return true;
+}
+
+// ---------- first-run sample project (Sprint 20A / task-46) ----------
+// "Load sample project" on the start screen: a scripted, GENERATED-CONTENT-
+// ONLY demo. DOCUMENTED CONTENTS (sprint report): the Shorts & Reels preset
+// (1080x1920), two drawCard title cards (an 'intro' card + a 'hook' card,
+// blush + mint styles) placed back-to-back on the video track through the
+// house drawCard -> saveCard -> importMedia -> insertCard pipeline, and ONE
+// caption cue spanning both cards (emphasis-markup demo). NO external media
+// file is read or required: the cards are canvas renders written by main.js
+// to userData/cards, and the probe/thumbnail passes touch only those
+// generated PNGs. Everything the sample shows can be recreated by hand.
+async function loadSampleProject() {
+  try {
+    if (!doNew(getPreset('shorts'))) return; // declined unsaved-changes confirm
+    const dims = cardDims();
+    const card1Title = t('sample.card1.title');
+    const card2Title = t('sample.card2.title');
+    const p1 = await window.api.saveCard(
+      drawCard({
+        title: card1Title, subtitle: t('sample.card1.subtitle'),
+        styleId: CARD_STYLES[0].id, layout: 'intro',
+        width: dims.width, height: dims.height
+      }),
+      cardFileName(card1Title)
+    );
+    const p2 = await window.api.saveCard(
+      drawCard({
+        title: card2Title, subtitle: t('sample.card2.subtitle'),
+        styleId: (CARD_STYLES[1] || CARD_STYLES[0]).id, layout: 'hook',
+        width: dims.width, height: dims.height
+      }),
+      cardFileName(card2Title)
+    );
+    const [m1, m2] = await importMedia([p1, p2]);
+    if (!m1 || !m2) throw new Error('sample cards could not be imported');
+    // two 3.2 s cards back-to-back, gentle fades (the title-card modal's pattern)
+    insertCard(m1.id, 0, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
+    insertCard(m2.id, 3.2, 3.2, { fadeIn: 0.25, fadeOut: 0.25 });
+    // one caption cue spanning both cards (*emphasis* markup demo)
+    addSubtitleCue({ start: 0.4, end: 5.8, text: t('sample.caption') });
+    setProjectName(t('sample.name'));
+    state.playhead = 0;
+    renderSubs();
+    renderMediaBin();
+    updateTitle();
+    refreshPreviewEmpty();
+    closeWelcome();
+    setStatus(t('sample.status'));
+    toast(t('sample.toast'), 'good', 5200);
+  } catch (e) {
+    toast(t('sample.failed', { message: String((e && e.message) || e) }), 'bad', 6000);
+  }
 }
 
 function updateTitle() {
@@ -2003,43 +2060,108 @@ function wireWelcome() {
   $('welcome-close').addEventListener('click', closeWelcome);
   $('welcome-start').addEventListener('click', async () => { closeWelcome(); await doImport(); });
   $('welcome-open').addEventListener('click', async () => { const ok = await doOpen(); if (ok) closeWelcome(); });
+  // Sprint 20A: first-run 2.0 - the generated-content sample project
+  $('welcome-sample').addEventListener('click', loadSampleProject);
   $('btn-logo').addEventListener('click', openWelcome);
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && state.welcomeOpen) closeWelcome();
   });
 }
 
-// ---------- onboarding tour (S8) ----------
-// First-run guided tour: import -> timeline -> creator tools -> export -> fun.
-// Persistence: session:set only whitelists the recent/autosave keys (main.js
-// drops anything else), and localStorage is keyed by the per-launch
-// 127.0.0.1:<ephemeral-port> origin, so the flag lives in a tiny prefs JSON in
-// userData - the same pattern the autosave pointer uses (ud + '\\thumbs').
+// ---------- opt-in local crash reporting UI (Sprint 20A / task-46) ----------
+// The toggle lives in the help modal (index.html #crash-toggle) and persists
+// through the house ui-prefs pattern (writeUiPrefs -> userData/ui-prefs.json,
+// crashReports key); main.js reads that same file DIRECTLY at crash time
+// (documented in main.js), so no prefs IPC exists. Default OFF = opt-in.
+// "View crash logs" (#crash-view) opens userData/crash-logs via the
+// crash:openLogs IPC (shell.openPath in main) - folder-opening chosen over
+// an in-app list (documented in main.js).
+async function wireCrashToggle() {
+  const box = $('crash-toggle');
+  const view = $('crash-view');
+  if (!box) return;
+  try {
+    const prefs = await readUiPrefs();
+    box.checked = prefs.crashReports === true; // anything else = OFF (opt-in)
+  } catch (e) { box.checked = false; }
+  box.addEventListener('change', async () => {
+    await writeUiPrefs({ crashReports: box.checked });
+    toast(box.checked ? t('crash.toast.on') : t('crash.toast.off'), 'info');
+  });
+  if (view) {
+    view.addEventListener('click', async () => {
+      try {
+        const r = await window.api.crashOpenLogs();
+        if (r && r.error) throw new Error(r.error);
+      } catch (e) {
+        toast(t('crash.toast.openfail', { message: String((e && e.message) || e) }), 'bad', 5000);
+      }
+    });
+  }
+}
+
+// ---------- onboarding tour (S8, refreshed Sprint 20A / task-46) ----------
+// First-run guided tour. The S8 5-step flow predates S13-S19; the refresh
+// keeps the skeleton (import -> timeline -> creator tools -> export -> fun)
+// and inserts a step per new surface: multicam, covers, review, the media
+// management trio (albums/disk/versions) and the language switcher.
+// Step copy is locale-driven (titleKey/textKey -> t(); the S19-A catalog):
+// <b> markup inside the values is static/trusted (data-i18n-html contract).
+// Persistence is unchanged: session:set only whitelists the recent/autosave
+// keys (main.js drops anything else), and localStorage is keyed by the
+// per-launch 127.0.0.1:<ephemeral-port> origin, so the tourDone flag lives
+// in a tiny prefs JSON in userData (readUiPrefs/writeUiPrefs below). Skip +
+// never-show-again behaviour is untouched.
 const TOUR_STEPS = [
   {
     target: '#btn-import',
-    title: 'Import your media',
-    text: 'Videos, photos, music and subtitle files — drag & drop them onto the window or press <b>Ctrl+I</b>. Everything stays on your PC.'
+    titleKey: 'tour.import.title',
+    textKey: 'tour.import.text'
   },
   {
     target: '#timeline-panel',
-    title: 'Build your timeline',
-    text: 'Drag clips onto the tracks. <b>Overlap two clips</b> for a transition, press <b>R</b> for the razor tool and <b>Ctrl+K</b> to split at the playhead.'
+    titleKey: 'tour.timeline.title',
+    textKey: 'tour.timeline.text'
   },
   {
     target: '.right-tools',
-    title: 'Creator superpowers',
-    text: '<b>✂ Auto Cut</b> trims dead air, <b>🎞 Scene cuts</b> finds shot changes, <b>⚡ Shorts</b> scores your best moments, and <b>✨ Templates</b> + <b>🔊 SFX</b> polish the rest.'
+    titleKey: 'tour.tools.title',
+    textKey: 'tour.tools.text'
+  },
+  {
+    target: '#btn-multicam',
+    titleKey: 'tour.multicam.title',
+    textKey: 'tour.multicam.text'
+  },
+  {
+    target: '#btn-covers',
+    titleKey: 'tour.covers.title',
+    textKey: 'tour.covers.text'
+  },
+  {
+    target: '#btn-review',
+    titleKey: 'tour.review.title',
+    textKey: 'tour.review.text'
+  },
+  {
+    target: '#btn-albums',
+    titleKey: 'tour.manage.title',
+    textKey: 'tour.manage.text'
+  },
+  {
+    target: '#btn-locale',
+    titleKey: 'tour.locale.title',
+    textKey: 'tour.locale.text'
   },
   {
     target: '#btn-export',
-    title: 'Export everywhere',
-    text: '<b>Ctrl+E</b> opens the export dialog — pick one size or several, and NovaCut renders in the <b>background queue</b> while you keep editing.'
+    titleKey: 'tour.export.title',
+    textKey: 'tour.export.text'
   },
   {
     target: null,
-    title: 'Have fun! 🎉',
-    text: 'That’s the whole flow. Press <b>F1</b> anytime for the full shortcut cheat-sheet — this tour can be restarted from there.'
+    titleKey: 'tour.fun.title',
+    textKey: 'tour.fun.text'
   }
 ];
 let tourOpen = false;
@@ -2139,6 +2261,9 @@ function wireLocale() {
     // Re-render the JS-built/open surfaces that carry extracted strings.
     const help = $('help-modal');
     if (help && !help.classList.contains('hidden')) openHelp();
+    // Sprint 20A: the tour card is t()-driven too - re-render the current
+    // step when the locale switches mid-tour.
+    if (tourOpen) renderTourStep();
     updateMediaBulkBar();
     const versions = $('versions-modal');
     if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
@@ -2180,9 +2305,11 @@ function endTour(markDone) {
 function renderTourStep() {
   const step = TOUR_STEPS[tourStep];
   if (!step) { endTour(true); return; }
-  $('tour-step').textContent = `Step ${tourStep + 1} of ${TOUR_STEPS.length}`;
-  $('tour-title').textContent = step.title;
-  $('tour-text').innerHTML = step.text; // static strings defined above
+  // Sprint 20A: step copy + chrome route through t() (the S19-A catalogs);
+  // the counter keeps its interpolated shape for both locales.
+  $('tour-step').textContent = t('tour.counter', { n: tourStep + 1, total: TOUR_STEPS.length });
+  $('tour-title').textContent = t(step.titleKey);
+  $('tour-text').innerHTML = t(step.textKey); // static catalog strings (trusted)
   const dots = $('tour-dots');
   dots.innerHTML = '';
   TOUR_STEPS.forEach((_, i) => {
@@ -2191,7 +2318,7 @@ function renderTourStep() {
     dots.appendChild(d);
   });
   $('tour-back').disabled = tourStep === 0;
-  $('tour-next').textContent = tourStep === TOUR_STEPS.length - 1 ? 'Let’s go!' : 'Next';
+  $('tour-next').textContent = tourStep === TOUR_STEPS.length - 1 ? t('tour.next.final') : t('tour.next');
   positionTour(step);
 }
 
@@ -2235,7 +2362,7 @@ function wireTour() {
   $('tour-next').addEventListener('click', () => {
     if (tourStep >= TOUR_STEPS.length - 1) {
       endTour(true);
-      toast('You’re ready — happy editing! 🌸', 'good', 3600);
+      toast(t('tour.done'), 'good', 3600);
     } else {
       tourStep++;
       renderTourStep();
@@ -7386,6 +7513,7 @@ async function boot() {
   wireFormatModal();
   wireHelp();
   wireWelcome();
+  wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireTour();
   wireKeys();
   // task-45: built BEFORE wireModalFocus() so the S19-B MutationObserver sees

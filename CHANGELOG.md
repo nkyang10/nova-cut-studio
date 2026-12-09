@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.0.0 — the launch release (sprints 13–20, phase 2 complete)
+
+NovaCut Studio v2.0.0 completes phase 2. The multicam sync and cover studio that landed in v1.4.0 are now joined by the full encoder catalog, a serverless review loop, real media & project management, a fully localized UI (English + 中文) and launch hardening — the whole phase-2 arc, still local, still private, still no subscription.
+
+### 🎥 Sprints 13 & 14 — Multicam & Cover Studio (the v1.4.0 pillars, now battle-tested)
+- 🎥 Multicam: waveform-correlation angle sync (~8 ms per 60 s pair, low-confidence angles flagged never silently applied), angle groups, live-cut switch plans applied in one undo step, tape-pause flatten that honors clip speed; timeline angle badges + group-colored edges.
+- 🖼 Covers: 4 platform sizes, 5 templates with declared safe zones, 📸 use-current-frame layer, A/B variant sets and batch export as named PNGs.
+
+### ⚡ Sprint 15 — Encoder catalog & timeline LOD (new since v1.4.0)
+- Export-dialog encoder chooser grows into a full catalog: libx265/HEVC, svt-av1/AV1 and the hardware HEVC/AV1 variants (NVENC/QSV) join the frozen H.264 block, with an alias table, honest speed notes and the session-cached probe mirror.
+- 3-tier timeline decoration ladder with density escalation + hysteresis paint guard: 1000+ clip projects stay smooth while zoomed out.
+
+### 💬 Sprint 17 — Review & Feedback Lite
+- Time-stamped 💬 comments with dedupe on re-import, a review modal, LOD-gated ruler pins (click-to-seek + hover tooltip), annotated frame export (blur + pixelated fallback) and contact-sheet PNG — the client-collab loop without servers.
+- `feedback-import` attaches full-fidelity comments alongside markers.
+
+### 🗂 Sprint 18 — Media & Project Management
+- Tags, star ratings and keyword tokens on every media item, a bulk organize bar, and 🗂 smart albums (tag/rating/name filters persisted in ui-prefs — projects stay shareable).
+- 📦 Disk report (what your media costs, orphans, relink rows), 🕘 project versions (timestamped snapshots, retention 10, pre-restore safety copy) and B-roll gap suggestions.
+
+### 🌏 Sprint 19 — i18n + A11y round 2
+- i18n infrastructure: 600+ key en/zh-CN catalogs, t() with a loud fallback chain, the EN/中文 switcher, a data-i18n walker and CJK caption fonts — the whole UI runs in natural product Chinese.
+- A11y round 2: modal focus manager across every dialog, keyboard-operable context menus, aria-live toasts, a 15-token theme with `prefers-contrast` (measured AAA 17.76:1 body text).
+- Fix: the dead `window.prompt()` rename menu items are now a keyboard-complete house modal.
+
+### 🚀 Sprint 20 — Launch hardening
+- **Opt-in local crash reporting — no telemetry, no network, ever**: when you switch it on (default OFF, in the help modal), unexpected failures are written to rotated, capped log files under `userData/crash-logs/` (stack + version + locale + timestamp; your media is never read), and 📂 View crash logs opens the folder.
+- **Auto-update scaffold**: config-gated feed/channel settings with graceful absence — the app runs perfectly with no updater installed (setup guide in `docs/LAUNCH.md`).
+- **Installer polish**: per-user NSIS install, desktop + start-menu shortcuts, `NovaCut-Studio-<version>` artifact naming.
+- **First-run experience 2.0**: the guided tour grows to 10 steps covering every phase-2 surface (multicam, covers, review, albums/disk/versions, language switcher) — skip + never-show-again intact — plus a 🎁 Load sample project action that builds a finished edit entirely from generated content (title cards + preset + caption cue, zero imported files).
+
+### Quality gate
+- Every sprint gate green per the roadmap status board (S15: 38/38; S17: 32/32 + 66/66; S18: 29/29 + 45/45; S19: 20/20 + 16/16; task-45: 24/24).
+- S20-A verification: `tests/ui-wiring.test.mjs` + `tests/i18n.test.mjs` green, `tests/check-syntax.mjs` all files parse, package.json installer config sanity-checked (no `npm run dist` this sprint).
+
 ## v1.4.0 — the creator-automation release (sprints 9–16, phase 2 wave 1)
 
 NovaCut Studio v1.4.0 adds the phase-2 feature pillars: multicam sync, a thumbnail/cover studio, hardware-encoder export, automation recipes and an agent-facing MCP server — on top of the v1.3.0 keyframes/color/transcript/voice foundations.
