@@ -52,7 +52,7 @@ S21 (transcript engine) unblocks S22 (GUI) and feeds S25 (MCP tool) + S26 (i18n 
 |---|---|---|
 | 21 | Transcript Editing Engine | ⚪ planned |
 | 22 | Transcript GUI + bulk store API | ⚪ planned (blocked by 21) |
-| 23 | Thumbnail Context Previews | ⚪ planned |
+| 23 | Thumbnail Context Previews | 🟡 engine ✅ (task-49: covers.js append — 5 mockup contexts (feed/sidebar/search/IG grid/Reels grid), crop rules full/square-center/9:16-center, contextPackNames A/B pack naming, 36/36 covers tests; commit aabd441); GUI 🔨 in progress (task-52) |
 | 24 | Repurposing Pipeline 2.0 | ⚪ planned |
 | 25 | Agent Surface Deepening | ⚪ planned (after 21-24 engines) |
 | 26 | Backlog Bundle (i18n/relink/encoders) | ⚪ planned |
