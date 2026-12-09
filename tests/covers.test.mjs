@@ -529,3 +529,279 @@ test('coverVariantFileName gives collision-free slug-safe export names', () => {
     'my-big-idea-cover-youtube');
   assert.match(covers.coverVariantFileName({ name: '??', plan: null }, 'shorts'), /^[a-z0-9]+(-[a-z0-9]+)*$/);
 });
+
+// ---------- Sprint 23A context previews (appended to covers.js, still pure) ----------
+
+const CONTEXT_IDS = ['youtubeFeed', 'youtubeSidebar', 'youtubeSearch', 'igGrid', 'reelsGrid'];
+const SLUG_RE = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+function assertRectSane(r, where) {
+  for (const k of ['x', 'y', 'w', 'h']) {
+    assert.equal(typeof r[k], 'number', `${where}: ${k} is a number`);
+    assert.ok(Number.isFinite(r[k]), `${where}: ${k} finite`);
+    assert.ok(r[k] >= 0, `${where}: ${k} non-negative`);
+  }
+  assert.ok(r.w > 0 && r.h > 0, `${where}: w/h positive`);
+  assert.ok(Number.isInteger(r.x) && Number.isInteger(r.y) && Number.isInteger(r.w) && Number.isInteger(r.h),
+    `${where}: whole canvas px`);
+}
+
+// ---------- registry ----------
+test('COVER_CONTEXTS registry: five contexts with pure geometry', () => {
+  assert.deepEqual(covers.COVER_CONTEXT_IDS, CONTEXT_IDS);
+  for (const id of CONTEXT_IDS) {
+    const c = covers.COVER_CONTEXTS[id];
+    assert.equal(c.id, id, `${id}: id matches key`);
+    assert.equal(typeof c.name, 'string');
+    assert.ok(c.name.length > 0, `${id}: name`);
+    assert.ok(c.width > 0 && c.height > 0, `${id}: logical canvas`);
+    assertRectSane(c.thumb, `${id}: thumb`);
+    assert.ok(c.thumb.x + c.thumb.w <= c.width && c.thumb.y + c.thumb.h <= c.height,
+      `${id}: thumb inside the logical frame`);
+    for (const t of c.textLines) {
+      assertRectSane(t, `${id}: textLine`);
+      assert.ok(t.x + t.w <= c.width && t.y + t.h <= c.height, `${id}: textLine inside frame`);
+    }
+    // text lines are ordered top-to-bottom in one column
+    for (let i = 1; i < c.textLines.length; i++) {
+      assert.ok(c.textLines[i].y >= c.textLines[i - 1].y, `${id}: textLines ordered`);
+    }
+    assert.ok(['full', 'square-center', 'portrait-9-16-center'].includes(c.crop), `${id}: crop rule`);
+    if (id === 'igGrid' || id === 'reelsGrid') {
+      assert.ok(c.grid && c.grid.cols > 0 && c.grid.rows > 0, `${id}: grid info`);
+    } else {
+      assert.equal(c.grid, null, `${id}: no grid`);
+    }
+  }
+  // 16:9 thumb aspects for the three YouTube contexts, 9:16 for Reels cells
+  for (const id of ['youtubeFeed', 'youtubeSidebar', 'youtubeSearch']) {
+    const t = covers.COVER_CONTEXTS[id].thumb;
+    assert.ok(Math.abs(t.w / t.h - 16 / 9) < 0.01, `${id}: 16:9 thumb`);
+  }
+  const rc = covers.COVER_CONTEXTS.reelsGrid.grid.cell;
+  assert.ok(Math.abs(rc.w / rc.h - 9 / 16) < 1e-9, 'reelsGrid cell is 9:16');
+  const ig = covers.COVER_CONTEXTS.igGrid.grid.cell;
+  assert.equal(ig.w, ig.h, 'igGrid cell is square');
+});
+
+// ---------- coverContextFrame ----------
+test('coverContextFrame scales the registry geometry (2x default convention)', () => {
+  for (const id of CONTEXT_IDS) {
+    const c = covers.COVER_CONTEXTS[id];
+    const f = covers.coverContextFrame(id);
+    assert.equal(f.context, id, `${id}: resolved id`);
+    assert.deepEqual(f.warnings, [], `${id}: no warnings for known contexts`);
+    assert.deepEqual(f.frame, { w: c.width * 2, h: c.height * 2 }, `${id}: 2x frame`);
+    assert.deepEqual(f.thumb, {
+      x: c.thumb.x * 2, y: c.thumb.y * 2, w: c.thumb.w * 2, h: c.thumb.h * 2
+    }, `${id}: 2x thumb`);
+    assert.equal(f.textLines.length, c.textLines.length, `${id}: textLines carried`);
+    f.textLines.forEach((t, i) => assert.deepEqual(t, {
+      x: c.textLines[i].x * 2, y: c.textLines[i].y * 2, w: c.textLines[i].w * 2, h: c.textLines[i].h * 2
+    }, `${id}: textLine ${i} scaled`));
+    // scale 1 == logical geometry
+    const f1 = covers.coverContextFrame(id, 1);
+    assert.deepEqual(f1.frame, { w: c.width, h: c.height }, `${id}: scale 1 frame`);
+    assert.deepEqual(f1.thumb, c.thumb, `${id}: scale 1 thumb`);
+  }
+});
+
+test('coverContextFrame geometry stays sane at every scale', () => {
+  for (const id of CONTEXT_IDS) {
+    for (const scale of [0.25, 0.5, 1, 2, 3, 4, 8]) {
+      const f = covers.coverContextFrame(id, scale);
+      const where = `${id}@${scale}`;
+      assert.ok(f.frame.w > 0 && f.frame.h > 0, `${where}: frame`);
+      assertRectSane(f.thumb, `${where}: thumb`);
+      assert.ok(f.thumb.x >= 0 && f.thumb.y >= 0
+        && f.thumb.x + f.thumb.w <= f.frame.w
+        && f.thumb.y + f.thumb.h <= f.frame.h, `${where}: thumb in frame`);
+      let prevY = -1;
+      for (const t of f.textLines) {
+        assertRectSane(t, `${where}: textLine`);
+        assert.ok(t.x >= 0 && t.y >= 0 && t.x + t.w <= f.frame.w && t.y + t.h <= f.frame.h,
+          `${where}: textLine in frame`);
+        assert.ok(t.y >= prevY, `${where}: textLines ordered`);
+        prevY = t.y;
+      }
+    }
+  }
+});
+
+test('coverContextFrame repairs junk scales and clamps the range', () => {
+  const def = covers.coverContextFrame('youtubeFeed');
+  for (const junk of [NaN, Infinity, -3, 0, 'abc', {}, [], true, null, undefined, '']) {
+    const f = covers.coverContextFrame('youtubeFeed', junk);
+    assert.deepEqual(f.frame, def.frame, `junk scale ${String(junk)} -> default 2x`);
+  }
+  // null/''/absent are silent repairs; visible junk warns
+  assert.deepEqual(covers.coverContextFrame('youtubeFeed', null).warnings, []);
+  assert.deepEqual(covers.coverContextFrame('youtubeFeed').warnings, []);
+  assert.ok(covers.coverContextFrame('youtubeFeed', 'abc').warnings.some(w => w.includes('scale')));
+  assert.ok(covers.coverContextFrame('youtubeFeed', -3).warnings.some(w => w.includes('scale')));
+  // out-of-range clamping (with a warning)
+  const big = covers.coverContextFrame('youtubeFeed', 100);
+  assert.ok(big.warnings.some(w => w.includes('clamped')), 'clamp warning');
+  assert.deepEqual(big.frame, { w: covers.COVER_CONTEXTS.youtubeFeed.width * 8, h: covers.COVER_CONTEXTS.youtubeFeed.height * 8 });
+  const small = covers.coverContextFrame('youtubeFeed', 0.01);
+  assert.ok(small.warnings.some(w => w.includes('clamped')), 'low clamp warning');
+  assert.deepEqual(small.frame, { w: covers.COVER_CONTEXTS.youtubeFeed.width * 0.25, h: covers.COVER_CONTEXTS.youtubeFeed.height * 0.25 });
+  // valid in-range scales are honoured silently
+  assert.deepEqual(covers.coverContextFrame('youtubeFeed', 3).warnings, []);
+});
+
+test('coverContextFrame falls back to youtubeFeed for unknown contexts', () => {
+  const feed = covers.coverContextFrame('youtubeFeed');
+  for (const junk of ['nope', 'igGridy', 42, {}, 'constructor', '__proto__', true]) {
+    const f = covers.coverContextFrame(junk);
+    assert.equal(f.context, 'youtubeFeed', `${String(junk)}: fallback id`);
+    assert.deepEqual(f.frame, feed.frame, `${String(junk)}: fallback geometry`);
+    assert.ok(f.warnings.some(w => w.includes('unknown') && w.includes('youtubeFeed')),
+      `${String(junk)}: warning`);
+  }
+  // absent / empty ids fall back silently (buildCoverPlan convention)
+  assert.equal(covers.coverContextFrame().context, 'youtubeFeed');
+  assert.deepEqual(covers.coverContextFrame().warnings, []);
+  assert.deepEqual(covers.coverContextFrame('').warnings, []);
+});
+
+// ---------- coverThumbRect (crop rules) ----------
+test('coverThumbRect: 16:9 contexts sample the full plan', () => {
+  const plan = covers.buildCoverPlan({ size: 'youtube', headline: 'x' });
+  for (const id of ['youtubeFeed', 'youtubeSidebar', 'youtubeSearch']) {
+    const r = covers.coverThumbRect(plan, id);
+    assert.equal(r.context, id);
+    assert.equal(r.crop, 'full');
+    assert.deepEqual(r.source, { x: 0, y: 0, w: 1280, h: 720 }, `${id}: full 1280x720`);
+    assert.deepEqual(r.warnings, []);
+  }
+});
+
+test('coverThumbRect: igGrid square-crops, reelsGrid 9:16-crops (centre)', () => {
+  // 16:9 plan -> igGrid: centred square 720x720 (sides cropped)
+  const yt = covers.buildCoverPlan({ size: 'youtube', headline: 'x' });
+  const sq = covers.coverThumbRect(yt, 'igGrid');
+  assert.equal(sq.crop, 'square-center');
+  assert.ok(Math.abs(sq.source.w - 720) < 1e-9 && Math.abs(sq.source.h - 720) < 1e-9, 'square side = min(W,H)');
+  assert.ok(Math.abs(sq.source.x - 280) < 1e-9, 'x centred');
+  assert.equal(sq.source.y, 0, 'no y crop');
+  // 16:9 plan -> reelsGrid: centred 9:16 strip 405x720
+  const rl = covers.coverThumbRect(yt, 'reelsGrid');
+  assert.equal(rl.crop, 'portrait-9-16-center');
+  assert.ok(Math.abs(rl.source.w - 405) < 1e-9, 'w = H * 9/16');
+  assert.equal(rl.source.h, 720, 'full height');
+  assert.ok(Math.abs(rl.source.x - 437.5) < 1e-9, 'x centred');
+  assert.equal(rl.source.y, 0);
+  // 9:16 plan -> igGrid: centred 1080 square (top/bottom cropped)
+  const shorts = covers.buildCoverPlan({ size: 'shorts', headline: 'x' });
+  const sq2 = covers.coverThumbRect(shorts, 'igGrid');
+  assert.ok(Math.abs(sq2.source.w - 1080) < 1e-9 && Math.abs(sq2.source.h - 1080) < 1e-9);
+  assert.equal(sq2.source.x, 0);
+  assert.ok(Math.abs(sq2.source.y - 420) < 1e-9, 'y centred');
+  // 9:16 plan -> reelsGrid: exact aspect -> no crop
+  const rl2 = covers.coverThumbRect(shorts, 'reelsGrid');
+  assert.deepEqual(rl2.source, { x: 0, y: 0, w: 1080, h: 1920 }, 'exact 9:16 -> full');
+  // square plan -> reelsGrid: 607.5-wide centred strip
+  const square = covers.buildCoverPlan({ size: 'igSquare', headline: 'x' });
+  const rl3 = covers.coverThumbRect(square, 'reelsGrid');
+  assert.ok(Math.abs(rl3.source.w - 607.5) < 1e-9 && Math.abs(rl3.source.x - 236.25) < 1e-9);
+  assert.equal(rl3.source.h, 1080, 'full height of the square');
+  // square plan -> igGrid: exact aspect -> full
+  assert.deepEqual(covers.coverThumbRect(square, 'igGrid').source, { x: 0, y: 0, w: 1080, h: 1080 });
+});
+
+test('coverThumbRect accepts built plans OR buildCoverPlan opts', () => {
+  const built = covers.buildCoverPlan({ size: 'shorts', headline: 'x' });
+  const fromOpts = covers.coverThumbRect({ size: 'shorts' }, 'igGrid');
+  assert.deepEqual(fromOpts.source, covers.coverThumbRect(built, 'igGrid').source, 'same math');
+  // junk plan -> youtube dims, silent
+  for (const junk of [null, undefined, 42, 'nope', {}]) {
+    const r = covers.coverThumbRect(junk, 'youtubeFeed');
+    assert.deepEqual(r.source, { x: 0, y: 0, w: 1280, h: 720 }, `junk ${String(junk)}`);
+  }
+  // junk size id in opts -> youtube fallback + warning (buildCoverPlan convention)
+  const junkSize = covers.coverThumbRect({ size: 'mySpace' }, 'youtubeFeed');
+  assert.deepEqual(junkSize.source, { x: 0, y: 0, w: 1280, h: 720 });
+  assert.ok(junkSize.warnings.some(w => w.includes('mySpace') && w.includes('youtube')));
+  // unknown context -> youtubeFeed behaviour + warning
+  const unk = covers.coverThumbRect(built, 'nope');
+  assert.equal(unk.context, 'youtubeFeed');
+  assert.equal(unk.crop, 'full');
+  assert.ok(unk.warnings.some(w => w.includes('unknown')));
+});
+
+// ---------- contextPackNames ----------
+test('contextPackNames: "{slug}-cover-{variant}-{context}" slug-safe per context', () => {
+  const base = { template: 'bold-banner', size: 'youtube', headline: 'My Big Idea!' };
+  const set = covers.buildVariantSet(3, base);
+  for (const id of CONTEXT_IDS) {
+    const names = covers.contextPackNames(set, id);
+    assert.equal(names.length, 3, `${id}: one name per variant`);
+    const ctxSlug = id.toLowerCase();
+    assert.deepEqual(names, [
+      `my-big-idea-cover-a-${ctxSlug}`,
+      `my-big-idea-cover-b-${ctxSlug}`,
+      `my-big-idea-cover-c-${ctxSlug}`
+    ], `${id}: format`);
+    for (const n of names) assert.match(n, SLUG_RE, `${id}: slug-safe`);
+  }
+  // deterministic
+  assert.deepEqual(covers.contextPackNames(set, 'youtubeFeed'), covers.contextPackNames(set, 'youtubeFeed'));
+});
+
+test('contextPackNames: letter fallbacks, junk sets and emoji bases', () => {
+  const set = covers.buildVariantSet(3, { headline: 'My Big Idea' });
+  // single entry object is accepted
+  assert.deepEqual(covers.contextPackNames(set[1], 'igGrid'), ['my-big-idea-cover-b-iggrid']);
+  // letterless entry name -> positional letter (A..E convention)
+  assert.deepEqual(
+    covers.contextPackNames([{ name: 'no letter', plan: set[0].plan }], 'youtubeSearch'),
+    ['my-big-idea-cover-a-youtubesearch']);
+  // emoji-only headline -> 'cover' base (coverFileName convention)
+  const emojiSet = covers.buildVariantSet(2, { headline: '🎉🎉' });
+  assert.deepEqual(covers.contextPackNames(emojiSet, 'reelsGrid'),
+    ['cover-cover-a-reelsgrid', 'cover-cover-b-reelsgrid']);
+  // unknown context -> youtubeFeed suffix
+  assert.deepEqual(covers.contextPackNames(set, 'nope'), covers.contextPackNames(set, 'youtubeFeed'));
+  // junk sets degrade to an empty array, never thrown
+  for (const junk of [null, undefined, 'Cover Set', 42, true, {}]) {
+    assert.deepEqual(covers.contextPackNames(junk, 'youtubeFeed'), [], `junk ${String(junk)}`);
+  }
+  assert.deepEqual(covers.contextPackNames(), []);
+  // junk entries inside an array still yield safe names
+  const junkEntries = covers.contextPackNames([null, {}, { plan: null, name: 'Cover C' }], 'youtubeFeed');
+  assert.equal(junkEntries.length, 3);
+  for (const n of junkEntries) assert.match(n, SLUG_RE);
+  assert.deepEqual(junkEntries, ['cover-cover-a-youtubefeed', 'cover-cover-b-youtubefeed', 'cover-cover-c-youtubefeed']);
+});
+
+// ---------- determinism + purity re-check ----------
+test('context helpers are deterministic and never mutate their inputs', () => {
+  const plan = covers.buildCoverPlan({ size: 'youtube', headline: 'Deterministic Cover 🎬', variant: 1 });
+  const planCopy = JSON.parse(JSON.stringify(plan));
+  const set = covers.buildVariantSet(3, { headline: 'Deterministic Cover' });
+  const setCopy = JSON.parse(JSON.stringify(set));
+  for (const id of CONTEXT_IDS) {
+    assert.deepStrictEqual(covers.coverContextFrame(id, 2), covers.coverContextFrame(id, 2), `${id}: frame`);
+    assert.deepStrictEqual(covers.coverThumbRect(plan, id), covers.coverThumbRect(plan, id), `${id}: thumbRect`);
+    assert.deepStrictEqual(covers.contextPackNames(set, id), covers.contextPackNames(set, id), `${id}: packNames`);
+  }
+  assert.deepStrictEqual(plan, planCopy, 'plan untouched');
+  assert.deepStrictEqual(set, setCopy, 'variant set untouched');
+  // fresh objects every call (callers may mutate the result)
+  const f = covers.coverContextFrame('youtubeFeed');
+  f.thumb.w = 1;
+  assert.notEqual(covers.coverContextFrame('youtubeFeed').thumb.w, 1);
+});
+
+test('covers.js stays pure after the Sprint 23A append', () => {
+  const src = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'covers.js'), 'utf8');
+  const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
+  assert.deepEqual(imports, ['./presets.js'], 'only presets.js imported');
+  assert.ok(!/\bdocument\b|\bwindow\b|\brequire\(/.test(src), 'no DOM/require usage');
+  assert.ok(!/from\s+['"]node:/.test(src), 'no node: imports');
+  // the new surface is exported
+  for (const name of ['COVER_CONTEXTS', 'COVER_CONTEXT_IDS', 'coverContextFrame', 'coverThumbRect', 'contextPackNames']) {
+    assert.ok(name in covers, `export ${name}`);
+  }
+});

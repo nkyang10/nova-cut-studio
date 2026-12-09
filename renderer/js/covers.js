@@ -816,3 +816,273 @@ export function coverVariantFileName(entry, sizeId) {
   const base = coverFileName(plan, sizeId);
   return m ? `${base}-${m[1].toLowerCase()}` : base;
 }
+
+// ---------- context previews (appended in Sprint 23A - still pure) ----------
+// Thumbnail Context Previews (N16 research: TubeBuddy-style A/B testing +
+// context preview workflows). Each COVER_CONTEXTS entry is PURE geometry
+// describing where a cover thumb sits inside a platform-UI mockup frame:
+// a feed row, a sidebar tile, a search results row, the IG profile grid and
+// the Reels grid. Everything below is total, deterministic and junk-tolerant,
+// mirroring the repair philosophy above.
+//
+// SCALE CONVENTION: registry geometry is stored in LOGICAL px (platform
+// proportions); coverContextFrame multiplies every rect by `scale`
+// (default 2 - a 2x/retina mockup) and rounds to whole canvas px. Callers
+// paint the mockup at frame.w x frame.h and draw the sampled cover (see
+// coverThumbRect) into the thumb rect, then fill the textLines with their
+// own placeholder text.
+//
+// CROP RULES (coverThumbRect's `source`, in cover-plan px):
+//   - 'full'                (16:9 contexts): sample the ENTIRE plan - the
+//                           plan already carries the 16:9 (or chosen) frame,
+//                           no crop at all.
+//   - 'square-center'       (igGrid): centred square crop, side = min(W, H);
+//                           the sides (or top/bottom) overflow and are cut.
+//   - 'portrait-9-16-center' (reelsGrid): centred 9:16 crop -
+//                           w = min(W, H * 9/16), h = min(H, W * 16/9),
+//                           centred on both axes.
+export const COVER_CONTEXT_DEFAULT_SCALE = 2;
+export const COVER_CONTEXT_SCALE_RANGE = { min: 0.25, max: 8 };
+
+export const COVER_CONTEXTS = {
+  youtubeFeed: {
+    id: 'youtubeFeed',
+    name: 'YouTube feed row',
+    // logical mockup canvas (a wide feed row on a 1280-ish desktop)
+    width: 480, height: 140,
+    // 16:9 thumb on the left: 224/126 = 16:9
+    thumb: { x: 10, y: 8, w: 224, h: 126 },
+    // ordered top-to-bottom: two title lines + one channel/stats line
+    textLines: [
+      { x: 244, y: 14, w: 226, h: 16 },
+      { x: 244, y: 36, w: 180, h: 16 },
+      { x: 244, y: 62, w: 150, h: 12 }
+    ],
+    grid: null,
+    crop: 'full'
+  },
+  youtubeSidebar: {
+    id: 'youtubeSidebar',
+    name: 'YouTube sidebar tile',
+    // logical mockup canvas (the small "Up next" sidebar tile)
+    width: 240, height: 80,
+    // small 16:9 thumb: 96/54 = 16:9
+    thumb: { x: 8, y: 12, w: 96, h: 54 },
+    textLines: [
+      { x: 112, y: 16, w: 120, h: 14 },
+      { x: 112, y: 38, w: 96, h: 12 },
+      { x: 112, y: 56, w: 72, h: 10 }
+    ],
+    grid: null,
+    crop: 'full'
+  },
+  youtubeSearch: {
+    id: 'youtubeSearch',
+    name: 'YouTube search results row',
+    // logical mockup canvas (one results-list row)
+    width: 560, height: 110,
+    // 16:9 thumb: 160/90 = 16:9
+    thumb: { x: 8, y: 10, w: 160, h: 90 },
+    // ordered top-to-bottom: title line + two meta lines
+    textLines: [
+      { x: 176, y: 14, w: 370, h: 16 },
+      { x: 176, y: 42, w: 300, h: 12 },
+      { x: 176, y: 62, w: 240, h: 12 }
+    ],
+    grid: null,
+    crop: 'full'
+  },
+  igGrid: {
+    id: 'igGrid',
+    name: 'Instagram profile grid',
+    // logical mockup canvas: 3x3 square cells (96) with 4px gaps/margins
+    width: 296, height: 296,
+    // the centre cell is the highlighted one (the cover under review)
+    thumb: { x: 104, y: 104, w: 96, h: 96 },
+    // a grid tile carries no text placeholders
+    textLines: [],
+    grid: { cols: 3, rows: 3, cell: { w: 96, h: 96 }, gap: 4, highlight: 'center' },
+    crop: 'square-center'
+  },
+  reelsGrid: {
+    id: 'reelsGrid',
+    name: 'Instagram Reels grid',
+    // logical mockup canvas: 2x2 cells (90x160 = 9:16) with 4px gaps/margins
+    width: 192, height: 332,
+    // the first (top-left) cell carries the cover under review
+    thumb: { x: 4, y: 4, w: 90, h: 160 },
+    textLines: [],
+    grid: { cols: 2, rows: 2, cell: { w: 90, h: 160 }, gap: 4, highlight: 'first' },
+    crop: 'portrait-9-16-center'
+  }
+};
+
+export const COVER_CONTEXT_IDS = Object.keys(COVER_CONTEXTS);
+
+// Lookup with a youtubeFeed fallback, mirroring coverSizeById: unknown ids
+// (including prototype-ish keys like 'constructor') resolve to the first
+// context while the returned flag lets callers raise the warning.
+function coverContextById(id) {
+  const known = typeof id === 'string' && Object.prototype.hasOwnProperty.call(COVER_CONTEXTS, id);
+  const context = known ? { ...COVER_CONTEXTS[id] } : { ...COVER_CONTEXTS.youtubeFeed };
+  return { context, unknown: !known };
+}
+
+// Scale one logical rect into canvas px.
+function scaleRect(r, scale) {
+  return {
+    x: Math.round(r.x * scale),
+    y: Math.round(r.y * scale),
+    w: Math.max(1, Math.round(r.w * scale)),
+    h: Math.max(1, Math.round(r.h * scale))
+  };
+}
+
+// Safety net: keep a rect fully inside the frame even if rounding at odd
+// scales nudged an edge out by a pixel (registry geometry is in-frame by
+// design, so this rarely fires).
+function clampRectInFrame(r, fw, fh) {
+  const w = Math.min(r.w, fw);
+  const h = Math.min(r.h, fh);
+  return {
+    x: clamp(r.x, 0, Math.max(0, fw - w)),
+    y: clamp(r.y, 0, Math.max(0, fh - h)),
+    w, h
+  };
+}
+
+/**
+ * Mockup-frame geometry for one preview context. Pure + deterministic.
+ * @param {string} [contextId] one of COVER_CONTEXT_IDS (unknown -> youtubeFeed + warning)
+ * @param {number} [scale=COVER_CONTEXT_DEFAULT_SCALE] mockup scale multiplier;
+ *   junk repaired to the default (warning), out-of-range values clamped to
+ *   COVER_CONTEXT_SCALE_RANGE (warning)
+ * @returns {{context: string, frame: {w: number, h: number},
+ *   thumb: {x: number, y: number, w: number, h: number},
+ *   textLines: {x: number, y: number, w: number, h: number}[],
+ *   warnings: string[]}}
+ */
+export function coverContextFrame(contextId, scale) {
+  const warnings = [];
+  const res = coverContextById(contextId);
+  if (res.unknown && contextId != null && contextId !== '') {
+    warnings.push(`context "${String(contextId)}" is unknown - using "youtubeFeed"`);
+  }
+  // scale repair: junk (incl. booleans - Number(true) === 1 must not sneak
+  // through as a valid scale) -> default; out of range -> clamped
+  let s = Number(scale);
+  if (scale == null || scale === '' || typeof scale === 'boolean' || !Number.isFinite(s) || s <= 0) {
+    if (scale != null && scale !== '') {
+      warnings.push(`scale "${String(scale)}" is not a positive number - using ${COVER_CONTEXT_DEFAULT_SCALE}`);
+    }
+    s = COVER_CONTEXT_DEFAULT_SCALE;
+  } else {
+    const { min, max } = COVER_CONTEXT_SCALE_RANGE;
+    const c = clamp(s, min, max);
+    if (c !== s) {
+      warnings.push(`scale ${s} clamped to ${c}`);
+      s = c;
+    }
+  }
+  const ctx = res.context;
+  const frame = { w: Math.round(ctx.width * s), h: Math.round(ctx.height * s) };
+  const thumb = clampRectInFrame(scaleRect(ctx.thumb, s), frame.w, frame.h);
+  const textLines = ctx.textLines.map(t => clampRectInFrame(scaleRect(t, s), frame.w, frame.h));
+  return { context: ctx.id, frame, thumb, textLines, warnings };
+}
+
+// Resolve the source dimensions of a cover plan, accepting BOTH input
+// conventions buildCoverPlan understands: a built plan (plan.size carries the
+// resolved registry entry) or raw opts ({ size: '<size id>' }). Junk size
+// ids fall back to youtube with a warning, exactly like buildCoverPlan;
+// absent size falls back silently.
+function coverPlanDims(plan, warnings) {
+  if (plan && typeof plan === 'object') {
+    const s = plan.size;
+    if (s && typeof s === 'object') {
+      const w = Number(s.width), h = Number(s.height);
+      if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return { w, h };
+    }
+    const r = coverSizeById(s);
+    if (r.unknown && s != null && s !== '') {
+      warnings.push(`size "${String(s)}" is unknown - using "youtube"`);
+    }
+    return { w: r.size.width, h: r.size.height };
+  }
+  return { w: COVER_SIZES.youtube.width, h: COVER_SIZES.youtube.height };
+}
+
+/**
+ * The source rect of a cover plan to sample for a context (px in the plan's
+ * own coordinate space; the crop rules are documented on COVER_CONTEXTS).
+ * @param {object} [plan] built cover plan OR buildCoverPlan opts (junk -> youtube dims)
+ * @param {string} [contextId] one of COVER_CONTEXT_IDS (unknown -> youtubeFeed + warning)
+ * @returns {{context: string, crop: string, source: {x: number, y: number, w: number, h: number},
+ *   warnings: string[]}}
+ */
+export function coverThumbRect(plan, contextId) {
+  const warnings = [];
+  const res = coverContextById(contextId);
+  if (res.unknown && contextId != null && contextId !== '') {
+    warnings.push(`context "${String(contextId)}" is unknown - using "youtubeFeed"`);
+  }
+  const { w, h } = coverPlanDims(plan, warnings);
+  const crop = res.context.crop;
+  let source;
+  if (crop === 'square-center') {
+    const side = Math.min(w, h);
+    source = { x: (w - side) / 2, y: (h - side) / 2, w: side, h: side };
+  } else if (crop === 'portrait-9-16-center') {
+    const sw = Math.min(w, (h * 9) / 16);
+    const sh = Math.min(h, (w * 16) / 9);
+    source = { x: (w - sw) / 2, y: (h - sh) / 2, w: sw, h: sh };
+  } else {
+    // 'full': the 16:9 plan IS the thumb source - no crop
+    source = { x: 0, y: 0, w, h };
+  }
+  return { context: res.context.id, crop, source, warnings };
+}
+
+// Base slug for a plan, mirroring coverFileName's base rules (headline or
+// first text block -> slugify -> cap 40 -> 'cover' fallback), plus a
+// trailing-hyphen trim so a 40-char slice can never end the name with '-'.
+function coverBaseSlug(plan) {
+  let headline = plan && plan.headline != null ? String(plan.headline) : '';
+  if (!headline && plan && Array.isArray(plan.blocks)) {
+    const first = plan.blocks.find(b => b && b.kind === 'text' && b.text);
+    if (first) headline = String(first.text);
+  }
+  const base = slugify(headline).slice(0, 40).replace(/-+$/, '');
+  return base || 'cover';
+}
+
+/**
+ * Slug-safe export names for one context of an A/B variant set, aligned to
+ * TubeBuddy-style "test this cover in context" workflows: one name per
+ * variant in the form "{slug}-cover-{variant}-{context}" (e.g.
+ * "my-big-idea-cover-a-youtubefeed"). The variant letter mirrors
+ * coverVariantFileName's convention (trailing capital of the entry name,
+ * falling back to the set position A..E); the slug rules mirror
+ * coverFileName. Unknown context ids fall back to "youtubeFeed" (so the
+ * suffix is "youtubefeed"); junk sets degrade to an empty array.
+ * @param {object[]|object} [variantSetName] buildVariantSet() entries (or a single entry)
+ * @param {string} [contextId] one of COVER_CONTEXT_IDS
+ * @returns {string[]}
+ */
+export function contextPackNames(variantSetName, contextId) {
+  let entries;
+  if (Array.isArray(variantSetName)) entries = variantSetName;
+  else if (variantSetName && typeof variantSetName === 'object'
+    && (variantSetName.plan || variantSetName.name != null)) entries = [variantSetName];
+  else entries = [];
+  const ctx = coverContextById(contextId).context;
+  const ctxSlug = slugify(ctx.id) || 'youtubefeed';
+  return entries.map((entry, i) => {
+    const e = entry && typeof entry === 'object' ? entry : {};
+    const plan = e.plan && typeof e.plan === 'object' ? e.plan : null;
+    const base = coverBaseSlug(plan);
+    const m = e.name != null ? String(e.name).match(/([A-Z])\s*$/) : null;
+    const letter = (m ? m[1] : VARIANT_LETTERS[i % VARIANT_LETTERS.length]).toLowerCase();
+    return `${base}-cover-${letter}-${ctxSlug}`;
+  });
+}
