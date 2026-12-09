@@ -62,7 +62,7 @@
 | Sprint | Theme | Status |
 |---|---|---|
 | 45 | Timeline canvas ink AA | ⚪ planned (wave 1) |
-| 46 | Muted-token contrast sprint | ⚪ planned (wave 1) |
+| 46 | Muted-token contrast sprint | ✅ done (task-84: --muted #8A7B93→#74667C lightness-only hue-locked; --nc-text-muted 3.57–3.94 → 4.84–5.34 AA on all 4 real surfaces; --nc-text-soft/--nc-text already AA untouched; recomputing contrast pins + hue/tier stance locks; 1 decorative reclass noted; 4-item follow-up ticket list (app.js status-chip inks fail AA — next sprint candidate); 112/112; commit 7c366c1) |
 | 47 | Destructive Overdub replacement | ⚪ planned (wave 2) |
 | 48 | Cover-plans cap UX + sample-reload ergonomics | ⚪ planned (wave 2) |
 | 49 | Recent projects + switcher | ⚪ planned (wave 2) |
