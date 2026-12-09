@@ -534,6 +534,7 @@
               </select>
             </label>
             <button id="lut-import" class="mini pill" data-i18n="lut.import" data-i18n-title="lut.import.title" title="Validate and add a .cube LUT file (this session)">📂 Import .cube</button>
+            <button id="lut-export-cube" class="mini pill" data-i18n="pxio.lut.cube" data-i18n-title="pxio.lut.cube.title" title="Export the selected LUT as a .cube file (pack looks are byte-identical to the pack generator — cross-editor interchange)">💾 Export .cube</button>
           </div>
           <input type="file" id="lut-file-input" class="hidden" accept=".cube" data-i18n-aria="lut.fileinput.aria" aria-label="Choose a .cube LUT file" tabindex="-1">
           <div id="lut-list" class="lut-list" role="list" data-i18n-aria="lut.list.aria" aria-label="Available LUTs"></div>
@@ -918,6 +919,7 @@
           <div id="lk-status" class="lk-status" aria-live="polite"></div>
           <div class="acb-actions">
             <button id="lk-save" class="mini pill" data-i18n="lk.save" data-i18n-title="lk.save.title" title="Save the selected clip's current grade (knobs + LUT) as a custom look (persisted in the app data folder)">💾 Save from clip</button>
+            <button id="lk-export-cube" class="mini pill" data-i18n="pxio.lk.cube" data-i18n-title="pxio.lk.cube.title" title="Export the selected look's LUT as a .cube file (a look referencing a pack LUT exports the generator's bytes; a knobs-only look is refused with the engine's reason)">💾 Export .cube</button>
             <span class="tb-spacer"></span>
             <button id="lk-apply" class="mini pill accent" data-i18n="lk.apply" data-i18n-title="lk.apply.title" title="Apply the selected look to the selected clip (ONE undo step; the patch overrides only the knobs it mentions, grading forces on)">💧 Apply to clip</button>
           </div>
@@ -1884,6 +1886,44 @@
             <div class="scr-safety-line" data-i18n="script.safety.line">Scripts describe editor operations — no code, expressions or remote references ever run. Every step is validated against the engine's typing table before a run; a refused run never half-applies.</div>
             <div class="scr-safety-line scr-safety-dest" data-i18n="script.safety.dest">Steps carrying destructive ops (deleteClip, removeTrack, clearTrack) wear a caution chip — review them before running.</div>
           </div>
+        </div>
+
+        <!-- Sprint 97B (task-161): 💼 Preset interchange - the THIRD GUI of
+             phase 12 (Extensibility): the S97-A interchange engine's surface
+             (renderer/js/presetio.js, READ-ONLY this sprint). SURFACE DECISION
+             (documented in app.js's S97B section head): a CONSOLIDATED card
+             (the density reading - six library surfaces x two affordances +
+             the bundle manager would bloat every card), directly under the
+             📜 scripting card (the extensibility family stays adjacent:
+             MCP -> scripting -> interchange; the S95-B sibling-card
+             precedent). The six library rows are runtime-built (the
+             renderLutBrowser precedent); the engine checkboxes ride the
+             engine's ENGINE_ORDER (ids verbatim - engine data, the S93-B
+             stance). The import preview rides #pxio-modal (the house modal
+             skeleton - S19-B focus manager + the Esc sweep). #pxio-state is
+             t()-at-render (dynamic library text), so it carries NO data-i18n
+             attribute. -->
+        <div class="card" id="pxio-card">
+          <div class="card-head" data-i18n="pxio.title">💼 Preset interchange</div>
+          <div class="panel-hint" data-i18n="pxio.hint">Share your libraries: export any library (or a multi-library bundle) as a file, and import files back — every entry is validated by the engine before it lands, rejected entries are listed with the engine's reasons (never silent), and a bundle load is all-or-nothing. Bundles never carry machine-local paths.</div>
+          <div class="export-targets-head" data-i18n="pxio.surfaces.head">Library surfaces</div>
+          <div id="pxio-surfaces" class="pxio-surfaces" role="list" data-i18n-aria="pxio.surfaces.aria" aria-label="Library surfaces with export and import actions"></div>
+          <div class="pxio-bundle">
+            <div class="export-targets-head" data-i18n="pxio.bundle.head">Bundle — multi-library interchange</div>
+            <div class="pxio-bundle-hint" data-i18n="pxio.bundle.hint">Pick the libraries the bundle carries, optionally label it (junk labels are dropped by the engine, never refused), and export. Import accepts a bundle or any single-library file — the preview shows exactly what will land before you confirm.</div>
+            <div class="export-targets-head" id="lbl-pxio-engines" data-i18n="pxio.engines.head">Libraries in the bundle</div>
+            <div id="pxio-engines" class="pxio-engines" aria-labelledby="lbl-pxio-engines"></div>
+            <label class="fld wide" for="pxio-creator"><span data-i18n="pxio.creator.label">Creator label (optional)</span>
+              <input type="text" id="pxio-creator" maxlength="120" spellcheck="false" data-i18n-ph="pxio.creator.ph" data-i18n-title="pxio.creator.title" title="An optional label stored in the bundle manifest — no machine or user identity is collected" placeholder="who made this bundle (optional)">
+            </label>
+            <div class="acb-actions">
+              <button id="pxio-export-bundle" class="mini pill" data-i18n="pxio.export.bundle" data-i18n-title="pxio.export.bundle.title" title="Validate the chosen libraries entry-by-entry and write the bundle file (the house text-download path; no machine-local paths ever ride)">💼 Export bundle</button>
+              <span class="tb-spacer"></span>
+              <button id="pxio-import-bundle" class="mini pill" data-i18n="pxio.import.bundle" data-i18n-title="pxio.import.bundle.title" title="Pick a bundle or single-library file — the preview lists what will land and what the engine refuses before you confirm">📥 Import bundle…</button>
+            </div>
+          </div>
+          <input type="file" id="pxio-file-input" class="hidden" accept=".json" data-i18n-aria="pxio.fileinput.aria" aria-label="Choose a preset bundle or library file" tabindex="-1">
+          <div id="pxio-state" class="csc-status" aria-live="polite"></div>
         </div>
 
         <!-- Sprint 56B (task-99): Project Template Library card - the S56-A
@@ -3071,6 +3111,29 @@
     <div class="modal-actions">
       <button id="scr-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
       <button id="scr-save" class="tbtn accent big" data-i18n="script.save" data-i18n-title="script.save.title" aria-label="Save to script library" title="Save this script under its name (the library rides scripts.json — all-or-nothing)">💾 Save to library</button>
+    </div>
+  </div>
+</div>
+
+<!-- Sprint 97B (task-161): the import preview modal - the honesty core (the
+     engine's report BEFORE anything lands): accepted counts per engine + the
+     rejected list with the engine's reasons + errors + warnings + the
+     all-or-nothing note; the confirm lands the accepted entries under each
+     library's duplicate policy and swaps the body for the final report. The
+     house modal skeleton (role=dialog + aria-modal, the S19-B focus manager
+     adopts the root - [data-autofocus] lands on Cancel, the safe default;
+     the Esc sweep closes it - a sweep close discards the pending preview,
+     nothing has landed). Engine ids + entry reasons render verbatim via
+     textContent (the S93-B stance); the surrounding labels are catalog keys. -->
+<div id="pxio-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="pxio.modal.aria" aria-label="Preset import preview">
+  <div class="modal-box">
+    <div class="modal-title"><span data-i18n="pxio.modal.title">📥 Import preview</span> <button id="pxio-close" class="mini close" data-i18n-aria="pxio.close.aria" data-i18n-title="pxio.close.title" aria-label="Close import preview dialog" title="Close (Esc) — nothing has landed yet">✕</button></div>
+    <div class="modal-body pxio-body">
+      <div id="pxio-report" class="pxio-report" aria-live="polite"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="pxio-cancel" class="tbtn" data-i18n="export.cancel" data-autofocus>Cancel</button>
+      <button id="pxio-apply" class="tbtn accent big hidden" data-i18n="pxio.modal.apply" data-i18n-title="pxio.modal.apply.title" aria-label="Land the accepted entries" title="Land the accepted entries under each library's duplicate policy; the final report lists what landed, what was skipped and what was refused">✅ Land accepted entries</button>
     </div>
   </div>
 </div>

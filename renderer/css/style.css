@@ -4575,3 +4575,105 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   color: var(--nc-text-soft); border-top: 1px dashed var(--nc-border);
 }
 @media (max-width: 900px) { .scr-body { grid-template-columns: 1fr; } }
+
+/* ---------- Sprint 97B (task-161): preset interchange (.pxio-* namespace) ----------
+   The 💼 Studio card (the six library surface rows + the bundle manager) + the
+   #pxio-modal import preview. The surface rows reuse the S54-B macro-row
+   chrome (.macro-row family is the house row shape; this block keeps its own
+   .pxio- rows because the card's rows carry a count + two icon actions and
+   the S70-B lut-row chrome belongs to the LUT card); the report head rows
+   reuse .export-targets-head and the refusal/error rows ride the
+   status-fail/status-warn tokens (the S93-B chip language + the S95-B
+   stance). The .pxio-* namespace was censused ZERO across the renderer
+   before this block (the .bundle-* alternative was censused too); the
+   .sc-/.csc-/.lut-/.cm-/.ag-/.lk-/.gg-/.kt-/.tt-/.cs-/.tl-/.tly-/.tp-/.dks-/
+   .dk-/.pvc-/.mem-/.mh-/.stu-/.ppx-/.lane-/.mcp-/.scr-* namespaces stay with
+   their owners. No transitions, no animations, no keyframes (the S43/S67
+   motion stance - the card repaints from actions, never in CSS). Colors ride
+   the house tokens (no hardcoded hex, the S69-B token stance). */
+.pxio-surfaces {
+  display: flex; flex-direction: column; gap: 6px; margin-top: 6px;
+}
+.pxio-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 5px 8px; border: 1px solid var(--nc-border); border-radius: 8px;
+  background: var(--nc-surface);
+}
+.pxio-row-info {
+  display: flex; flex-direction: column; gap: 1px;
+  min-width: 0; flex: 1 1 auto;
+}
+.pxio-row-name {
+  font-size: 11.5px; font-weight: 700; color: var(--nc-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pxio-row-count {
+  font-size: 10px; color: var(--nc-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pxio-row-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.pxio-bundle {
+  margin-top: 10px; padding-top: 8px;
+  border-top: 1px solid var(--nc-border);
+  display: flex; flex-direction: column; gap: 4px;
+}
+.pxio-bundle-hint {
+  font-size: 10px; color: var(--nc-text-muted); line-height: 1.5;
+}
+.pxio-engines {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 4px 0 2px;
+}
+.pxio-engine-check {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 10.5px; color: var(--nc-text-soft);
+  font-family: 'Consolas', 'Menlo', monospace; /* the engine ids are code tokens */
+}
+.pxio-body { display: flex; flex-direction: column; gap: 6px; }
+.pxio-report {
+  display: flex; flex-direction: column; gap: 4px;
+  min-height: 60px; max-height: 46vh; overflow-y: auto; padding: 2px;
+}
+.pxio-report:empty { display: none; }
+.pxio-report-file {
+  font-size: 11px; font-weight: 800; color: var(--nc-text);
+  font-family: 'Consolas', 'Menlo', monospace;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pxio-report-kind { font-size: 10.5px; color: var(--nc-text-soft); line-height: 1.5; }
+.pxio-report-errors-head, .pxio-report-rejected-head, .pxio-report-warnings-head,
+.pxio-report-accepted-head {
+  margin-top: 5px; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  text-transform: uppercase; color: var(--nc-text-muted);
+}
+.pxio-report-error, .pxio-report-rejected-row {
+  font-size: 10.5px; line-height: 1.5; color: var(--nc-status-fail);
+  overflow-wrap: anywhere;
+}
+.pxio-report-warning {
+  font-size: 10px; line-height: 1.5; color: var(--nc-status-warn);
+  overflow-wrap: anywhere;
+}
+.pxio-report-accepted-row {
+  font-size: 10.5px; line-height: 1.5; color: var(--nc-status-ok);
+  font-variant-numeric: tabular-nums;
+}
+.pxio-report-refonly {
+  font-size: 10px; line-height: 1.5; color: var(--nc-text-muted);
+}
+.pxio-report-note {
+  margin-top: 5px; padding-top: 5px; font-size: 10px;
+  color: var(--nc-text-muted); line-height: 1.5;
+  border-top: 1px dashed var(--nc-border);
+}
+.pxio-final-row {
+  font-size: 11px; font-weight: 700; color: var(--nc-text); line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.pxio-final-skip {
+  font-size: 10px; line-height: 1.5; color: var(--nc-status-warn);
+  overflow-wrap: anywhere;
+}
+.pxio-final-refused {
+  font-size: 10px; line-height: 1.5; color: var(--nc-status-fail);
+  overflow-wrap: anywhere;
+}

@@ -216,6 +216,24 @@ import * as chainEngine from './chain.js';
 // scriptapi.X - the step editor's vocabulary IS the engine's export, never a
 // re-derivation (the engine composes, it is never re-implemented).
 import * as scriptapi from './scriptapi.js';
+// Sprint 97B (task-161): the S97-A preset interchange engine (READ-ONLY this
+// sprint; commit 8a0e3d4) - the bundle surface composes serializePresetBundle /
+// deserializePresetBundle / validatePresetBundle / buildBundleFromLibraries /
+// exportCubeLut / exportCubeForLook + ENGINE_ORDER / BUNDLE_FORMAT /
+// PRESETIO_LIMITS through this namespace. Namespace import on purpose (the
+// macro.js / projectTemplate.js / chain.js / scriptapi.js precedent): the
+// engine names are generic and the call sites say presetio.X - the engine
+// composes, it is never re-implemented.
+import * as presetio from './presetio.js';
+// Sprint 97B (task-161): the library envelope format + version constants the
+// interchange import's shape detection gates against (the engines OWN their
+// envelopes - the GUI compares doc.format/doc.version against these literals,
+// never re-mirrors the strings). SEPARATE statements on purpose (the S82-B
+// separate-statement precedent): every existing import block stays
+// byte-identical.
+import { LOOK_LIBRARY_FORMAT, LOOK_LIBRARY_VERSION } from './looks.js';
+import { LUT_LIBRARY_FORMAT, LUT_LIBRARY_VERSION } from './lutmanager.js';
+import { TEXT_TEMPLATE_LIBRARY_FORMAT, TEXT_TEMPLATE_LIBRARY_VERSION } from './texttemplates.js';
 // Sprint 70B (task-123): the S70-A LUT management engine (READ-ONLY this
 // sprint) - the LUT browser validates imports with validateLutFile, shapes
 // library entries with normalizeLutEntry, persists them with
@@ -17425,6 +17443,8 @@ function openHelp() {
       [t('help.row.mcp'), t('help.row.mcp.keys')],
       // Sprint 95B (task-160): Scripting surface GUI (the 📜 card under the macro card - run saved scripts through the existing macro playback path, author from recording, the scripts.json library, the dataLoop/batch seam preview; the SECOND GUI of phase 12)
       [t('help.row.scripting'), t('help.row.scripting.keys')],
+      // Sprint 97B (task-161): Preset import/export GUI (the 💼 interchange card under the 📜 scripting card - the six library surfaces' Export/Import rows + the bundle manager with preview-before-landing + the LUT/looks .cube export; the THIRD GUI of phase 12)
+      [t('help.row.presetio'), t('help.row.presetio.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20333,6 +20353,7 @@ function wireKeys() {
       $('batchrender-modal').classList.add('hidden'); // Sprint 57B (hide only - an in-flight unattended run keeps going)
       $('chain-modal').classList.add('hidden'); // Sprint 58B (the builder is a focused session - a sweep close discards nothing; the library is the persistence)
       $('scr-modal').classList.add('hidden'); // Sprint 95B (the editor is a focused session - a sweep close discards nothing; the library is the persistence)
+      $('pxio-modal').classList.add('hidden'); // Sprint 97B (task-161): the import preview is a focused session - a sweep close discards the pending preview (nothing has landed; the libraries are untouched)
       $('bs-snap-modal').classList.add('hidden'); // Sprint 38B
       $('bs-montage-modal').classList.add('hidden'); // Sprint 38B
       $('card-modal').classList.add('hidden');
@@ -22748,6 +22769,1082 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 97B (task-161): Preset import/export GUI (per-library surfaces + the bundle manager) ----------
+// The GUI half of Sprint 97 (phase 12 "Extensibility", research N57: preset/LUT
+// interchange across editors is table-stakes) on the S97-A interchange engine
+// (renderer/js/presetio.js, commit 8a0e3d4, READ-ONLY this sprint - the engine
+// composes with the nine library engines, the GUI composes with the engine).
+// This is the LAST GUI of phase 12's sequential wave (S93-B 1f72308 -> S95-B
+// fab8ffb -> S97-B), so it rides ABOVE the S95B section (newest on top).
+//
+// THE SECTION'S JOB (deliverables 1-4 of the task)
+//   1. PER-SURFACE EXPORT/IMPORT: the six library GUIs that exist today
+//      (🎭 looks / 🎨 luts / 🔤 text-templates / 🎴 text-presets / 🧩
+//      grade-recipes / 🔗 chains) each get a 💾 Export + 📥 Import row on the
+//      consolidated 💼 card below. SURFACE DECISION (documented - the density
+//      reading): a CONSOLIDATED card, NOT twelve buttons scattered over six
+//      cards - the lut-card already carries eight controls and the chain/
+//      script cards are compact; the bundle manager needs its own controls
+//      (engine picker + creator label + preview modal) anyway, so one
+//      interchange home serves all six surfaces + the bundle. The 📜 scripting
+//      + 🎬 macro libraries are NOT presetio engines (the engine's nine ids
+//      don't cover them) - they keep their own file shapes, documented.
+//   2. THE BUNDLE MANAGER: the same card hosts the multi-library interchange -
+//      engine checkboxes (the six GUI-covered libraries; templates/presets/
+//      recipes are the engine's MIRROR catalogs with no GUI library to export
+//      - documented judgment), an optional creator label (junk-tolerant: the
+//      engine drops a bad label with a warning, never refuses the bundle),
+//      💼 Export bundle (buildBundleFromLibraries -> serializePresetBundle ->
+//      the file path) and 📥 Import bundle (shape detection -> PREVIEW the
+//      report -> confirm -> land -> final report).
+//   3. .CUBE EXPORT (deliverable 3): the LUT surface grows a 💾 .cube button
+//      (the selected row's LUT -> presetio.exportCubeLut - pack looks export
+//      BYTE-IDENTICAL to color.js's LUT_PACK cubeText() generator because the
+//      engine COMPOSES the generator, never re-emits it); the 🎭 looks surface
+//      grows the look-side twin (the selected look -> presetio.exportCubeForLook
+//      - a look referencing a LUT exports that LUT; a knobs-only look is
+//      REFUSED with the engine's reason, never silent).
+//
+// THE FILE-DIALOG CONSTRAINT (documented - the task's "closest precedent"
+//   clause): NO generic save/open dialog IPC exists for arbitrary paths -
+//   main.js's dialog channels are purpose-filtered (dialog:saveProject =
+//   .ncproj, dialog:exportVideo = video/audio, dialog:openMedia = media
+//   extensions RE-FILTERED main-side, dialog:openWordTimings = word-timings
+//   JSON) and main.js/preload.js are OUT of this sprint's write scope, so NO
+//   new channel was invented. The closest house precedents ride instead:
+//   - EXPORT (text files): util.js download() - the blob + a.click() house
+//     text path the ⬇ Export SRT/VTT route, the S41 publish-pack text jobs and
+//     the S29 review-JSON export all ride (main.js carries NO will-download
+//     handler - verified this sprint - so Electron saves to the default
+//     download location; the toast names the file). The ?dev=1 hook
+//     bundleExportNow({path}) writes through window.api.writeProject instead
+//     (the smoke seam - the hook IS the decision, no dialog involved).
+//   - IMPORT (file pick + read): the S70-B .cube import's exact precedent -
+//     a hidden <input type="file"> + window.api.getPathForFile + the
+//     window.api.readProject text-read IPC (the app's plain text-read channel,
+//     the same one every library restore rides).
+//
+// THE IMPORT SEMANTICS (the engine's "two import surfaces, one core")
+//   - BUNDLE file (doc.format === presetio.BUNDLE_FORMAT): validatePresetBundle
+//     is the PREVIEW seam (never throws - accepted counts per engine + the
+//     rejected list with reasons + errors + warnings). The user CONFIRMS in
+//     the in-app modal (the house skeleton convention - NO native confirm()).
+//     On confirm the all-or-nothing deserializePresetBundle runs: a clean
+//     bundle lands (per-library duplicate policy -> the FINAL report); a dirty
+//     bundle's deserialize THROWS and surfaces as a loud error with the
+//     engine's message - nothing half-lands (the GUI never half-imports; the
+//     preview says so BEFORE the confirm).
+//   - SINGLE-LIBRARY file (the engine's own envelope: format + version gate
+//     against the engine's constants, the raw entries ride
+//     buildBundleFromLibraries' per-entry pipeline - every entry through ITS
+//     OWN engine's normalizer): the report class lands the ACCEPTED entries
+//     with the library's duplicate policy and LISTS every rejection with the
+//     engine's reason (never silent) - the task's deliverable-1 semantics for
+//     the per-surface import. The asymmetry with the bundle class is the
+//     engine's documented stance (report vs all-or-nothing), kept.
+//   - SHAPE DETECTION: JSON parse (BOM-tolerant, the engine's stance) ->
+//     bundle format? -> the surface's own library format (+ version)? -> a
+//     FOREIGN library file (loud refusal naming what was found) -> junk (loud
+//     refusal). A per-surface import of a BUNDLE lands ONLY that surface's
+//     library (the note says the rest stays out - the 💼 manager lands the
+//     full bundle); the manager's import accepts either shape.
+//
+// PER-LIBRARY DUPLICATE POLICY (read from each library GUI's own precedent -
+//   deliverable 1's "FOLLOW it"):
+//   - looks / luts / text-templates / text-presets: id identity; the engine's
+//     library serializers REFUSE duplicate ids (the STRICT-write precedent),
+//     so an imported entry whose id already exists is SKIPPED with its
+//     identity reported (the S70-B .cube import's dup precedent: skip +
+//     report, never silent). GUI caps (64/64/64/64) refuse overflow entries
+//     with the cap reason (the lut.save.cap precedent).
+//   - grade-recipes: id identity; same skip policy (GG_RECIPE_MAX = 32 cap).
+//     The GUI envelope carries {id, name, recipe} while the bundle entry is
+//     {id, recipe} - the landed name comes from the RAW entry when the report
+//     index resolves one, else the id (the GUI's own load fallback:
+//     loadGradeRecipes' name || entry.id stance).
+//   - chains: name identity; SAME NAME = OVERWRITE (the chain library's own
+//     merge precedent - saveChainToLibrary's cover-plans stance), the
+//     overwrite is reported per entry; CHAINS_MAX caps NEW names only.
+//   - templates / presets / recipes: MIRROR engines (catalog references -
+//     engine-owned data, no GUI library file exists): a bundle carrying them
+//     reports the accepted references as REFERENCE-ONLY (nothing to land -
+//     the receiving app resolves them against its own catalogs).
+//
+// SAFETY (deliverable 4): the no-local-paths rule is ENGINE-enforced (the
+//   report's rejections carry it at both ends - export refuses to bundle a
+//   path-carrying entry, import refuses to load one); the manager NEVER
+//   writes machine-specific paths into a bundle (the engine's deep scan is
+//   the authority); the creator label is optional + junk-tolerant (the
+//   engine's validateCreator drops a bad label with a warning).
+//
+// This section writes NO clips: ZERO setClipProp AND zero pushHistory call
+// sites (the census bands do not move - library writes ride the EXISTING
+// persistence sections' semantics: persistLkLibrary / persistLutLibrary /
+// persistTtLibrary / persistTpLibrary / persistGgRecipes /
+// persistChainLibrary, each with its own strict-write + commit-after-write +
+// honest-in-memory-state discipline). The ?dev=1 hooks getBundleSession /
+// bundleExportNow / bundleImportPreviewNow / bundleImportApplyNow ride ABOVE
+// the S95B hook block (the newest-on-top slot - the MEASURED span-budget
+// judgment: every tly->X pin starts below tlySetLayoutNow and no pin spans
+// the S79B->S95B region, so the slot keeps every older span byte-identical;
+// the S93-B/S95-B precedent). ingestLoudnessMeasure stays the last key.
+
+// The surface table: the six library GUIs the interchange covers, in
+// ENGINE_ORDER's relative order. Every library-shaped fact rides the owning
+// engine/persistence section (the format/version constants, the caps, the
+// persist functions, the serializers) - this table only GLUES them.
+const PXIO_SURFACE_DEFS = Object.freeze([
+  {
+    engineId: 'looks', labelKey: 'pxio.surface.looks', fileBase: 'looks.json',
+    cap: () => LOOK_MAX, lib: () => lkLibrary || [],
+    persist: (next) => persistLkLibrary(next),
+    serialize: (lib) => serializeLookLibrary(lib),
+    format: LOOK_LIBRARY_FORMAT, version: LOOK_LIBRARY_VERSION,
+    entriesOf: (doc) => (Array.isArray(doc.looks) ? doc.looks : null),
+    exportLib: () => lkLibrary || [],
+    bundleLib: () => lkLibrary || [],
+    identity: (e) => e.id, dupPolicy: 'skip'
+  },
+  {
+    engineId: 'luts', labelKey: 'pxio.surface.luts', fileBase: 'luts.json',
+    cap: () => LUT_MAX, lib: () => lutLibrary || [],
+    persist: (next) => persistLutLibrary(next),
+    serialize: (lib) => serializeLutLibrary(lib),
+    format: LUT_LIBRARY_FORMAT, version: LUT_LIBRARY_VERSION,
+    entriesOf: (doc) => (Array.isArray(doc.luts) ? doc.luts : null),
+    exportLib: () => lutLibrary || [],
+    bundleLib: () => lutLibrary || [],
+    identity: (e) => e.id, dupPolicy: 'skip'
+  },
+  {
+    engineId: 'textTemplates', labelKey: 'pxio.surface.textTemplates', fileBase: 'text-templates.json',
+    cap: () => TEXT_TEMPLATE_MAX, lib: () => ttLibrary || [],
+    persist: (next) => persistTtLibrary(next),
+    serialize: (lib) => serializeTextTemplateLibrary(lib),
+    format: TEXT_TEMPLATE_LIBRARY_FORMAT, version: TEXT_TEMPLATE_LIBRARY_VERSION,
+    entriesOf: (doc) => (Array.isArray(doc.templates) ? doc.templates : null),
+    exportLib: () => ttLibrary || [],
+    bundleLib: () => ttLibrary || [],
+    identity: (e) => e.id, dupPolicy: 'skip'
+  },
+  {
+    engineId: 'textPresets', labelKey: 'pxio.surface.textPresets', fileBase: 'text-presets.json',
+    cap: () => TP_LIBRARY_MAX, lib: () => tpLibrary || [],
+    persist: (next) => persistTpLibrary(next),
+    serialize: (lib) => serializeTextPresetLibrary(lib),
+    format: TEXT_PRESET_LIBRARY_FORMAT, version: TEXT_PRESET_LIBRARY_VERSION,
+    entriesOf: (doc) => (Array.isArray(doc.presets) ? doc.presets : null),
+    exportLib: () => tpLibrary || [],
+    bundleLib: () => tpLibrary || [],
+    identity: (e) => e.id, dupPolicy: 'skip'
+  },
+  {
+    engineId: 'gradeRecipes', labelKey: 'pxio.surface.gradeRecipes', fileBase: 'grade-recipes.json',
+    cap: () => GG_RECIPE_MAX, lib: () => ggRecipes,
+    persist: (next) => persistGgRecipes(next),
+    // the envelope is GUI-owned (the S74B precedent): the engine serializes
+    // ONE recipe at a time, so the library file shape is the GUI envelope.
+    serialize: (lib) => JSON.stringify({
+      format: GG_RECIPE_FORMAT, version: GG_RECIPE_VERSION,
+      recipes: (lib || []).map((r) => ({ id: r.id, name: r.name, recipe: r.recipe }))
+    }),
+    // the recipe envelope constants are declared in the S74B section BELOW
+    // this one - the table reads them LAZILY (a direct read would hit the
+    // TDZ at module evaluation; the other five engines' constants are
+    // imports, initialized before the module body runs)
+    format: () => GG_RECIPE_FORMAT, version: () => GG_RECIPE_VERSION,
+    entriesOf: (doc) => (Array.isArray(doc.recipes) ? doc.recipes : null),
+    // the bundle entry is {id, recipe} - the export maps the GUI rows down.
+    exportLib: () => (ggRecipes || []).map((r) => ({ id: r.id, recipe: r.recipe })),
+    bundleLib: () => (ggRecipes || []).map((r) => ({ id: r.id, recipe: r.recipe })),
+    identity: (e) => e.id, dupPolicy: 'skip'
+  },
+  {
+    engineId: 'chains', labelKey: 'pxio.surface.chains', fileBase: 'chains.json',
+    cap: () => CHAINS_MAX, lib: () => chainLibrary || {},
+    persist: () => persistChainLibrary(),
+    serialize: (lib) => chainEngine.serializeChainLibrary(lib),
+    format: chainEngine.CHAIN_LIBRARY_FORMAT, version: chainEngine.CHAIN_VERSION,
+    // the chains envelope carries a { name: chain } MAP - the import lifts it
+    // into the engine's { name, chain } entry pairs.
+    entriesOf: (doc) => (doc && typeof doc.chains === 'object' && doc.chains !== null && !Array.isArray(doc.chains)
+      ? Object.entries(doc.chains).map(([name, chain]) => ({ name, chain }))
+      : null),
+    exportLib: () => chainLibrary || {},
+    // the bundle library is an ARRAY of { name, chain } entry pairs (the
+    // engine's chains entry shape) - the map lifts into pairs here (the
+    // single-library export above keeps the map the serializer expects).
+    bundleLib: () => Object.entries(chainLibrary || {}).map(([name, chain]) => ({ name, chain })),
+    identity: (e) => e.name, dupPolicy: 'overwrite'
+  }
+]);
+const PXIO_SURFACE_IDS = Object.freeze(PXIO_SURFACE_DEFS.map((d) => d.engineId));
+// The format/version readers: five engines' constants are imports (plain
+// values), the recipe envelope's are declared below the table (lazy readers -
+// the TDZ guard above). Both shapes normalize here.
+const pxioDefFormat = (def) => (typeof def.format === 'function' ? def.format() : def.format);
+const pxioDefVersion = (def) => (typeof def.version === 'function' ? def.version() : def.version);
+// The reference-only engines (the engine's MIRROR catalogs - no GUI library
+// exists to land them into; a bundle carrying them reports the accepted
+// references, nothing lands).
+const PXIO_REFONLY_IDS = Object.freeze(['recipes', 'templates', 'presets']);
+
+// ---------- session state ----------
+let pxioBusy = false;        // the re-entry guard (the house pattern)
+let pxioPending = null;      // { scope, kind, engineId?, text, filename, report, raw? } while the preview modal is open
+let pxioLastExport = null;   // the last export's honest record (dev hook + state line)
+let pxioLastImport = null;   // the last import's final report (dev hook)
+let pxioFileCtx = null;      // the pending file-input context ({ kind: 'surface'|'bundle'|'auto', engineId? })
+let pxioEngineChecks = null; // Map(engineId -> checkbox) once rendered (the engine picker)
+
+function pxioSurfaceDef(engineId) {
+  return PXIO_SURFACE_DEFS.find((d) => d.engineId === engineId) || null;
+}
+
+function pxioLibraryCount(engineId) {
+  const def = pxioSurfaceDef(engineId);
+  if (!def) return 0;
+  const lib = def.lib();
+  return Array.isArray(lib) ? lib.length : Object.keys(lib || {}).length;
+}
+
+// ---------- export (deliverables 1 + 2) ----------
+// The single-library export rides THAT engine's own serialize (the task's
+// per-surface rule): a strict all-or-nothing write - one junk entry refuses
+// the export with the engine's message, nothing is written (the library
+// persistence precedent's stance, kept on the way out).
+async function pxioExportSurfaceNow(engineId) {
+  if (pxioBusy) return;
+  const def = pxioSurfaceDef(engineId);
+  if (!def) return;
+  pxioBusy = true;
+  try {
+    let json;
+    try {
+      json = def.serialize(def.exportLib());
+    } catch (e) {
+      toast(t('pxio.export.fail', { message: (e && e.message) || String(e) }), 'bad', 8000);
+      return;
+    }
+    download(def.fileBase, json); // the house text path (the SRT-export precedent)
+    pxioLastExport = { kind: 'surface', engineId, filename: def.fileBase, bytes: json.length };
+    const msg = t('pxio.export.done', { lib: t(def.labelKey), file: def.fileBase });
+    toast(msg, 'good', 5200);
+    setStatus(msg);
+  } finally {
+    pxioBusy = false;
+  }
+}
+
+// The bundle export core (the GUI button + the ?dev=1 hook share it):
+// buildBundleFromLibraries (the engine's export-side per-entry validation) ->
+// an export REFUSES when any entry is rejected (the strict-write stance kept
+// on the way out: the rejections are listed with the engine's reasons, never
+// silent, and nothing is written) -> serializePresetBundle -> the text.
+function pxioRunBundleExport(engines, creator) {
+  const libraries = {};
+  for (const id of engines) {
+    const def = pxioSurfaceDef(id);
+    if (def) libraries[id] = def.bundleLib();
+  }
+  let built;
+  try {
+    built = presetio.buildBundleFromLibraries(libraries, {
+      manifest: (typeof creator === 'string' && creator.trim()) ? { creator } : undefined
+    });
+  } catch (e) {
+    return { ok: false, reason: (e && e.message) || String(e) };
+  }
+  if (built.report.rejected.length) {
+    return {
+      ok: false, reason: 'rejected',
+      rejected: built.report.rejected.map((r) => ({ engineId: r.engineId, index: r.index, reason: r.reason })),
+      warnings: built.report.warnings.slice()
+    };
+  }
+  let text;
+  try {
+    text = presetio.serializePresetBundle(built.bundle);
+  } catch (e) {
+    return { ok: false, reason: (e && e.message) || String(e) };
+  }
+  return {
+    ok: true, text,
+    filename: presetio.BUNDLE_FORMAT + '.json', // the engine owns the format token
+    bytes: text.length,
+    counts: built.bundle.manifest.counts,
+    warnings: built.report.warnings.slice()
+  };
+}
+
+async function pxioExportBundleClick() {
+  if (pxioBusy) return;
+  const checks = pxioEngineChecks;
+  const engines = checks
+    ? PXIO_SURFACE_IDS.filter((id) => checks.has(id) && checks.get(id).checked)
+    : PXIO_SURFACE_IDS.slice();
+  if (!engines.length) { toast(t('pxio.export.noengines'), 'warn'); return; }
+  const creatorEl = $('pxio-creator');
+  const creator = creatorEl ? String(creatorEl.value || '') : '';
+  pxioBusy = true;
+  try {
+    const res = pxioRunBundleExport(engines, creator);
+    if (!res.ok) {
+      if (res.reason === 'rejected') {
+        // the export refuses (the strict-write stance): the rejections are
+        // listed with the engine's reasons - never silent.
+        const first = res.rejected.length ? res.rejected[0].reason : '';
+        toast(t('pxio.export.rejected', { n: res.rejected.length, reason: first }), 'bad', 9000);
+        pxioLastExport = { kind: 'bundle', ok: false, refused: res.rejected.length, warnings: res.warnings };
+      } else {
+        toast(t('pxio.export.fail', { message: res.reason }), 'bad', 8000);
+      }
+      return;
+    }
+    download(res.filename, res.text); // the house text path (the constraint above)
+    pxioLastExport = { kind: 'bundle', ok: true, filename: res.filename, bytes: res.bytes, counts: res.counts };
+    const total = Object.values(res.counts).reduce((a, b) => a + b, 0);
+    const msg = t('pxio.export.bundle.done', { n: total, file: res.filename });
+    toast(msg, 'good', 6000);
+    setStatus(msg);
+    if (res.warnings.length) toast(t('pxio.export.warnings', { first: res.warnings[0] }), 'warn', 7000);
+  } finally {
+    pxioBusy = false;
+  }
+}
+
+// ---------- .cube export (deliverable 3) ----------
+// The LUT surface: the selected row's LUT rides presetio.exportCubeLut - a
+// pack look exports BYTE-IDENTICAL to color.js's LUT_PACK cubeText()
+// generator (the engine COMPOSES the generator); a custom-path entry needs
+// its text INJECTED (the engine never reads disks - the GUI reads through the
+// house readProject IPC and passes opts.cubeText, the engine's documented
+// injection seam).
+async function pxioCubeExportLutNow() {
+  if (pxioBusy) return;
+  if (!lutSelected) { toast(t('pxio.lut.cube.noselect'), 'warn'); return; }
+  const r = lutSelected;
+  pxioBusy = true;
+  try {
+    let ref;
+    let opts = {};
+    if (r.kind === 'pack') {
+      ref = r.item.id; // a pack id string (the engine's pack path - byte-stable)
+    } else if (r.kind === 'library') {
+      ref = r.item; // the engine resolves kind: pack -> generated, else -> path
+    } else {
+      ref = { custom: r.item.path, name: r.item.name }; // a session custom file
+    }
+    const path = r.kind === 'custom' ? r.item.path
+      : (r.kind === 'library' && r.item.kind !== 'pack' ? r.item.path : null);
+    if (path) {
+      let text;
+      try {
+        text = await window.api.readProject(path);
+      } catch (e) {
+        toast(t('pxio.lut.cube.readfail', { name: r.item.name }), 'bad', 7000);
+        return;
+      }
+      opts = { cubeText: text };
+    }
+    const res = presetio.exportCubeLut(ref, opts);
+    if (!res.ok) {
+      toast(t('pxio.lut.cube.fail', { errors: res.errors.join(' · ') }), 'bad', 9000);
+      return;
+    }
+    download((res.name || 'LUT') + '.cube', res.text);
+    const msg = t('pxio.lut.cube.done', { name: res.name, size: res.size === undefined ? '?' : res.size });
+    toast(msg, 'good', 6000);
+    setStatus(msg);
+  } finally {
+    pxioBusy = false;
+  }
+}
+
+// The looks surface: the selected look rides presetio.exportCubeForLook - the
+// .cube export is the LUT the look REFERENCES (a pack reference exports the
+// generator's bytes; a library-entry reference needs its text injected: the
+// GUI pre-resolves the one entry, reads it through the house IPC and passes
+// the engine's opts.readText seam; a knobs-only look is refused with the
+// engine's reason - never silent).
+async function pxioCubeExportLookNow() {
+  if (pxioBusy) return;
+  if (!lkSelected) { toast(t('pxio.lk.cube.noselect'), 'warn'); return; }
+  const look = lkSelected.item;
+  pxioBusy = true;
+  try {
+    const opts = { library: lutLibrary || [] };
+    const lut = look && look.patch ? look.patch.lut : undefined;
+    let entryPath = null;
+    if (typeof lut === 'string' && lut && lut !== 'none') {
+      const entry = (lutLibrary || []).find((e) => e.id === lut);
+      if (entry && entry.kind !== 'pack' && entry.path) entryPath = entry.path;
+    } else if (lut && typeof lut === 'object') {
+      const libId = typeof lut.libraryEntry === 'string' ? lut.libraryEntry.trim() : '';
+      if (libId) {
+        const entry = (lutLibrary || []).find((e) => e.id === libId);
+        if (entry && entry.kind !== 'pack' && entry.path) entryPath = entry.path;
+      } else if (typeof lut.custom === 'string' && lut.custom.trim()) {
+        entryPath = lut.custom.trim();
+      }
+    }
+    if (entryPath) {
+      let text;
+      try {
+        text = await window.api.readProject(entryPath);
+      } catch (e) {
+        toast(t('pxio.lk.cube.readfail', { name: look.name }), 'bad', 7000);
+        return;
+      }
+      // the engine calls readText(path) for the injected reference; the GUI's
+      // reader serves the one path it read (any other path refuses honestly).
+      opts.readText = (p) => (String(p).trim() === entryPath ? text : null);
+    }
+    const res = presetio.exportCubeForLook(look, opts);
+    if (!res.ok) {
+      toast(t('pxio.lk.cube.fail', { errors: res.errors.join(' · ') }), 'bad', 9000);
+      return;
+    }
+    download((res.name || 'look') + '.cube', res.text);
+    const msg = t('pxio.lk.cube.done', { name: res.name, size: res.size === undefined ? '?' : res.size });
+    toast(msg, 'good', 6000);
+    setStatus(msg);
+  } finally {
+    pxioBusy = false;
+  }
+}
+
+// ---------- import (deliverables 1 + 2: shape detection + preview + landing) ----------
+function pxioOpenFilePicker(ctx) {
+  pxioFileCtx = ctx;
+  const el = $('pxio-file-input');
+  if (el) el.click();
+}
+
+// The S70-B .cube import's exact precedent (hidden input + getPathForFile +
+// the readProject text-read IPC): pick -> read -> route by the pending ctx.
+async function pxioFilePicked() {
+  const el = $('pxio-file-input');
+  const f = el && el.files && el.files[0] ? el.files[0] : null;
+  if (el) el.value = ''; // allow re-picking the same file
+  const ctx = pxioFileCtx;
+  pxioFileCtx = null;
+  if (!f || !ctx) return;
+  const p = window.api.getPathForFile(f);
+  const name = (p && baseName(p)) || f.name || 'presets';
+  if (!p) { toast(t('pxio.import.fail.nopath'), 'bad'); return; }
+  let text;
+  try {
+    text = await window.api.readProject(p);
+  } catch (e) {
+    toast(t('pxio.import.fail.read', { name }), 'bad', 7000);
+    return;
+  }
+  pxioStartImport(text, name, ctx);
+}
+
+// The shape detection (the task's "detect by shape"): JSON parse (BOM-
+// tolerant, the engine's stance) -> bundle? -> the surface's own envelope
+// (format + version gate against the ENGINE's constants)? -> foreign -> junk.
+// Returns the analysis; the caller routes (loud toast for junk/foreign, the
+// preview modal for bundle/library).
+function pxioAnalyzeText(text, scope) {
+  let doc = null;
+  const raw = typeof text === 'string'
+    ? (text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+    : text;
+  try {
+    doc = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  } catch (e) {
+    return { kind: 'junk' };
+  }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return { kind: 'junk' };
+  if (doc.format === presetio.BUNDLE_FORMAT) {
+    const report = presetio.validatePresetBundle(text, {});
+    return { kind: 'bundle', report };
+  }
+  // a single-library file: the surface scope demands ITS envelope; the
+  // manager scope ('auto') detects any of the six.
+  const candidates = scope.kind === 'surface'
+    ? PXIO_SURFACE_DEFS.filter((d) => d.engineId === scope.engineId)
+    : PXIO_SURFACE_DEFS;
+  for (const def of candidates) {
+    if (doc.format !== pxioDefFormat(def)) continue;
+    if (doc.version !== pxioDefVersion(def)) {
+      return { kind: 'foreign', found: String(doc.format), reason: 'version', want: pxioDefVersion(def), got: doc.version };
+    }
+    const entries = def.entriesOf(doc);
+    if (!entries) return { kind: 'foreign', found: String(doc.format), reason: 'shape' };
+    // the per-entry report class: every entry rides its own engine's
+    // normalizer through the engine's pipeline (buildBundleFromLibraries'
+    // report - the engine's documented raw-array report surface).
+    let built;
+    try {
+      built = presetio.buildBundleFromLibraries({ [def.engineId]: entries }, {});
+    } catch (e) {
+      return { kind: 'foreign', found: String(doc.format), reason: (e && e.message) || String(e) };
+    }
+    return { kind: 'library', engineId: def.engineId, report: built.report, raw: entries };
+  }
+  return { kind: 'foreign', found: typeof doc.format === 'string' ? doc.format : null };
+}
+
+// The import entry point (the file-pick route + the ?dev=1 hook share it):
+// analyze -> loud toast for junk/foreign -> the preview modal otherwise.
+function pxioStartImport(text, filename, scope) {
+  const analysis = pxioAnalyzeText(text, scope);
+  if (analysis.kind === 'junk') {
+    toast(t('pxio.import.fail.json', { name: filename }), 'bad', 8000);
+    setStatus(t('pxio.import.fail.json', { name: filename }));
+    return;
+  }
+  if (analysis.kind === 'foreign') {
+    let msg;
+    if (analysis.reason === 'version') {
+      msg = t('pxio.import.fail.version', { found: analysis.found || '?', want: analysis.want, got: analysis.got });
+    } else if (analysis.reason === 'shape') {
+      msg = t('pxio.import.fail.shape', { found: analysis.found || '?' });
+    } else {
+      msg = t('pxio.import.fail.format', { found: analysis.found || t('pxio.import.fail.unknown') });
+    }
+    toast(msg, 'bad', 9000);
+    setStatus(msg);
+    return;
+  }
+  // bundle / library: hold the pending import + open the preview modal.
+  pxioPending = {
+    scope,
+    kind: analysis.kind,
+    engineId: analysis.kind === 'library' ? analysis.engineId : null,
+    text: typeof text === 'string' ? text : JSON.stringify(text),
+    filename,
+    report: analysis.report,
+    raw: analysis.raw || null
+  };
+  renderPxioPreview();
+  const m = $('pxio-modal');
+  if (m) m.classList.remove('hidden');
+}
+
+// The preview render (the honesty core - the report BEFORE anything lands):
+// accepted counts per engine + the rejected list with the engine's reasons
+// (verbatim via textContent - the S93-B stance) + errors + warnings + the
+// scoped/all-or-nothing notes. Engine ids + entry reasons are ENGINE DATA.
+function renderPxioPreview() {
+  const host = $('pxio-report');
+  const apply = $('pxio-apply');
+  if (!host || !pxioPending) return;
+  const p = pxioPending;
+  const rep = p.report;
+  host.textContent = '';
+  // the file line + the kind line
+  const fileLine = document.createElement('div');
+  fileLine.className = 'pxio-report-file';
+  fileLine.textContent = t('pxio.report.file', { name: p.filename }); // the filename is engine/user data
+  host.appendChild(fileLine);
+  const kindLine = document.createElement('div');
+  kindLine.className = 'pxio-report-kind';
+  if (p.kind === 'bundle') {
+    kindLine.textContent = t('pxio.report.kind.bundle');
+    if (p.scope.kind === 'surface') {
+      const def = pxioSurfaceDef(p.scope.engineId);
+      const others = rep.accepted
+        .map((a) => a.engineId)
+        .filter((id, i, arr) => arr.indexOf(id) === i && id !== p.scope.engineId);
+      if (others.length) {
+        kindLine.textContent += ' ' + t('pxio.report.note.scoped', {
+          lib: def ? t(def.labelKey) : p.scope.engineId,
+          others: others.join(', ')
+        });
+      }
+    }
+  } else {
+    const def = pxioSurfaceDef(p.engineId);
+    kindLine.textContent = t('pxio.report.kind.library', { lib: def ? t(def.labelKey) : p.engineId });
+  }
+  host.appendChild(kindLine);
+  // the errors (structural breakage - loud)
+  if (rep.errors && rep.errors.length) {
+    const head = document.createElement('div');
+    head.className = 'pxio-report-errors-head';
+    head.textContent = t('pxio.report.errors.head', { n: rep.errors.length });
+    host.appendChild(head);
+    for (const e of rep.errors) {
+      const row = document.createElement('div');
+      row.className = 'pxio-report-error';
+      row.setAttribute('role', 'alert');
+      row.textContent = e; // engine reason verbatim
+      host.appendChild(row);
+    }
+  }
+  // the accepted counts per engine
+  const acceptedByEngine = {};
+  for (const a of rep.accepted || []) {
+    acceptedByEngine[a.engineId] = (acceptedByEngine[a.engineId] || 0) + 1;
+  }
+  const accHead = document.createElement('div');
+  accHead.className = 'pxio-report-accepted-head';
+  accHead.textContent = t('pxio.report.accepted.head', { n: (rep.accepted || []).length });
+  host.appendChild(accHead);
+  for (const id of presetio.ENGINE_ORDER) {
+    const n = acceptedByEngine[id] || 0;
+    if (!n) continue; // the reference-only note below carries the rest
+    const row = document.createElement('div');
+    row.className = 'pxio-report-accepted-row';
+    row.textContent = t('pxio.report.accepted.engine', { engine: id, n }); // the engine id is engine data, verbatim
+    host.appendChild(row);
+  }
+  // the reference-only note (accepted catalog references - nothing lands)
+  for (const id of PXIO_REFONLY_IDS) {
+    const n = acceptedByEngine[id] || 0;
+    if (!n) continue;
+    const row = document.createElement('div');
+    row.className = 'pxio-report-refonly';
+    row.textContent = t('pxio.report.note.refonly', { engine: id, n });
+    host.appendChild(row);
+  }
+  // the rejected list (never silent - every reason verbatim)
+  if (rep.rejected && rep.rejected.length) {
+    const rejHead = document.createElement('div');
+    rejHead.className = 'pxio-report-rejected-head';
+    rejHead.textContent = t('pxio.report.rejected.head', { n: rep.rejected.length });
+    host.appendChild(rejHead);
+    for (const r of rep.rejected) {
+      const row = document.createElement('div');
+      row.className = 'pxio-report-rejected-row';
+      const key = r.entry && (r.entry.id || r.entry.name);
+      row.textContent = t('pxio.report.rejected.row', {
+        engine: r.engineId,
+        index: r.index,
+        key: key || '—',
+        reason: r.reason // the engine's reason, verbatim
+      });
+      host.appendChild(row);
+    }
+  }
+  // the all-or-nothing note (the bundle class refuses whole on confirm)
+  if (p.kind === 'bundle') {
+    const note = document.createElement('div');
+    note.className = 'pxio-report-note';
+    note.textContent = t('pxio.report.note.allornoth');
+    host.appendChild(note);
+  }
+  // the warnings channel (the engine's precise reasons, verbatim)
+  if (rep.warnings && rep.warnings.length) {
+    const wHead = document.createElement('div');
+    wHead.className = 'pxio-report-warnings-head';
+    wHead.textContent = t('pxio.report.warnings.head', { n: rep.warnings.length });
+    host.appendChild(wHead);
+    for (const w of rep.warnings.slice(0, 12)) {
+      const row = document.createElement('div');
+      row.className = 'pxio-report-warning';
+      row.textContent = w; // engine warning verbatim
+      host.appendChild(row);
+    }
+  }
+  if (apply) apply.classList.remove('hidden');
+}
+
+// ---------- the landing (per-library duplicate policy -> the final report) ----------
+function closePxioModal() {
+  const m = $('pxio-modal');
+  if (m) m.classList.add('hidden');
+  pxioPending = null;
+}
+
+// The per-library landing: accepted entries merge under the library's OWN
+// duplicate policy (the surface table's dupPolicy + cap; the precedents are
+// documented in the section head). Returns the honest per-library result.
+async function pxioLandLibrary(engineId, accepted, rawEntries) {
+  const def = pxioSurfaceDef(engineId);
+  if (!def) return { engineId, landed: 0, skipped: [], overwritten: 0, refused: [] };
+  const skipped = [];
+  const refused = [];
+  if (def.dupPolicy === 'overwrite') {
+    // chains: name identity; SAME NAME = OVERWRITE (the saveChainToLibrary
+    // cover-plans precedent); CHAINS_MAX caps NEW names only; the write
+    // failure rolls the touched entries back (the same precedent).
+    const lib = chainLibrary && typeof chainLibrary === 'object' ? chainLibrary : (chainLibrary = {});
+    const touched = [];
+    let overwritten = 0;
+    let landed = 0;
+    for (const a of accepted) {
+      const name = a.entry.name;
+      if (typeof name !== 'string' || !name) continue;
+      const existed = Object.hasOwn(lib, name);
+      if (!existed && Object.keys(lib).length >= def.cap()) {
+        refused.push({ key: name, reason: t('pxio.land.cap', { max: def.cap(), lib: t(def.labelKey) }) });
+        continue;
+      }
+      touched.push({ name, prev: lib[name] });
+      lib[name] = a.entry.chain;
+      if (existed) overwritten++;
+      landed++;
+    }
+    const ok = await def.persist();
+    if (!ok) {
+      for (const tu of touched) {
+        if (tu.prev === undefined) delete lib[tu.name];
+        else lib[tu.name] = tu.prev;
+      }
+      return { engineId, landed: 0, skipped, overwritten: 0,
+        refused: refused.concat([{ key: '*', reason: t('pxio.land.writefail', { lib: t(def.labelKey) }) }]) };
+    }
+    return { engineId, landed, skipped, overwritten, refused };
+  }
+  // the id-identity libraries: skip an existing id (the engine's serializers
+  // refuse duplicate ids - the STRICT-write precedent; the S70-B .cube dup
+  // precedent: skip + report, never silent); the cap refuses overflow.
+  const cur = Array.isArray(def.lib()) ? def.lib() : [];
+  const curKeys = new Set(cur.map((e) => def.identity(e)));
+  const next = cur.slice();
+  let landed = 0;
+  for (const a of accepted) {
+    const key = def.identity(a.entry);
+    if (typeof key !== 'string' || !key) continue;
+    if (curKeys.has(key)) {
+      skipped.push({ key, reason: t('pxio.land.dup', { key, lib: t(def.labelKey) }) });
+      continue;
+    }
+    if (next.length >= def.cap()) {
+      refused.push({ key, reason: t('pxio.land.cap', { max: def.cap(), lib: t(def.labelKey) }) });
+      continue;
+    }
+    if (engineId === 'gradeRecipes') {
+      // the GUI envelope carries {id, name, recipe}; the bundle entry is
+      // {id, recipe} - the name comes from the RAW entry when the report
+      // index resolves one, else the id (the GUI load fallback's stance).
+      const raw = rawEntries && Array.isArray(rawEntries) ? rawEntries[a.index] : null;
+      const name = raw && typeof raw.name === 'string' && raw.name.trim()
+        ? raw.name.trim()
+        : key;
+      next.push({ id: key, name, recipe: a.entry.recipe });
+    } else {
+      next.push(a.entry);
+    }
+    curKeys.add(key);
+    landed++;
+  }
+  const ok = await def.persist(next);
+  if (!ok) {
+    // the persist family commits only after the write succeeded - the
+    // in-memory library is untouched (the honest state); report the write
+    // failure honestly.
+    return { engineId, landed: 0, skipped, overwritten: 0,
+      refused: refused.concat([{ key: '*', reason: t('pxio.land.writefail', { lib: t(def.labelKey) }) }]) };
+  }
+  return { engineId, landed, skipped, overwritten: 0, refused };
+}
+
+// The confirm path (the modal's apply button + the ?dev=1 hook share it):
+// bundle -> the all-or-nothing deserialize (a dirty bundle refuses LOUD with
+// the engine's message, nothing lands); library -> the report's accepted
+// entries land under the duplicate policy. Then the FINAL report.
+async function pxioImportApplyNow() {
+  if (pxioBusy || !pxioPending) return { ok: false, reason: 'no-pending-preview' };
+  const p = pxioPending;
+  pxioBusy = true;
+  try {
+    const results = [];
+    if (p.kind === 'bundle') {
+      let doc;
+      try {
+        doc = presetio.deserializePresetBundle(p.text, {});
+      } catch (e) {
+        // the all-or-nothing refusal surfaces LOUD with the engine's message
+        // (the task's deliverable 2) - nothing lands.
+        const message = (e && e.message) || String(e);
+        pxioLastImport = { kind: 'bundle', ok: false, message, filename: p.filename };
+        const msg = t('pxio.import.refused', { message });
+        toast(msg, 'bad', 10000);
+        setStatus(msg);
+        renderPxioFinal([{ engineId: '*', landed: 0, skipped: [], overwritten: 0,
+          refused: [{ key: p.filename, reason: message }] }]);
+        return { ok: false, message };
+      }
+      // land the GUI-covered libraries; the reference-only engines report.
+      // A SURFACE-scoped bundle import lands ONLY its own library (the note
+      // said the rest stays out - the 💼 manager lands the full bundle).
+      const landIds = p.scope.kind === 'surface'
+        ? PXIO_SURFACE_IDS.filter((id) => id === p.scope.engineId)
+        : PXIO_SURFACE_IDS;
+      for (const id of landIds) {
+        const holder = doc.libraries[id];
+        if (!holder || !Array.isArray(holder.entries) || !holder.entries.length) continue;
+        results.push(await pxioLandLibrary(id, holder.entries.map((entry, index) => ({ engineId: id, index, entry })), null));
+      }
+    } else {
+      const def = pxioSurfaceDef(p.engineId);
+      const accepted = (p.report && p.report.accepted) || [];
+      if (!def || !accepted.length) {
+        pxioLastImport = { kind: 'library', engineId: p.engineId, ok: false, message: 'nothing-accepted', filename: p.filename };
+        toast(t('pxio.import.nothing'), 'warn', 7000);
+        return { ok: false, reason: 'nothing-accepted' };
+      }
+      results.push(await pxioLandLibrary(p.engineId, accepted, p.raw));
+    }
+    // the final report (the task's deliverable 2): landed + skipped +
+    // overwritten + refused per library - never silent.
+    pxioLastImport = { kind: p.kind, engineId: p.engineId || null, ok: true, filename: p.filename, results };
+    const totalLanded = results.reduce((a, r) => a + r.landed, 0);
+    const msg = t('pxio.final.done', { n: totalLanded });
+    toast(msg, totalLanded ? 'good' : 'warn', 6000);
+    setStatus(msg);
+    renderPxioFinal(results);
+    renderPresetInterchangeCard(); // the rows' counts moved
+    return { ok: true, results };
+  } finally {
+    pxioBusy = false;
+  }
+}
+
+// The final report render (replaces the preview body: per-library landed /
+// skipped / overwritten / refused rows).
+function renderPxioFinal(results) {
+  const host = $('pxio-report');
+  const apply = $('pxio-apply');
+  if (!host) return;
+  host.textContent = '';
+  if (apply) apply.classList.add('hidden');
+  for (const r of results) {
+    if (r.engineId === '*') {
+      // the loud all-or-nothing refusal: the refused rows carry the engine's
+      // message verbatim (no summary row - nothing landed anywhere)
+      for (const rf of r.refused) {
+        const el = document.createElement('div');
+        el.className = 'pxio-final-refused';
+        el.setAttribute('role', 'alert');
+        el.textContent = rf.reason;
+        host.appendChild(el);
+      }
+      continue;
+    }
+    const def = pxioSurfaceDef(r.engineId);
+    const row = document.createElement('div');
+    row.className = 'pxio-final-row';
+    const label = t(def.labelKey);
+    row.textContent = t('pxio.final.summary', {
+      lib: label, landed: r.landed, skipped: r.skipped.length,
+      overwritten: r.overwritten, refused: r.refused.length
+    });
+    host.appendChild(row);
+    for (const s of r.skipped) {
+      const el = document.createElement('div');
+      el.className = 'pxio-final-skip';
+      el.textContent = s.reason;
+      host.appendChild(el);
+    }
+    for (const rf of r.refused) {
+      const el = document.createElement('div');
+      el.className = 'pxio-final-refused';
+      el.textContent = rf.reason;
+      host.appendChild(el);
+    }
+  }
+}
+
+// ---------- the card render + wiring ----------
+function renderPresetInterchangeCard() {
+  const host = $('pxio-surfaces');
+  const engineHost = $('pxio-engines');
+  const stateEl = $('pxio-state');
+  if (!host) return;
+  host.textContent = '';
+  for (const def of PXIO_SURFACE_DEFS) {
+    const row = document.createElement('div');
+    row.className = 'pxio-row';
+    row.setAttribute('role', 'listitem'); // #pxio-surfaces is role="list"
+    const info = document.createElement('div');
+    info.className = 'pxio-row-info';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'pxio-row-name';
+    nameEl.textContent = t(def.labelKey);
+    const countEl = document.createElement('span');
+    countEl.className = 'pxio-row-count';
+    countEl.textContent = t('pxio.row.count', { n: pxioLibraryCount(def.engineId) });
+    info.append(nameEl, countEl);
+    const actions = document.createElement('div');
+    actions.className = 'pxio-row-actions';
+    const mkBtn = (glyph, title, onClick) => {
+      const b = document.createElement('button');
+      b.className = 'mini';
+      b.type = 'button';
+      b.textContent = glyph;
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    actions.appendChild(mkBtn('💾', t('pxio.row.export.title', { lib: t(def.labelKey) }), () => { void pxioExportSurfaceNow(def.engineId); }));
+    actions.appendChild(mkBtn('📥', t('pxio.row.import.title', { lib: t(def.labelKey) }), () => pxioOpenFilePicker({ kind: 'surface', engineId: def.engineId })));
+    row.append(info, actions);
+    host.appendChild(row);
+  }
+  // the engine picker (the bundle export's library checkboxes): the engine
+  // ids are ENGINE DATA (verbatim textContent, the S93-B stance); the default
+  // check state is the honest one (the libraries that carry entries today).
+  if (engineHost) {
+    // the user's picks survive the re-render (the locale switch + the post-
+    // landing refresh keep the engine selection; the FIRST render defaults
+    // to the honest state - the libraries that carry entries today)
+    const prev = pxioEngineChecks;
+    engineHost.textContent = '';
+    pxioEngineChecks = new Map();
+    for (const id of PXIO_SURFACE_IDS) {
+      const lab = document.createElement('label');
+      lab.className = 'chk pxio-engine-check';
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = prev && prev.has(id) ? prev.get(id).checked : pxioLibraryCount(id) > 0;
+      const span = document.createElement('span');
+      span.textContent = id; // the engine id, verbatim (engine data)
+      lab.append(input, span);
+      engineHost.appendChild(lab);
+      pxioEngineChecks.set(id, input);
+    }
+  }
+  if (stateEl) {
+    stateEl.textContent = t('pxio.state', {
+      n: PXIO_SURFACE_DEFS.length,
+      entries: PXIO_SURFACE_IDS.reduce((a, id) => a + pxioLibraryCount(id), 0)
+    });
+  }
+}
+
+function wirePresetInterchange() {
+  const exp = $('pxio-export-bundle');
+  if (exp) exp.addEventListener('click', () => { void pxioExportBundleClick(); });
+  const imp = $('pxio-import-bundle');
+  if (imp) imp.addEventListener('click', () => pxioOpenFilePicker({ kind: 'auto' }));
+  const fi = $('pxio-file-input');
+  if (fi) fi.addEventListener('change', () => { void pxioFilePicked(); });
+  const close = $('pxio-close');
+  if (close) close.addEventListener('click', closePxioModal);
+  const cancel = $('pxio-cancel');
+  if (cancel) cancel.addEventListener('click', closePxioModal);
+  const apply = $('pxio-apply');
+  if (apply) apply.addEventListener('click', () => { void pxioImportApplyNow(); });
+  // the .cube export buttons ride their own surfaces (deliverable 3)
+  const lutCube = $('lut-export-cube');
+  if (lutCube) lutCube.addEventListener('click', () => { void pxioCubeExportLutNow(); });
+  const lkCube = $('lk-export-cube');
+  if (lkCube) lkCube.addEventListener('click', () => { void pxioCubeExportLookNow(); });
+  renderPresetInterchangeCard();
+  onLocaleChange(() => renderPresetInterchangeCard()); // the rows + picker are t()-driven
+}
+
+// ---------- the ?dev=1 session data + headless seams ----------
+// The session payload (JSON-serializable for automation): the manager state
+// (the engine picker + the creator label) + the last export/import reports.
+function pxioSessionData() {
+  const summary = (rep) => rep ? {
+    ok: rep.ok,
+    errors: rep.errors.slice(),
+    warnings: rep.warnings.slice(),
+    acceptedByEngine: rep.accepted.reduce((acc, a) => {
+      acc[a.engineId] = (acc[a.engineId] || 0) + 1;
+      return acc;
+    }, {}),
+    rejected: rep.rejected.map((r) => ({ engineId: r.engineId, index: r.index, reason: r.reason }))
+  } : null;
+  return {
+    surfaces: PXIO_SURFACE_IDS.slice(),
+    engines: presetio.ENGINE_ORDER.slice(),
+    refOnly: PXIO_REFONLY_IDS.slice(),
+    selected: pxioEngineChecks
+      ? PXIO_SURFACE_IDS.filter((id) => pxioEngineChecks.get(id) && pxioEngineChecks.get(id).checked)
+      : [],
+    creator: $('pxio-creator') ? String($('pxio-creator').value || '') : '',
+    counts: Object.fromEntries(PXIO_SURFACE_IDS.map((id) => [id, pxioLibraryCount(id)])),
+    lastExport: pxioLastExport ? { ...pxioLastExport } : null,
+    lastImport: pxioLastImport ? JSON.parse(JSON.stringify(pxioLastImport)) : null,
+    pendingPreview: pxioPending ? {
+      kind: pxioPending.kind, engineId: pxioPending.engineId,
+      filename: pxioPending.filename, report: summary(pxioPending.report)
+    } : null
+  };
+}
+
+// The headless export seam (the ?dev=1 hook): the button's core WITHOUT the
+// download click - opts.path writes through the house writeProject IPC (the
+// smoke seam: the hook IS the decision, no dialog involved), opts.engines /
+// opts.creator default to the card's current state.
+async function pxioBundleExportNow(opts) {
+  const o = opts && typeof opts === 'object' ? opts : {};
+  const engines = Array.isArray(o.engines) && o.engines.length
+    ? o.engines.filter((id) => PXIO_SURFACE_IDS.includes(id))
+    : (pxioEngineChecks
+      ? PXIO_SURFACE_IDS.filter((id) => pxioEngineChecks.get(id).checked)
+      : PXIO_SURFACE_IDS.slice());
+  const creator = typeof o.creator === 'string' ? o.creator
+    : ($('pxio-creator') ? String($('pxio-creator').value || '') : '');
+  const res = pxioRunBundleExport(engines, creator);
+  if (!res.ok) {
+    pxioLastExport = { kind: 'bundle', ok: false, reason: res.reason, refused: (res.rejected || []).length };
+    return { ok: false, reason: res.reason, rejected: res.rejected || [], warnings: res.warnings || [] };
+  }
+  if (typeof o.path === 'string' && o.path) {
+    try {
+      await window.api.writeProject(o.path, res.text);
+    } catch (e) {
+      pxioLastExport = { kind: 'bundle', ok: false, reason: (e && e.message) || String(e) };
+      return { ok: false, reason: (e && e.message) || String(e) };
+    }
+  }
+  pxioLastExport = {
+    kind: 'bundle', ok: true, filename: res.filename, bytes: res.bytes,
+    counts: res.counts,
+    path: (typeof o.path === 'string' && o.path) ? o.path : null // the hook's write target (null = the GUI button's download path)
+  };
+  return { ok: true, filename: res.filename, bytes: res.bytes, counts: res.counts, warnings: res.warnings, text: res.text };
+}
+
+// The headless preview seam (the ?dev=1 hook): { text } or { path } (the path
+// rides the house readProject IPC); the manager scope ('auto': bundle -> all
+// libraries, single-library -> the detected engine). No modal - the hook IS
+// the decision surface; the pending preview rides the session for the apply.
+async function pxioBundleImportPreviewNow(input) {
+  const i = input && typeof input === 'object' ? input : {};
+  let text = typeof i.text === 'string' ? i.text : null;
+  let filename = typeof i.filename === 'string' && i.filename ? i.filename : 'dev-import.json';
+  if (!text && typeof i.path === 'string' && i.path) {
+    try {
+      text = await window.api.readProject(i.path);
+      filename = baseName(i.path) || filename;
+    } catch (e) {
+      return { ok: false, reason: (e && e.message) || String(e) };
+    }
+  }
+  if (typeof text !== 'string') return { ok: false, reason: 'no-text' };
+  const analysis = pxioAnalyzeText(text, { kind: 'auto' });
+  if (analysis.kind === 'junk' || analysis.kind === 'foreign') {
+    return {
+      ok: false, kind: analysis.kind,
+      found: analysis.found || null, reason: analysis.reason || null
+    };
+  }
+  pxioPending = {
+    scope: { kind: 'auto' },
+    kind: analysis.kind,
+    engineId: analysis.kind === 'library' ? analysis.engineId : null,
+    text,
+    filename,
+    report: analysis.report,
+    raw: analysis.raw || null
+  };
+  const rep = analysis.report;
+  return {
+    ok: true, kind: analysis.kind,
+    engineId: analysis.engineId || null,
+    filename,
+    report: {
+      ok: rep.ok, errors: rep.errors.slice(), warnings: rep.warnings.slice(),
+      accepted: rep.accepted.map((a) => ({ engineId: a.engineId, index: a.index })),
+      rejected: rep.rejected.map((r) => ({ engineId: r.engineId, index: r.index, reason: r.reason }))
+    }
+  };
+}
+
 // ---------- Sprint 95B (task-160): Scripting surface GUI (script library + runner + step editor) ----------
 // The SECOND GUI of phase 12 (Extensibility; S93-B landed 1f72308): the Studio
 // panel grows a 📜 SCRIPTING card on top of the S95-A script engine
@@ -25061,6 +26158,7 @@ async function stDeferredBoot() {
   wireTemplateLibrary(); // Sprint 56B (task-99): project template library card (gallery + save/new-from-template)
   wireChainLibrary();   // Sprint 58B (task-101): automation chains card + builder dialog (step list + patch preview + one-undo apply)
   wireScriptSurface();  // Sprint 95B (task-160): scripting surface card + step editor dialog (the 📜 card under the macro card - run/author/save scripts through the existing macro playback machinery; the scripts.json library; the dataLoop/batch seam preview)
+  wirePresetInterchange(); // Sprint 97B (task-161): preset interchange card (the 💼 card under the 📜 scripting card - the six library surfaces' 💾 Export / 📥 Import rows + the bundle manager (engine picker + creator label + preview-before-landing) + the LUT/looks .cube export buttons; the file path rides the house download()/file-input precedents - no new IPC)
   wireCard();
   wireTemplates();
   wireSfx();
@@ -33272,6 +34370,22 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 97B (task-161): preset interchange session - the manager state
+      // (the engine picker + the creator label + the library counts) + the
+      // last export/import reports for automation parity. Rides ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands) and
+      // ABOVE the S95B hook block: the newest-on-top slot (the MEASURED
+      // span-budget judgment - every tly->X pin starts below tlySetLayoutNow
+      // and no pin spans the S79B->S95B region, so this slot keeps every
+      // older span byte-identical; the S93-B/S95-B precedent). The hook lines
+      // carry no setClipProp. bundleExportNow/bundleImportPreviewNow/
+      // bundleImportApplyNow are the headless seams (the export rides
+      // opts.path through the house writeProject IPC - the smoke seam; the
+      // preview->apply pair rides the SAME pending state the modal does).
+      getBundleSession: () => pxioSessionData(),
+      bundleExportNow: (opts) => pxioBundleExportNow(opts),
+      bundleImportPreviewNow: (input) => pxioBundleImportPreviewNow(input),
+      bundleImportApplyNow: () => pxioImportApplyNow(),
       // Sprint 95B (task-160): scripting surface session - the library +
       // the recording/authoring state + the editor verdict + the last run +
       // the engine vocabulary for automation parity. Rides ABOVE

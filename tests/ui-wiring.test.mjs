@@ -11986,3 +11986,382 @@ test('S95-B: the .scr-* CSS block is namespaced at EOF (collision census + no ne
   assert.ok(!/\banimation\b/.test(stripped), 'the S95-B block adds no animations');
   assert.ok(!/@keyframes/.test(stripped), 'the S95-B block adds no keyframes');
 });
+
+// =====================================================================
+// Sprint 97B (task-161) - Preset import/export GUI: the THIRD GUI of
+// phase 12 (Extensibility) on the S97-A interchange engine
+// (renderer/js/presetio.js, commit 8a0e3d4, READ-ONLY - pure ESM). The
+// consolidated 💼 Studio card rides under the 📜 scripting card (the
+// extensibility family: MCP -> scripting -> interchange); the six library
+// surfaces (looks/luts/textTemplates/textPresets/gradeRecipes/chains) carry
+// 💾 Export + 📥 Import rows; the bundle manager previews before landing
+// (validatePresetBundle is the seam); the bundle class stays all-or-nothing
+// (deserializePresetBundle); the .cube export rides exportCubeLut/
+// exportCubeForLook; the file path rides the house download()/file-input
+// precedents (no generic dialog IPC exists - no new channel invented).
+// Same hermetic static-assert pattern as the blocks above; every test is
+// two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const presetioJs = await import('../renderer/js/presetio.js');
+const s97Marker = '// ---------- Sprint 97B (task-161): Preset import/export GUI (per-library surfaces + the bundle manager) ----------';
+
+test('S97-B: the section marker exists once, rides above the S95B marker + every census marker, and carries ZERO setClipProp / pushHistory / confirm / prompt sites', () => {
+  assert.equal(appJs.split(s97Marker).length - 1, 1, 'the S97B marker must occur exactly once');
+  const s97Start = appJs.indexOf(s97Marker);
+  assert.ok(s97Start > 0, 'the S97B section must exist');
+  const s97End = appJs.indexOf(s95Marker, s97Start);
+  assert.ok(s97End > s97Start, 'the S97B section must close before the S95B marker (newest on top)');
+  // the section writes NO clips and NO history: library writes ride the
+  // EXISTING persistence sections' semantics (the census bands do not move)
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const code = strip(appJs.slice(s97Start, s97End));
+  assert.equal((code.match(/setClipProp\(/g) || []).length, 0, 'the preset-interchange section carries ZERO setClipProp call sites');
+  assert.equal((code.match(/pushHistory\(/g) || []).length, 0, 'the preset-interchange section carries ZERO pushHistory call sites');
+  // no native dialogs (the house rule): the import preview/confirm rides the
+  // in-app modal (the S19-B focus manager + the Esc sweep cover it)
+  assert.equal((code.match(/[^.\w]confirm\(/g) || []).length, 0, 'the section carries no confirm() call');
+  assert.equal((code.match(/[^.\w]prompt\(/g) || []).length, 0, 'the section carries no prompt() call');
+  // the census bands stand untouched (the S91 re-assert shape): my section
+  // rides ABOVE every census marker (S82B..S71B all sit below it)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M71 = '// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s71 = appJs.indexOf(M71);
+  assert.ok(s97Start > 0 && s97Start < s82 && s82 < s71, 'the S97B section rides above the S82B/S71B census markers');
+  // the section head documents the judgment calls (the task's report items)
+  const head = appJs.slice(s97Start, s97End);
+  assert.ok(head.includes('download()'), 'the section head documents the file-path constraint (the house download() text path)');
+  assert.ok(head.includes('new channel'), 'the section head documents the no-new-IPC stance');
+  assert.ok(head.includes('validatePresetBundle'), 'the section head documents the preview seam');
+  assert.ok(head.includes('deserializePresetBundle'), 'the section head documents the all-or-nothing load');
+  assert.ok(head.includes('buildBundleFromLibraries'), 'the section head documents the export-side validation');
+  assert.ok(head.includes('exportCubeForLook'), 'the section head documents the .cube export helpers');
+  assert.ok(head.includes('DUPLICATE POLICY'), 'the section head documents the per-library duplicate policy');
+  assert.ok(head.includes('all-or-nothing'), 'the section head documents the all-or-nothing stance');
+});
+
+test('S97-B: the engine is COMPOSED, never re-implemented (the presetio import + every surface call rides it)', () => {
+  // the namespace import (the macro.js / scriptapi.js precedent)
+  assert.match(appJs, /import \* as presetio from '\.\/presetio\.js';/, 'the engine import must stand');
+  // the envelope constants ride the engines' exports (the GUI never
+  // re-mirrors the format strings - the engine owns them)
+  assert.match(appJs, /import \{ LOOK_LIBRARY_FORMAT, LOOK_LIBRARY_VERSION \} from '\.\/looks\.js';/);
+  assert.match(appJs, /import \{ LUT_LIBRARY_FORMAT, LUT_LIBRARY_VERSION \} from '\.\/lutmanager\.js';/);
+  assert.match(appJs, /import \{ TEXT_TEMPLATE_LIBRARY_FORMAT, TEXT_TEMPLATE_LIBRARY_VERSION \} from '\.\/texttemplates\.js';/);
+  // the bundle surface: every call site says presetio.X
+  assert.match(appJs, /built = presetio\.buildBundleFromLibraries\(libraries, \{/, 'the export build rides the engine');
+  assert.match(appJs, /text = presetio\.serializePresetBundle\(built\.bundle\);/, 'the bundle serialize rides the engine');
+  assert.match(appJs, /const report = presetio\.validatePresetBundle\(text, \{\}\);/, 'the import preview rides the report class');
+  assert.match(appJs, /doc = presetio\.deserializePresetBundle\(p\.text, \{\}\);/, 'the all-or-nothing load rides the engine');
+  assert.match(appJs, /built = presetio\.buildBundleFromLibraries\(\{ \[def\.engineId\]: entries \}, \{\}\);/, 'the single-library per-entry report rides the engine');
+  // the .cube helpers ride the engine (byte-stability is the engine's)
+  assert.match(appJs, /const res = presetio\.exportCubeLut\(ref, opts\);/, 'the LUT .cube export rides exportCubeLut');
+  assert.match(appJs, /const res = presetio\.exportCubeForLook\(look, opts\);/, 'the look .cube export rides exportCubeForLook');
+  // the vocabulary rides the engine exports (never re-mirrored)
+  assert.match(appJs, /for \(const id of presetio\.ENGINE_ORDER\) \{/, 'the report rows ride ENGINE_ORDER');
+  assert.match(appJs, /if \(doc\.format === presetio\.BUNDLE_FORMAT\) \{/, 'the shape detection rides BUNDLE_FORMAT');
+  assert.match(appJs, /filename: presetio\.BUNDLE_FORMAT \+ '\.json',/, 'the bundle filename derives from the engine constant');
+  // no re-mirrored envelope strings in the section (the engines own them)
+  assert.ok(!/novacut-preset-bundle/.test(appJs), 'no hand-rolled bundle format string in app.js');
+  assert.ok(!/novacut-lut-library/.test(appJs), 'no hand-rolled LUT-library format string in app.js');
+  assert.ok(!/novacut-chain-library/.test(appJs), 'no hand-rolled chain-library format string in app.js');
+  assert.ok(!/entriesPerLibrary/.test(appJs), 'the engine cap vocabulary is never re-mirrored in app.js');
+});
+
+test('S97-B: the card + the modal + the .cube buttons ride the house slots (markup, boot wiring, Esc sweep)', () => {
+  for (const id of ['pxio-card', 'pxio-surfaces', 'pxio-engines', 'pxio-creator', 'pxio-export-bundle', 'pxio-import-bundle', 'pxio-file-input', 'pxio-state', 'pxio-modal', 'pxio-report', 'pxio-close', 'pxio-cancel', 'pxio-apply', 'lut-export-cube', 'lk-export-cube']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  // SURFACE DECISION (documented): the consolidated card rides between the
+  // 📜 scripting card and the 📋 template-card (the extensibility family
+  // stays adjacent: MCP -> scripting -> interchange)
+  const sc = html.indexOf('id="scr-card"');
+  const pc = html.indexOf('id="pxio-card"');
+  const tc = html.indexOf('id="template-card"');
+  assert.ok(sc > 0 && sc < pc && pc < tc, 'the interchange card rides between the scripting card and the template card');
+  // the preview modal follows the script editor modal (the dialog precedent)
+  const sm = html.indexOf('id="scr-modal"');
+  const pm = html.indexOf('id="pxio-modal"');
+  assert.ok(sm > 0 && sm < pm, 'the import preview modal follows the script editor modal');
+  // the .cube export buttons ride their own surfaces (deliverable 3)
+  const li = html.indexOf('id="lut-import"');
+  const lc = html.indexOf('id="lut-export-cube"');
+  const ll = html.indexOf('id="lut-list"');
+  assert.ok(li > 0 && li < lc && lc < ll, 'the LUT .cube export button rides the LUT card control row');
+  const lks = html.indexOf('id="lk-save"');
+  const lkc = html.indexOf('id="lk-export-cube"');
+  const lka = html.indexOf('id="lk-apply"');
+  assert.ok(lks > 0 && lks < lkc && lkc < lka, 'the looks .cube export button rides the looks action row');
+  // a11y: the surface list announces as a list, the state announces live and
+  // is t()-at-render (NO data-i18n), the modal's safe default is [data-autofocus]
+  assert.match(html, /id="pxio-surfaces" class="pxio-surfaces" role="list"/);
+  assert.match(html, /id="pxio-state" class="csc-status" aria-live="polite"/);
+  const stateTag = html.match(/<div id="pxio-state"([^>]*)>/);
+  assert.ok(stateTag && !stateTag[1].includes('data-i18n='), '#pxio-state is t()-at-render');
+  assert.match(html, /id="pxio-cancel"[^>]*data-autofocus/, 'the modal focus lands on Cancel (the safe default)');
+  assert.match(html, /id="pxio-modal" class="modal hidden" role="dialog" aria-modal="true"/, 'the preview modal rides the house modal skeleton');
+  // the static markup keys ride the walker
+  for (const key of ['pxio.title', 'pxio.hint', 'pxio.surfaces.head', 'pxio.bundle.head', 'pxio.bundle.hint', 'pxio.engines.head', 'pxio.creator.label', 'pxio.export.bundle', 'pxio.import.bundle', 'pxio.modal.title', 'pxio.modal.apply', 'pxio.lut.cube', 'pxio.lk.cube']) {
+    assert.ok(html.includes(`data-i18n="${key}"`) || html.includes(`data-i18n-title="${key}"`) || html.includes(`data-i18n-aria="${key}"`) || html.includes(`data-i18n-ph="${key}"`), `the ${key} block must ride the markup`);
+  }
+  // the render + wire functions exist; the wire rides the deferred batch
+  assert.match(appJs, /function renderPresetInterchangeCard\(\) \{/);
+  assert.match(appJs, /function wirePresetInterchange\(\) \{/);
+  assert.match(appJs, /wirePresetInterchange\(\); \/\/ Sprint 97B \(task-161\)/);
+  // the Esc sweep closes the preview (the house sweep line, after scr-modal)
+  assert.match(appJs, /\$\('scr-modal'\)\.classList\.add\('hidden'\);[^\n]*\r?\n\s*\$\('pxio-modal'\)\.classList\.add\('hidden'\);/, 'the Esc sweep closes the import preview');
+  // the locale switch re-renders the card (the rows are t()-driven)
+  assert.match(appJs, /onLocaleChange\(\(\) => renderPresetInterchangeCard\(\)\);/, 'the locale switch re-renders the interchange surface');
+  // the engine data renders VERBATIM (textContent - engine ids + reasons)
+  assert.match(appJs, /span\.textContent = id; \/\/ the engine id, verbatim \(engine data\)/, 'the engine picker ids render verbatim');
+  assert.match(appJs, /reason: r\.reason \/\/ the engine's reason, verbatim/, 'the rejected reasons render verbatim');
+});
+
+test('S97-B: the preview-before-landing path is the honesty core (report shape + confirm + final report)', () => {
+  // the preview renders BEFORE anything lands (the modal opens on the report)
+  assert.match(appJs, /function renderPxioPreview\(\) \{/);
+  assert.match(appJs, /renderPxioPreview\(\);\r?\n\s+const m = \$\('pxio-modal'\);\r?\n\s+if \(m\) m\.classList\.remove\('hidden'\);/, 'the preview modal opens on the report');
+  // the report shape: accepted counts per engine + the rejected list +
+  // errors + warnings + the all-or-nothing note
+  assert.match(appJs, /t\('pxio\.report\.accepted\.head', \{ n: \(rep\.accepted \|\| \[\]\)\.length \}\)/);
+  assert.match(appJs, /t\('pxio\.report\.accepted\.engine', \{ engine: id, n \}\)/);
+  assert.match(appJs, /t\('pxio\.report\.rejected\.head', \{ n: rep\.rejected\.length \}\)/);
+  assert.match(appJs, /t\('pxio\.report\.rejected\.row'/);
+  assert.match(appJs, /t\('pxio\.report\.errors\.head', \{ n: rep\.errors\.length \}\)/);
+  assert.match(appJs, /t\('pxio\.report\.warnings\.head', \{ n: rep\.warnings\.length \}\)/);
+  assert.match(appJs, /t\('pxio\.report\.note\.allornoth'\)/, 'the all-or-nothing note rides the preview');
+  assert.match(appJs, /row\.textContent = e; \/\/ engine reason verbatim/, 'the structural errors render verbatim');
+  assert.match(appJs, /row\.textContent = w; \/\/ engine warning verbatim/, 'the warnings render verbatim');
+  // the confirm lands; the bundle class stays all-or-nothing (a dirty
+  // bundle's deserialize refusal surfaces LOUD with the engine message)
+  assert.match(appJs, /async function pxioImportApplyNow\(\) \{/);
+  assert.match(appJs, /try \{\r?\n\s+doc = presetio\.deserializePresetBundle\(p\.text, \{\}\);\r?\n\s+\} catch \(e\) \{/, 'the confirm rides the all-or-nothing deserialize');
+  assert.match(appJs, /const msg = t\('pxio\.import\.refused', \{ message \}\);\r?\n\s+toast\(msg, 'bad', 10000\);/, 'the refusal surfaces the engine message (never silent)');
+  // a surface-scoped bundle import lands ONLY its own library
+  assert.match(appJs, /const landIds = p\.scope\.kind === 'surface'/);
+  assert.match(appJs, /\? PXIO_SURFACE_IDS\.filter\(\(id\) => id === p\.scope\.engineId\)/);
+  // the single-library class lands the report's accepted entries
+  assert.match(appJs, /results\.push\(await pxioLandLibrary\(p\.engineId, accepted, p\.raw\)\);/);
+  // the FINAL report replaces the preview body (landed/skipped/overwritten/
+  // refused per library - never silent)
+  assert.match(appJs, /function renderPxioFinal\(results\) \{/);
+  assert.match(appJs, /renderPxioFinal\(results\);\r?\n\s+renderPresetInterchangeCard\(\); \/\/ the rows' counts moved/);
+  assert.match(appJs, /t\('pxio\.final\.summary'/);
+  // the close discards the pending preview (nothing has landed)
+  assert.match(appJs, /function closePxioModal\(\) \{\r?\n\s+const m = \$\('pxio-modal'\);\r?\n\s+if \(m\) m\.classList\.add\('hidden'\);\r?\n\s+pxioPending = null;/);
+});
+
+test('S97-B: per-library duplicate policy adherence (the merge call shape per library touched)', () => {
+  // the surface table glues the six libraries to their OWN persistence
+  // sections (the persist call shape per library)
+  assert.match(appJs, /persist: \(next\) => persistLkLibrary\(next\),/, 'looks rides persistLkLibrary');
+  assert.match(appJs, /persist: \(next\) => persistLutLibrary\(next\),/, 'luts rides persistLutLibrary');
+  assert.match(appJs, /persist: \(next\) => persistTtLibrary\(next\),/, 'text-templates rides persistTtLibrary');
+  assert.match(appJs, /persist: \(next\) => persistTpLibrary\(next\),/, 'text-presets rides persistTpLibrary');
+  assert.match(appJs, /persist: \(next\) => persistGgRecipes\(next\),/, 'grade-recipes rides persistGgRecipes');
+  assert.match(appJs, /persist: \(\) => persistChainLibrary\(\),/, 'chains rides persistChainLibrary (the map mutates)');
+  // the caps ride the library constants (never re-mirrored literals)
+  assert.match(appJs, /cap: \(\) => LOOK_MAX, lib: \(\) => lkLibrary \|\| \[\],/);
+  assert.match(appJs, /cap: \(\) => LUT_MAX, lib: \(\) => lutLibrary \|\| \[\],/);
+  assert.match(appJs, /cap: \(\) => TEXT_TEMPLATE_MAX, lib: \(\) => ttLibrary \|\| \[\],/);
+  assert.match(appJs, /cap: \(\) => TP_LIBRARY_MAX, lib: \(\) => tpLibrary \|\| \[\],/);
+  assert.match(appJs, /cap: \(\) => GG_RECIPE_MAX, lib: \(\) => ggRecipes,/, 'the recipe cap rides GG_RECIPE_MAX');
+  assert.match(appJs, /cap: \(\) => CHAINS_MAX, lib: \(\) => chainLibrary \|\| \{\},/, 'the chains cap rides CHAINS_MAX');
+  // the id-identity libraries: skip an existing identity + refuse cap
+  // overflow (the STRICT-write duplicate refusal + the lut.save.cap
+  // precedent - both reported, never silent)
+  assert.match(appJs, /if \(curKeys\.has\(key\)\) \{\r?\n\s+skipped\.push\(\{ key, reason: t\('pxio\.land\.dup', \{ key, lib: t\(def\.labelKey\) \}\) \}\);/, 'the duplicate skip reports the identity');
+  assert.match(appJs, /if \(next\.length >= def\.cap\(\)\) \{\r?\n\s+refused\.push\(\{ key, reason: t\('pxio\.land\.cap', \{ max: def\.cap\(\), lib: t\(def\.labelKey\) \}\) \}\);/, 'the cap refusal reports the reason');
+  // chains: SAME NAME = OVERWRITE (the saveChainToLibrary cover-plans
+  // precedent) + the write-failure rollback (the same precedent)
+  assert.match(appJs, /lib\[name\] = a\.entry\.chain;/, 'chains overwrite by name (the library merge precedent)');
+  assert.match(appJs, /for \(const tu of touched\) \{\r?\n\s+if \(tu\.prev === undefined\) delete lib\[tu\.name\];\r?\n\s+else lib\[tu\.name\] = tu\.prev;/, 'the chains write failure rolls the touched entries back');
+  // grade-recipes: the name comes from the RAW entry when the report index
+  // resolves one, else the id (the GUI load fallback's stance)
+  assert.match(appJs, /next\.push\(\{ id: key, name, recipe: a\.entry\.recipe \}\);/, 'the recipe entry keeps the GUI envelope shape');
+  // the single-library export rides THAT engine's own serialize
+  assert.match(appJs, /serialize: \(lib\) => serializeLookLibrary\(lib\),/);
+  assert.match(appJs, /serialize: \(lib\) => serializeLutLibrary\(lib\),/);
+  assert.match(appJs, /serialize: \(lib\) => serializeTextTemplateLibrary\(lib\),/);
+  assert.match(appJs, /serialize: \(lib\) => serializeTextPresetLibrary\(lib\),/);
+  assert.match(appJs, /serialize: \(lib\) => chainEngine\.serializeChainLibrary\(lib\),/);
+  // the chains bundle library lifts the { name: chain } map into the
+  // engine's { name, chain } entry-pair array (the bundle shape)
+  assert.match(appJs, /bundleLib: \(\) => Object\.entries\(chainLibrary \|\| \{\}\)\.map\(\(\[name, chain\]\) => \(\{ name, chain \}\)\),/, 'the chains bundle library lifts the map into entry pairs');
+  assert.match(appJs, /format: \(\) => GG_RECIPE_FORMAT, version: \(\) => GG_RECIPE_VERSION,/, 'the recipe envelope rides the GUI-owned constants (lazy readers - the TDZ guard)');
+  // the shape detection gates on the engines' format + version constants
+  assert.match(appJs, /format: LOOK_LIBRARY_FORMAT, version: LOOK_LIBRARY_VERSION,/);
+  assert.match(appJs, /format: LUT_LIBRARY_FORMAT, version: LUT_LIBRARY_VERSION,/);
+  assert.match(appJs, /format: TEXT_TEMPLATE_LIBRARY_FORMAT, version: TEXT_TEMPLATE_LIBRARY_VERSION,/);
+  assert.match(appJs, /format: TEXT_PRESET_LIBRARY_FORMAT, version: TEXT_PRESET_LIBRARY_VERSION,/);
+  assert.match(appJs, /format: chainEngine\.CHAIN_LIBRARY_FORMAT, version: chainEngine\.CHAIN_VERSION,/);
+  assert.match(appJs, /if \(doc\.version !== pxioDefVersion\(def\)\) \{/, 'the version gate refuses loudly');
+  assert.match(appJs, /if \(doc\.format !== pxioDefFormat\(def\)\) continue;/, 'the format gate rides the table readers (TDZ-safe)');
+});
+
+test('S97-B: the export path rides the engine + the house file precedent (the constraint documented)', () => {
+  // the single-library export: the engine serialize -> download() (the
+  // house text path); a junk entry refuses with the engine message
+  assert.match(appJs, /async function pxioExportSurfaceNow\(engineId\) \{/);
+  assert.match(appJs, /json = def\.serialize\(def\.exportLib\(\)\);/);
+  assert.match(appJs, /toast\(t\('pxio\.export\.fail', \{ message: \(e && e\.message\) \|\| String\(e\) \}\), 'bad', 8000\);/, 'the serialize refusal surfaces the engine message');
+  assert.match(appJs, /download\(def\.fileBase, json\); \/\/ the house text path \(the SRT-export precedent\)/);
+  // the bundle export: build -> refuse-on-rejection (the strict-write
+  // stance kept on the way out) -> serialize -> download()
+  assert.match(appJs, /function pxioRunBundleExport\(engines, creator\) \{/);
+  assert.match(appJs, /if \(built\.report\.rejected\.length\) \{/, 'the export refuses on any rejection (nothing is written)');
+  assert.match(appJs, /toast\(t\('pxio\.export\.rejected', \{ n: res\.rejected\.length, reason: first \}\), 'bad', 9000\);/, 'the export rejections are listed (never silent)');
+  assert.match(appJs, /download\(res\.filename, res\.text\); \/\/ the house text path \(the constraint above\)/);
+  // the creator label is optional + junk-tolerant (the engine drops a bad
+  // label with a warning - the GUI passes it through, never pre-validates)
+  assert.match(appJs, /manifest: \(typeof creator === 'string' && creator\.trim\(\)\) \? \{ creator \} : undefined/, 'the creator rides only when non-empty');
+  assert.match(appJs, /if \(res\.warnings\.length\) toast\(t\('pxio\.export\.warnings', \{ first: res\.warnings\[0\] \}\), 'warn', 7000\);/, 'the engine warnings surface verbatim');
+  // the file-pick route rides the S70-B .cube import precedent (hidden
+  // input + getPathForFile + the readProject text-read IPC)
+  assert.match(appJs, /const p = window\.api\.getPathForFile\(f\);/);
+  assert.match(appJs, /text = await window\.api\.readProject\(p\);/);
+  // the shape detection: bundle / single-library / foreign / junk - every
+  // refusal is loud (never silent)
+  assert.match(appJs, /function pxioAnalyzeText\(text, scope\) \{/);
+  assert.match(appJs, /toast\(t\('pxio\.import\.fail\.json', \{ name: filename \}\), 'bad', 8000\);/);
+  assert.match(appJs, /msg = t\('pxio\.import\.fail\.format', \{ found: analysis\.found \|\| t\('pxio\.import\.fail\.unknown'\) \}\);/);
+});
+
+test('S97-B: the .cube export rides the engine helpers + the injection seams (byte-stability is the engine stance)', () => {
+  // the LUT surface: pack ids ride the generator path; custom paths inject
+  // their text through the house readProject read (the engine never reads disks)
+  assert.match(appJs, /async function pxioCubeExportLutNow\(\) \{/);
+  assert.match(appJs, /ref = r\.item\.id; \/\/ a pack id string \(the engine's pack path - byte-stable\)/);
+  assert.match(appJs, /text = await window\.api\.readProject\(path\);/);
+  assert.match(appJs, /opts = \{ cubeText: text \};/);
+  assert.match(appJs, /download\(\(res\.name \|\| 'LUT'\) \+ '\.cube', res\.text\);/);
+  assert.match(appJs, /toast\(t\('pxio\.lut\.cube\.fail', \{ errors: res\.errors\.join\(' · '\) \}\), 'bad', 9000\);/, 'the engine refusal reasons surface verbatim');
+  // the looks surface: exportCubeForLook + the readText injection seam for
+  // library-entry references (the GUI pre-resolves the one entry it reads)
+  assert.match(appJs, /async function pxioCubeExportLookNow\(\) \{/);
+  assert.match(appJs, /opts\.readText = \(p\) => \(String\(p\)\.trim\(\) === entryPath \? text : null\);/);
+  assert.match(appJs, /const opts = \{ library: lutLibrary \|\| \[\] \};/, 'the look resolution rides the LUT library');
+  assert.match(appJs, /download\(\(res\.name \|\| 'look'\) \+ '\.cube', res\.text\);/);
+  assert.match(appJs, /toast\(t\('pxio\.lk\.cube\.fail', \{ errors: res\.errors\.join\(' · '\) \}\), 'bad', 9000\);/);
+  // the buttons ride their surfaces (the wiring)
+  assert.match(appJs, /if \(lutCube\) lutCube\.addEventListener\('click', \(\) => \{ void pxioCubeExportLutNow\(\); \}\);/);
+  assert.match(appJs, /if \(lkCube\) lkCube\.addEventListener\('click', \(\) => \{ void pxioCubeExportLookNow\(\); \}\);/);
+});
+
+test('S97-B: the pxio i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  // every pxio.* literal key in app.js + every data-i18n pxio.* key in index.html
+  const keys = new Set([...appJs.matchAll(/'(pxio\.[^']+)'/g)].map((m) => m[1]));
+  for (const m of html.matchAll(/data-i18n(?:-title|-aria|-ph)?="(pxio\.[^"]+)"/g)) keys.add(m[1]);
+  assert.ok(keys.size >= 60, `expected the pxio family across app.js + index.html, found ${keys.size} keys`);
+  const missing = [];
+  for (const k of keys) {
+    if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+  }
+  assert.deepEqual(missing, [], 'pxio keys missing from the catalogs');
+  // the help row pair (the house pattern: every surface carries help rows)
+  for (const loc of ['en', 'zh-CN']) {
+    for (const k of ['help.row.presetio', 'help.row.presetio.keys']) {
+      assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
+      assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
+    }
+  }
+  // the help row registers directly under the scripting row (the S95B precedent)
+  assert.match(appJs, /\[t\('help\.row\.scripting'\), t\('help\.row\.scripting\.keys'\)\],\r?\n\s*\/\/ Sprint 97B \(task-161\)[\s\S]{0,400}?\[t\('help\.row\.presetio'\), t\('help\.row\.presetio\.keys'\)\],/);
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint/task tokens (BOTH catalogs - the S87-B..S95-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const DQ = String.fromCharCode(8220);
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (zh[k].includes(DQ)) offenders.push(`curly:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S97-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands at 100% with the new family
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+});
+
+test('S97-B: the dev hooks ride above the S95B hook block (the measured span-budget placement) and every older pin stands', () => {
+  // the hooks exist exactly once each and ride directly above the S95B hook
+  // block - the MEASURED judgment: every tly->X pin starts below
+  // tlySetLayoutNow and no pin spans the S79B->S95B region, so the
+  // newest-on-top slot here keeps every older span byte-identical
+  assert.equal(appJs.split('getBundleSession: () => pxioSessionData(),').length - 1, 1, 'the getBundleSession hook key must be unique');
+  assert.equal(appJs.split('bundleExportNow: (opts) => pxioBundleExportNow(opts),').length - 1, 1, 'the bundleExportNow hook key must be unique');
+  assert.equal(appJs.split('bundleImportPreviewNow: (input) => pxioBundleImportPreviewNow(input),').length - 1, 1, 'the bundleImportPreviewNow hook key must be unique');
+  assert.equal(appJs.split('bundleImportApplyNow: () => pxioImportApplyNow(),').length - 1, 1, 'the bundleImportApplyNow hook key must be unique');
+  // my hook block rides between the S79B block and the S95B hook comment
+  assert.match(appJs, /bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),\r?\n\s*\/\/ Sprint 95B \(task-160\): scripting surface session/, 'the hooks ride directly above the S95B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 97B (task-161): preset interchange session');
+  const hookEnd = appJs.indexOf('// Sprint 95B (task-160): scripting surface session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the interchange hooks carry no setClipProp');
+  // the session data composes the engine vocabulary (never re-mirrored)
+  assert.match(appJs, /engines: presetio\.ENGINE_ORDER\.slice\(\),/);
+  // the headless seams: the export rides opts.path through the house
+  // writeProject IPC (the smoke seam); the preview->apply pair rides the
+  // SAME pending state the modal does
+  assert.match(appJs, /async function pxioBundleExportNow\(opts\) \{/);
+  assert.match(appJs, /await window\.api\.writeProject\(o\.path, res\.text\);/, 'the headless export writes through the house IPC');
+  assert.match(appJs, /pxioLastExport = \{\r?\n\s+kind: 'bundle', ok: true, filename: res\.filename, bytes: res\.bytes,/, 'the headless export records the session export (the hook + the button share the record)');
+  assert.match(appJs, /async function pxioBundleImportPreviewNow\(input\) \{/);
+  assert.match(appJs, /pxioPending = \{\r?\n\s+scope: \{ kind: 'auto' \},/, 'the headless preview holds the same pending state');
+  // every older span budget stands UNCHANGED (the measured spans - my block
+  // rides above tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /scriptSaveNow: \(name\) => scrSaveNow\(name\),\r?\n\s*\/\/ Sprint 93B \(task-159\): MCP catalogue session/, 'the S95-B adjacency stands');
+  assert.match(appJs, /getMcpCatalogSession: \(\) => mcpCatalogSession\(\),\r?\n\s*\/\/ Sprint 80B \(task-138\)/, 'the S93-B adjacency stands');
+  // my own hook block keeps its measured budget
+  assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'my hook block keeps its span budget');
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow: \(patch\) => \{[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S97-B: the .pxio-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 97B');
+  assert.ok(start > 0, 'the S97B CSS block must be appended');
+  assert.ok(start > css.indexOf('/* ---------- Sprint 95B'), 'the S97B block rides at EOF, above nothing');
+  // the collision census (the S47+ convention): .pxio-* AND .bundle-* censused
+  // ZERO across the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.pxio-'), 'the .pxio-* namespace must be zero across the renderer before this block');
+  assert.ok(!css.slice(0, start).includes('.bundle-'), 'the .bundle-* alternative must be zero too');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.pxio-row \{/);
+  assert.match(stripped, /\.pxio-engines \{/);
+  assert.match(stripped, /\.pxio-report \{/);
+  assert.match(stripped, /\.pxio-final-row \{/);
+  // the other owners' namespaces stay theirs
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-', '.ppx-', '.lane-', '.mcp-', '.scr-']) {
+    assert.ok(!stripped.includes(ns), `the S97-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S97-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S97-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S97-B block adds no keyframes');
+});
+
+test('S97-B: the README feature stack leads with the preset-interchange bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **💼 Preset interchange (S97-B)**');
+  assert.ok(idx > 0, 'the README must carry the S97-B feature bullet');
+  const s95Idx = readme.indexOf('- **📜 Scripting (S95-B)**');
+  assert.ok(s95Idx > 0 && idx < s95Idx, 'the newest bullet rides on top of the feature stack');
+});
