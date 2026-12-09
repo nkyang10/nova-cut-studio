@@ -727,6 +727,132 @@
           </div>
         </div>
 
+        <!-- Sprint 74B (task-127): Color Workflow / Group Grading GUI on top of
+             the S74-A engine (renderer/js/colorworkflow.js - READ-ONLY:
+             groupGrade / resolveGroup / autoMatchBRoll / serializeGrade /
+             parseGradeRecipe). SURFACE DECISION (documented): rides the Studio
+             panel as its own 🧩 card directly under 🎭 Grading looks - the
+             color cluster's workflow capstone (scopes -> LUT -> match ->
+             advanced -> looks -> group grading; the phase-8 dk/arp/mst/met/
+             cln + S69-B/S70-B/S71-B/S72-B/S73-B card precedent). Research
+             N43: Premiere's Color workspace grades at three levels -
+             sequence, group, clip - and matches B-roll shots to an A-roll
+             reference; the clip level stays the inspector's 🎨 Color section
+             (props.js) and the look level stays 🎭 Grading looks, so this
+             card is the GROUP/SEQUENCE level: pick a group (the current
+             selection / a track's clips / the whole sequence - the engine's
+             resolveGroup validates them), choose a grade (a color patch from
+             the four basic knobs or a LOOK from the looks library), preview
+             the dry-run update, and APPLY it as ONE undo step (the
+             one-undo-step contract: ONE groupGrade call shapes the whole
+             group as ONE updates array; pushHistory() once + setClipProp per
+             clip + one change emit). The B-roll row ADOPTS the engine's
+             autoMatchBRoll (the S71-B per-clip pass stays as its documented
+             fallback); sampling rides the S69-B bounded preview-canvas grab
+             (scopesGrabFrame via the S71-B settle helpers). Saved grade
+             recipes persist to <userData>/grade-recipes.json (the looks.json
+             precedent; the engine's serializeGrade/parseGradeRecipe
+             round-trip the intent). The list rows are runtime-built in app.js
+             (renderGgRecipes - direct element refs, no dynamic ids); only the
+             fixed containers live here. The status line carries
+             aria-live="polite" (it repaints on explicit actions only - the
+             S59-B/S67 announce contract; the preview lines repaint per knob
+             tick and deliberately carry NO aria-live). -->
+        <div class="card" id="gg-card">
+          <div class="card-head" data-i18n="gg.title">🧩 Group grading</div>
+          <div class="beats-info" data-i18n="gg.hint">Group grading is Premiere's Color workspace model (research N43): grade at the SEQUENCE, GROUP or CLIP level — the clip level stays in the inspector, so this card picks a GROUP (the current selection, a track's clips or the whole sequence), chooses a grade (a color patch from the four basic knobs, or a LOOK from the looks library) and applies it to the whole group in ONE undo step: a knob you move overrides every clip in the group, a knob you leave at 0 keeps each clip's current value; grading switches on automatically when the result is not neutral.</div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="gg.group.label">Group</span>
+              <select id="gg-group" data-i18n-title="gg.group.mode.title" title="Which clips form the group: the current selection, one track's clips or the whole sequence">
+                <option value="selection" data-i18n="gg.group.modes.selection">Current selection</option>
+                <option value="track" data-i18n="gg.group.modes.track">A track's clips</option>
+                <option value="sequence" data-i18n="gg.group.modes.sequence">Whole sequence</option>
+              </select>
+            </label>
+            <label class="fld"><span data-i18n="gg.track.label">Track</span>
+              <select id="gg-track" data-i18n-title="gg.track.title" title="The track whose clips form the group (live in “A track's clips” mode)"></select>
+            </label>
+          </div>
+          <div id="gg-group-count" class="gg-group-count"></div>
+
+          <div class="row-split">
+            <label class="fld"><span data-i18n="gg.grade.label">Grade</span>
+              <select id="gg-grade-kind" data-i18n-title="gg.grade.kind.title" title="The grade's vocabulary: a color patch from the four basic knobs, or a LOOK from the looks library">
+                <option value="patch" data-i18n="gg.grade.kinds.patch">Color patch (basic knobs)</option>
+                <option value="look" data-i18n="gg.grade.kinds.look">LOOK (from the looks library)</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="gg-block" id="gg-patch-block">
+            <div class="gg-knob-row">
+              <label for="gg-kn-exposure" data-i18n="lk.knob.exposure">Exposure</label>
+              <input type="range" id="gg-kn-exposure" min="-1" max="1" step="0.05" value="0">
+              <span id="gg-kn-exposure-val" class="gg-knob-val">0.00</span>
+            </div>
+            <div class="gg-knob-row">
+              <label for="gg-kn-contrast" data-i18n="lk.knob.contrast">Contrast</label>
+              <input type="range" id="gg-kn-contrast" min="-1" max="1" step="0.05" value="0">
+              <span id="gg-kn-contrast-val" class="gg-knob-val">0.00</span>
+            </div>
+            <div class="gg-knob-row">
+              <label for="gg-kn-saturation" data-i18n="lk.knob.saturation">Saturation</label>
+              <input type="range" id="gg-kn-saturation" min="-1" max="1" step="0.05" value="0">
+              <span id="gg-kn-saturation-val" class="gg-knob-val">0.00</span>
+            </div>
+            <div class="gg-knob-row">
+              <label for="gg-kn-temperature" data-i18n="lk.knob.temperature">Temperature</label>
+              <input type="range" id="gg-kn-temperature" min="-1" max="1" step="0.05" value="0">
+              <span id="gg-kn-temperature-val" class="gg-knob-val">0.00</span>
+            </div>
+          </div>
+
+          <div class="gg-block hidden" id="gg-look-block">
+            <label class="fld wide"><span data-i18n="gg.look.label">Look</span>
+              <select id="gg-look" data-i18n-aria="gg.look.aria" aria-label="The grading look applied to the whole group" data-i18n-title="gg.look.title" title="The look from the looks library applied to every clip in the group"></select>
+            </label>
+          </div>
+
+          <div class="gg-block">
+            <div class="gg-block-head" data-i18n="gg.preview.head">What this grade does to the group</div>
+            <div id="gg-preview-body" class="gg-preview-body"></div>
+            <div class="gg-note" data-i18n="gg.preview.note">The preview is a dry run of the pure engine — nothing is written until you apply. A knob you leave at 0 carries no intent: every clip keeps its current value there.</div>
+          </div>
+
+          <div class="gg-block">
+            <div class="gg-block-head" data-i18n="gg.recipe.head">Saved grade recipes</div>
+            <div id="gg-recipe-list" class="gg-recipe-list" role="list" data-i18n-aria="gg.recipe.list.aria" aria-label="Saved grade recipes"></div>
+            <div id="gg-recipe-empty" class="gg-empty hidden" data-i18n="gg.recipe.empty">No saved recipes yet — set a grade and 💾 Save recipe.</div>
+            <div id="gg-recipe-state" class="gg-state"></div>
+            <div class="row-split">
+              <label class="fld"><span data-i18n="gg.recipe.name">Recipe name</span>
+                <input type="text" id="gg-recipe-name" maxlength="120" data-i18n-ph="gg.recipe.name.ph" placeholder="Name for the recipe">
+              </label>
+              <button id="gg-recipe-save" class="mini pill" data-i18n="gg.recipe.save" data-i18n-title="gg.recipe.save.title" title="Save the current grade (patch or LOOK) as a named recipe (persisted in the app data folder)">💾 Save recipe</button>
+            </div>
+          </div>
+
+          <div class="gg-block">
+            <div class="gg-block-head" data-i18n="gg.broll.head">B-roll matching</div>
+            <div class="gg-note" data-i18n="gg.broll.hint">Align every selected B-roll clip to an A-roll reference — the engine's autoMatchBRoll derives each clip's correction from the sampled frames (each clip's LUT kept, grading forced on), composed per clip and applied as ONE undo step for the whole pass. The pass jumps the playhead clip by clip (bounded settle) and puts it back where you left it.</div>
+            <div class="gg-pick-row">
+              <select id="gg-ref-clip" data-i18n-aria="gg.broll.ref.aria" aria-label="The A-roll reference clip the B-roll selection matches to"></select>
+              <button id="gg-ref-go" class="mini" data-i18n="cm.go" data-i18n-title="cm.go.title" title="Jump the playhead to the picked clip so you can see its frame before sampling">⏎ Go</button>
+              <button id="gg-ref-sample" class="mini pill" data-i18n="cm.sample" data-i18n-title="cm.sample.title" title="Grab the preview frame under the playhead and measure it (bounded downscale)">📷 Sample</button>
+            </div>
+            <div id="gg-ref-readout" class="gg-ref-readout"></div>
+            <div class="acb-actions">
+              <button id="gg-broll-apply" class="mini pill accent" data-i18n="gg.broll.apply" data-i18n-title="gg.broll.apply.title" title="Match every selected clip to the sampled A-roll reference (ONE undo step for the whole pass; the engine's autoMatchBRoll)">🎞 Match selection to reference</button>
+            </div>
+          </div>
+
+          <div id="gg-status" class="gg-status" aria-live="polite"></div>
+          <div class="acb-actions">
+            <button id="gg-apply" class="mini pill accent" data-i18n="gg.apply" data-i18n-title="gg.apply.title" title="Apply the grade to every clip in the group (ONE undo step; a knob you moved overrides the group, one you left at 0 keeps each clip's value)">💧 Apply to group</button>
+          </div>
+        </div>
+
         <!-- Sprint 62B (task-110): Ducking Editor & Sidechain Routing GUI on
              top of the S62-A engine (renderer/js/ducking.js - READ-ONLY:
              DUCKING_SCHEMA, DUCKING_DEFAULTS, normalizeDucking,

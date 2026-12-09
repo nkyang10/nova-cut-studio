@@ -3673,3 +3673,59 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
   font-variant-numeric: tabular-nums;
 }
+
+/* ===== Sprint 74B (task-127): Color Workflow / Group Grading GUI ===== */
+/* The 🧩 group-grading card rides .gg-* only (the color-cluster namespace
+   guards: .sc-/.csc-/.lut-/.cm-/.ag-/.lk-* belong to the earlier cards); the
+   colors ride the semantic tokens (the S59/S67 audit stance - no hardcoded
+   hex) and the block introduces NO transitions/animations/keyframes (the
+   S43/S67 motion stance). The knob rows + the recipe rows ride the shared
+   chrome (.cm-knob-row's shape re-declared here under .gg-*, the S54-B
+   macro-row for the recipe rows); the pick-row mirrors the match card's
+   picker row under .gg-*. */
+.gg-group-count {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.gg-block {
+  margin-top: 10px; border-top: 1px dashed var(--nc-border); padding-top: 8px;
+}
+.gg-block-head {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  letter-spacing: .4px; margin-bottom: 4px;
+}
+.gg-knob-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.gg-knob-row label {
+  font-size: 10.5px; font-weight: 700; color: var(--nc-text-soft);
+  min-width: 74px;
+}
+.gg-knob-row input[type="range"] { flex: 1; min-width: 0; }
+.gg-knob-val {
+  font-size: 10.5px; color: var(--nc-text-soft); min-width: 34px;
+  text-align: right; font-variant-numeric: tabular-nums;
+}
+.gg-preview-body {
+  font-size: 10.5px; color: var(--nc-text-soft);
+  font-family: 'Consolas', 'Menlo', monospace; overflow-wrap: anywhere;
+}
+.gg-preview-line { margin-top: 2px; }
+.gg-note {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.gg-recipe-list { margin-top: 4px; }
+.gg-empty {
+  font-size: 11px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.gg-state {
+  font-size: 10px; color: var(--nc-text-muted); margin-top: 4px;
+}
+.gg-pick-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.gg-pick-row select { flex: 1; min-width: 0; }
+.gg-ref-readout {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.gg-status {
+  font-size: 10.5px; color: var(--nc-text-muted); margin-top: 8px;
+  font-variant-numeric: tabular-nums;
+}

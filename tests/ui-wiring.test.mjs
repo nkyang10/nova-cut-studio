@@ -6936,3 +6936,334 @@ test('S73-B: the looks browser CSS block is token-riding, motion-free and collis
   assert.ok(!/animation\s*:/.test(stripped), 'S73-B CSS must not introduce animations');
   assert.ok(!/@keyframes/.test(stripped), 'S73-B CSS must not introduce keyframes');
 });
+
+// =====================================================================
+// Sprint 74B (task-127) - Color Workflow / Group Grading GUI: the 🧩 Studio
+// card (the color cluster's workflow capstone: scopes -> LUT -> match ->
+// advanced -> looks -> group grading), the GROUP selector (the current
+// selection / a track's clips / the whole sequence via the engine's
+// resolveGroup), the grade choice (a color patch from the four basic knobs -
+// overlay semantics - or a LOOK from the looks library), the dry-run preview,
+// the apply-ONE-undo-step seam (ONE groupGrade call shapes ONE group as ONE
+// updates array -> pushHistory() once + setClipProp('color', …, false) per
+// clip + ONE emit('change')), the ADOPTED autoMatchBRoll B-roll pass, the
+// saved-grade recipe (serializeGrade/parseGradeRecipe + the
+// <userData>/grade-recipes.json library) and the ?dev=1 hooks, on the S74-A
+// engine (colorworkflow.js - READ-ONLY). Same hermetic static-assert pattern
+// as the S69-B/S70-B/S71-B/S72-B/S73-B blocks above.
+// =====================================================================
+
+test('S74-B: the group-grading card ships as a Studio card with the documented ids + boot wiring', () => {
+  // the card rides the Studio panel AFTER the looks card (the documented
+  // cluster order: scopes -> LUT -> match -> advanced -> looks -> group
+  // grading)
+  assert.match(html, /<div class="card" id="gg-card">/);
+  const lkIdx = html.indexOf('id="lk-card"');
+  const ggIdx = html.indexOf('id="gg-card"');
+  assert.ok(lkIdx > 0 && ggIdx > lkIdx, 'the 🧩 group-grading card must ride under the 🎭 looks card');
+  // the fixed containers live in the markup (the recipe rows are runtime-built
+  // in app.js - the renderLutBrowser / renderLooksBrowser precedent)
+  for (const id of ['gg-group', 'gg-track', 'gg-group-count', 'gg-grade-kind',
+    'gg-patch-block', 'gg-look-block', 'gg-look', 'gg-preview-body',
+    'gg-recipe-list', 'gg-recipe-empty', 'gg-recipe-state', 'gg-recipe-name',
+    'gg-recipe-save', 'gg-ref-clip', 'gg-ref-go', 'gg-ref-sample',
+    'gg-ref-readout', 'gg-broll-apply', 'gg-status', 'gg-apply']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
+  }
+  for (const key of ['exposure', 'contrast', 'saturation', 'temperature']) {
+    assert.ok(htmlIds.has(`gg-kn-${key}`), `#gg-kn-${key} must exist in index.html`);
+    assert.ok(htmlIds.has(`gg-kn-${key}-val`), `#gg-kn-${key}-val must exist in index.html`);
+  }
+  // the recipe list is a role="list" (the S70-B lut-list / S73-B lk-list precedent)
+  assert.match(html, /<div id="gg-recipe-list" class="gg-recipe-list" role="list"/);
+  // the status line carries aria-live="polite" (the S59-B/S67 announce
+  // contract); the preview body deliberately carries NO aria-live (it
+  // repaints per knob tick - the S73-B stance)
+  assert.match(html, /<div id="gg-status" class="gg-status" aria-live="polite"><\/div>/);
+  assert.ok(!/id="gg-preview-body"[^>]*aria-live/.test(html), 'the preview lines repaint per knob tick - no aria-live');
+  // the S74-A engine is imported (named imports - the colorworkflow.js surface)
+  assert.match(appJs, /import \{\s*\n\s*groupGrade, resolveGroup, autoMatchBRoll, serializeGrade, parseGradeRecipe\s*\n\} from '\.\/colorworkflow\.js';/);
+  // boot wiring: wireGroupGradingCard() rides AFTER wireLooksCard() (the card
+  // order follows), the recipe library restores from grade-recipes.json
+  // BEFORE the first paint and the card paints at boot (the loadLooksLibrary /
+  // renderLooksBrowser precedent)
+  assert.match(appJs, /function wireGroupGradingCard\(\) \{/);
+  const lkWire = appJs.indexOf('wireLooksCard();    // Sprint 73B');
+  const ggWire = appJs.indexOf('wireGroupGradingCard(); // Sprint 74B');
+  assert.ok(lkWire > 0 && ggWire > lkWire, 'boot wires wireGroupGradingCard() after wireLooksCard()');
+  assert.match(appJs, /try \{ await loadGradeRecipes\(\); \} catch \(e\) \{ \/\* recipe restore must never block boot \*\/ \}/);
+  assert.match(appJs, /renderGgAll\(\); \/\/ Sprint 74B: the group-grading card's pickers \+ group info \+ preview \+ recipes \+ status/);
+});
+
+test('S74-B: the group selector resolves selection/track/sequence through the engine bridge', () => {
+  // the three modes (the labels are static data-i18n markup options - no JS
+  // key map needed; the knob/look-category labels DO ride literal-key maps,
+  // the S70-B LUT_KIND_KEYS / S73-B LK_CAT_KEYS stance)
+  assert.match(appJs, /const GG_GROUP_MODES = \['selection', 'track', 'sequence'\];/);
+  assert.match(appJs, /const GG_KNOB_KEYS = \{\s*\n\s*exposure: 'lk\.knob\.exposure',/);
+  // the engine's resolveGroup bridges the raw ids to validated ones (deduped,
+  // first-occurrence order, missing ids split out with a warning)
+  assert.match(appJs, /return resolveGroup\(ggGroupRawIds\(\), state\.project\);/);
+  // the three raw-id sources: the selection Set, the picked track's clips
+  // (clipsSorted's deterministic order) and the whole sequence (allClips)
+  assert.match(appJs, /return \[\.\.\.state\.selection\];/);
+  assert.match(appJs, /return clipsSorted\(track\)\.map\(\(c\) => c\.id\);/);
+  assert.match(appJs, /return allClips\(\)\.map\(\(c\) => c\.id\);/);
+  // the track picker is live only in 'track' mode (the group picker drives it)
+  assert.match(appJs, /sel\.disabled = ggGroupMode !== 'track';/);
+  // the group count line + the missing-id suffix
+  assert.match(appJs, /t\('gg\.group\.count', \{ n: group\.ids\.length \}\)/);
+  assert.match(appJs, /t\('gg\.group\.missing', \{ m: group\.missing\.length \}\)/);
+  // the LOOK picker reuses the SAME libraries the 🎭 card feeds (the built-in
+  // registry grouped by LOOK_CATEGORIES + the custom library below)
+  assert.match(appJs, /mkGroup\(t\(GG_LOOK_CAT_KEYS\[cat\]\), LOOKS\.filter\(\(l\) => l\.category === cat\)\);/);
+  assert.match(appJs, /if \(\(lkLibrary \|\| \[\]\)\.length\) mkGroup\(t\('lk\.group\.custom'\), lkLibrary\);/);
+  // the B-roll reference picker rides the match card's paintable-clip choices
+  assert.match(appJs, /const choices = cmClipChoices\(\);/);
+  // the grade's patch vocabulary: a knob left at 0 carries NO intent (absent
+  // from the patch - the engine's overlay semantics), a moved knob overrides
+  assert.match(appJs, /if \(ggKnobs\[key\] !== 0\) patch\[key\] = ggKnobs\[key\];/);
+  // the knob drags are preview-only (NO store write - the S71-B/S72-B gesture)
+  assert.match(appJs, /function ggKnobInput\(key\) \{/);
+  assert.match(appJs, /renderGgPreview\(\);\r?\n\}/);
+});
+
+test('S74-B: apply rides the one-undo-step contract (ONE groupGrade -> ONE pushHistory + per-clip setClipProp + ONE emit)', () => {
+  // the guards: a resolved group, a resolvable grade
+  assert.match(appJs, /if \(!group\.ids\.length\) \{ toast\(t\('gg\.apply\.nogroup'\), 'warn'\); return; \}/);
+  assert.match(appJs, /if \(grade === null\) \{ toast\(t\('gg\.apply\.noselect'\), 'warn'\); return; \}/);
+  // ONE engine call shapes the WHOLE group as ONE updates array (the engine
+  // stays the authority on every clip's composed color state); the refusal
+  // path (no updates) toasts and NEVER half-applies
+  assert.match(appJs, /const result = groupGrade\(group\.ids, grade, state\.project, ggEngineOpts\(\)\);/);
+  assert.match(appJs, /if \(!result\.updates\.length\) \{/);
+  // the engine's resolution feeds - the SAME libraries the 🎭 card feeds
+  assert.match(appJs, /return \{ looks: lkLibrary \|\| \[\], library: lutLibrary \|\| \[\] \};/);
+  // the house bulk pattern (the applySnapPreview / relinkMediaBatch /
+  // cmMatchBRollNow precedent): pushHistory() ONCE + setClipProp(..., false)
+  // per update + ONE emit('change') - and it rides BOTH apply actions (the
+  // group apply + the B-roll pass), each exactly ONE undo step
+  assert.match(appJs, /pushHistory\(\);\r?\n  for \(const u of result\.updates\) setClipProp\(u\.clipId, 'color', u\.color, false\);\r?\n  emit\('change'\);/);
+  // the section slice (marker -> the next marker down, the S73B marker): the
+  // section carries EXACTLY two setClipProp call sites (the group apply + the
+  // B-roll pass), EXACTLY two pushHistory() and EXACTLY two emit('change') -
+  // the documented placement ABOVE the S73B marker keeps the S71-B "exactly
+  // two", the S72-B "exactly one" AND the S73-B "exactly one" pins intact
+  const ggStart = appJs.indexOf('// ---------- Sprint 74B (task-127): Color Workflow / Group Grading GUI ----------');
+  const ggEnd = appJs.indexOf('// ---------- Sprint 73B (task-126): Grading Looks Browser GUI ----------', ggStart);
+  assert.ok(ggStart > 0 && ggEnd > ggStart, 'the S74B section must exist and ride ABOVE the S73B section');
+  const sectionCode = appJs
+    .slice(ggStart, ggEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((sectionCode.match(/setClipProp\(/g) || []).length, 2,
+    'the group-grading section carries exactly two setClipProp call sites (the group apply + the B-roll pass)');
+  assert.equal((sectionCode.match(/pushHistory\(\)/g) || []).length, 2,
+    'each apply action commits history exactly once (two call sites: the group apply + the B-roll pass)');
+  assert.equal((sectionCode.match(/emit\('change'\)/g) || []).length, 2,
+    'each apply action repaints exactly once (two call sites: the group apply + the B-roll pass)');
+  // the section header documents the placement stance (the S72-B/S73-B precedent)
+  assert.match(appJs.slice(ggStart, ggEnd), /PLACEMENT: this section rides ABOVE the S73B section on purpose/);
+});
+
+test('S74-B: the B-roll pass ADOPTS the engine autoMatchBRoll (frames feed, cap, playhead restore)', () => {
+  // the documented adoption choice (the S71-B header anticipated it: the
+  // pass's corrections[] mirror is the shape the engine returns)
+  const ggStart = appJs.indexOf('// ---------- Sprint 74B (task-127): Color Workflow / Group Grading GUI ----------');
+  const ggEnd = appJs.indexOf('// ---------- Sprint 73B (task-126): Grading Looks Browser GUI ----------', ggStart);
+  assert.match(appJs.slice(ggStart, ggEnd), /B-ROLL MATCHING \(ADOPTED - documented choice\)/);
+  // the engine call: the sampled frames ride opts.frames ({clipId: frame} -
+  // the engine's frameStats measures them there), the reference frame rides
+  // the pass, and the engine returns {updates, corrections, warnings}
+  assert.match(appJs, /const frames = \{ \[ggBrollRef\.clipId\]: ggBrollRef\.frame \};/);
+  assert.match(appJs, /const result = autoMatchBRoll\(bridges, ggBrollRef\.clipId, state\.project, \{ frames \}\);/);
+  assert.match(appJs, /ggLastResult = result; \/\/ the dev-hook mirror \(updates\/corrections\/warnings\)/);
+  // the sampling feed rides the S71-B bounded settle grab (the S69-B
+  // scopesGrabFrame cost bound lives in ONE place) - the reference sample
+  // carries the deterministic clip guard, the pass samples per clip
+  assert.match(appJs, /const frame = await cmSettleGrab\(CM_SAMPLE_SETTLE_MS\);/);
+  assert.match(appJs, /const frame = await cmSettleGrab\(GG_BROLL_SETTLE_MS\);/);
+  // the reference is excluded from the bridges up front (no grab wasted on it)
+  assert.match(appJs, /if \(clip\.id === ggBrollRef\.clipId\) continue; \/\/ the reference is never a bridge/);
+  // the cap + the re-entry guard + the playhead restore (the S47 stance)
+  assert.match(appJs, /const GG_BROLL_MAX = 24;/);
+  assert.match(appJs, /toast\(t\('gg\.broll\.cap', \{ n: GG_BROLL_MAX \}\), 'warn', 6000\);/);
+  assert.match(appJs, /if \(ggBrollBusy\) return; \/\/ the re-entry guard/);
+  assert.match(appJs, /ggLastPlayhead = state\.playhead; \/\/ restored below - the user never loses their place/);
+  assert.match(appJs, /if \(ggLastPlayhead !== null\) setPlayhead\(ggLastPlayhead\);/);
+  // the no-updates path refuses with a warning and applies nothing
+  assert.match(appJs, /if \(!result\.updates\.length\) \{\s*\n\s*toast\(t\('gg\.broll\.allskipped'\), 'warn', 8000\);/);
+});
+
+test('S74-B: the saved-grade recipe round-trips serializeGrade/parseGradeRecipe + persists leniently', () => {
+  // the documented persistence choice: a dedicated userData file through the
+  // EXISTING userData IPC (the looks.json / luts.json / chains.json precedent)
+  assert.match(appJs, /ggRecipePath = ud \+ '\\\\grade-recipes\.json';/);
+  // the engine serializes the INTENT (plain JSON, round-trip stable); the GUI
+  // owns the library envelope ({format, version, recipes} - the
+  // LOOK_LIBRARY_FORMAT shape precedent)
+  assert.match(appJs, /const GG_RECIPE_FORMAT = 'novacut-grade-recipes';/);
+  assert.match(appJs, /const ser = serializeGrade\(ggCurrentGrade\(\)\);/);
+  assert.match(appJs, /if \(!ser\.ok\) \{/);
+  assert.match(appJs, /format: GG_RECIPE_FORMAT,/);
+  // parseGradeRecipe validates at LOAD (one bad recipe drops alone - the file
+  // never half-loads) and AGAIN at row load (the engine's documented
+  // apply-time-validation stance)
+  assert.match(appJs, /const parsed = parseGradeRecipe\(entry\.recipe\); \/\/ the engine validates the stored intent/);
+  assert.match(appJs, /if \(!parsed\.ok\) continue; \/\/ one bad recipe drops alone; the rest stay/);
+  assert.match(appJs, /const parsed = parseGradeRecipe\(r\.recipe\);/);
+  // LENIENT read: an unreadable/missing/corrupt file degrades to EMPTY (the
+  // looks.json precedent); STRICT-ish write: the state commits only after the
+  // write succeeded
+  assert.match(appJs, /ggRecipes = \[\]; \/\/ unreadable\/missing\/corrupt file: the library degrades to empty/);
+  assert.match(appJs, /ggRecipes = entries; \/\/ committed only after the write succeeded/);
+  // the cap mirrors the library-cap family
+  assert.match(appJs, /const GG_RECIPE_MAX = 32;/);
+  // 💾 save appends with a fresh uid; 🗑 delete persists the filtered list
+  assert.match(appJs, /persistGgRecipes\(\[\.\.\.ggRecipes, \{ id: uid\(\), name, recipe: ser\.recipe \}\]\)/);
+  assert.match(appJs, /const next = ggRecipes\.filter\(\(e\) => e\.id !== r\.id\);/);
+  // ▶ load decodes the recipe into the grade controls (a look recipe seeds the
+  // look picker; a patch recipe seeds the sliders)
+  assert.match(appJs, /if \(typeof grade === 'string'\) \{\s*\n\s*ggGradeKind = 'look';\s*\n\s*ggLookId = grade;/);
+});
+
+test('S74-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+  const keys = [
+    'gg.title', 'gg.hint',
+    'gg.group.label', 'gg.group.mode.title', 'gg.group.modes.selection',
+    'gg.group.modes.track', 'gg.group.modes.sequence',
+    'gg.track.label', 'gg.track.title', 'gg.track.none',
+    'gg.group.count', 'gg.group.missing',
+    'gg.grade.label', 'gg.grade.kind.title', 'gg.grade.kinds.patch', 'gg.grade.kinds.look',
+    'gg.look.label', 'gg.look.aria', 'gg.look.title', 'gg.look.pick',
+    'gg.preview.head', 'gg.preview.group', 'gg.preview.nolook', 'gg.preview.look',
+    'gg.preview.noknobs', 'gg.preview.updates', 'gg.preview.warn', 'gg.preview.note',
+    'gg.apply', 'gg.apply.title', 'gg.apply.nogroup', 'gg.apply.noselect',
+    'gg.apply.noupdates', 'gg.apply.warn', 'gg.apply.done',
+    'gg.status.nogroup', 'gg.status.ready', 'gg.status.busy',
+    'gg.recipe.head', 'gg.recipe.list.aria', 'gg.recipe.empty', 'gg.recipe.state',
+    'gg.recipe.name', 'gg.recipe.name.ph', 'gg.recipe.save', 'gg.recipe.save.title',
+    'gg.recipe.noname', 'gg.recipe.cap', 'gg.recipe.refused', 'gg.recipe.done',
+    'gg.recipe.fail', 'gg.recipe.kind.patch', 'gg.recipe.kind.look',
+    'gg.recipe.row.load.title', 'gg.recipe.row.remove.title',
+    'gg.recipe.load.bad', 'gg.recipe.load.done', 'gg.recipe.delete.done',
+    'gg.broll.head', 'gg.broll.hint', 'gg.broll.ref.aria', 'gg.broll.apply',
+    'gg.broll.apply.title', 'gg.broll.ref.none', 'gg.broll.ref.sampled',
+    'gg.broll.sampled', 'gg.broll.noref', 'gg.broll.noselection', 'gg.broll.none',
+    'gg.broll.cap', 'gg.broll.done', 'gg.broll.warn', 'gg.broll.allskipped',
+    'help.row.gg', 'help.row.gg.keys'
+  ];
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  for (const k of keys) {
+    assert.equal(typeof en[k], 'string', `en.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+  }
+  // the interpolation params ride BOTH catalogs (the {n}/{m}/{name}/{w}/{h}/
+  // {message} contract)
+  const paramKeys = {
+    'gg.group.count': ['{n}'],
+    'gg.group.missing': ['{m}'],
+    'gg.preview.group': ['{n}'],
+    'gg.preview.look': ['{name}'],
+    'gg.preview.updates': ['{n}'],
+    'gg.preview.warn': ['{message}'],
+    'gg.apply.done': ['{n}'],
+    'gg.apply.warn': ['{message}'],
+    'gg.status.ready': ['{n}'],
+    'gg.recipe.state': ['{n}'],
+    'gg.recipe.cap': ['{n}'],
+    'gg.recipe.refused': ['{message}'],
+    'gg.recipe.done': ['{name}'],
+    'gg.recipe.fail': ['{message}'],
+    'gg.recipe.row.load.title': ['{name}'],
+    'gg.recipe.row.remove.title': ['{name}'],
+    'gg.recipe.load.bad': ['{name}'],
+    'gg.recipe.load.done': ['{name}'],
+    'gg.recipe.delete.done': ['{name}'],
+    'gg.broll.ref.sampled': ['{name}', '{w}', '{h}'],
+    'gg.broll.sampled': ['{name}'],
+    'gg.broll.cap': ['{n}'],
+    'gg.broll.done': ['{n}'],
+    'gg.broll.warn': ['{message}']
+  };
+  for (const [k, params] of Object.entries(paramKeys)) {
+    for (const cat of [en, zh]) {
+      for (const p of params) {
+        assert.ok(cat[k].includes(p), `${k} must carry ${p} in every catalog`);
+      }
+    }
+  }
+  // the house zh stance: no ASCII straight quotes, no internal sprint tokens
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  for (const k of keys) {
+    assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
+  }
+  // the product vocabulary: 分组调色 / 当前选择 / 整个序列 (never a
+  // transliteration); the engine's knob/LUT vocabulary stays as-is (the house
+  // keeps industry terms, the lk.* precedent)
+  assert.equal(zh['gg.title'], '🧩 分组调色');
+  assert.equal(zh['gg.group.modes.selection'], '当前选择');
+  assert.equal(zh['gg.group.modes.sequence'], '整个序列');
+  assert.equal(zh['gg.apply'], '💧 应用到分组');
+  assert.notEqual(zh['gg.hint'], en['gg.hint']); // natural Chinese, not a copy
+  // the help row points at the Studio card (the house keys convention)
+  assert.equal(zh['help.row.gg.keys'], '工作室面板 → 🧩 分组调色');
+  // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
+  assert.equal(I18N.coverageReport().pct, 100);
+});
+
+test('S74-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays last)', () => {
+  // the help row rides the creator group (the openHelp pattern)
+  assert.match(appJs, /\[t\('help\.row\.gg'\), t\('help\.row\.gg\.keys'\)\],/);
+  // the dev hooks expose the session + the group/grade/apply/recipe/B-roll
+  // entry points for automation parity (the S74-A engine stays a pure import;
+  // the card state + the recipe library are the GUI's)
+  assert.match(appJs, /getGradeSession: \(\) => \(\{/);
+  assert.match(appJs, /groupMode: ggGroupMode,/);
+  assert.match(appJs, /group: ggResolvedGroup\(\),/);
+  assert.match(appJs, /lastResult: ggLastResult \? \{/);
+  assert.match(appJs, /recipeMax: GG_RECIPE_MAX/);
+  assert.match(appJs, /ggSetGroupMode: \(mode\) => \{/);
+  assert.match(appJs, /ggSetGrade: \(kind, lookId, knobs\) => \{/);
+  assert.match(appJs, /ggApplyNow: \(\) => ggApplyNow\(\),/);
+  assert.match(appJs, /ggSaveRecipeNow: \(name\) => ggSaveRecipeNow\(name\),/);
+  assert.match(appJs, /ggLoadRecipeNow: \(id\) => \{/);
+  assert.match(appJs, /ggDeleteRecipeNow: \(id\) => \{/);
+  assert.match(appJs, /ggSampleRefNow: \(\) => ggSampleRef\(\),/);
+  assert.match(appJs, /ggMatchBRollNow: \(\) => ggMatchBRollNow\(\),/);
+  assert.match(appJs, /ggPreviewGrade: \(\) => \{/);
+  // the S61-B dev-hook pin still stands (ingestLoudnessMeasure stays last -
+  // the S74B hooks ride ABOVE it, the S62-B/S71-B way)
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/);
+});
+
+test('S74-B: the group-grading CSS block is token-riding, motion-free and collision-free', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ===== Sprint 74B (task-127): Color Workflow / Group Grading GUI =====');
+  assert.ok(start > 0, 'the S74-B CSS block must be appended');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out
+  // the .sc-/.csc-/.lut-/.cm-/.ag-/.lk-* namespaces belong to the scene-cut
+  // rows + the scopes card + the LUT browser + the match card + the advanced
+  // card + the looks card (the S47/S69-B/S70-B/S71-B/S72-B/S73-B collision
+  // guards): the group-grading card rides .gg-* only
+  assert.ok(!/\.sc-/.test(stripped), 'the S74-B block must not use the .sc-* namespace');
+  assert.ok(!/\.csc-/.test(stripped), 'the S74-B block must not use the .csc-* namespace');
+  assert.ok(!/\.lut-/.test(stripped), 'the S74-B block must not use the .lut-* namespace');
+  assert.ok(!/\.cm-/.test(stripped), 'the S74-B block must not use the .cm-* namespace');
+  assert.ok(!/\.ag-/.test(stripped), 'the S74-B block must not use the .ag-* namespace');
+  assert.ok(!/\.lk-/.test(stripped), 'the S74-B block must not use the .lk-* namespace');
+  // token guard: no hardcoded hex
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S74-B color declarations must ride tokens');
+  // motion stance: no transitions/animations/keyframes (the S43/S67 stance)
+  assert.ok(!/transition\s*:/.test(stripped), 'S74-B CSS must not introduce transitions');
+  assert.ok(!/animation\s*:/.test(stripped), 'S74-B CSS must not introduce animations');
+  assert.ok(!/@keyframes/.test(stripped), 'S74-B CSS must not introduce keyframes');
+});

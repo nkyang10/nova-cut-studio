@@ -403,6 +403,26 @@ import {
   LOOKS, LOOK_CATEGORIES, LOOK_LIMITS, lookById, lookToColorModel,
   normalizeLook, serializeLookLibrary, deserializeLookLibrary
 } from './looks.js';
+// Sprint 74B (task-127): the S74-A color workflow engine
+// (renderer/js/colorworkflow.js - READ-ONLY this sprint; commit 122abce, its
+// imports are color.js's stable knobs + colormatch.js's S71-A engine +
+// looks.js's S73-A engine - compose, never duplicate). Pure ESM:
+// groupGrade(clipIds, grade, project, opts?) shapes ONE group's per-clip color
+// updates as plain JSON data ({updates:[{clipId,color}],warnings} - grade = a
+// color patch with overlay semantics or a look id resolved through the
+// documented priority chain: opts.looksResolver -> applyLooksToGroup -> the
+// stable LUT-pack fallback); resolveGroup(clipIds, project) bridges the GUI's
+// selection/track/sequence group choices to validated ids;
+// autoMatchBRoll(bridgeIds, refClipId, project, opts?) matches caller-sampled
+// B-roll frames to the reference via colormatch ({updates,corrections,
+// warnings}); serializeGrade/parseGradeRecipe round-trip the group-grade
+// INTENT. The one-undo-step contract is the GUI's: ONE engine call shapes ONE
+// group as ONE updates array; the GUI applies it with pushHistory() ONCE +
+// setClipProp('color', ..., false) per clip + ONE emit('change') (the house
+// bulk pattern). The engine never touches the DOM, the store or FFmpeg.
+import {
+  groupGrade, resolveGroup, autoMatchBRoll, serializeGrade, parseGradeRecipe
+} from './colorworkflow.js';
 // Sprint 15B (task-32): the encoder catalog engine. bestEncoder() picks the
 // ranked hardware encoder (or the x264 fallback) for the dialog's Auto mode -
 // the default ranking stays H.264-only (frozen contract). Sprint 15D
@@ -16904,6 +16924,8 @@ function openHelp() {
       [t('help.row.advgraded'), t('help.row.advgraded.keys')],
       // Sprint 73B (task-126): Grading Looks browser GUI (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
       [t('help.row.looks'), t('help.row.looks.keys')],
+      // Sprint 74B (task-127): Color Workflow / Group Grading GUI (selection/track/sequence groups + patch/LOOK grades + ONE-undo-step apply + B-roll match + recipes)
+      [t('help.row.gg'), t('help.row.gg.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -23003,6 +23025,770 @@ function wireLutBrowser() {
   renderLutBrowser();
 }
 
+// ---------- Sprint 74B (task-127): Color Workflow / Group Grading GUI ----------
+// PLACEMENT: this section rides ABOVE the S73B section on purpose - the
+// S71-B apply pin counts the setClipProp call sites from its section marker
+// to EOF (its "exactly two" contract), the S72-B pin counts them between the
+// S72B and S71B markers (its "exactly one" contract) and the S73-B pin counts
+// them between the S73B and S72B markers (its "exactly one" contract), so a
+// section carrying setClipProp call sites may not ride below the S72B marker,
+// and THIS section carries TWO (the group apply + the B-roll pass - each ONE
+// undo step). The S74-B apply pins slice from THIS marker to the S73B marker
+// (the next marker down). The same "ride ABOVE ... the pin stands" stance
+// S72-B/S73-B took. The Studio CARD order is unaffected - the HTML carries
+// the placement (scopes -> LUT -> match -> advanced -> looks -> group
+// grading), and boot wires wireGroupGradingCard() after wireLooksCard().
+//
+// The GUI half of renderer/js/colorworkflow.js (the S74-A engine, READ-ONLY,
+// commit 122abce): a 🧩 Group grading card in the Studio panel, directly
+// under 🎭 Grading looks (the phase-8 dk/arp/mst/met/cln + S69-B/S70-B/
+// S71-B/S72-B/S73-B card precedent) - the color cluster's WORKFLOW capstone
+// (scopes -> LUT -> match -> advanced -> looks -> group grading). Research
+// N43: Premiere's Color workspace grades at three levels - sequence, group,
+// clip - and matches B-roll shots to an A-roll reference. The clip level
+// stays the inspector's 🎨 Color section (props.js, per-clip KNOBs) and the
+// look level stays 🎭 Grading looks, so this card is the GROUP/SEQUENCE
+// level: the three-level workflow in ONE surface.
+//
+// FLOWS
+//   - GROUP: a mode picker resolves the group three ways (the engine's
+//     resolveGroup() bridges all of them to validated ids - deduped,
+//     first-occurrence order, missing ids split out with a warning): the
+//     CURRENT SELECTION (the house multi-select surface), a TRACK's clips (a
+//     runtime-built track picker - video or audio tracks resolve the same
+//     way), or the WHOLE SEQUENCE (every clip). The count line + the dry-run
+//     preview repaint per mode/selection/project change.
+//   - GRADE: either a COLOR PATCH from the four basic knobs (the Color
+//     Studio slider convention: -1..1 step 0.05, live-editable card state,
+//     preview-only until Apply - the S71-B gesture) or a LOOK from the looks
+//     library (the built-in LOOKS grouped by category + the custom library,
+//     the SAME libraries the 🎭 card feeds). The patch's knob vocabulary is
+//     the four sliders: a knob the user leaves at 0 carries NO intent and
+//     stays ABSENT from the patch (the engine's overlay semantics - every
+//     clip KEEPS its current value there); a moved knob OVERRIDES the group.
+//   - PREVIEW: a DRY RUN of the pure engine (groupGrade never mutates and
+//     never touches the store): how many clips of the group the updates will
+//     grade, the grade summary (the moved knobs / the look's name + its
+//     resolved patch - the S73-B preview precedent) and the first warning.
+//     The preview body deliberately carries NO aria-live (the S59-B/S67
+//     stance - it repaints per knob tick; the status line carries the
+//     announce contract and repaints on explicit actions only).
+//   - APPLY (the one-undo-step contract): ONE groupGrade call shapes the
+//     WHOLE group as ONE updates array (plain JSON - the engine stays the
+//     authority on every clip's composed color state); the GUI applies it
+//     with the house bulk pattern (the applySnapPreview / relinkMediaBatch /
+//     cmMatchBRollNow precedent): pushHistory() ONCE (the pre-pass
+//     snapshot), setClipProp(clipId, 'color', color, false) per update (the
+//     store still validates + clamps per clip), ONE emit('change') repaints.
+//     The export rides buildColorFilters(clip.color) unchanged (color.js
+//     stays the model authority - a graded clip exports byte-identically to
+//     the same knobs + LUT set by hand in the inspector).
+//   - LOOK RESOLUTION (documented choice): the engine's opts.looksResolver
+//     GUI hook stays UNWIRED - the engine's built-in priority chain covers
+//     the same resolution with the libraries this card already feeds
+//     (opts.looks = the custom look library, opts.library = the LUT library
+//     entries - the SAME feeds the 🎭 card feeds lookToColorModel): a look
+//     id lands through applyLooksToGroup (patch overlay + on forced true),
+//     an unknown id falls through to the stable LUT-pack fallback, a truly
+//     unknown id warns once per call and yields no updates.
+//   - B-ROLL MATCHING (ADOPTED - documented choice): 🎞 Match selection
+//     ADOPTS the engine's autoMatchBRoll for the B-roll action (the S71-B
+//     per-clip pass stays as ITS documented fallback - the S71-B header
+//     anticipated this adoption: the pass's corrections[] mirror is the same
+//     shape the engine returns, so the GUI state needed no re-shaping). The
+//     GUI owns the sampling feed exactly as S71-B does (the S69-B
+//     scopesGrabFrame precedent, cost bounded like S41): the A-roll reference
+//     is picked + settled-sampled with the deterministic clip guard (the
+//     S71-B cmSampleSide gesture - a mismatch toasts the fix), then the pass
+//     jumps the playhead clip by clip (bounded settle, CM_BROLL_SETTLE_MS's
+//     twin GG_BROLL_SETTLE_MS), collects the frames and hands them to the
+//     engine as opts.frames ({clipId: frame} - the engine's frameStats
+//     measures them; clips without a frame are skipped WITH a warning, the
+//     reference among the bridges is skipped WITH a warning - the GUI
+//     excludes it up front so no grab is wasted on it). The engine derives
+//     per-clip matchCorrection + matchClipColor and returns
+//     {updates, corrections, warnings}; the whole pass applies as ONE undo
+//     step (the same bulk pattern), the user's playhead is restored after
+//     the pass (the S47 "the user never loses their place" precedent), the
+//     pass is capped at GG_BROLL_MAX clips (a cap refusal explains itself -
+//     the LUT-library cap stance) and a re-entry guard keeps a double-click
+//     from double-running.
+//   - SAVED GRADE RECIPES: 💾 Save recipe serializes the CURRENT grade
+//     INTENT through the engine's serializeGrade ({version:1, kind:'patch',
+//     patch} | {version:1, kind:'look', lookId} - plain JSON, round-trip
+//     stable, the look id NOT validated at save time: it may name a library
+//     look that is not loaded; validation happens at apply time). ▶ on a
+//     row loads the recipe back through parseGradeRecipe (the engine's
+//     validator - junk fails with ok:false + warnings, never throws) into
+//     the grade controls; 🗑 removes the entry (persisted delete - the
+//     S70-B/S73-B house direct pattern).
+//
+// PERSISTENCE (documented choice): <userData>/grade-recipes.json - a
+// dedicated file read/written through the EXISTING userData IPC
+// (window.api.readProject/writeProject, the same pair the S56-B template
+// library, the S58-B chain library, the S70-B LUT library and the S73-B look
+// library ride), so NO new main.js/preload IPC was needed. The envelope is
+// GUI-owned ({format:'novacut-grade-recipes', version:1, recipes:[...]}):
+// the engine serializes ONE recipe at a time (serializeGrade), while the
+// library envelope is the file's shape (the LOOK_LIBRARY_FORMAT precedent).
+// Same rationale as looks.json: the file is written read-modify-WHOLE on
+// every save/delete, while ui-prefs is read-modify-WHOLE on every unrelated
+// prefs write. Write commits the state ONLY after the write succeeded; read
+// is LENIENT (an unreadable/missing/corrupt file degrades to an EMPTY
+// library; one unusable entry - a junk recipe that parseGradeRecipe refuses
+// - drops out alone, the file never half-loads). Cap: GG_RECIPE_MAX = 32
+// mirrors the library-cap family (CHAINS_MAX / TEMPLATES_MAX / LUT_MAX /
+// LOOK_MAX).
+//
+// INTEGRATION SEAM: the group updates compose into the EXISTING clip.color
+// fields - NO new project key. The B-roll pass rides colormatch THROUGH the
+// engine (matchCorrection + matchClipColor - the S71-A compose, unchanged).
+
+const GG_BROLL_MAX = 24;          // B-roll pass cap: clips per pass (mirrors CM_BROLL_MAX)
+const GG_BROLL_SETTLE_MS = 1400;  // per-clip settle budget under the pass (mirrors CM_BROLL_SETTLE_MS)
+const GG_RECIPE_MAX = 32;         // recipe cap: mirrors the library-cap family
+const GG_RECIPE_NAME_MAX = 120;   // the name input's maxlength (the engine caps recipes, not names)
+const GG_RECIPE_FORMAT = 'novacut-grade-recipes';
+const GG_RECIPE_VERSION = 1;
+
+const GG_GROUP_MODES = ['selection', 'track', 'sequence'];
+// The knob + look-category labels ride EXPLICIT literal-key maps (the i18n
+// extraction scans literal t() call keys in this file - the S70-B LUT_KIND_KEYS
+// / S73-B LK_CAT_KEYS stance). The knob vocabulary is the Color Studio's, so
+// the labels reuse the lk.knob.* keys; the group-mode labels are static
+// markup (data-i18n options), so no mode key map is needed.
+const GG_KNOB_KEYS = {
+  exposure: 'lk.knob.exposure',
+  contrast: 'lk.knob.contrast',
+  saturation: 'lk.knob.saturation',
+  temperature: 'lk.knob.temperature'
+};
+const GG_LOOK_CAT_KEYS = {
+  cinematic: 'lk.cat.cinematic',
+  conversion: 'lk.cat.conversion',
+  creative: 'lk.cat.creative'
+};
+const GG_KNOB_LIST = ['exposure', 'contrast', 'saturation', 'temperature'];
+
+let ggGroupMode = 'selection'; // 'selection' | 'track' | 'sequence'
+let ggTrackId = null;          // the track picked in 'track' mode (null = none)
+let ggGradeKind = 'patch';     // 'patch' | 'look'
+let ggKnobs = { exposure: 0, contrast: 0, saturation: 0, temperature: 0 }; // live-edited, preview-only
+let ggLookId = null;           // the picked look id ('look' kind)
+let ggRecipes = [];            // [{ id, name, recipe }] - the RAW engine recipes (validated at load)
+let ggRecipePath = null;
+let ggBrollRef = null;         // { clipId, frame } - the sampled A-roll reference (raw frame; the engine measures it)
+let ggBrollBusy = false;       // re-entry guard for the B-roll pass
+let ggLastPlayhead = null;     // the user's playhead before the B-roll pass (restore)
+let ggLastResult = null;       // the last apply/match result mirror (dev hook: updates/corrections/warnings)
+
+// ---------- group resolution (the engine's bridge) ----------
+// The RAW ids per mode: the selection (the house multi-select surface), the
+// picked track's clips (clipsSorted's deterministic order - video OR audio
+// tracks resolve the same way, the engine's documented stance) or the whole
+// sequence (every clip). resolveGroup() validates + dedupes them against the
+// project and splits missing ids out with a warning.
+function ggGroupRawIds() {
+  if (!state.project) return [];
+  if (ggGroupMode === 'track') {
+    const track = ggTrackId ? getTrack(ggTrackId) : null;
+    if (!track) return [];
+    return clipsSorted(track).map((c) => c.id);
+  }
+  if (ggGroupMode === 'sequence') return allClips().map((c) => c.id);
+  return [...state.selection];
+}
+
+function ggResolvedGroup() {
+  return resolveGroup(ggGroupRawIds(), state.project);
+}
+
+// ---------- grade construction ----------
+// The patch grade's vocabulary: the four sliders. A knob the user leaves at 0
+// carries NO intent and stays ABSENT from the patch (the engine's overlay
+// semantics: every clip keeps its current value there); a moved knob
+// overrides the group. The engine stays the authority on the values (its
+// extractPatch clamps + warns per the color.js semantics).
+function ggPatchFromKnobs() {
+  const patch = {};
+  for (const key of GG_KNOB_LIST) {
+    if (ggKnobs[key] !== 0) patch[key] = ggKnobs[key];
+  }
+  return patch;
+}
+
+// The current grade: a look-id string ('look' kind, null when none picked) or
+// the patch object ('patch' kind). The engine refuses an unresolvable grade
+// with a warning - the guards here shape the common cases into toasts.
+function ggCurrentGrade() {
+  if (ggGradeKind === 'look') return ggLookId || null;
+  return ggPatchFromKnobs();
+}
+
+// The engine's resolution feeds - the SAME libraries the 🎭 looks card feeds
+// (the documented composition: opts.looks = the custom look library,
+// opts.library = the LUT library entries). The optional looksResolver GUI
+// hook stays unwired: the built-in chain (applyLooksToGroup -> the stable
+// LUT-pack fallback) covers the same resolution.
+function ggEngineOpts() {
+  return { looks: lkLibrary || [], library: lutLibrary || [] };
+}
+
+function ggLookName(id) {
+  const entry = lookById(id) || (lkLibrary || []).find((e) => e.id === id);
+  return entry ? entry.name : id;
+}
+
+// ---------- group + track + look pickers ----------
+function renderGgTrackOptions() {
+  const sel = $('gg-track');
+  if (!sel) return;
+  const tracks = state.project && Array.isArray(state.project.tracks) ? state.project.tracks : [];
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t('gg.track.none');
+  sel.appendChild(none);
+  for (const track of tracks) {
+    const o = document.createElement('option');
+    o.value = track.id;
+    o.textContent = track.name || String(track.id);
+    sel.appendChild(o);
+  }
+  // state-driven keep: the previous pick survives while the track exists
+  sel.value = ggTrackId && tracks.some((tr) => tr.id === ggTrackId) ? ggTrackId : '';
+  // the picker is live only in 'track' mode (the group picker drives it)
+  sel.disabled = ggGroupMode !== 'track';
+}
+
+// The B-roll reference picker: the SAME paintable-clip choices the 🎯 match
+// card's pickers ride (cmClipChoices - media exists, not audio, carries video;
+// deterministic track/start order). The option label is pure data (timecode ·
+// media name · track name - no i18n interpolation, the renderMatchPickers
+// precedent); the previous pick is kept while the clip still exists (a removed
+// clip falls back to the placeholder - the sample guards handle the rest).
+function renderGgRefOptions() {
+  const sel = $('gg-ref-clip');
+  if (!sel) return;
+  const prev = sel.value;
+  const choices = cmClipChoices();
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t('cm.pick.none');
+  sel.appendChild(none);
+  for (const { clip, track, media } of choices) {
+    const o = document.createElement('option');
+    o.value = clip.id;
+    o.textContent = `${fmtTC(clip.start)} · ${media.name} · ${track.name}`;
+    sel.appendChild(o);
+  }
+  sel.value = prev && choices.some((c) => c.clip.id === prev) ? prev : '';
+}
+
+function renderGgLookOptions() {
+  const sel = $('gg-look');
+  if (!sel) return;
+  sel.innerHTML = '';
+  const none = document.createElement('option');
+  none.value = '';
+  none.textContent = t('gg.look.pick');
+  sel.appendChild(none);
+  const mkGroup = (label, items) => {
+    const g = document.createElement('optgroup');
+    g.label = label;
+    for (const item of items) {
+      const o = document.createElement('option');
+      o.value = item.id;
+      o.textContent = item.name;
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  };
+  // the built-in registry grouped by the LOOK_CATEGORIES order, then the
+  // custom library (the SAME groups the 🎭 browser shows - the S73-B precedent)
+  for (const cat of LOOK_CATEGORIES) {
+    mkGroup(t(GG_LOOK_CAT_KEYS[cat]), LOOKS.filter((l) => l.category === cat));
+  }
+  if ((lkLibrary || []).length) mkGroup(t('lk.group.custom'), lkLibrary);
+  // state-driven keep: the previous pick survives while the look exists
+  const exists = (id) => Boolean(lookById(id) || (lkLibrary || []).some((e) => e.id === id));
+  sel.value = ggLookId && exists(ggLookId) ? ggLookId : '';
+}
+
+function renderGgGroupInfo() {
+  const el = $('gg-group-count');
+  if (!el) return;
+  const group = ggResolvedGroup();
+  el.textContent = t('gg.group.count', { n: group.ids.length })
+    + (group.missing.length ? t('gg.group.missing', { m: group.missing.length }) : '');
+}
+
+// ---------- preview (the engine dry run) ----------
+// The patch/look summary + the dry-run verdict: groupGrade is PURE (it never
+// mutates, never touches the store), so the preview IS an engine call - the
+// update count + the first warning are the engine's own words. The lines
+// repaint per knob tick and deliberately carry NO aria-live (the S73-B
+// stance - the announce contract lives on the status line).
+function renderGgPreview() {
+  const body = $('gg-preview-body');
+  if (!body) return;
+  body.innerHTML = '';
+  const mkLine = (text) => {
+    const line = document.createElement('div');
+    line.className = 'gg-preview-line';
+    line.textContent = text;
+    body.appendChild(line);
+  };
+  const group = ggResolvedGroup();
+  mkLine(t('gg.preview.group', { n: group.ids.length }));
+  if (ggGradeKind === 'look') {
+    if (!ggLookId) { mkLine(t('gg.preview.nolook')); return; }
+    mkLine(t('gg.preview.look', { name: ggLookName(ggLookId) }));
+    // the resolved patch the look applies (the S73-B lkSelectedPatch precedent)
+    const patch = lookToColorModel(ggLookId, { ...ggEngineOpts(), warn: null });
+    if (patch) {
+      for (const key of GG_KNOB_LIST) {
+        if (patch[key] === undefined) continue;
+        mkLine(t('lk.preview.knob', { knob: t(GG_KNOB_KEYS[key]), value: patch[key].toFixed(2) }));
+      }
+    }
+  } else {
+    const patch = ggPatchFromKnobs();
+    let any = false;
+    for (const key of GG_KNOB_LIST) {
+      if (patch[key] === undefined) continue;
+      any = true;
+      mkLine(t('lk.preview.knob', { knob: t(GG_KNOB_KEYS[key]), value: patch[key].toFixed(2) }));
+    }
+    if (!any) { mkLine(t('gg.preview.noknobs')); return; }
+  }
+  // the dry-run verdict: how many clips the updates will grade + the first warning
+  const result = groupGrade(group.ids, ggCurrentGrade(), state.project, ggEngineOpts());
+  mkLine(t('gg.preview.updates', { n: result.updates.length }));
+  if (result.warnings.length) mkLine(t('gg.preview.warn', { message: result.warnings[0] }));
+}
+
+// ---------- recipes (the saved-grade library) ----------
+async function getGradeRecipePath() {
+  if (!ggRecipePath) {
+    const ud = await window.api.userData();
+    ggRecipePath = ud + '\\grade-recipes.json';
+  }
+  return ggRecipePath;
+}
+
+// LENIENT read (the looks.json / luts.json precedent): an unreadable/missing/
+// corrupt file degrades to EMPTY; one unusable entry (a junk recipe
+// parseGradeRecipe refuses) drops out alone - the file never half-loads and
+// boot never blocks. The RAW recipe is kept (the engine's serialize output,
+// byte-stable); parseGradeRecipe validates it at LOAD and at APPLY.
+async function loadGradeRecipes() {
+  ggRecipes = [];
+  try {
+    const text = await window.api.readProject(await getGradeRecipePath());
+    const doc = JSON.parse(text);
+    if (!doc || doc.format !== GG_RECIPE_FORMAT || doc.version !== GG_RECIPE_VERSION
+        || !Array.isArray(doc.recipes)) return;
+    for (const entry of doc.recipes) {
+      if (!entry || typeof entry.id !== 'string' || !entry.id) continue;
+      const parsed = parseGradeRecipe(entry.recipe); // the engine validates the stored intent
+      if (!parsed.ok) continue; // one bad recipe drops alone; the rest stay
+      const name = typeof entry.name === 'string' && entry.name.trim()
+        ? entry.name.trim()
+        : entry.id;
+      ggRecipes.push({ id: entry.id, name, recipe: entry.recipe });
+    }
+  } catch (e) {
+    ggRecipes = []; // unreadable/missing/corrupt file: the library degrades to empty
+  }
+}
+
+// The envelope is GUI-owned (the engine serializes ONE recipe at a time):
+// JSON.stringify of {format, version, recipes}. The state commits ONLY after
+// the write succeeded (the persistLkLibrary precedent).
+async function persistGgRecipes(entries) {
+  const json = JSON.stringify({
+    format: GG_RECIPE_FORMAT,
+    version: GG_RECIPE_VERSION,
+    recipes: entries.map((r) => ({ id: r.id, name: r.name, recipe: r.recipe }))
+  });
+  try {
+    await window.api.writeProject(await getGradeRecipePath(), json);
+    ggRecipes = entries; // committed only after the write succeeded
+    return true;
+  } catch (e) {
+    toast(t('gg.recipe.fail', { message: (e && e.message) || String(e) }), 'bad', 6000);
+    return false;
+  }
+}
+
+function buildGgRecipeRow(r) {
+  const row = document.createElement('div');
+  row.className = 'macro-row';
+  row.setAttribute('role', 'listitem'); // #gg-recipe-list is role="list"
+
+  const info = document.createElement('div');
+  info.className = 'macro-row-info';
+  const nameEl = document.createElement('span');
+  nameEl.className = 'macro-row-name';
+  nameEl.textContent = r.name;
+  const meta = document.createElement('span');
+  meta.className = 'macro-row-meta';
+  meta.textContent = r.recipe && r.recipe.kind === 'look'
+    ? t('gg.recipe.kind.look')
+    : t('gg.recipe.kind.patch');
+  info.append(nameEl, meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'macro-row-actions';
+  const mkBtn = (label, title, onClick) => {
+    const b = document.createElement('button');
+    b.className = 'mini';
+    b.type = 'button';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    b.addEventListener('click', (e) => { e.stopPropagation(); onClick(); });
+    return b;
+  };
+  // ▶ loads the recipe into the grade controls; 🗑 removes the entry
+  // (persisted delete - the S70-B/S73-B house direct pattern).
+  actions.appendChild(mkBtn('▶', t('gg.recipe.row.load.title', { name: r.name }), () => ggLoadRecipeRow(r)));
+  actions.appendChild(mkBtn('🗑', t('gg.recipe.row.remove.title', { name: r.name }), () => ggDeleteRecipeRow(r)));
+
+  row.append(info, actions);
+  return row;
+}
+
+function renderGgRecipes() {
+  const host = $('gg-recipe-list');
+  const empty = $('gg-recipe-empty');
+  const stateEl = $('gg-recipe-state');
+  if (!host || !empty) return;
+  host.innerHTML = '';
+  for (const r of ggRecipes) host.appendChild(buildGgRecipeRow(r));
+  empty.classList.toggle('hidden', ggRecipes.length > 0);
+  if (stateEl) stateEl.textContent = t('gg.recipe.state', { n: ggRecipes.length });
+}
+
+// ▶: parseGradeRecipe decodes the stored intent back into the grade controls
+// (a patch recipe seeds the sliders - an absent knob lands at 0 = no intent;
+// a look recipe seeds the look picker). The engine validates AGAIN at load
+// (a recipe that was fine at save may name a look that no longer resolves -
+// apply-time validation is the engine's documented stance).
+function ggLoadRecipeRow(r) {
+  const parsed = parseGradeRecipe(r.recipe);
+  if (!parsed.ok) {
+    toast(t('gg.recipe.load.bad', { name: r.name }), 'bad', 6000);
+    return;
+  }
+  const grade = parsed.grade;
+  if (typeof grade === 'string') {
+    ggGradeKind = 'look';
+    ggLookId = grade;
+  } else {
+    ggGradeKind = 'patch';
+    for (const key of GG_KNOB_LIST) {
+      const n = Number(grade[key]);
+      ggKnobs[key] = Number.isFinite(n) ? clamp(n, -1, 1) : 0;
+    }
+  }
+  renderGgAll();
+  const msg = t('gg.recipe.load.done', { name: r.name });
+  toast(msg);
+  setStatus(msg);
+}
+
+function ggDeleteRecipeRow(r) {
+  const next = ggRecipes.filter((e) => e.id !== r.id);
+  void persistGgRecipes(next).then((ok) => {
+    if (!ok) return;
+    toast(t('gg.recipe.delete.done', { name: r.name }));
+    renderGgAll();
+  });
+}
+
+// 💾 Save: serializeGrade turns the CURRENT grade intent into a clean recipe
+// (the engine refuses an empty patch or an unselected look with a warning -
+// the refusal rides the toast). forcedName (the ?dev=1 hook) overrides the
+// save row's input; the UI path reads it.
+async function ggSaveRecipeNow(forcedName = null) {
+  const nameEl = $('gg-recipe-name');
+  const name = (forcedName !== null
+    ? String(forcedName)
+    : String((nameEl && nameEl.value) || '')).trim().slice(0, GG_RECIPE_NAME_MAX);
+  if (!name) { toast(t('gg.recipe.noname'), 'warn'); return; }
+  if (ggRecipes.length >= GG_RECIPE_MAX) {
+    toast(t('gg.recipe.cap', { n: GG_RECIPE_MAX }), 'warn');
+    return;
+  }
+  const ser = serializeGrade(ggCurrentGrade());
+  if (!ser.ok) {
+    toast(t('gg.recipe.refused', { message: ser.warnings[0] || '' }), 'warn', 6000);
+    return;
+  }
+  const ok = await persistGgRecipes([...ggRecipes, { id: uid(), name, recipe: ser.recipe }]);
+  if (ok) {
+    toast(t('gg.recipe.done', { name }));
+    setStatus(t('gg.recipe.done', { name }));
+    if (nameEl) nameEl.value = '';
+    renderGgAll();
+  }
+}
+
+// ---------- apply (the ONE-undo-step commit) ----------
+// The one-undo-step contract: ONE groupGrade call shapes the WHOLE group as
+// ONE updates array, then the house bulk pattern commits it EXACTLY once
+// (the applySnapPreview / relinkMediaBatch / cmMatchBRollNow precedent).
+function ggApplyNow() {
+  const group = ggResolvedGroup();
+  if (!group.ids.length) { toast(t('gg.apply.nogroup'), 'warn'); return; }
+  const grade = ggCurrentGrade();
+  if (grade === null) { toast(t('gg.apply.noselect'), 'warn'); return; }
+  const result = groupGrade(group.ids, grade, state.project, ggEngineOpts());
+  if (!result.updates.length) {
+    // the engine produced nothing (an unknown look / an empty group / junk):
+    // the refusal + its warning ride the toasts - never half-applies.
+    toast(t('gg.apply.noupdates'), 'warn', 6000);
+    if (result.warnings.length) toast(t('gg.apply.warn', { message: result.warnings[0] }), 'warn', 6000);
+    return;
+  }
+  ggLastResult = result; // the dev-hook mirror (updates/corrections/warnings)
+  // ONE undo step for the whole group (the house bulk pattern): pushHistory()
+  // ONCE (the pre-pass snapshot), every clip's composed color commits with
+  // commit=false (the store still validates + clamps per clip), ONE
+  // emit('change') repaints.
+  pushHistory();
+  for (const u of result.updates) setClipProp(u.clipId, 'color', u.color, false);
+  emit('change');
+  const msg = t('gg.apply.done', { n: result.updates.length });
+  toast(msg, 'good', 6000);
+  setStatus(msg);
+  if (result.warnings.length) toast(t('gg.apply.warn', { message: result.warnings[0] }), 'warn', 6000);
+  renderGgAll();
+}
+
+// ---------- B-roll matching (the engine's autoMatchBRoll, ADOPTED) ----------
+function ggPickedRefClip() {
+  const sel = $('gg-ref-clip');
+  const id = sel ? sel.value : '';
+  return id ? getClip(id) : null;
+}
+
+function ggRenderRefReadout() {
+  const el = $('gg-ref-readout');
+  if (!el) return;
+  if (!ggBrollRef) { el.textContent = t('gg.broll.ref.none'); return; }
+  const clip = getClip(ggBrollRef.clipId);
+  el.textContent = t('gg.broll.ref.sampled', {
+    name: clip ? cmClipName(clip) : t('cm.clip.gone'),
+    w: ggBrollRef.frame.width,
+    h: ggBrollRef.frame.height
+  });
+}
+
+// ⏎ Go: jump the playhead to the reference clip's middle - the user SEES the
+// frame before sampling it (the S71-B WYSIWYG contract).
+function ggGoRef() {
+  const clip = ggPickedRefClip();
+  if (!clip) { toast(t('cm.sample.noref'), 'warn'); return; }
+  setPlayhead(clip.start + clip.duration / 2);
+  setStatus(t('cm.go.status', { name: cmClipName(clip) }));
+}
+
+// 📷 Sample the A-roll reference: the deterministic clip guard (the S71-B
+// cmSampleSide gesture) + the bounded settle grab (cmSettleGrab rides the
+// S69-B scopesGrabFrame - the cost bound lives in ONE place). The RAW frame
+// rides the engine (opts.frames - its frameStats measures it there).
+async function ggSampleRef() {
+  const clip = ggPickedRefClip();
+  if (!clip) { toast(t('cm.sample.noref'), 'warn'); return; }
+  const onStage = scopesClipOnStage();
+  if (!onStage || onStage.id !== clip.id) {
+    toast(t('cm.sample.wrongclip', { name: cmClipName(clip) }), 'warn', 6000);
+    return;
+  }
+  const frame = await cmSettleGrab(CM_SAMPLE_SETTLE_MS);
+  if (!frame) { toast(t('cm.sample.noframe'), 'warn'); return; }
+  ggBrollRef = { clipId: clip.id, frame };
+  ggRenderRefReadout();
+  ggRenderStatus();
+  setStatus(t('gg.broll.sampled', { name: cmClipName(clip) }));
+}
+
+// 🎞 Match selection: the ADOPTED engine pass (documented above). Bridges =
+// the timeline selection (preview-paintable clips, the reference excluded up
+// front so no grab is wasted on it - the engine also skips + warns a listed
+// reference, the GUI just does not rely on that). The playhead jumps clip by
+// clip with the bounded settle, the frames ride opts.frames, the engine
+// derives the corrections and the whole pass applies as ONE undo step; the
+// user's playhead is restored afterwards (the S47 precedent).
+async function ggMatchBRollNow() {
+  if (ggBrollBusy) return; // the re-entry guard (a double-click never double-runs)
+  if (!ggBrollRef || !ggBrollRef.frame) { toast(t('gg.broll.noref'), 'warn'); return; }
+  if (!state.selection || state.selection.size === 0) {
+    toast(t('gg.broll.noselection'), 'warn');
+    return;
+  }
+  const bridges = [];
+  for (const { clip } of cmClipChoices()) {
+    if (!state.selection.has(clip.id)) continue;
+    if (clip.id === ggBrollRef.clipId) continue; // the reference is never a bridge
+    bridges.push(clip.id);
+  }
+  if (!bridges.length) { toast(t('gg.broll.none'), 'warn'); return; }
+  if (bridges.length > GG_BROLL_MAX) {
+    toast(t('gg.broll.cap', { n: GG_BROLL_MAX }), 'warn', 6000);
+    return;
+  }
+  ggBrollBusy = true;
+  ggLastPlayhead = state.playhead; // restored below - the user never loses their place
+  const btn = $('gg-broll-apply');
+  if (btn) btn.disabled = true;
+  ggRenderStatus();
+  const frames = { [ggBrollRef.clipId]: ggBrollRef.frame }; // the reference frame rides the pass
+  try {
+    for (const id of bridges) {
+      const clip = getClip(id);
+      if (!clip) continue; // the engine warns unknown ids anyway; skip the grab
+      // jump to the clip's middle + the bounded settle sample (the pass is
+      // designed for a paused edit; the playhead restore below puts the user
+      // back where they were).
+      setPlayhead(clip.start + clip.duration / 2);
+      const frame = await cmSettleGrab(GG_BROLL_SETTLE_MS);
+      // a clip whose decode never lands inside the budget is simply not in the
+      // frames map - the engine skips it WITH a warning (the rest still match).
+      if (frame) frames[id] = frame;
+    }
+  } finally {
+    if (ggLastPlayhead !== null) setPlayhead(ggLastPlayhead);
+    ggLastPlayhead = null;
+    ggBrollBusy = false;
+    if (btn) btn.disabled = false;
+    ggRenderStatus();
+  }
+  // THE engine call: per-clip matchCorrection + matchClipColor (the S71-A
+  // compose), the corrections[] mirror riding back for the dev hook.
+  const result = autoMatchBRoll(bridges, ggBrollRef.clipId, state.project, { frames });
+  ggLastResult = result; // the dev-hook mirror (updates/corrections/warnings)
+  if (!result.updates.length) {
+    toast(t('gg.broll.allskipped'), 'warn', 8000);
+    if (result.warnings.length) toast(t('gg.broll.warn', { message: result.warnings[0] }), 'warn', 8000);
+    setStatus(t('gg.broll.allskipped'));
+    return;
+  }
+  // ONE undo step for the whole pass (the house bulk pattern - the
+  // applySnapPreview / relinkMediaBatch / cmMatchBRollNow precedent):
+  // pushHistory() ONCE (the pre-pass snapshot), every clip's composed color
+  // commits with commit=false (the store still validates + clamps per clip),
+  // ONE emit('change') repaints.
+  pushHistory();
+  for (const u of result.updates) setClipProp(u.clipId, 'color', u.color, false);
+  emit('change');
+  const msg = t('gg.broll.done', { n: result.updates.length })
+    + (result.warnings.length ? t('gg.broll.warn', { message: result.warnings[0] }) : '');
+  toast(msg, 'good', 6000);
+  setStatus(msg);
+}
+
+// ---------- status + full repaint ----------
+// The card's workflow status line (aria-live polite - it repaints on explicit
+// actions only, never per knob tick / per drag).
+function ggRenderStatus() {
+  const el = $('gg-status');
+  if (!el) return;
+  if (ggBrollBusy) { el.textContent = t('gg.status.busy'); return; }
+  const group = ggResolvedGroup();
+  el.textContent = group.ids.length
+    ? t('gg.status.ready', { n: group.ids.length })
+    : t('gg.status.nogroup');
+}
+
+// The controls mirror the card state (the recipe load / the mode switch
+// repaint the sliders + pickers + kind blocks from the state - the S72-B
+// agSeed gesture precedent).
+function ggSyncControls() {
+  const modeSel = $('gg-group');
+  if (modeSel) modeSel.value = GG_GROUP_MODES.includes(ggGroupMode) ? ggGroupMode : 'selection';
+  const kindSel = $('gg-grade-kind');
+  if (kindSel) kindSel.value = ggGradeKind === 'look' ? 'look' : 'patch';
+  for (const key of GG_KNOB_LIST) {
+    const el = $('gg-kn-' + key);
+    if (el) el.value = String(ggKnobs[key]);
+    const val = $('gg-kn-' + key + '-val');
+    if (val) val.textContent = ggKnobs[key].toFixed(2);
+  }
+  const patchBlock = $('gg-patch-block');
+  const lookBlock = $('gg-look-block');
+  if (patchBlock) patchBlock.classList.toggle('hidden', ggGradeKind !== 'patch');
+  if (lookBlock) lookBlock.classList.toggle('hidden', ggGradeKind !== 'look');
+}
+
+function renderGgAll() {
+  renderGgTrackOptions();
+  renderGgRefOptions();
+  renderGgLookOptions();
+  renderGgGroupInfo();
+  renderGgPreview();
+  renderGgRecipes();
+  ggRenderRefReadout();
+  ggSyncControls();
+  ggRenderStatus();
+}
+
+// A knob drag: preview-only state (NO store write - the S71-B/S72-B gesture
+// precedent; the commit happens once, at Apply, as ONE undo step).
+function ggKnobInput(key) {
+  const el = $('gg-kn-' + key);
+  const n = el ? Number(el.value) : 0;
+  ggKnobs[key] = Number.isFinite(n) ? clamp(n, -1, 1) : 0;
+  const val = $('gg-kn-' + key + '-val');
+  if (val) val.textContent = ggKnobs[key].toFixed(2);
+  renderGgPreview();
+}
+
+function wireGroupGradingCard() {
+  $('gg-group').addEventListener('change', (e) => {
+    ggGroupMode = GG_GROUP_MODES.includes(e.target.value) ? e.target.value : 'selection';
+    renderGgAll();
+  });
+  $('gg-track').addEventListener('change', (e) => {
+    ggTrackId = e.target.value || null;
+    renderGgAll();
+  });
+  $('gg-grade-kind').addEventListener('change', (e) => {
+    ggGradeKind = e.target.value === 'look' ? 'look' : 'patch';
+    renderGgAll();
+  });
+  $('gg-look').addEventListener('change', (e) => {
+    ggLookId = e.target.value || null;
+    renderGgAll();
+  });
+  for (const key of GG_KNOB_LIST) {
+    $('gg-kn-' + key).addEventListener('input', () => ggKnobInput(key));
+  }
+  $('gg-recipe-save').addEventListener('click', () => { void ggSaveRecipeNow(); });
+  $('gg-apply').addEventListener('click', () => ggApplyNow());
+  $('gg-ref-go').addEventListener('click', () => ggGoRef());
+  $('gg-ref-sample').addEventListener('click', () => { void ggSampleRef(); });
+  $('gg-broll-apply').addEventListener('click', () => { void ggMatchBRollNow(); });
+  // the group info + preview follow the selection; the pickers re-derive on
+  // clip add/move/trim/undo + media changes (the renderMatchPickers precedent)
+  on('selection', () => { renderGgGroupInfo(); renderGgPreview(); ggRenderStatus(); });
+  on('change', () => {
+    renderGgTrackOptions();
+    renderGgRefOptions();
+    renderGgLookOptions();
+    renderGgGroupInfo();
+    renderGgPreview();
+    ggRenderStatus();
+  });
+  on('media', () => { renderGgTrackOptions(); renderGgRefOptions(); renderGgLookOptions(); });
+  onLocaleChange(() => renderGgAll()); // re-translate rows + options + preview + status
+  renderGgAll();
+}
+
 // ---------- Sprint 73B (task-126): Grading Looks Browser GUI ----------
 // PLACEMENT: this section rides ABOVE the S72B section on purpose - the
 // S71-B apply pin counts the setClipProp call sites from its section marker
@@ -24359,6 +25145,7 @@ async function boot() {
   wireMatchCard();   // Sprint 71B (task-124): Shot match card (reference/target pickers + bounded canvas sampling + correction preview + ONE-undo-step apply + B-roll match)
   wireAdvancedCard(); // Sprint 72B (task-125): Advanced grading card (curves point editor + 9 color-balance knobs + 9 channel-mixer gains composing the S72-A advanced stages, export-only preview line, ONE-undo-step apply)
   wireLooksCard();    // Sprint 73B (task-126): Grading looks card (category-grouped built-ins + custom library + patch preview + ONE-undo-step apply)
+  wireGroupGradingCard(); // Sprint 74B (task-127): Group grading card (selection/track/sequence group via resolveGroup + patch/LOOK grade + dry-run preview + ONE-undo-step group apply + ADOPTED autoMatchBRoll B-roll pass + saved-grade recipes)
   wireTour();
   // S35 (task-71 item 3): load the persisted shortcut overrides from ui-prefs
   // BEFORE wireKeys builds the dispatch map (defaults win on junk values).
@@ -24415,6 +25202,11 @@ async function boot() {
   // unreadable/missing/corrupt file degrades to empty - the luts.json
   // precedent).
   try { await loadLooksLibrary(); } catch (e) { /* library restore must never block boot */ }
+  // Sprint 74B (task-127): restore the saved grade recipes from
+  // <userData>/grade-recipes.json BEFORE the first card render so the list
+  // paints loaded (the lenient read degrades an unreadable/missing/corrupt
+  // file to empty - the looks.json precedent).
+  try { await loadGradeRecipes(); } catch (e) { /* recipe restore must never block boot */ }
 
   renderMediaBin();
   renderStudio();
@@ -24427,6 +25219,7 @@ async function boot() {
   renderChainList(); // Sprint 58B: the chain card's list + library state text
   renderLutBrowser(); // Sprint 70B: the LUT card's list + library state text
   renderLooksBrowser(); // Sprint 73B: the looks card's list + library state text
+  renderGgAll(); // Sprint 74B: the group-grading card's pickers + group info + preview + recipes + status
 
   on('media', () => { renderMediaBin(); renderBrandPicker(); bsScheduleLaneScan(); }); // Sprint 38B: the beat lane scans lazily
   on('change', () => { updateTitle(); refreshPreviewEmpty(); if (subsTab === 'subs') renderSubs(); if (subsTab === 'project') renderStudio(); bsScheduleLaneScan(); pacingRescanPure(); }); // Sprint 38B: ... and re-scans after edits; Sprint 39B: the pure pacing re-analysis keeps shading/markers/panel in sync
@@ -24948,6 +25741,81 @@ async function boot() {
         return true;
       },
       lkApplyNow: () => lkApplyNow(),
+      // Sprint 74B (task-127): Color Workflow / Group Grading GUI - session
+      // inspection + the group/grade/apply/recipe/B-roll entry points for
+      // automation parity (the S74-A engine stays a pure import; the card
+      // state + the recipe library are the GUI's). The hooks ride ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands).
+      getGradeSession: () => ({
+        groupMode: ggGroupMode,
+        trackId: ggTrackId,
+        gradeKind: ggGradeKind,
+        knobs: { ...ggKnobs },
+        lookId: ggLookId,
+        group: ggResolvedGroup(),
+        recipes: ggRecipes.map((r) => ({
+          id: r.id, name: r.name, kind: r.recipe ? r.recipe.kind : null
+        })),
+        lastResult: ggLastResult ? {
+          updates: ggLastResult.updates.length,
+          corrections: (ggLastResult.corrections || []).length,
+          warnings: ggLastResult.warnings.slice()
+        } : null,
+        brollRef: ggBrollRef ? {
+          clipId: ggBrollRef.clipId,
+          width: ggBrollRef.frame.width,
+          height: ggBrollRef.frame.height
+        } : null,
+        brollBusy: ggBrollBusy,
+        recipeMax: GG_RECIPE_MAX
+      }),
+      ggSetGroupMode: (mode) => {
+        if (!GG_GROUP_MODES.includes(mode)) return false;
+        ggGroupMode = mode;
+        renderGgAll();
+        return true;
+      },
+      ggSetGrade: (kind, lookId, knobs) => {
+        if (kind === 'look') {
+          ggGradeKind = 'look';
+          ggLookId = typeof lookId === 'string' && lookId ? lookId : null;
+        } else if (kind === 'patch') {
+          ggGradeKind = 'patch';
+          for (const key of GG_KNOB_LIST) {
+            const n = knobs && typeof knobs === 'object' ? Number(knobs[key]) : NaN;
+            ggKnobs[key] = Number.isFinite(n) ? clamp(n, -1, 1) : 0;
+          }
+        } else return false;
+        renderGgAll();
+        return true;
+      },
+      ggApplyNow: () => ggApplyNow(),
+      ggSaveRecipeNow: (name) => ggSaveRecipeNow(name),
+      ggLoadRecipeNow: (id) => {
+        const row = ggRecipes.find((r) => r.id === id);
+        if (!row) return false;
+        ggLoadRecipeRow(row);
+        return true;
+      },
+      ggDeleteRecipeNow: (id) => {
+        const row = ggRecipes.find((r) => r.id === id);
+        if (!row) return false;
+        ggDeleteRecipeRow(row);
+        return true;
+      },
+      ggSampleRefNow: () => ggSampleRef(),
+      ggMatchBRollNow: () => ggMatchBRollNow(),
+      // the preview dry run as data (the pure engine's verdict for the current
+      // group + grade - no store writes, the same call the preview body makes)
+      ggPreviewGrade: () => {
+        const group = ggResolvedGroup();
+        const result = groupGrade(group.ids, ggCurrentGrade(), state.project, ggEngineOpts());
+        return {
+          n: group.ids.length,
+          updates: result.updates.length,
+          warnings: result.warnings.slice()
+        };
+      },
       ingestLoudnessMeasure
     };
   }
