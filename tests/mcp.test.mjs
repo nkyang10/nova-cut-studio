@@ -457,3 +457,131 @@ test('shorts materialize/exportQueue flags wire through (empty timeline = no-op)
   assert.equal(cliPayload(bad).exitCode, 2);
   assert.equal(cliPayload(bad).errorKind, 'usage-error');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 93-A (task-155): spec-conformant catalogue (N53, MCP 2025-06-18) and
+// the ADDITIVE-ONLY contract pin. S93-A ships metadata only - title +
+// ToolAnnotations on every tool - because the CLI exposes NO commands for the
+// roadmap's new tool classes (macro / queue-batch / library preset-apply /
+// health reports are renderer- or GUI-side; see the server header's documented
+// deferrals). These tests pin (a) the legacy catalogue byte-stability, (b) the
+// annotation conformance, (c) that the deferred tool classes stay absent, and
+// (d) the two-plane error taxonomy. Hermetic + FFmpeg-free: catalogue metadata
+// plus one schema-rejection and one protocol-error probe (no CLI spawns beyond
+// the validation surface).
+// ---------------------------------------------------------------------------
+
+const LEGACY_CATALOGUE_NAMES = [
+  'help', 'new', 'status', 'validate', 'import', 'add', 'preset', 'marker',
+  'brand', 'mix', 'silence', 'autocut', 'transcript-clean', 'scenes',
+  'montage', 'shorts', 'export', 'recipe', 'feedback-import', 'covers'
+];
+
+// Exact JSON.stringify(inputSchema) bytes per legacy tool - generated from the
+// live catalogue. S93 and later sprints may ADD tools and ADD top-level Tool
+// fields (title/annotations are outside name/description/inputSchema), but any
+// change to a legacy tool's schema fails here ON PURPOSE. If this pin must be
+// updated, do it deliberately in the sprint that legitimately changes the CLI
+// surface - never as a side effect.
+const LEGACY_SCHEMA_BYTES = {
+  "help": "{\"type\":\"object\",\"properties\":{},\"required\":[],\"additionalProperties\":false}",
+  "new": "{\"type\":\"object\",\"properties\":{\"out\":{\"type\":\"string\",\"description\":\"Path of the new .ncproj file to create.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip writing the file (dry preview); default false.\"}},\"required\":[\"out\"],\"additionalProperties\":false}",
+  "status": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "validate": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "import": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"files\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"minItems\":1,\"description\":\"Absolute local file paths to import (video, audio or image).\"}},\"required\":[\"project\",\"files\"],\"additionalProperties\":false}",
+  "add": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"media\":{\"type\":\"string\",\"description\":\"Media reference: exact media id, file name, or unique base name.\"},\"at\":{\"type\":\"number\",\"minimum\":0,\"maximum\":10000000,\"description\":\"Timeline start position in seconds.\"},\"track\":{\"type\":\"string\",\"description\":\"Target track: \\\"video\\\", \\\"audio\\\", \\\"first\\\", or a track id. Default: auto-pick by media kind.\"}},\"required\":[\"project\",\"media\",\"at\"],\"additionalProperties\":false}",
+  "preset": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"name\":{\"type\":\"string\",\"description\":\"Preset id, e.g. youtube | shorts | square | portrait | landscape720 (see preset list).\"},\"width\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Explicit frame width in pixels (alternative to name).\"},\"height\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Explicit frame height in pixels.\"},\"fps\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Frames per second.\"},\"list\":{\"type\":\"boolean\",\"description\":\"Return { presets[], targets[] } instead of changing the project.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "marker": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"add\":{\"type\":\"number\",\"minimum\":0,\"maximum\":10000000,\"description\":\"Add a marker at this timeline second.\"},\"label\":{\"type\":\"string\",\"description\":\"Marker label (for add/rename).\"},\"rename\":{\"type\":\"string\",\"description\":\"Marker id to relabel.\"},\"remove\":{\"type\":\"string\",\"description\":\"Marker id to remove.\"},\"clear\":{\"type\":\"boolean\",\"description\":\"Remove all markers.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "brand": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"on\":{\"type\":\"boolean\",\"description\":\"Show/hide the watermark.\"},\"media\":{\"type\":\"string\",\"description\":\"Image media reference (name/id) or \\\"none\\\".\"},\"corner\":{\"type\":\"string\",\"description\":\"Position: tl | tc | tr | ml | mr | bl | bc | br.\"},\"scale\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1,\"description\":\"Watermark scale 0..1 (clamped 0.01..1 by the CLI).\"},\"opacity\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1,\"description\":\"Watermark opacity 0..1.\"},\"margin\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Margin from the frame edge in pixels.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "mix": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"ducking\":{\"type\":\"boolean\",\"description\":\"Duck music under voice.\"},\"loudnorm\":{\"type\":\"boolean\",\"description\":\"Apply EBU loudness normalization.\"},\"music\":{\"type\":\"number\",\"minimum\":0,\"maximum\":2,\"description\":\"Music gain 0..2.\"},\"voice\":{\"type\":\"number\",\"minimum\":0,\"maximum\":2,\"description\":\"Voice gain 0..2.\"},\"noiseRemove\":{\"type\":\"boolean\",\"description\":\"FFmpeg afftdn denoise on every audio track.\"},\"voicePreset\":{\"type\":\"string\",\"description\":\"Voice finishing chain: podcast | punchy | asmr | none (none clears).\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "silence": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"media\":{\"type\":\"string\",\"description\":\"Media reference: exact media id, file name, or unique base name.\"},\"thresholdDb\":{\"type\":\"number\",\"description\":\"Silence threshold in dB (default -35).\"},\"minSilence\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Minimum silence duration in seconds to report (default 0.5).\"}},\"required\":[\"project\",\"media\"],\"additionalProperties\":false}",
+  "autocut": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"track\":{\"type\":\"string\",\"description\":\"Restrict to one track: id, name or kind (default: every unlocked track).\"},\"thresholdDb\":{\"type\":\"number\",\"description\":\"Silence threshold in dB.\"},\"minSilence\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Minimum silence seconds to cut.\"},\"pad\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Seconds of audio to keep around each cut.\"},\"maxCut\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Maximum seconds removed per clip.\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview the plan; never write the project.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip saving even when not a dry run.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "transcript-clean": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"fillers\":{\"type\":\"string\",\"description\":\"\\\"en,zh\\\" language ids or a csv list of literal filler words (default: both built-in lists).\"},\"minPause\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Flag same-cue silence gaps >= S seconds as pause candidates (default 0.4).\"},\"pad\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Seconds of audio kept around each cut (default 0.05).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview the plan; never write the project.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip saving even when not a dry run.\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "scenes": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"media\":{\"type\":\"string\",\"description\":\"Media reference: exact media id, file name, or unique base name.\"},\"threshold\":{\"type\":\"number\",\"minimum\":0,\"maximum\":1,\"description\":\"Scene-change threshold 0..1 (default 0.4).\"}},\"required\":[\"project\",\"media\"],\"additionalProperties\":false}",
+  "montage": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"media\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Video/photo media references to cut shots from. Default: every non-audio media item.\"},\"shot\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Seconds per shot (default 2).\"},\"transition\":{\"type\":\"string\",\"description\":\"Transition type between shots (default fade; one of the 16 supported types).\"},\"transitionDuration\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Transition duration in seconds (default 0.35).\"},\"beat\":{\"type\":\"boolean\",\"description\":\"Cut exactly on the cached beat grid (requires beats detection first).\"},\"music\":{\"type\":\"string\",\"description\":\"Audio media reference for the music bed.\"},\"duration\":{\"type\":\"number\",\"description\":\"Target total seconds. Default: music length, otherwise one pass over the clips.\"},\"trackName\":{\"type\":\"string\",\"description\":\"Name for the new video track (max 120 chars).\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "shorts": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"count\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":64,\"description\":\"Number of shorts to plan (default 3).\"},\"targetSec\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Target short length in seconds (default 50).\"},\"minSec\":{\"type\":\"number\",\"minimum\":0,\"description\":\"Minimum short length in seconds (default 15).\"},\"maxSec\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Maximum short length in seconds (default 90).\"},\"scenes\":{\"type\":\"boolean\",\"description\":\"Re-run FFmpeg scene detection per clip media (default false = use project cache).\"},\"silences\":{\"type\":\"boolean\",\"description\":\"Re-run FFmpeg silence detection per clip media (default false).\"},\"materialize\":{\"type\":\"boolean\",\"description\":\"Apply each planned short as its own new 9:16 reframe video track (Sprint 24A pipeline). Saves unless noSave/dryRun.\"},\"exportQueue\":{\"type\":\"boolean\",\"description\":\"Emit per-short export job specs into data.jobs (the GUI export queue owns actual rendering).\"},\"fit\":{\"type\":\"string\",\"description\":\"Reframe fit override for materialized clips: blur | cover (default: blur when the project aspect differs from 1080x1920).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview; never write the project (with materialize, previews the counts only).\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip saving even when not a dry run.\"},\"out\":{\"type\":\"string\",\"description\":\"Write the plan JSON here (path must end in .json).\"}},\"required\":[\"project\"],\"additionalProperties\":false}",
+  "export": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"out\":{\"type\":\"string\",\"description\":\"Output file path (e.g. C:\\\\edit\\\\promo.mp4).\"},\"format\":{\"type\":\"string\",\"description\":\"Container/codec: mp4 | mov | webm | mp3 | wav (default mp4).\"},\"quality\":{\"type\":\"string\",\"description\":\"high | medium | low (default medium).\"},\"targets\":{\"type\":\"array\",\"items\":{\"type\":\"string\"},\"description\":\"Extra export target ids, e.g. [\\\"youtube\\\",\\\"shorts\\\",\\\"square\\\"]; each writes out.<targetId>.mp4.\"},\"width\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Override render width.\"},\"height\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Override render height.\"},\"fps\":{\"type\":\"number\",\"exclusiveMinimum\":0,\"description\":\"Override render fps.\"},\"loudnorm\":{\"type\":\"boolean\",\"description\":\"Override the project loudnorm setting for this render.\"},\"ducking\":{\"type\":\"boolean\",\"description\":\"Override the project ducking setting for this render.\"},\"fit\":{\"type\":\"string\",\"description\":\"Fit mode when aspect changes: contain | cover | blur | stretch.\"}},\"required\":[\"project\",\"out\"],\"additionalProperties\":false}",
+  "recipe": "{\"type\":\"object\",\"properties\":{\"list\":{\"type\":\"boolean\",\"description\":\"List built-in recipes + the .ncrecipe schema.\"},\"check\":{\"type\":\"string\",\"description\":\"Validate this .ncrecipe file (STRICT: any validation error fails, exit 2).\"},\"run\":{\"type\":\"string\",\"description\":\"Replay this .ncrecipe file on the project (fail-fast; earlier steps stay applied).\"},\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview the run against a throwaway copy; never write the project.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Alias for preview mode (same effect as dryRun).\"}},\"required\":[],\"additionalProperties\":false}",
+  "feedback-import": "{\"type\":\"object\",\"properties\":{\"project\":{\"type\":\"string\",\"description\":\"Path to the .ncproj project file.\"},\"file\":{\"type\":\"string\",\"description\":\"Path to the review .json file ({format:\\\"novacut-review\\\",version:1,comments:[{time,author,text}],annotations:[]}).\"},\"dryRun\":{\"type\":\"boolean\",\"description\":\"Preview without writing the project.\"},\"noSave\":{\"type\":\"boolean\",\"description\":\"Skip saving (same effect as dryRun).\"}},\"required\":[\"project\",\"file\"],\"additionalProperties\":false}",
+  "covers": "{\"type\":\"object\",\"properties\":{\"template\":{\"type\":\"string\",\"description\":\"Cover template: bold-banner | face-circle | arrow-callout | split-compare | big-number (default bold-banner).\"},\"size\":{\"type\":\"string\",\"description\":\"Platform size: youtube (1280x720) | shorts (1080x1920) | igSquare (1080x1080) | igPortrait (1080x1350). Default youtube.\"},\"headline\":{\"type\":\"string\",\"description\":\"Headline text (engine caps at 60 code points).\"},\"subtext\":{\"type\":\"string\",\"description\":\"Supporting line (engine caps at 48 code points).\"},\"number\":{\"type\":\"string\",\"description\":\"big-number numeral (digits/%/./+; the engine sanitizes + caps it).\"},\"palette\":{\"type\":\"string\",\"description\":\"Brand palette id (candy|mint|sunset|ocean|grape|midnight) or a {\\\"from\\\",\\\"to\\\",\\\"accent\\\",\\\"ink\\\"} JSON object.\"},\"variant\":{\"type\":\"integer\",\"minimum\":0,\"description\":\"Single-plan A/B variant index: odd -> mirrored layout + accent bar above.\"},\"variants\":{\"type\":\"integer\",\"minimum\":1,\"maximum\":5,\"description\":\"Emit a deterministic A/B variant set of this many plans instead of one.\"},\"before\":{\"type\":\"string\",\"description\":\"split-compare left panel label.\"},\"after\":{\"type\":\"string\",\"description\":\"split-compare right panel label.\"},\"caption\":{\"type\":\"string\",\"description\":\"big-number caption line.\"}},\"required\":[],\"additionalProperties\":false}"
+};
+
+test('legacy catalogue is byte-stable: 20 names in order + pinned inputSchema bytes', async () => {
+  const result = await srv.request('tools/list');
+  const names = result.tools.map((t) => t.name);
+  // S93-A ships metadata only: the catalogue is exactly the legacy 20 (the
+  // EXPECTED_TOOLS pin above stays a valid superset), in stable order.
+  assert.deepEqual(names, LEGACY_CATALOGUE_NAMES,
+    'the catalogue must be exactly the legacy 20 tools in order (S93-A added no tools)');
+  for (const tool of result.tools) {
+    assert.equal(
+      JSON.stringify(tool.inputSchema),
+      LEGACY_SCHEMA_BYTES[tool.name],
+      `${tool.name}: legacy inputSchema drifted - S93+ is additive-only`
+    );
+  }
+});
+
+test('every tool carries a title and spec-conformant annotations (N53)', async () => {
+  const result = await srv.request('tools/list');
+  // Tools whose EVERY mode only reads state (worst-mode annotation rule:
+  // mixed-mode tools like preset/recipe/marker/shorts are NOT read-only).
+  const readOnlySet = ['help', 'status', 'validate', 'silence', 'scenes', 'covers'];
+  assert.equal(result.tools.length, LEGACY_CATALOGUE_NAMES.length);
+  for (const tool of result.tools) {
+    assert.equal(typeof tool.title, 'string', `${tool.name} needs a title`);
+    assert.ok(tool.title.length > 0, `${tool.name} title must not be empty`);
+    const a = tool.annotations;
+    assert.ok(a && typeof a === 'object', `${tool.name} needs annotations`);
+    for (const key of ['readOnlyHint', 'destructiveHint', 'openWorldHint']) {
+      assert.equal(typeof a[key], 'boolean', `${tool.name} annotations.${key} must be a boolean`);
+    }
+    assert.equal(a.openWorldHint, false,
+      `${tool.name}: every tool rides the LOCAL CLI - openWorldHint must be false`);
+    assert.equal(a.readOnlyHint, readOnlySet.includes(tool.name),
+      `${tool.name} readOnlyHint must reflect its worst mode`);
+    assert.equal(a.destructiveHint, !readOnlySet.includes(tool.name),
+      `${tool.name} destructiveHint must complement readOnlyHint`);
+  }
+});
+
+test('documented S93 deferrals stay absent (no macro/queue/library/report tools)', async () => {
+  // The CLI exposes no macro, queue/batch, library or report commands, so the
+  // roadmap's S93 tool classes ride nothing and are DOCUMENTED DEFERRALS in the
+  // server header (renderer/GUI-side surfaces). A future sprint that adds one
+  // of these tool classes updates this pin deliberately - not by accident.
+  const result = await srv.request('tools/list');
+  const names = new Set(result.tools.map((t) => t.name));
+  for (const banned of [
+    'macro', 'macro-play', 'queue', 'batch', 'enqueue',
+    'looks', 'grade-recipes', 'text-templates', 'text-presets', 'chains',
+    'reports', 'health', 'memory', 'startup'
+  ]) {
+    assert.ok(!names.has(banned),
+      `"${banned}" must not exist until its CLI surface exists (S93-A deferral)`);
+  }
+});
+
+test('error taxonomy: invalid-arguments never claims a CLI exit; protocol errors stay distinct', async () => {
+  // TOOL plane: schema violations are isError results carrying errorKind
+  // 'invalid-arguments' and NO exitCode - nothing was spawned.
+  const bad = await srv.request('tools/call', {
+    name: 'preset',
+    arguments: { project: projectPath, list: 'yes' } // boolean property got a string
+  });
+  assert.equal(bad.isError, true);
+  const p = cliPayload(bad);
+  assert.equal(p.ok, false);
+  assert.equal(p.command, 'preset');
+  assert.equal(p.errorKind, 'invalid-arguments');
+  assert.equal(p.exitCode, undefined, 'invalid-arguments must not carry an exitCode (no spawn)');
+  assert.match(p.error, /"list" must be a boolean/);
+  // PROTOCOL plane: an unknown method is a -32601 JSON-RPC error frame (never
+  // an isError tool result), and the server keeps serving afterwards.
+  await assert.rejects(
+    srv.request('prompts/list'),
+    (e) => e instanceof JsonRpcError && e.code === -32601
+  );
+  const pong = await srv.request('ping');
+  assert.deepEqual(pong, {});
+});

@@ -42,6 +42,68 @@
 //   2 -> isError result, errorKind 'usage-error'
 //   3 -> isError result, errorKind 'ffmpeg-failure'
 //   spawn failure / timeout / other -> isError result with errorKind.
+//
+// SPRINT 93-A SPEC CONFORMANCE (N53, MCP 2025-06-18)
+//   Every tool entry in tools/list carries, on top of the legacy
+//   name/description/inputSchema triple:
+//     - title: a short human-readable label (spec Tool.title).
+//     - annotations: { readOnlyHint, destructiveHint, openWorldHint } per the
+//       spec's ToolAnnotations semantics. readOnlyHint:true means EVERY mode of
+//       the tool only reads state (help/status/validate/silence/scenes/covers).
+//       destructiveHint:true means some mode can overwrite project state or
+//       files (all mutating tools; mixed-mode tools are annotated with their
+//       WORST mode - preset/recipe/marker/shorts read OR mutate, so they are
+//       NOT readOnly). openWorldHint:false everywhere: every tool rides the
+//       LOCAL headless CLI; nothing here reaches the network.
+//   ADDITIVE-ONLY CONTRACT (S93-A): the pre-existing tools' names,
+//   descriptions and inputSchemas are byte-stable; tests/mcp.test.mjs pins
+//   them (title/annotations are ADDITIVE metadata - the spec's Tool fields
+//   outside name/description/inputSchema - and never change tool behavior).
+//
+// ERROR TAXONOMY (two planes, deliberately distinct)
+//   PROTOCOL plane - JSON-RPC error frames (id null when the frame itself is
+//   unreadable):
+//     -32700 parse error      malformed JSON line (server keeps serving)
+//     -32600 invalid request  non-object frame / missing "method"
+//     -32601 method not found unknown method (e.g. prompts/list - this server
+//                             implements initialize/ping/tools.* only)
+//     -32602 invalid params   missing/non-string tool name, non-object args
+//     -32603 internal error   unexpected throw inside dispatch
+//   TOOL plane - tools/call results with isError:true whose text content is
+//   the CLI contract JSON {ok:false,command,error,errorKind,...}:
+//     invalid-arguments       schema/cross-field check failed BEFORE any CLI
+//                             spawn (no exitCode field - nothing executed)
+//     usage-error             CLI exited 2 (bad flag, unknown preset, ...)
+//     ffmpeg-failure          CLI exited 3 (render/analysis path)
+//     spawn                   the CLI child could not be started
+//     timeout                 CLI killed after TIMEOUT_MS/EXPORT_TIMEOUT_MS
+//     no-json                 CLI exited 0 but printed no parsable JSON
+//     cli-reported-failure    CLI exited 0 but the envelope said ok:false
+//     cli-failure             any other CLI exit code (exitCode + tails)
+//   Rule: protocol problems answer with an error frame; tool-execution
+//   problems answer with an isError result so the agent can read the CLI's
+//   own message. New tools must keep this taxonomy exactly.
+//
+// S93-A DEFERRED SURFACES (documented judgment calls - the CLI has NO commands
+// to ride; see docs/product/ROADMAP-S93-100.md §Sprint 93 / signals N54-N56):
+//   - macro (record start/stop/play/list): macro.js is renderer-side; the CLI
+//     exposes no macro commands. Deferred until a CLI/store macro surface exists.
+//   - queue/batch ops (enqueue/status): the P7 batch surface (batch.js /
+//     batchRender.js / chain.js / projectTemplate.js) is renderer-side; the CLI
+//     only EMITS shorts export job specs (legacy shorts --export-queue) - queue
+//     execution is GUI-side by design. Deferred.
+//   - library-aware preset apply (looks / grade-recipes / text-templates /
+//     text-presets / chains): the CLI's preset command is FORMAT presets only
+//     and no library command exists; the engine half lands with S97-A
+//     (presetio.js). Deferred until the CLI exposes a library surface.
+//   - report reads (health/scale/memory/startup sessions): renderer app.js
+//     state; the headless CLI cannot read them (the app may not even run).
+//     Deferred - the S93-B panel reads them via the app's dev hooks.
+//     status/validate remain the headless project-health proxies.
+//   - resources primitive (resources/list|read): this server does not
+//     implement it, and the legacy test suite pins unknown-method -32601 for
+//     resources/list; adding the primitive would break the additive-only pin.
+//     Tools-only + documented (project summaries ride the legacy status tool).
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import nodePath from 'node:path';
@@ -647,8 +709,48 @@ const TOOLS = [
 
 const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
 
+// ---------- S93-A: spec annotations (N53, MCP 2025-06-18) ----------
+// title + ToolAnnotations, derived once from the catalogue (never per-call).
+// READ_ONLY_TOOLS = tools whose EVERY mode only reads state; everything else
+// has at least one mutating mode and gets the worst-mode annotation (see the
+// header). openWorldHint:false across the board - all tools ride the local CLI.
+const READ_ONLY_TOOLS = new Set(['help', 'status', 'validate', 'silence', 'scenes', 'covers']);
+const TOOL_TITLES = {
+  help: 'CLI help',
+  new: 'New project',
+  status: 'Project status',
+  validate: 'Validate project',
+  import: 'Import media',
+  add: 'Add clip',
+  preset: 'Format preset',
+  marker: 'Timeline markers',
+  brand: 'Brand watermark',
+  mix: 'Audio mix',
+  silence: 'Silence analysis',
+  autocut: 'Auto-cut silences',
+  'transcript-clean': 'Transcript cleanup',
+  scenes: 'Scene detection',
+  montage: 'Montage builder',
+  shorts: 'Shorts planner',
+  export: 'Export render',
+  recipe: 'Automation recipe',
+  'feedback-import': 'Import review feedback',
+  covers: 'Cover plans'
+};
+for (const tool of TOOLS) {
+  tool.title = TOOL_TITLES[tool.name] || tool.name;
+  const readOnly = READ_ONLY_TOOLS.has(tool.name);
+  tool.annotations = { readOnlyHint: readOnly, destructiveHint: !readOnly, openWorldHint: false };
+}
+
 function publicTool(tool) {
-  return { name: tool.name, description: tool.description, inputSchema: tool.inputSchema };
+  return {
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema,
+    title: tool.title,
+    annotations: tool.annotations
+  };
 }
 
 // ---------- argv building ----------
@@ -843,7 +945,13 @@ function handleInitialize(params) {
       '(deliverables - never project state), replay canned edits with recipe (its ops include ' +
       'filler-clean, shorts-materialize, cover-generate and broll-suggest), and render with export ' +
       '(a real, minutes-long render - no dry run). ' +
-      'Tool results are the CLI\'s JSON contract: {ok,command,data} or {ok:false,command,error,warnings}.'
+      'Tool results are the CLI\'s JSON contract: {ok,command,data} or {ok:false,command,error,warnings}. ' +
+       'Spec annotations (MCP 2025-06-18): every tool carries a title plus readOnlyHint/destructiveHint; ' +
+       'mixed-mode tools (preset/recipe/marker/shorts) are annotated with their WORST mode, so a tool ' +
+       'without readOnlyHint=true may still write project state. Library surfaces (looks, grade recipes, ' +
+       'text templates/presets, chains), macro recording, queue/batch execution and health/memory/' +
+       'startup reports are GUI-side only - the CLI has no headless commands for them; status/validate ' +
+       'are the headless project-health proxies.'
   };
 }
 
