@@ -23172,6 +23172,9 @@ function renderProxyPolicyPlan(announce) {
   const warnHost = $('ppx-warnings');
   ppxRenderThresholds();
   if (!host) return null;
+  // S91 audit fix (SR): the plan rows ride the house list semantics (the
+  // S83 tt/tp browser-row pattern) - one list item per source row
+  host.setAttribute('role', 'list');
   const sources = ppxSources();
   const opts = ppxPlanOpts();
   const plan = planProxyBatch(sources, opts); // plan-only: the engine never executes
@@ -23191,6 +23194,7 @@ function renderProxyPolicyPlan(announce) {
       const rec = recommendProxy(src, opts); // the engine's per-source API
       const row = document.createElement('div');
       row.className = 'ppx-row';
+      row.setAttribute('role', 'listitem'); // S91: one list item per source row
       const name = document.createElement('span');
       name.className = 'ppx-name';
       name.textContent = src.name || src.path || '?';
@@ -23893,6 +23897,10 @@ function buildStartupBlock() {
   };
   const headRow = document.createElement('div');
   headRow.className = 'stu-tr stu-th';
+  // S91 audit fix (SR): the block is role="list" - every table row (head +
+  // phases) rides the list semantics so assistive tech announces one item per
+  // phase instead of dropping the un-roled divs out of the list walk
+  headRow.setAttribute('role', 'listitem');
   headRow.append(mkTd(t('startup.table.phase'), 'stu-td'), mkTd(t('startup.table.duration'), 'stu-td'), mkTd(t('startup.table.status'), 'stu-td'));
   table.appendChild(headRow);
   const byPhase = new Map(ledger.phases.map((e) => [e.phase, e]));
@@ -23901,6 +23909,7 @@ function buildStartupBlock() {
     if (!e) continue; // not recorded in this session's feed (yet)
     const row = document.createElement('div');
     row.className = 'stu-tr';
+    row.setAttribute('role', 'listitem'); // S91: one list item per phase row
     row.append(
       mkTd(stPhaseLabel(p.id), 'stu-td'),
       mkTd(`${e.durationMs.toFixed(1)} ms`, 'stu-td stu-td-ms'),
@@ -24207,6 +24216,9 @@ function buildMemBlock() {
   }), null);
   const bar = document.createElement('div');
   bar.className = 'mem-bar';
+  // S91 audit fix (SR): the bar is a decorative paint of the budget row's own
+  // text (used/cap/pct) - aria-hidden so screen readers announce the row once
+  bar.setAttribute('aria-hidden', 'true');
   const fill = document.createElement('div');
   fill.className = 'mem-bar-fill';
   fill.style.width = (Math.max(0, Math.min(100, ratio * 100))) + '%';
@@ -24290,9 +24302,19 @@ function renderMemSection(host) {
   if (!host) return;
   const block = buildMemBlock();
   if (!block) return;
+  // S91 audit fix (keyboard): the refresh REPLACES the block - if focus sat on
+  // the old trim button when a store 'change' landed (autosave etc.), hand it
+  // back to the NEW button so focus never falls to <body> (the S83 hand-back
+  // stance). The post-confirm path has its own rAF hand-back in
+  // memTrimConfirmApply (the modal close runs before this).
+  const hadTrimFocus = document.activeElement && document.activeElement.id === 'mem-trim-btn';
   if (memSectionEl && memSectionEl.parentNode === host) host.replaceChild(block, memSectionEl);
   else host.appendChild(block);
   memSectionEl = block;
+  if (hadTrimFocus) {
+    const btn = block.querySelector('#mem-trim-btn');
+    if (btn) { try { btn.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ } }
+  }
 }
 
 // memRefreshSection() - replace the block in place (no-op when the block is
@@ -24439,6 +24461,17 @@ function memTrimConfirmApply() {
     toast(t('mem.trim.noop'), 'info');
   }
   memRefreshSection();
+  // S91 audit fix (keyboard): the refresh REPLACED the trim button - the old
+  // element the S19-B stack recorded as restoreTo is now detached, so the
+  // close-sweep would land focus on the health dialog's first control instead
+  // of this action's own trigger. Hand focus back to the NEW trim button one
+  // frame later (the MutationObserver restore runs before rAF; the S83
+  // tt/tp row-apply hand-back stance).
+  requestAnimationFrame(() => {
+    const btn = memSectionEl && memSectionEl.querySelector('#mem-trim-btn');
+    if (!btn) return; // the block never rendered (no project): nothing to hand back to
+    try { btn.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
+  });
 }
 
 // ---------- the ?dev=1 automation seams ----------
@@ -24584,9 +24617,13 @@ function renderPreviewCacheStats() {
     [t('pvc.stats.entries'), s ? String(s.entryCount) : '0']
   ];
   host.innerHTML = '';
+  // S91 audit fix (SR): the readout rows ride the house list semantics (the
+  // S83 tt/tp pattern) - one list item per stat row
+  host.setAttribute('role', 'list');
   for (const [k, v] of rows) {
     const row = document.createElement('div');
     row.className = 'pvc-row';
+    row.setAttribute('role', 'listitem'); // S91: one list item per stat row
     const ks = document.createElement('span');
     ks.className = 'pvc-k';
     ks.textContent = k;

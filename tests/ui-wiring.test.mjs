@@ -11349,3 +11349,121 @@ test('S90-B: the README feature stack leads with the lane-navigation bullet', ()
   const proxyIdx = readme.indexOf('- **💧 Proxy policy (S89-B)**');
   assert.ok(proxyIdx > 0 && idx < proxyIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 91 (task-154) - phase-11 polish + a11y/i18n audit round 8:
+// APPEND-only audit pins (the S83 pattern). No pre-existing pin was
+// edited; every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+test('S91: the trim action hands focus back across the section refresh (the S83 hand-back stance, the S19-B stack)', () => {
+  // the post-confirm path: the refresh REPLACED the trim button (the S19-B
+  // restoreTo target detaches) - the rAF hand-back lands focus on the NEW
+  // button AFTER the MutationObserver close-sweep runs
+  assert.match(appJs, /requestAnimationFrame\(\(\) => \{\r?\n\s*const btn = memSectionEl && memSectionEl\.querySelector\('#mem-trim-btn'\);/);
+  // the store-change path: focus sitting on the old trim button survives the
+  // replaceChild refresh (autosave can land mid-focus)
+  assert.match(appJs, /const hadTrimFocus = document\.activeElement && document\.activeElement\.id === 'mem-trim-btn';/);
+  assert.match(appJs, /if \(hadTrimFocus\) \{\r?\n\s*const btn = block\.querySelector\('#mem-trim-btn'\);/);
+  // the confirm modal keeps its S19-B adoption pins untouched: cancel takes
+  // autofocus, Escape closes THIS dialog (root handler), the wireKeys sweep
+  // stays belt-and-braces
+  assert.match(appJs, /cancelBtn\.setAttribute\('data-autofocus', ''\); \/\/ safe default: cancel takes focus/);
+  assert.match(appJs, /if \(memTrimDlg && !memTrimDlg\.root\.classList\.contains\('hidden'\)\) closeMemTrimConfirm\(\);/);
+});
+
+test('S91: the phase-11 readout semantics ride the house list/img stance (bar hidden, rows listed, canvas imaged)', () => {
+  // the mem budget bar is decorative paint of the budget row's own text
+  assert.match(appJs, /bar\.setAttribute\('aria-hidden', 'true'\);/);
+  // the startup phase table rows ride the block's role="list" semantics
+  assert.match(appJs, /headRow\.setAttribute\('role', 'listitem'\);/);
+  assert.match(appJs, /row\.setAttribute\('role', 'listitem'\); \/\/ S91: one list item per phase row/);
+  // the proxy plan rows + the cache stats rows ride list semantics too
+  // (scoped to the phase-11 slices - the pattern rides elsewhere app-wide)
+  const s91P11 = appJs.slice(appJs.indexOf('// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------'),
+    appJs.indexOf('// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------'));
+  assert.equal((s91P11.match(/host\.setAttribute\('role', 'list'\);/g) || []).length, 2,
+    'the ppx plan host + the pvc stats host both ride role="list"');
+  assert.equal((s91P11.match(/row\.setAttribute\('role', 'listitem'\); \/\/ S91: one list item per/g) || []).length, 3,
+    'the ppx + pvc + stu rows all ride role="listitem" (the S91-tagged lines)');
+  // the mini-map canvas reaches assistive tech as an image (the kt-card
+  // canvas precedent) with the translated lane.minimap.aria label
+  assert.match(html, /<canvas id="lane-minimap-canvas" class="lane-minimap" role="img" data-i18n-aria="lane\.minimap\.aria" aria-label="Timeline overview"><\/canvas>/);
+});
+
+test('S91: the zh terminology unification stands (one panel term, the house cue term) and the coverage bar holds', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  // the Studio panel keeps ONE zh term across the phase-11 help rows (the
+  // house 工作室面板 stance) + the house card .keys shape (→ separator)
+  assert.equal(zh['help.row.cache'], '⚡ 预览缓存 —— 预览的内存帧缓存（工作室面板）');
+  assert.equal(zh['help.row.cache.keys'], '工作室面板 → ⚡ 预览缓存');
+  assert.equal(zh['help.row.proxy-policy.keys'], '工作室面板 → 💧 代理策略');
+  for (const k of ['help.row.cache', 'help.row.proxy-policy']) {
+    assert.ok(zh[k].includes('工作室面板'), `${k} names the panel the house way`);
+    assert.ok(!/工作区面板|Studio 面板/.test(zh[k]), `${k} carries no stray panel term`);
+  }
+  // cue = 字幕 house-wide: the word-timings heavy line keeps the term (线索
+  // was the machine-translation smell for "cue")
+  assert.ok(!zh['mem.signal.words.heavy'].includes('线索'), 'cues keep the house 字幕 term');
+  assert.ok(zh['mem.signal.words.heavy'].includes('字幕'), 'the heavy-cue line names 字幕');
+  // the fixed values carry no straight quotes / sprint tokens (the house stance)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  for (const k of ['help.row.cache', 'help.row.cache.keys', 'help.row.proxy-policy',
+    'help.row.proxy-policy.keys', 'mem.signal.words.heavy', 'mem.value.depthloss', 'ppx.hint']) {
+    assert.ok(!zh[k].includes(SQ), `straight quote in ${k}`);
+    assert.ok(!tokenRe.test(zh[k]), `sprint token in ${k}`);
+  }
+  // the coverage bar stands at 100% after the audit round (the S83 re-assert)
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.equal(rep.translated + rep.missing.length, rep.total);
+  assert.ok(rep.total >= 3430, `the phase-11 catalog stands at ${rep.total} keys`);
+});
+
+test('S91: the census bands + hook adjacency survive the audit round unchanged (the S75 lesson)', () => {
+  // the S91 edits ride the section RENDER paths only (focus hand-back +
+  // aria/list semantics) - no setClipProp/pushHistory site moved, no marker
+  // string moved, no hook line moved. This is the census re-run the audit
+  // report carries (the S83 golden-census mirror).
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M81 = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const M80 = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const M78 = '// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------';
+  const M79 = '// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------';
+  const M77 = '// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s81 = appJs.indexOf(M81);
+  const s80 = appJs.indexOf(M80);
+  const s78 = appJs.indexOf(M78);
+  const s79 = appJs.indexOf(M79);
+  const s77 = appJs.indexOf(M77);
+  const s69 = appJs.indexOf('// ---------- Sprint 69B (task-119): Color Scopes GUI ----------');
+  const s71 = appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------');
+  assert.ok([s82, s81, s80, s78, s79, s77, s69, s71].every((i) => i > 0), 'every marker still exists');
+  assert.ok(s82 < s81 && s81 < s80 && s80 < s78 && s78 < s79 && s79 < s77 && s77 < s69 && s69 < s71,
+    'the marker order stands');
+  const census = (a, b) => (strip(appJs.slice(a, b)).match(/setClipProp\(/g) || []).length;
+  assert.equal(census(s82, s81), 1, 'S82B -> S81B band = 1 (unchanged)');
+  assert.equal(census(s81, s80), 1, 'S81B -> S80B band = 1 (unchanged)');
+  assert.equal(census(s80, s78), 1, 'S80B -> S78B band = 1 (unchanged)');
+  assert.equal(census(s78, s77), 1, 'S78B -> S77B band = 1 (unchanged)');
+  assert.equal(census(s77, s69), 2, 'S77B -> S69B band = 2 (unchanged)');
+  assert.equal(census(s71, appJs.length), 2, 'S71B -> EOF = 2 (unchanged)');
+  // the phase-11 sections stay write-free (the S85-B..S90-B section pins
+  // re-assert the zero-site discipline on the SAME markers)
+  const s85 = appJs.indexOf('// ---------- Sprint 85B (task-148): Scale Reporting in the Project-Health Dialog ----------');
+  const s90 = appJs.indexOf('// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------');
+  assert.ok(s85 > 0 && s90 > s85, 'the phase-11 markers stand');
+  const p11Code = strip(appJs.slice(s90, appJs.indexOf('// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------', s90)));
+  assert.equal((p11Code.match(/setClipProp\(/g) || []).length, 0, 'the S90B..S82B span (S90B/S89B/S88B/S87B/S86B sections) carries ZERO setClipProp');
+  assert.equal((p11Code.match(/pushHistory\(/g) || []).length, 0, 'the same span carries ZERO pushHistory');
+  // the hook adjacency spans stay within their pins (the S89-B/S90-B budgets)
+  assert.match(appJs, /tlySetLayoutNow[\s\S]{0,3000}?getLaneSession/);
+  assert.match(appJs, /getLaneSession[\s\S]{0,1500}?getProxyPolicySession/);
+  assert.match(appJs, /getProxyPolicySession[\s\S]{0,2000}?getStartupLedger/);
+  assert.match(appJs, /getStartupLedger[\s\S]{0,1000}?getMemorySession/);
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/); // the last key stays last
+});

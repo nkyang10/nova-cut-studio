@@ -2040,8 +2040,11 @@
     </div>
     <!-- Sprint 90B (task-153): the lane mini-map strip - the S90-A engine's viewport model
          painted as an overview band on the panel's bottom edge (drag to scroll, click to
-         seek). The paint rides timeline.js's draw path; the strip is a pointer surface. -->
-    <canvas id="lane-minimap-canvas" class="lane-minimap" data-i18n-aria="lane.minimap.aria" aria-label="Timeline overview"></canvas>
+         seek). The paint rides timeline.js's draw path; the strip is a pointer surface.
+         S91 audit fix (SR): role="img" so the translated aria-label actually reaches
+         assistive tech (the kt-card canvas precedent) - the keyboard route to the same
+         information is the [ / ] clip nav + the timeline scroll. -->
+    <canvas id="lane-minimap-canvas" class="lane-minimap" role="img" data-i18n-aria="lane.minimap.aria" aria-label="Timeline overview"></canvas>
   </footer>
 
   <!-- ======= STATUS BAR ======= -->
