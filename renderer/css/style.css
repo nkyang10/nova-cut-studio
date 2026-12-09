@@ -74,7 +74,16 @@
   --butter: #FFC94D;
   --ink: #4A3B52;
   --ink-soft: #6B5A75;
-  --muted: #8A7B93;
+  /* S46 (task-84, pays down the S43 deferral #3): --muted darkened
+     #8A7B93 -> #74667C - LIGHTNESS only, the Sugar Studio hue survives
+     (H 277.5, S 10%, L 52.9% -> 44.3%). --nc-text-muted rides the hints /
+     empty-states / durations / counts on EVERY sprint surface: it measured
+     3.57:1 on the blush-50 rows+chips (kf-chip, eq/sc/sfx/ac/dk/pacing rows,
+     fm-badge.none) and 3.94:1 on white/panel - AA needs 4.5. After:
+     blush-50 4.84, white+panel 5.34, cream 5.07. --ink-soft (5.30-6.28) and
+     --ink (8.69-10.30) already held AA on every real surface - untouched.
+     ui-wiring.test.mjs pins the recomputed ratios + the hue lock. */
+  --muted: #74667C;
   --line: #FFE1EF;
   --line-strong: #FFC9DE;
   --shadow-sm: 0 3px 10px rgba(255, 92, 147, .10);

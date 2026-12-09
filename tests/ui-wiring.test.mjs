@@ -1963,3 +1963,143 @@ test('S43: zh-CN naturalness - house quote style, no sprint tokens, product Chin
   // S19-A baseline pin (pct === 100) in i18n.test.mjs still holds
   assert.equal(I18N.coverageReport().pct, 100);
 });
+
+/* -------------------------------------------------------------------- S46
+   Muted-token contrast sprint (task-84, pays down the S43 deferral #3 - the
+   house-wide muted text token). Audit: --nc-text-muted (--muted) rides the
+   hints / empty-states / durations / counts on EVERY sprint surface; it
+   measured 3.57:1 on the blush-50 rows+chips (kf-chip, eq/sc/sfx/ac/dk/
+   pacing rows, fm-badge.none) and 3.94:1 on white/panel - AA needs 4.5.
+   S46 darkened --muted LIGHTNESS-only (#8A7B93 -> #74667C, H 277.5 / S 10%
+   preserved). These pins recompute the ratios from the shipped CSS (the S43
+   pattern): resolve the var() chain through :root (first definition in file
+   order wins = the default theme; prefers-contrast: more re-points later),
+   blend the translucent surfaces over what is under them, assert AA. */
+test('S46: contrast - the muted text tier holds WCAG AA on every real surface it rides', () => {
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex6 = (h) => {
+    const s = h.trim();
+    const x = s.length === 4 ? '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3] : s;
+    return [parseInt(x.slice(1, 3), 16), parseInt(x.slice(3, 5), 16), parseInt(x.slice(5, 7), 16)];
+  };
+  const blend = (fg, alpha, bg) => fg.map((c, i) => Math.round(c * alpha + bg[i] * (1 - alpha)));
+  // var() resolution through the :root token chain (S43 pattern - the first
+  // definition in file order wins, which is the default theme)
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined in :root`);
+    return resolve(m[1]);
+  };
+  const ruleOf = (sel) => {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    return rule[1];
+  };
+  // rgba() parse that copes with both .9 and .10 alpha spellings
+  const rgbaOf = (v) => {
+    const m = v.match(/rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+    assert.ok(m, `expected an rgba() value, got: ${v}`);
+    const aStr = m[4];
+    return { rgb: [+m[1], +m[2], +m[3]], alpha: aStr.startsWith('.') ? parseFloat('0' + aStr) : parseFloat(aStr) };
+  };
+
+  // ---- the four REAL surfaces the muted tier rides (house-wide audit) ----
+  const WHITE = hex6(resolve('var(--nc-surface)'));   // cards / panels / dialogs / chips
+  const CREAM = hex6(resolve('var(--cream)'));        // page bg - #timeline-scroll rides it directly
+  const BLUSH = hex6(resolve('var(--blush-50)'));     // rows + chips - the worst case
+  const panel = rgbaOf(resolve('var(--nc-panel)'));   // rgba(255,255,255,.96) over cream
+  const PANEL = blend(panel.rgb, panel.alpha, CREAM);
+  const surfaces = [['surface', WHITE], ['cream', CREAM], ['blush-50', BLUSH], ['panel', PANEL]];
+
+  // ---- token level: every text tier clears AA on every real surface ----
+  // (--ink-soft 5.30-6.28 and --ink 8.69-10.30 already held AA - untouched
+  // by S46; this loop is what keeps them honest.)
+  for (const [name, tok] of [['--nc-text', '--nc-text'], ['--nc-text-soft', '--nc-text-soft'], ['--nc-text-muted', '--nc-text-muted']]) {
+    const fg = hex6(resolve('var(' + tok + ')'));
+    for (const [sname, bg] of surfaces) {
+      const r = ratio(fg, bg);
+      assert.ok(r >= 4.5, `${name} vs ${sname} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+    }
+  }
+
+  // ---- selector pins: muted ink on its declared backgrounds ----
+  const colorOf = (sel) => {
+    const m = ruleOf(sel).match(/color:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a color`);
+    return hex6(resolve(m[1]));
+  };
+  const bgHexOf = (sel) => {
+    const m = ruleOf(sel).match(/background:\s*([^;]+);/);
+    assert.ok(m, `${sel} must declare a background`);
+    return hex6(resolve(m[1]));
+  };
+  for (const sel of ['.fm-badge.none', '.tpl-kind']) {
+    const r = ratio(colorOf(sel), bgHexOf(sel));
+    assert.ok(r >= 4.5, `${sel} ink vs declared bg = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // muted ink riding a blush-50 row/chip - the ink lives on the child rule,
+  // the background on the container rule (the cross-rule pairing S43 could
+  // not see). Worst variant wins: eq-row default is blush (rendering/
+  // interrupted are surface), pacing-sugg rows zebra blush/white.
+  const rowPairs = [
+    ['.kf-chip-v', '.kf-chip'],
+    ['.eq-meta', '.eq-row'],
+    ['.sc-broll-sub', '.sc-broll-row'],
+    ['.sfx-dur', '.sfx-row'],
+    ['.pacing-sugg-reason', '.pacing-sugg-row'],
+    ['.dk-c-clips', '.dk-row']
+  ];
+  for (const [inkSel, bgSel] of rowPairs) {
+    const r = ratio(colorOf(inkSel), bgHexOf(bgSel));
+    assert.ok(r >= 4.5, `${inkSel} ink on ${bgSel} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // the empty-timeline state rides #timeline-scroll DIRECTLY (var(--nc-bg)
+  // cream, not a white panel) - the cream surface must hold muted ink
+  assert.match(ruleOf('#timeline-scroll'), /background:\s*var\(--nc-bg\)/,
+    '#timeline-scroll must keep riding --nc-bg (the cream pin below depends on it)');
+  const rTimeline = ratio(colorOf('.timeline-empty span'), CREAM);
+  assert.ok(rTimeline >= 4.5, `.timeline-empty span vs cream = ${rTimeline.toFixed(2)} < 4.5 (WCAG AA)`);
+
+  // ---- soft tier on gradient / translucent surfaces (worst gradient stop) ----
+  const gradientStops = (sel) => {
+    const m = ruleOf(sel).match(/background:\s*linear-gradient\(([^;]*)\)/);
+    assert.ok(m, `${sel} must declare a linear-gradient background`);
+    return m[1].split(',').slice(1).map(s => hex6(resolve(s.trim()))); // drop the angle
+  };
+  for (const sel of ['.export-summary', '.help-tip', '.recovery-bar']) {
+    for (const stop of gradientStops(sel)) {
+      const r = ratio(colorOf(sel), stop);
+      assert.ok(r >= 4.5, `${sel} soft ink vs gradient stop rgb(${stop.join(',')}) = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+    }
+  }
+  // #statusbar: rgba(255,255,255,.9) over the cream page
+  const sb = rgbaOf(ruleOf('#statusbar').match(/background:\s*([^;]+);/)[1]);
+  const rStatus = ratio(colorOf('#statusbar'), blend(sb.rgb, sb.alpha, CREAM));
+  assert.ok(rStatus >= 4.5, `#statusbar ink vs wash-on-cream = ${rStatus.toFixed(2)} < 4.5 (WCAG AA)`);
+
+  // ---- the high-contrast theme must keep re-pointing the muted tier ----
+  const hc = css.match(/@media \(prefers-contrast: more\) \{([\s\S]*?)\n\}/);
+  assert.ok(hc && /--nc-text-muted:\s*#[0-9A-Fa-f]{6};/.test(hc[1]),
+    'prefers-contrast: more must re-point --nc-text-muted (the S19-B stance)');
+
+  // ---- S46 stance locks: hue survives, tiers stay ordered ----
+  // lightness-only fix: the Sugar Studio hue (H 277.5) must not drift
+  const mutedRgb = hex6(resolve('var(--muted)'));
+  const d = Math.max(...mutedRgb) - Math.min(...mutedRgb);
+  let hue = 0;
+  if (d && mutedRgb[2] === Math.max(...mutedRgb)) hue = 60 * ((mutedRgb[0] - mutedRgb[1]) / d + 4); // blue-max branch
+  assert.ok(Math.abs(hue - 277.5) <= 3, `--muted hue drifted to ${hue.toFixed(1)}deg - S46 adjusted LIGHTNESS only`);
+  // tier order on white: ink darkest, then soft, then muted lightest
+  const rw = (tok) => ratio(hex6(resolve(tok)), WHITE);
+  assert.ok(rw('var(--nc-text)') > rw('var(--nc-text-soft)') && rw('var(--nc-text-soft)') > rw('var(--nc-text-muted)'),
+    'the text tiers must stay ordered ink > soft > muted (contrast, not inversion)');
+});
