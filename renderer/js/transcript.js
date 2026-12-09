@@ -22,6 +22,11 @@
 //   planFillerCuts()         fillers -> merged/padded cut regions -> the same
 //                            op/shift planner as deleteWordRange.
 //   summarizeTranscript()    model counters.
+//   S22 GUI session helpers (task-50, appended below): planRemovedClipIds()
+//   (model clips the plan carries no ops for = fully consumed -> the store
+//   applier deletes them), clampSelectionRange() (drag/shift-click selection
+//   normalization) and computeChipWindow() (the virtualized chip-flow window
+//   math - N20: 10k-word transcripts scroll without lag).
 //
 // Clip semantics mirror store.js / autocut.js / multicam.js:
 //   clip.start / clip.duration  -> TIMELINE seconds
@@ -662,4 +667,106 @@ export function summarizeTranscript(model, fillers) {
     out.fillerCount = Array.isArray(fillers) ? fillers.length : 0;
   }
   return out;
+}
+
+// =====================================================================
+// Sprint 22 (task-50): Transcript Editing GUI session helpers. PURE, DOM-free
+// and dependency-free - the panel in app.js drives them, and the hermetic
+// test suite pins them. The store applier (store.js applyTranscriptPlan) and
+// the virtualized chip renderer consume these; nothing here touches the DOM.
+// =====================================================================
+
+// ---------- 7. planRemovedClipIds ----------
+// The transcript planner emits an identity op for EVERY clip it knows about
+// except the ones the cut regions consume entirely (those emit no ops - see
+// planSpansCuts). The CLI applier deletes exactly those clips; the GUI store
+// applier takes them as an explicit removedClipIds list. This helper derives
+// it: the clipIds of model.clips that the plan carries NO ops for.
+//
+//   planRemovedClipIds(model, plan) -> [clipId, ...] (model order, deduped)
+//
+// A plan with ops for every clip yields []. Junk models/plans yield []. PURE.
+export function planRemovedClipIds(model, plan) {
+  const out = [];
+  const seen = new Set();
+  const opIds = new Set();
+  for (const op of (plan && Array.isArray(plan.ops) ? plan.ops : [])) {
+    if (op && typeof op.clipId === 'string' && op.clipId) opIds.add(op.clipId);
+  }
+  for (const c of (model && Array.isArray(model.clips) ? model.clips : [])) {
+    if (!c || typeof c.clipId !== 'string' || !c.clipId) continue;
+    if (opIds.has(c.clipId) || seen.has(c.clipId)) continue;
+    seen.add(c.clipId);
+    out.push(c.clipId);
+  }
+  return out;
+}
+
+// ---------- 8. clampSelectionRange ----------
+// Normalize a word-selection range (drag or shift-click) into an inclusive,
+// ordered, in-bounds pair. from > to swaps (dragging right-to-left); junk
+// inputs fall back to null; bounds are [0, total - 1]. PURE.
+//
+//   clampSelectionRange(from, to, total) -> { from, to } | null
+export function clampSelectionRange(from, to, total) {
+  const n = Number(total);
+  if (!Number.isInteger(n) || n <= 0) return null;
+  let a = Number.isInteger(from) ? from : 0;
+  let b = Number.isInteger(to) ? to : a;
+  if (a > b) { const t = a; a = b; b = t; }
+  a = clamp(a, 0, n - 1);
+  b = clamp(b, 0, n - 1);
+  return a <= b ? { from: a, to: b } : null;
+}
+
+// ---------- 9. computeChipWindow ----------
+// Virtualization math for the transcript chip flow (N20: a 10k-word document
+// must scroll without lag). The flow renders word chips in a flex-wrap block
+// whose height is ESTIMATED as words * pxPerWord, where pxPerWord (average
+// chip footprint in px, including wrapping share) is measured from the last
+// rendered window by the app and fed back in. This helper turns the scroll
+// state into the inclusive word-index window to render plus the geometry the
+// app applies:
+//
+//   computeChipWindow(totalWords, metrics = {
+//     pxPerWord,        // measured average px per word (>0); default below
+//     viewportHeight,   // scroll viewport height in px (>0); default below
+//     scrollTop,        // current scroll offset (clamped >= 0)
+//     overscanWords     // extra words rendered above/below (>=0 integer)
+//   })
+//   -> { from, to, offsetTop, totalHeight }
+//
+//   - from/to: inclusive word indices to render (0/-1 when the document is
+//     empty); always a valid, non-inverted window when totalWords > 0.
+//   - offsetTop: the window's top offset inside the full-height canvas
+//     (= from * pxPerWord), so the rendered chips stay under the cursor.
+//   - totalHeight: the canvas height (the scrollable extent).
+//   Junk metrics fall back to CHIP_WINDOW_DEFAULTS; nothing ever throws. PURE.
+export const CHIP_WINDOW_DEFAULTS = Object.freeze({
+  pxPerWord: 44,
+  viewportHeight: 320,
+  overscanWords: 120
+});
+
+export function computeChipWindow(totalWords, metrics = {}) {
+  const total = Number.isInteger(totalWords) && totalWords > 0 ? totalWords : 0;
+  if (!total) return { from: 0, to: -1, offsetTop: 0, totalHeight: 0 };
+  const m = isObj(metrics) ? metrics : {};
+  const pxPerWord = Number.isFinite(Number(m.pxPerWord)) && Number(m.pxPerWord) > 0
+    ? Number(m.pxPerWord) : CHIP_WINDOW_DEFAULTS.pxPerWord;
+  const viewportHeight = Number.isFinite(Number(m.viewportHeight)) && Number(m.viewportHeight) > 0
+    ? Number(m.viewportHeight) : CHIP_WINDOW_DEFAULTS.viewportHeight;
+  const overscan = Number.isInteger(m.overscanWords) && m.overscanWords >= 0
+    ? m.overscanWords : CHIP_WINDOW_DEFAULTS.overscanWords;
+  const scrollTop = Number.isFinite(Number(m.scrollTop)) && Number(m.scrollTop) > 0
+    ? Number(m.scrollTop) : 0;
+  const totalHeight = total * pxPerWord;
+  const visibleStart = scrollTop / pxPerWord;
+  const visibleEnd = (scrollTop + viewportHeight) / pxPerWord;
+  let from = Math.floor(visibleStart) - overscan;
+  let to = Math.ceil(visibleEnd) + overscan;
+  from = clamp(from, 0, total - 1);
+  to = clamp(to, 0, total - 1);
+  if (to < from) to = from; // never invert (overscan 0 + edge scroll positions)
+  return { from, to, offsetTop: from * pxPerWord, totalHeight };
 }

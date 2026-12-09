@@ -53,6 +53,8 @@
       <button id="btn-multicam" class="tbtn cute" data-i18n="toolbar.multicam" data-i18n-title="toolbar.multicam.title" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
       <button id="btn-covers" class="tbtn cute" data-i18n="toolbar.covers" data-i18n-title="toolbar.covers.title" title="Cover Studio — platform-sized thumbnails, safe-zone guide &amp; A/B test set">🖼 Covers</button>
       <button id="btn-review" class="tbtn cute" data-i18n="toolbar.review" data-i18n-title="toolbar.review.title" title="Review &amp; Feedback — time-stamped 💬 comments, annotated frame exports &amp; contact sheets">💬 Review</button>
+      <!-- Sprint 22: transcript editing (word chips, selection delete, filler cleanup) -->
+      <button id="btn-transcript" class="tbtn cute" data-i18n="toolbar.transcript" data-i18n-title="toolbar.transcript.title" title="Transcript editing — delete words, clean fillers (Ctrl+Shift+T)">📝 Transcript</button>
       <button id="btn-titlecard" class="tbtn cute" data-i18n="toolbar.titlecard" data-i18n-title="toolbar.titlecard.title" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
       <button id="btn-safe" class="tbtn icon" data-i18n-aria="toolbar.safe.aria" data-i18n-title="toolbar.safe.title" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
       <button id="btn-help" class="tbtn icon" data-i18n-aria="toolbar.help.aria" data-i18n-title="toolbar.help.title" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
@@ -639,6 +641,50 @@
     <div class="modal-actions">
       <button id="ac-cancel" class="tbtn" data-i18n="autocut.cancel">Cancel</button>
       <button id="ac-go" class="tbtn accent big" disabled data-i18n="autocut.apply">Apply cuts</button>
+    </div>
+  </div>
+</div>
+
+<!-- transcript editor (Sprint 22): word-chip transcript with click-to-seek,
+     drag/shift-click selection delete, filler highlight + cleanup. The chip
+     flow is virtualized (windowed rendering by scroll position) so 10k-word
+     transcripts scroll without lag; app.js drives the window math through
+     transcript.js computeChipWindow(). -->
+<div id="transcript-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="transcript.aria" aria-label="Transcript editor">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="transcript.title">Transcript 📝</span> <button id="tr-close" class="mini close" data-i18n-aria="transcript.close.aria" data-i18n-title="transcript.close.title" aria-label="Close transcript editor" title="Close (Esc)">✕</button></div>
+    <div class="modal-body tr-body">
+      <p class="mg-hint" data-i18n="transcript.hint">Click a word to seek the playhead to it — drag across words (or Shift+click a range) and delete it: the cut lands as ONE undo step with the timeline rippled. Filler detection runs locally.</p>
+      <div class="tr-toolbar">
+        <span id="tr-stats" class="tr-stats" aria-live="polite"></span>
+        <span class="tb-spacer"></span>
+        <label class="fld"><span data-i18n="transcript.lang"> Filler lists</span>
+          <select id="tr-lang" data-i18n-aria="transcript.lang.aria" data-i18n-title="transcript.lang.title" aria-label="Filler lists" title="Which built-in filler lists to match">
+            <option value="both" selected data-i18n="transcript.lang.both">Both EN + 中文</option>
+            <option value="en" data-i18n="transcript.lang.en">English</option>
+            <option value="zh" data-i18n="transcript.lang.zh">中文</option>
+          </select>
+        </label>
+        <label class="fld wide"><span data-i18n="transcript.custom"> Extra fillers (comma-separated)</span>
+          <input type="text" id="tr-custom" data-i18n-ph="transcript.custom.ph" data-i18n-aria="transcript.custom.aria" placeholder="e.g. basically, 就是说" aria-label="Extra filler words" spellcheck="false">
+        </label>
+        <label class="chk"><input type="checkbox" id="tr-highlight" checked> <span data-i18n="transcript.highlight">Highlight fillers</span></label>
+      </div>
+      <div id="tr-flow" class="tr-flow" tabindex="0" data-i18n-aria="transcript.flow.aria" aria-label="Transcript word chips — drag to select, click to seek">
+        <div id="tr-canvas" class="tr-canvas">
+          <div id="tr-window" class="tr-window"></div>
+        </div>
+        <div id="tr-empty" class="empty-state hidden">
+          <div class="empty-title" data-i18n="transcript.empty.title">No caption words yet</div>
+          <div class="empty-sub" data-i18n="transcript.empty.sub">Add cues in the Captions tab (or import .srt / .vtt) and the transcript appears here.</div>
+        </div>
+      </div>
+      <div id="tr-selinfo" class="tr-selinfo" aria-live="polite"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="tr-cancel" class="tbtn" data-i18n="transcript.cancel">Close</button>
+      <button id="tr-clean" class="tbtn" data-i18n="transcript.clean" data-i18n-title="transcript.clean.title" title="Detect fillers + long pauses and cut them out (one undo step)">🧹 Clean fillers</button>
+      <button id="tr-delete" class="tbtn accent big" disabled data-i18n="transcript.delete" data-i18n-title="transcript.delete.title" title="Delete the selected word range from the timeline (one undo step)">✂ Delete selection</button>
     </div>
   </div>
 </div>

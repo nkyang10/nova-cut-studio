@@ -447,3 +447,82 @@ test('summarizeTranscript: counts; fillerCount only when fillers are passed', ()
   assert.deepEqual(summarizeTranscript(m, []),
     { wordCount: 3, cueCount: 2, clipCount: 2, fillerCount: 0 });
 });
+// =====================================================================
+// Sprint 22 (task-50): the GUI session helpers appended to transcript.js -
+// planRemovedClipIds (the fully-consumed clips a plan deletes),
+// clampSelectionRange (drag/shift-click selection math) and
+// computeChipWindow (the virtualized chip-flow window math, N20). Pure +
+// hermetic like everything above; the DOM lives in app.js.
+// =====================================================================
+const { planRemovedClipIds, clampSelectionRange, computeChipWindow, CHIP_WINDOW_DEFAULTS } = T;
+
+test('planRemovedClipIds: the clips a plan carries no ops for are the removals', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 3, [
+    { word: 'um', start: 0.2, end: 0.6 }, { word: 'hello', start: 1, end: 1.4 }
+  ])] }));
+  // a plan that consumed c1 entirely and kept c2 (identity op)
+  assert.deepEqual(planRemovedClipIds(m, {
+    ops: [{ clipId: 'c2', start: 0, inPoint: 4, duration: 4 }],
+    shifts: []
+  }), ['c1']);
+  // a full-identity plan removes nothing
+  assert.deepEqual(planRemovedClipIds(m, {
+    ops: [
+      { clipId: 'c1', start: 0, inPoint: 0, duration: 6 },
+      { clipId: 'c2', start: 6, inPoint: 4, duration: 4 }
+    ],
+    shifts: []
+  }), []);
+  // dedupe + junk tolerance: never throws
+  assert.deepEqual(planRemovedClipIds(null, null), []);
+  assert.deepEqual(planRemovedClipIds(m, {}), ['c1', 'c2']);
+  assert.deepEqual(planRemovedClipIds(m, { ops: [{ clipId: 'c1' }, { clipId: 'c1' }] }), ['c2']);
+});
+
+test('planRemovedClipIds + deleteWordRange: a fully-consumed clip is reported for removal', () => {
+  const m = buildTranscriptModel(mkProject({ subtitles: [wordsCue('q1', 0, 6, [
+    { word: 'um', start: 0.2, end: 0.6 },
+    { word: 'so', start: 1, end: 1.4 },
+    { word: 'hello', start: 5.5, end: 5.9 }
+  ])] }));
+  // the span [0.2, 5.9] leaves fragments < minClipSec on both sides of c1 ->
+  // both are swallowed -> c1 is consumed entirely and c2 ripples to 0
+  const plan = deleteWordRange(m, { from: 0, to: 2 });
+  assert.equal(plan.cutCount, 1);
+  assert.equal(plan.removedSec, 6);
+  assert.deepEqual(planRemovedClipIds(m, plan), ['c1']);
+  assert.deepEqual(plan.ops, [{ clipId: 'c2', start: 0, inPoint: 4, duration: 4 }]);
+  assert.deepEqual(plan.shifts, [{ clipId: 'c2', start: 0 }]);
+});
+
+test('clampSelectionRange: swaps drags, clamps bounds, rejects junk totals', () => {
+  assert.deepEqual(clampSelectionRange(5, 2, 10), { from: 2, to: 5 });   // right-to-left drag swaps
+  assert.deepEqual(clampSelectionRange(-3, 99, 10), { from: 0, to: 9 }); // bounds clamp
+  assert.deepEqual(clampSelectionRange(4, 4, 10), { from: 4, to: 4 });   // single word
+  assert.equal(clampSelectionRange(1, 2, 0), null);  // empty document
+  assert.equal(clampSelectionRange(1, 2, -5), null); // junk total
+  assert.deepEqual(clampSelectionRange(1, 'x', 10), { from: 1, to: 1 }); // junk to falls back to from
+  assert.deepEqual(clampSelectionRange('x', 2, 10), { from: 0, to: 2 });
+});
+
+test('computeChipWindow: windows the viewport + overscan (N20 virtualization math)', () => {
+  // empty document
+  assert.deepEqual(computeChipWindow(0), { from: 0, to: -1, offsetTop: 0, totalHeight: 0 });
+  // 10k words @ 40px/word, 400px viewport, scrolled to word 100, overscan 50:
+  // visible words 100..110 -> window 50..160 (111 chips for 10000 words)
+  const w = computeChipWindow(10000, { pxPerWord: 40, viewportHeight: 400, scrollTop: 4000, overscanWords: 50 });
+  assert.deepEqual(w, { from: 50, to: 160, offsetTop: 50 * 40, totalHeight: 400000 });
+  assert.ok(w.to - w.from + 1 <= 200, 'the rendered window stays a tiny fraction of the document');
+  // far-end clamping: never inverts, stays in bounds
+  const end = computeChipWindow(100, { pxPerWord: 40, viewportHeight: 400, scrollTop: 1e6, overscanWords: 0 });
+  assert.equal(end.from, 99);
+  assert.equal(end.to, 99);
+  // junk metrics fall back to the documented defaults without throwing
+  const junk = computeChipWindow(500, { pxPerWord: -3, viewportHeight: 0, scrollTop: -100, overscanWords: 'x' });
+  assert.equal(junk.totalHeight, 500 * CHIP_WINDOW_DEFAULTS.pxPerWord);
+  assert.equal(junk.offsetTop, junk.from * CHIP_WINDOW_DEFAULTS.pxPerWord);
+  assert.ok(junk.from >= 0 && junk.to >= junk.from && junk.to <= 499);
+  // the window always covers the visible band (no blank scroll gaps)
+  const cover = computeChipWindow(1000, { pxPerWord: 40, viewportHeight: 400, scrollTop: 8000, overscanWords: 0 });
+  assert.ok(cover.from <= 200 && cover.to >= 210, JSON.stringify(cover));
+});

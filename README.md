@@ -126,6 +126,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 - Word-timed cues render **karaoke**: words highlight in sync with speech in the preview and burn in as ASS `\kf` karaoke on export; each timed cue shows a ⏱ chip (word count + spoken range) with a ✕ to clear the layer
 - Type `*keyword*` inside a cue for **emphasis** — highlighted words in the preview and burned into the export
 - **⬇ Export** downloads the whole cue list as **.srt** or **.vtt** (format select beside the button) — cues are sorted by start time, times are clamped to valid ranges and `*emphasis*` markup is preserved
+- **📝 Transcript editor** (`Ctrl+Shift+T`) — text-based editing on the word level: every caption word becomes a clickable chip (**click** seeks the playhead to it, **drag / Shift+click** selects a range); **✂ Delete selection** cuts the selected words out of the timeline as **one undo step** with ripple shifts, min-fragment merge and whole-clip removal (words outside every clip are marked as orphans and deleting them is a no-op). **🧹 Clean fillers** detects filler words (built-in EN/中文 lists + your own comma-separated extras, language picker included) and long pauses locally and cuts them in the same one-undo-step bulk pass; filler hits paint on the chips with a highlight toggle. The chip flow is **virtualized** (windowed rendering by scroll position), so even 10k-word transcripts scroll without lag. The same engine powers the headless `transcript-clean` CLI command
 - **One-click styles** (classic, bubble, bold, punchy, highlight, candy, clean) plus **pop / fade / slide-in animation**, sticker background colour and opacity, uppercase, outline, size and bottom margin
 - Captions **render live in the preview** and are **burned into the exported video** (with automatic word-wrap and typographic-safe text handling)
 
@@ -224,6 +225,7 @@ Create your first promo in six steps:
 | `Ctrl+Shift+D` | Scene cuts (markers / jump-cuts / B-roll) |
 | `Ctrl+Shift+H` | ⚡ Shorts Factory (score highlights, create short tracks) |
 | `Ctrl+T` | Title card |
+| `Ctrl+Shift+T` | Transcript editor (word-level delete & filler cleanup) |
 | `Ctrl+Shift+B` | Templates (intro / outro / hook / lower third) |
 | `M` | Add a marker at the playhead |
 | `Ctrl+Shift+G` | Toggle safe-zone guides |

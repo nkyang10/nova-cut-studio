@@ -1934,3 +1934,44 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .sg-row:hover { border-color: var(--blush-300); background: var(--nc-surface); }
 .sg-row .sc-broll-info { flex: 1 1 100%; min-width: 0; }
 .sg-pick { flex-shrink: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- transcript editor (Sprint 22, task-50) ----
+   Word-chip flow with virtualized (windowed) rendering: #tr-flow is the
+   scroll viewport, #tr-canvas carries the ESTIMATED full height (words *
+   measured px-per-word) and #tr-window is absolutely positioned at the
+   current window offset, so only the visible chips (+overscan) exist in the
+   DOM. Chips are real buttons: click seeks, drag/shift-click selects. */
+.tr-body { display: flex; flex-direction: column; gap: 10px; }
+.tr-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.tr-stats { font-size: 12px; font-weight: 700; color: var(--nc-text-soft); white-space: nowrap; }
+.tr-flow {
+  position: relative; height: 320px; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--nc-surface); border: 1.5px solid var(--nc-border);
+  border-radius: var(--r-sm); user-select: none; -webkit-user-select: none;
+  cursor: text;
+}
+.tr-canvas { position: relative; min-height: 100%; }
+.tr-window {
+  position: absolute; left: 0; right: 0; top: 0;
+  display: flex; flex-wrap: wrap; gap: 4px; align-content: flex-start;
+  padding: 10px;
+}
+.tr-chip {
+  border: 1.5px solid var(--nc-border); background: #fff; color: var(--nc-text);
+  border-radius: 8px; padding: 2px 8px; font-size: 13px; line-height: 1.55;
+  cursor: pointer; max-width: 220px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr-chip:hover { border-color: var(--blush-300); background: var(--blush-50); }
+.tr-chip.selected {
+  background: var(--blush-200); border-color: var(--nc-accent);
+  color: var(--nc-accent-deep); font-weight: 700;
+}
+.tr-chip.filler {
+  background: var(--butter-100); border-color: var(--butter-300, #E8C766);
+  color: #7A5B00;
+}
+.tr-chip.pause { border-style: dashed; border-color: var(--sky-300); background: var(--sky-100); color: #1F5E9E; }
+.tr-chip.orphan { opacity: 0.55; border-style: dashed; }
+.tr-selinfo { font-size: 12px; color: var(--nc-text-muted); min-height: 16px; }
+.tr-flow .empty-state { position: absolute; inset: 0; }

@@ -10,7 +10,7 @@ import {
   setProjectPreset, setProjectFormat, setProjectName,
   addMarker, updateMarker, setBrand, setMix, setTrackRole, setClipFit,
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
-  setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip,
+  setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, applyTranscriptPlan, splitClipAt, makeClip,
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
   addComment, removeComment, getCommentsAt, importReviewComments,
   setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword
@@ -20,6 +20,17 @@ import {
   attachWords, clearWords, hasWordTimings, sanitizeWordTimings
 } from './subtitles.js';
 import { tokenizeCue, estimateWordTimings, alignWordTimings, parseWordTimings } from './wordtiming.js';
+// Sprint 22 (task-50): the shipped Transcript Editing engine (S21-A) + the
+// GUI session helpers appended to it in S22 (planRemovedClipIds - the
+// fully-consumed clips a plan deletes; clampSelectionRange - drag/shift-click
+// selection math; computeChipWindow - the virtualized chip-flow window math).
+// Pure ESM (imports wordtiming.js + util.js only), so it runs in the
+// renderer, the headless CLI and the hermetic tests alike.
+import {
+  buildTranscriptModel, deleteWordRange, findFillerWords, planFillerCuts,
+  summarizeTranscript, normalizeFillerList, FILLER_WORDS,
+  planRemovedClipIds, clampSelectionRange, computeChipWindow
+} from './transcript.js';
 import { uid, clamp, fmtTC, fmtDur, download, FIT_MODES, TRANSITION_NAMES, TRANSITION_LIST } from './util.js';
 import {
   PROJECT_PRESETS, EXPORT_TARGETS, CAPTION_STYLES, CARD_STYLES, CARD_TEMPLATES,
@@ -7383,6 +7394,8 @@ function openHelp() {
       [t('help.row.safezone'), 'Ctrl + Shift + G'],
       [t('help.row.punchy'), t('help.row.punchy.keys')],
       [t('help.row.wordtiming'), t('help.row.wordtiming.keys')],
+      // Sprint 22: the transcript editor (word chips, selection delete, fillers)
+      [t('help.row.transcript'), t('help.row.transcript.keys')],
       [t('help.row.sfx'), t('help.row.sfx.keys')],
       [t('help.row.noise'), t('help.row.noise.keys')],
       [t('help.row.export'), 'Ctrl + E'],
@@ -7451,6 +7464,411 @@ function wireHelp() {
   $('help-close').addEventListener('click', () => $('help-modal').classList.add('hidden'));
 }
 
+// ---------- transcript editor (Sprint 22, task-50) ----------
+// PANEL-VS-DOCK DECISION (documented): this ships as a MODAL, not a fourth
+// left-dock tab. (1) The left panel is a fixed 3-tab skeleton (media /
+// captions / studio) that the S20-A tour + ui-wiring tests pin, and a 4th tab
+// would re-plumb switchTab() for a surface used in focused bursts. (2)
+// Transcript editing is a plan -> preview -> apply workflow exactly like Auto
+// Cut / Shorts, which are modals. (3) The chip flow wants the full modal
+// width for comfortable wrapping plus a tall virtualized viewport. The modal
+// root rides the S19-B focus manager (.modal root + .hidden toggle), Esc and
+// the toolbar button (Ctrl+Shift+T) open/close it like every other dialog.
+//
+// VIRTUALIZATION (N20): the chip flow renders only a WORD WINDOW around the
+// scroll position (transcript.js computeChipWindow). The canvas height and
+// the window offset ride a measured px-per-word average (EMA over rendered
+// windows), so a 10k-word document keeps a few hundred chips in the DOM no
+// matter where you scroll. Junk metrics fall back to the engine defaults.
+const TR_OVERSCAN_WORDS = 120;  // chips rendered above/below the viewport
+const TR_MIN_PAUSE_SEC = 0.4;   // pause-fallback threshold (engine default)
+
+const trSession = {
+  open: false,
+  model: null,        // buildTranscriptModel(state.project) - latest
+  detections: [],     // findFillerWords() over the locked-filtered plan model
+  fillerLangs: 'both', // 'both' | 'en' | 'zh' - filters the BUILT-IN lists
+  customFillers: '',  // raw comma-separated user fillers (any language)
+  highlight: true,
+  selection: null,    // { from, to } inclusive word indices
+  anchor: null,       // shift-click / drag anchor index
+  dragging: false,
+  pxPerWord: 0,       // measured average chip footprint (EMA); 0 = unmeasured
+  scrollRaf: 0
+};
+
+// The active filler list: the built-in lists for the picked language(s) +
+// the custom input. The language select filters ONLY the built-in lists -
+// custom fillers of any language always apply (findFillerWords is called
+// without a langs filter so the custom entries survive).
+function trFillerList() {
+  const langs = trSession.fillerLangs;
+  const base = langs === 'en' ? [...FILLER_WORDS.en]
+    : langs === 'zh' ? [...FILLER_WORDS.zh]
+    : [...FILLER_WORDS.en, ...FILLER_WORDS.zh];
+  const custom = normalizeFillerList(trSession.customFillers).fillers;
+  return [...base, ...custom];
+}
+
+// Locked-track policy mirrors the CLI transcript-clean applier: locked-track
+// clips drop out of the PLANNING model (no cuts planned there, no ripple
+// through them). Delete-selection REFUSES locked selections instead - its
+// range is index-based on the full model, so a locked clip inside the
+// selection would be cut (the multicam-apply refusal precedent governs).
+function trPlanModel(model) {
+  const lockedIds = new Set();
+  for (const tr of state.project.tracks) {
+    if (tr.locked) for (const c of tr.clips) lockedIds.add(c.id);
+  }
+  if (!lockedIds.size) return model;
+  return {
+    words: model.words.filter(w => w.clipId == null || !lockedIds.has(w.clipId)),
+    clips: model.clips.filter(c => !lockedIds.has(c.clipId)),
+    warnings: [...(model.warnings || [])]
+  };
+}
+
+function trComputeDetections() {
+  const model = trSession.model;
+  const fillers = trFillerList();
+  trSession.detections = (model && model.words.length && fillers.length)
+    ? findFillerWords(trPlanModel(model), { fillers, opts: { minPauseSec: TR_MIN_PAUSE_SEC } })
+    : [];
+}
+
+// word index -> 'filler' | 'pause' for the highlight toggle. Lexical
+// detections (confidence 1) paint every word they cover; pause detections
+// (confidence 0) BRACKET a gap, so they mark the word before it.
+function trMarkMap() {
+  const marks = new Map();
+  if (!trSession.highlight) return marks;
+  for (const d of trSession.detections) {
+    if (Number(d.confidence) > 0) {
+      for (let i = d.from; i <= d.to; i++) marks.set(i, 'filler');
+    } else {
+      marks.set(d.from, 'pause');
+    }
+  }
+  return marks;
+}
+
+function trRenderChips() {
+  const flow = $('tr-flow');
+  const canvas = $('tr-canvas');
+  const win = $('tr-window');
+  if (!flow || !canvas || !win) return;
+  const words = (trSession.model && trSession.model.words) || [];
+  const w = computeChipWindow(words.length, {
+    pxPerWord: trSession.pxPerWord > 0 ? trSession.pxPerWord : undefined,
+    viewportHeight: flow.clientHeight > 0 ? flow.clientHeight : undefined,
+    scrollTop: flow.scrollTop,
+    overscanWords: TR_OVERSCAN_WORDS
+  });
+  canvas.style.height = Math.max(0, w.totalHeight) + 'px';
+  win.style.top = w.offsetTop + 'px';
+  win.textContent = '';
+  if (w.to < w.from) return;
+  const marks = trMarkMap();
+  const sel = trSession.selection;
+  const frag = document.createDocumentFragment();
+  for (let i = w.from; i <= w.to; i++) {
+    const word = words[i];
+    if (!word) continue;
+    const el = document.createElement('button');
+    el.type = 'button';
+    el.className = 'tr-chip';
+    el.dataset.i = String(i);
+    el.textContent = word.word;
+    const mark = marks.get(i);
+    if (mark === 'filler') { el.classList.add('filler'); el.title = t('transcript.chip.filler'); }
+    else if (mark === 'pause') { el.classList.add('pause'); el.title = t('transcript.chip.pause'); }
+    if (word.clipId == null) {
+      // orphan word (its midpoint lies outside every clip): visually marked,
+      // deleting it is a documented no-op with a toast
+      el.classList.add('orphan');
+      el.title = t('transcript.chip.orphan');
+    }
+    if (sel && i >= sel.from && i <= sel.to) el.classList.add('selected');
+    frag.appendChild(el);
+  }
+  win.appendChild(frag);
+  // measure: feed the average chip footprint (px per word, wrapping included)
+  // back into the next window pass (EMA so one ragged window cannot jerk it)
+  const n = w.to - w.from + 1;
+  const h = win.offsetHeight;
+  if (n > 0 && h > 0) {
+    const sample = h / n;
+    trSession.pxPerWord = trSession.pxPerWord > 0
+      ? trSession.pxPerWord * 0.65 + sample * 0.35
+      : sample;
+  }
+}
+
+// Drag updates toggle classes on the live chips instead of rebuilding the
+// window DOM under the pointer (rebuilding would retarget mouseover).
+function trSyncSelectionClasses() {
+  const win = $('tr-window');
+  if (!win) return;
+  const sel = trSession.selection;
+  for (const el of win.querySelectorAll('.tr-chip')) {
+    const i = Number(el.dataset.i);
+    el.classList.toggle('selected', !!sel && i >= sel.from && i <= sel.to);
+  }
+}
+
+function trUpdateSelInfo() {
+  const info = $('tr-selinfo');
+  const del = $('tr-delete');
+  const sel = trSession.selection;
+  const n = sel ? sel.to - sel.from + 1 : 0;
+  if (info) {
+    info.textContent = !sel ? t('transcript.selinfo.none')
+      : n === 1 ? t('transcript.selinfo.one')
+      : t('transcript.selinfo.many', { n });
+  }
+  if (del) del.disabled = !sel;
+}
+
+function trRender() {
+  const model = trSession.model;
+  const words = (model && model.words) || [];
+  const stats = $('tr-stats');
+  const empty = $('tr-empty');
+  const canvas = $('tr-canvas');
+  if (stats) {
+    const s = summarizeTranscript(model, trSession.detections);
+    let txt = t('transcript.stats', { words: s.wordCount, cues: s.cueCount, clips: s.clipCount });
+    if (s.fillerCount) txt += t('transcript.fillers', { n: s.fillerCount });
+    stats.textContent = txt;
+  }
+  const hasWords = words.length > 0;
+  if (empty) empty.classList.toggle('hidden', hasWords);
+  if (canvas) canvas.classList.toggle('hidden', !hasWords);
+  trRenderChips();
+  trUpdateSelInfo();
+}
+
+function openTranscript() {
+  trSession.open = true;
+  trRefresh();
+  $('transcript-modal').classList.remove('hidden');
+}
+
+function closeTranscript() {
+  trSession.open = false;
+  trSession.dragging = false;
+  $('transcript-modal').classList.add('hidden');
+}
+
+// Rebuild the model + detections from the CURRENT project and re-render.
+// Called on open, on every store 'change' while open (undo/redo included) and
+// after a successful transcript edit.
+function trRefresh() {
+  trSession.model = buildTranscriptModel(state.project);
+  trComputeDetections();
+  const words = trSession.model.words;
+  if (trSession.selection) {
+    trSession.selection = clampSelectionRange(trSession.selection.from, trSession.selection.to, words.length);
+    if (!trSession.selection) trSession.anchor = null;
+  }
+  if (trSession.anchor != null && (trSession.anchor < 0 || trSession.anchor >= words.length)) {
+    trSession.anchor = null;
+  }
+  trRender();
+}
+
+// "✂ Delete selection": selection -> deleteWordRange -> store
+// applyTranscriptPlan (ONE history step + ripple shifts). Orphan-only
+// selections are a documented no-op with a toast; locked selections refuse.
+function trDeleteSelection() {
+  const sel = trSession.selection;
+  const model = trSession.model;
+  if (!sel || !model || !model.words.length) return;
+  const words = model.words;
+  const lockedIds = new Set();
+  for (const tr of state.project.tracks) {
+    if (tr.locked) for (const c of tr.clips) lockedIds.add(c.id);
+  }
+  let hasClip = false;
+  for (let i = sel.from; i <= sel.to; i++) {
+    const w = words[i];
+    if (!w) continue;
+    if (w.clipId != null && lockedIds.has(w.clipId)) {
+      toast(t('tr.toast.locked'), 'warn');
+      return;
+    }
+    if (w.clipId != null) hasClip = true;
+  }
+  if (!hasClip) { toast(t('tr.toast.orphan'), 'info'); return; }
+  const plan = deleteWordRange(model, sel);
+  if (!plan.cutCount || !(plan.removedSec > 0)) {
+    toast(t('tr.toast.nocuts'), 'warn');
+    return;
+  }
+  const removedClipIds = planRemovedClipIds(model, plan);
+  let res;
+  try {
+    res = applyTranscriptPlan({ ops: plan.ops, shifts: plan.shifts, removedClipIds });
+  } catch (e) {
+    toast(t('tr.toast.failed', { message: String((e && e.message) || e) }), 'bad', 5200);
+    return;
+  }
+  if (!res) { toast(t('tr.toast.nocuts'), 'warn'); return; }
+  trSession.selection = null;
+  trSession.anchor = null;
+  toast(t('tr.toast.deleted', { sec: fmtDur(plan.removedSec) }), 'good', 4600);
+  for (const w of plan.warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  trRefresh(); // the store's emit('change') already refreshed once; this drops
+               // the stale selection + re-measures for the new document
+}
+
+// "🧹 Clean fillers": findFillerWords + planFillerCuts (locked-track clips
+// drop out of the planning model - CLI transcript-clean parity) -> store
+// applyTranscriptPlan (ONE history step).
+function trCleanFillers() {
+  const model = trSession.model;
+  if (!model || !model.words.length) { toast(t('tr.toast.empty'), 'warn'); return; }
+  const fillers = trFillerList();
+  if (!fillers.length) { toast(t('tr.toast.nofillers'), 'warn'); return; }
+  const planModel = trPlanModel(model);
+  const plan = planFillerCuts(planModel, fillers, { minPauseSec: TR_MIN_PAUSE_SEC });
+  if (!plan.cutCount || !(plan.removedSec > 0)) {
+    toast(t('tr.toast.nofillercuts'), 'info');
+    return;
+  }
+  const removedClipIds = planRemovedClipIds(planModel, plan);
+  let res;
+  try {
+    res = applyTranscriptPlan({ ops: plan.ops, shifts: plan.shifts, removedClipIds });
+  } catch (e) {
+    toast(t('tr.toast.failed', { message: String((e && e.message) || e) }), 'bad', 5200);
+    return;
+  }
+  if (!res) { toast(t('tr.toast.nofillercuts'), 'info'); return; }
+  const cuts = Number(plan.cutCount) || 0;
+  toast(cuts === 1
+    ? t('tr.toast.clean.one', { sec: fmtDur(plan.removedSec) })
+    : t('tr.toast.clean.many', { cuts, sec: fmtDur(plan.removedSec) }), 'good', 4600);
+  for (const w of plan.warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  trSession.selection = null;
+  trSession.anchor = null;
+  trRefresh();
+}
+
+function wireTranscript() {
+  $('btn-transcript').addEventListener('click', openTranscript);
+  $('tr-close').addEventListener('click', closeTranscript);
+  $('tr-cancel').addEventListener('click', closeTranscript);
+  $('tr-lang').addEventListener('change', (e) => {
+    trSession.fillerLangs = ['en', 'zh'].includes(e.target.value) ? e.target.value : 'both';
+    trComputeDetections();
+    trRender();
+  });
+  $('tr-custom').addEventListener('change', (e) => {
+    trSession.customFillers = String(e.target.value || '');
+    trComputeDetections();
+    trRender();
+  });
+  $('tr-highlight').addEventListener('change', (e) => {
+    trSession.highlight = e.target.checked;
+    trRenderChips();
+  });
+  $('tr-delete').addEventListener('click', trDeleteSelection);
+  $('tr-clean').addEventListener('click', trCleanFillers);
+
+  const flow = $('tr-flow');
+  // scroll -> windowed re-render (rAF-throttled)
+  flow.addEventListener('scroll', () => {
+    if (!trSession.open || trSession.scrollRaf) return;
+    trSession.scrollRaf = requestAnimationFrame(() => {
+      trSession.scrollRaf = 0;
+      trRenderChips();
+    });
+  });
+  // Selection: mousedown on a chip starts a drag (or a shift-click extends
+  // from the anchor); a click without drag movement seeks the playhead to
+  // the word. Mousedown on empty flow area clears the selection.
+  flow.addEventListener('mousedown', (e) => {
+    if (e.button !== 0) return;
+    const words = (trSession.model && trSession.model.words) || [];
+    const chip = e.target.closest ? e.target.closest('.tr-chip') : null;
+    if (!chip) {
+      if (trSession.selection) {
+        trSession.selection = null;
+        trSession.anchor = null;
+        trSyncSelectionClasses();
+        trUpdateSelInfo();
+      }
+      return;
+    }
+    e.preventDefault(); // no text-selection drag across the chips
+    const i = Number(chip.dataset.i);
+    if (!Number.isInteger(i) || i < 0 || i >= words.length) return;
+    if (e.shiftKey && trSession.anchor != null) {
+      trSession.selection = clampSelectionRange(trSession.anchor, i, words.length);
+    } else {
+      trSession.anchor = i;
+      trSession.selection = { from: i, to: i };
+      trSession.dragging = true;
+    }
+    trSyncSelectionClasses();
+    trUpdateSelInfo();
+  });
+  flow.addEventListener('mouseover', (e) => {
+    if (!trSession.dragging || trSession.anchor == null) return;
+    const chip = e.target.closest ? e.target.closest('.tr-chip') : null;
+    if (!chip) return;
+    const words = (trSession.model && trSession.model.words) || [];
+    const i = Number(chip.dataset.i);
+    if (!Number.isInteger(i)) return;
+    const next = clampSelectionRange(trSession.anchor, i, words.length);
+    const sel = trSession.selection;
+    if (next && (!sel || next.from !== sel.from || next.to !== sel.to)) {
+      trSession.selection = next;
+      trSyncSelectionClasses();
+      trUpdateSelInfo();
+    }
+  });
+  document.addEventListener('mouseup', () => {
+    if (!trSession.dragging) return;
+    trSession.dragging = false;
+    // a click without drag movement seeks the playhead to the word
+    const sel = trSession.selection;
+    if (sel && sel.from === sel.to) {
+      const words = (trSession.model && trSession.model.words) || [];
+      const w = words[sel.from];
+      if (w && Number.isFinite(Number(w.start))) preview.seek(Number(w.start));
+    }
+  });
+  // keyboard activation (Enter/Space on a focused chip): select the word +
+  // seek (mouse clicks are fully handled by the mousedown/mouseup pair above;
+  // e.detail === 0 marks a keyboard-synthesized click)
+  flow.addEventListener('click', (e) => {
+    if (e.detail !== 0) return;
+    const chip = e.target.closest ? e.target.closest('.tr-chip') : null;
+    if (!chip) return;
+    const words = (trSession.model && trSession.model.words) || [];
+    const i = Number(chip.dataset.i);
+    if (!Number.isInteger(i) || i < 0 || i >= words.length) return;
+    trSession.anchor = i;
+    trSession.selection = { from: i, to: i };
+    trSyncSelectionClasses();
+    trUpdateSelInfo();
+    const w = words[i];
+    if (w && Number.isFinite(Number(w.start))) preview.seek(Number(w.start));
+  });
+  // window resizes change the wrap width -> re-measure + re-render
+  window.addEventListener('resize', () => {
+    if (!trSession.open) return;
+    trSession.pxPerWord = 0;
+    trRenderChips();
+  });
+  // external mutations (undo/redo/store edits) refresh the open panel
+  on('change', () => { if (trSession.open) trRefresh(); });
+  // locale switch: the t()-driven strings re-render with the panel open
+  onLocaleChange(() => { if (trSession.open) trRender(); });
+}
+
 // ---------- keyboard ----------
 function isTyping(e) {
   const tag = (e.target.tagName || '').toLowerCase();
@@ -7479,6 +7897,10 @@ function wireKeys() {
       $('sfx-modal').classList.add('hidden');
       $('tts-modal').classList.add('hidden');
       $('format-modal').classList.add('hidden');
+      // Sprint 22: the transcript editor closes with its session flags reset
+      $('transcript-modal').classList.add('hidden');
+      trSession.open = false;
+      trSession.dragging = false;
       $('export-done').classList.add('hidden');
       $('ctxmenu').classList.add('hidden');
       // task-45: the rename dialog is built at runtime, so it is not in the
@@ -7516,6 +7938,9 @@ function wireKeys() {
       if (key === 'x' && e.shiftKey) { e.preventDefault(); openAutoCut(); return; }
       if (key === 'd' && e.shiftKey) { e.preventDefault(); openSceneCuts(); return; }
       if (key === 'h' && e.shiftKey) { e.preventDefault(); openShorts(); return; }
+      // Sprint 22: Ctrl+Shift+T opens the transcript editor (tested BEFORE
+      // the plain Ctrl+T title-card branch - shift is the only discriminator)
+      if (key === 't' && e.shiftKey) { e.preventDefault(); openTranscript(); return; }
       if (key === 't') { e.preventDefault(); openCardModal(); return; }
       if (key === 'b' && e.shiftKey) { e.preventDefault(); openTemplates(); return; }
       if (key === 'g' && e.shiftKey) { e.preventDefault(); $('btn-safe').click(); return; }
@@ -7804,6 +8229,7 @@ async function boot() {
   wireTts();
   wireFormatModal();
   wireHelp();
+  wireTranscript(); // Sprint 22: transcript editor (word chips, fillers)
   wireWelcome();
   wireCrashToggle(); // Sprint 20A: opt-in crash-report toggle + view affordance
   wireTour();
@@ -7859,6 +8285,8 @@ async function boot() {
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
       closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview,
+      // Sprint 22 (transcript editor): open/close + session inspection
+      openTranscript, closeTranscript, getTranscriptSession: () => trSession,
       // Sprint 23B (context previews): read/set the selected mockup context
       getCvContext: () => cvContextId, setCvContext,
       // Sprint 18B (Media & Project Management) hooks

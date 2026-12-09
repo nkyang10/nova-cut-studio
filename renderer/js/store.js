@@ -1918,3 +1918,194 @@ export function applyAutoCutPlan(plan) {
   emit('change');
   return applied;
 }
+
+// Apply a plan produced by the transcript engine (renderer/js/transcript.js:
+// deleteWordRange / planFillerCuts). This is the S22 generalization of the
+// applyAutoCutPlan bulk pattern - the S18-B backlog note ("bulk multi-fragment
+// edits need ONE history step") - with the application semantics of the CLI's
+// transcript-clean applier (cli/cli.mjs applyTranscriptPlan), so GUI and CLI
+// produce the SAME timeline from the same plan:
+//  - ops: one entry per KEPT fragment, source order within a clip. The planner
+//    emits an identity op for every untouched clip, so a clip with ops is
+//    rebuilt as a run of contiguous fragments: the FIRST op reshapes the
+//    original clip (an identity first op leaves it byte-identical), later ops
+//    become fresh-id fragment clips (deep clone of the clip - the CLI parity -
+//    minus the outgoing transition). The clip's OUTGOING transition rides the
+//    LAST fragment; inner cut boundaries are hard cuts.
+//  - shifts: new absolute timeline start for clips that begin after a cut.
+//    Clips WITH ops take their cursor from the shift; clips WITHOUT ops are
+//    ripple-shifted in place.
+//  - removedClipIds: optional list of clip ids fully consumed by the plan (the
+//    transcript planner emits NO ops for them; the CLI applier deletes exactly
+//    those). Those clips are deleted from their tracks.
+// Contract notes vs applyAutoCutPlan:
+//  - ONE pushHistory + emit('change') for the whole batch (house bulk pattern).
+//  - "Nothing to do" policy: an identity-only / empty plan returns 0 WITHOUT
+//    pushing history (applyAutoCutPlan precedent).
+//  - Invalid plan numbers (inPoint/duration/start) THROW before any mutation -
+//    the CLI parity (CliError) made safe here: the pre-pass validates everything
+//    so a rejected plan never leaves a half-applied timeline. The GUI catches
+//    the Error and toasts it.
+//  - Fragment durations are clamped to the media's remaining source (store
+//    invariant, CLI parity); an inPoint past the media end throws in the
+//    pre-pass.
+//  - Fragment caveat shared with the CLI applier: a deep clone copies
+//    clip.keyframes verbatim; their times are clip-relative and are NOT
+//    remapped per fragment (the Sprint 9 stance documented in applyAutoCutPlan;
+//    validate.js repairs out-of-range keyframes on load).
+// Returns 0 when nothing was applied, else { applied, created, removed,
+// warnings } (applied = clips reshaped or ripple-shifted, created = fragment
+// clips spawned, removed = clips deleted; warnings carry the CLI-style
+// created/removed notices).
+export function applyTranscriptPlan(plan) {
+  if (!plan || !Array.isArray(plan.ops) || !Array.isArray(plan.shifts)) return 0;
+  const EPS = 1e-6;
+
+  // ---- pre-pass 1: parse + validate the numbers (throw = no mutation) ----
+  const opsByClip = new Map();
+  for (const op of plan.ops) {
+    if (!op || op.clipId == null) continue;
+    const key = String(op.clipId);
+    if (op.start !== undefined && op.start !== null && !Number.isFinite(Number(op.start))) {
+      throw new Error(`transcript plan produced an invalid start ${op.start} for clip ${key}`);
+    }
+    const inPoint = Number(op.inPoint);
+    const duration = Number(op.duration);
+    if (!Number.isFinite(inPoint) || inPoint < 0) {
+      throw new Error(`transcript plan produced an invalid inPoint ${op.inPoint} for clip ${key}`);
+    }
+    if (!Number.isFinite(duration) || !(duration > 0)) {
+      throw new Error(`transcript plan produced an invalid duration ${op.duration} for clip ${key}`);
+    }
+    const list = opsByClip.get(key);
+    if (list) list.push({ inPoint, duration }); else opsByClip.set(key, [{ inPoint, duration }]);
+  }
+  const shiftByClip = new Map();
+  for (const sh of plan.shifts) {
+    if (!sh || sh.clipId == null) continue;
+    const start = Number(sh.start);
+    if (!Number.isFinite(start) || start < 0) {
+      throw new Error(`transcript plan produced an invalid shift start ${sh.start} for clip ${sh.clipId}`);
+    }
+    shiftByClip.set(String(sh.clipId), start);
+  }
+  const removedIds = (Array.isArray(plan.removedClipIds) ? plan.removedClipIds : [])
+    .filter(id => typeof id === 'string' && id);
+
+  // ---- pre-pass 2: resolve clips, clamp durations to the media's source ----
+  for (const [key, frags] of opsByClip) {
+    const clip = getClip(key);
+    if (!clip) throw new Error(`clip not found: ${key}`); // CLI parity
+    const speed = Number.isFinite(clip.speed) && clip.speed > 0 ? clip.speed : 1;
+    const media = getMedia(clip.mediaId);
+    for (const f of frags) {
+      if (media && Number.isFinite(media.duration)) {
+        const maxSource = media.duration - f.inPoint;
+        if (maxSource <= 0) {
+          throw new Error(`transcript inPoint ${f.inPoint}s is past the end of "${media.name}" (${media.duration}s)`);
+        }
+        if (f.duration * speed > maxSource + EPS) f.duration = Math.max(0, maxSource) / speed;
+      }
+    }
+  }
+
+  // ---- needsWork: the applyAutoCutPlan "don't push a no-op step" policy ----
+  const isIdentity = (frags, clip) => !!(frags && frags.length === 1
+    && Math.abs(frags[0].inPoint - (Number(clip.inPoint) || 0)) < EPS
+    && Math.abs(frags[0].duration - (Number(clip.duration) || 0)) < EPS);
+  let needsWork = removedIds.some(id => !!getClip(id));
+  if (!needsWork) {
+    outer:
+    for (const track of state.project.tracks) {
+      for (const c of clipsSorted(track)) {
+        if (shiftByClip.has(c.id)) { needsWork = true; break outer; }
+        const frags = opsByClip.get(c.id);
+        if (frags && frags.length && !isIdentity(frags, c)) { needsWork = true; break outer; }
+      }
+    }
+  }
+  if (!needsWork) return 0;
+
+  // ---- mutate: ONE history step for the whole batch ----
+  pushHistory();
+  const touched = new Set();
+  let applied = 0;
+  let created = 0;
+  let removed = 0;
+
+  // 1. fully-consumed clips: delete them from their tracks (CLI parity)
+  for (const id of removedIds) {
+    const clip = getClip(id);
+    if (!clip) continue; // already gone (defensive)
+    const track = findClipTrack(id);
+    if (!track) continue;
+    track.clips = track.clips.filter(c => c.id !== id);
+    touched.add(track);
+    removed++;
+  }
+
+  // 2. fragments: reshape the original clip + spawn fresh-id fragments
+  for (const [clipId, frags] of opsByClip) {
+    const clip = getClip(clipId);
+    if (!clip) continue; // pre-pass threw on these; defensive only
+    const track = findClipTrack(clipId);
+    if (!track) continue;
+    touched.add(track);
+    const shifted = shiftByClip.has(clipId);
+    const originalTransition = clip.transition || null;
+    // an identity first op leaves the clip byte-identical (CLI parity)
+    if (!shifted && isIdentity(frags, clip)) { applied++; continue; }
+    applied++;
+    let cursor = shifted ? shiftByClip.get(clipId) : clip.start;
+    let isFirst = true;
+    let lastFrag = null;
+    for (const f of frags) {
+      if (isFirst) {
+        isFirst = false;
+        clip.start = cursor;
+        clip.inPoint = f.inPoint;
+        clip.duration = f.duration;
+        cursor += f.duration;
+        continue;
+      }
+      // later fragment: deep clone under a fresh id (CLI parity; the keyframes
+      // caveat above applies)
+      const frag = JSON.parse(JSON.stringify(clip));
+      frag.id = uid();
+      frag.start = cursor;
+      frag.inPoint = f.inPoint;
+      frag.duration = f.duration;
+      frag.transition = null;
+      track.clips.push(frag);
+      lastFrag = frag;
+      created++;
+      cursor += f.duration;
+    }
+    if (frags.length > 1) {
+      // the outgoing transition survives on the LAST fragment only; inner cut
+      // boundaries are hard cuts (applyAutoCutPlan parity)
+      clip.transition = null;
+      if (lastFrag) lastFrag.transition = originalTransition;
+    }
+  }
+
+  // 3. shifts for clips without ops (removed clips carry no shift; CLI parity)
+  for (const [clipId, start] of shiftByClip) {
+    if (opsByClip.has(clipId)) continue;
+    const clip = getClip(clipId);
+    if (!clip) continue;
+    clip.start = start;
+    applied++;
+    const t = findClipTrack(clipId);
+    if (t) touched.add(t);
+  }
+
+  for (const t of touched) reconcileTrack(t);
+  state.selection.clear();
+  emit('change');
+
+  const warnings = [];
+  if (created) warnings.push(`transcript edit created ${created} fragment clip(s) from the cut.`);
+  if (removed) warnings.push(`transcript edit removed ${removed} clip(s) consumed entirely by the cut.`);
+  return { applied, created, removed, warnings };
+}

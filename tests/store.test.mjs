@@ -427,3 +427,188 @@ test('addMediaInfo does not seed metadata; serialize + deserialize stay legacy-c
   assert.equal(rt.rating, 4);
   assert.deepEqual(rt.keywords, ['sunset']);
 });
+
+// =====================================================================
+// Sprint 22 (task-50): applyTranscriptPlan - the bulk-mutation store API
+// (the S18-B backlog note). Hermetic contract tests: ONE history step for a
+// multi-fragment edit, ripple correctness, fresh fragment ids, the outgoing
+// transition riding the last fragment, removedClipIds deletion, media-source
+// clamping and the "nothing to do pushes no history" policy. Semantics parity
+// with the CLI transcript-clean applier (cli/cli.mjs applyTranscriptPlan).
+// =====================================================================
+
+test('applyTranscriptPlan: fragment edits land in ONE history step with ripple + fresh fragment ids', () => {
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 6, 4, { inPoint: 0 })]);
+  // deleteWordRange-style plan for a word span mid-A: A keeps fragments
+  // [0,2]+[3,6] (source), B ripples left by the 1 removed second.
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 0, duration: 2 },
+      { clipId: 'A', start: 2, inPoint: 3, duration: 3 },
+      { clipId: 'B', start: 5, inPoint: 0, duration: 4 } // identity op
+    ],
+    shifts: [{ clipId: 'B', start: 5 }],
+    removedClipIds: []
+  });
+  assert.ok(res && res.applied >= 2, 'applied count');
+  assert.equal(res.created, 1); // one fresh fragment clip spawned
+  const clips = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.deepEqual(clips.map(c => [c.start, c.duration, c.inPoint]), [
+    [0, 2, 0], [2, 3, 3], [5, 4, 0]
+  ]);
+  assert.equal(clips[0].id, 'A');      // the first fragment keeps the original id
+  assert.ok(clips[1].id && clips[1].id !== 'A'); // later fragments get fresh ids
+  assert.deepEqual(violations(state.project), []);
+  // ONE undo restores the whole edit (the bulk-contract core)
+  assert.equal(S.undo(), true);
+  const back = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.equal(back.length, 2);
+  assert.equal(back[0].duration, 6);
+  assert.equal(back[1].start, 6);
+  assert.equal(S.redo(), true);
+  assert.equal(S.clipsSorted(S.getTrack(state.project.tracks[0].id)).length, 3);
+});
+
+test('applyTranscriptPlan: the outgoing transition rides the LAST fragment', () => {
+  // A [0,6] carries an outgoing transition; B overlaps its tail so the
+  // transition survives reconcile (a transition needs >= MIN_TRANSITION of
+  // overlap). Cutting A's source [2,3] splits it into [0,2]+[2,5]; B ripples
+  // left by the removed 1s to [3.5,7.5], still overlapping the last fragment.
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 4.5, 4, { inPoint: 0 })]);
+  S.getClip('A').transition = { type: 'fade', duration: 0.4 };
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 0, duration: 2 },
+      { clipId: 'A', start: 2, inPoint: 3, duration: 3 },
+      { clipId: 'B', start: 3.5, inPoint: 0, duration: 4 }
+    ],
+    shifts: [{ clipId: 'B', start: 3.5 }],
+    removedClipIds: []
+  });
+  assert.ok(res && res.created === 1);
+  const clips = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.equal(clips[0].transition, null, 'inner cut boundaries are hard cuts');
+  assert.deepEqual(clips[1].transition, { type: 'fade', duration: 0.4 },
+    'the clip transition survives on the last fragment');
+  assert.deepEqual(violations(state.project), []);
+  assert.equal(S.undo(), true);
+  assert.deepEqual(S.getClip('A').transition, { type: 'fade', duration: 0.4 });
+});
+
+test('applyTranscriptPlan: removedClipIds delete fully-consumed clips and ripple', () => {
+  seed([
+    clip('A', 'm1', 0, 6, { inPoint: 0 }),
+    clip('B', 'm2', 6, 4, { inPoint: 0 }),
+    clip('C', 'm1', 10, 4, { inPoint: 0 })
+  ]);
+  // a filler plan consumed B entirely; A cut 1s; C ripples left by 1s
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 1, duration: 5 },
+      { clipId: 'C', start: 9, inPoint: 0, duration: 4 } // identity, rippled
+    ],
+    shifts: [{ clipId: 'C', start: 9 }],
+    removedClipIds: ['B', 'ghost'] // unknown ids are skipped defensively
+  });
+  assert.ok(res);
+  assert.equal(res.removed, 1);
+  assert.ok(!S.getClip('B'), 'the consumed clip is gone');
+  const clips = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.deepEqual(clips.map(c => c.id), ['A', 'C']);
+  assert.equal(S.getClip('C').start, 9);
+  assert.equal(S.getClip('A').duration, 5);
+  assert.deepEqual(violations(state.project), []);
+  assert.equal(S.undo(), true);
+  assert.ok(S.getClip('B'), 'one undo brings the clip back');
+});
+
+test('applyTranscriptPlan: clips without ops still ripple-shift', () => {
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 6, 4, { inPoint: 0 })]);
+  const res = S.applyTranscriptPlan({
+    ops: [{ clipId: 'A', start: 0, inPoint: 1, duration: 5 }],
+    shifts: [{ clipId: 'B', start: 5 }],
+    removedClipIds: []
+  });
+  assert.ok(res);
+  assert.equal(S.getClip('A').duration, 5);
+  assert.equal(S.getClip('B').start, 5);
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('applyTranscriptPlan: identity-only plans change nothing and push no history', () => {
+  seed([clip('A', 'm1', 0, 5), clip('B', 'm2', 5, 5)]);
+  const before = JSON.stringify(state.project);
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 0, duration: 5 },
+      { clipId: 'B', start: 5, inPoint: 0, duration: 5 }
+    ],
+    shifts: [], removedClipIds: []
+  });
+  assert.equal(res, 0);
+  assert.equal(JSON.stringify(state.project), before);
+});
+
+test('applyTranscriptPlan: fragments deep-clone the clip properties (CLI parity)', () => {
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0, volume: 0.4 })]);
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 0, duration: 2 },
+      { clipId: 'A', start: 2, inPoint: 3, duration: 3 }
+    ],
+    shifts: [], removedClipIds: []
+  });
+  assert.ok(res && res.created === 1);
+  const frags = S.clipsSorted(S.getTrack(state.project.tracks[0].id));
+  assert.equal(frags.length, 2);
+  assert.equal(frags[1].volume, 0.4, 'the clone carries the clip properties');
+  assert.equal(frags[1].mediaId, 'm1');
+  assert.equal(frags[1].speed, 1);
+  assert.notEqual(frags[1].id, frags[0].id);
+});
+
+test('applyTranscriptPlan: fragment durations clamp to the media source', () => {
+  seed([clip('A', 'm1', 0, 10, { inPoint: 0 })], [media('m1', 'clip1.mp4', 'video', 10)]);
+  // op 2 asks for source [8,12] of a 10s media -> duration clamps to 2s
+  const res = S.applyTranscriptPlan({
+    ops: [
+      { clipId: 'A', start: 0, inPoint: 0, duration: 8 },
+      { clipId: 'A', start: 8, inPoint: 8, duration: 4 }
+    ],
+    shifts: [], removedClipIds: []
+  });
+  assert.ok(res);
+  const frag = S.clipsSorted(S.getTrack(state.project.tracks[0].id))[1];
+  assert.equal(frag.inPoint, 8);
+  assert.equal(frag.duration, 2);
+  assert.deepEqual(violations(state.project), []);
+});
+
+test('applyTranscriptPlan: malformed plans return 0; invalid numbers throw BEFORE mutating', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  assert.equal(S.applyTranscriptPlan(null), 0);
+  assert.equal(S.applyTranscriptPlan({ ops: 'nope', shifts: [] }), 0);
+  assert.equal(S.applyTranscriptPlan({ ops: [], shifts: [] }), 0);
+  const before = JSON.stringify(state.project);
+  // unknown clip id -> CLI parity: throw, project untouched
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [{ clipId: 'ghost', inPoint: 0, duration: 1 }], shifts: []
+  }), /clip not found/);
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [{ clipId: 'A', inPoint: -1, duration: 1 }], shifts: []
+  }), /invalid inPoint/);
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [{ clipId: 'A', inPoint: 0, duration: 0 }], shifts: []
+  }), /invalid duration/);
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [{ clipId: 'A', start: 'x', inPoint: 0, duration: 1 }], shifts: []
+  }), /invalid start/);
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [], shifts: [{ clipId: 'A', start: -2 }]
+  }), /invalid shift start/);
+  // inPoint past the media end -> throw (CLI parity), nothing applied
+  assert.throws(() => S.applyTranscriptPlan({
+    ops: [{ clipId: 'A', inPoint: 99, duration: 1 }], shifts: []
+  }), /past the end/);
+  assert.equal(JSON.stringify(state.project), before, 'a rejected plan never mutates');
+});
