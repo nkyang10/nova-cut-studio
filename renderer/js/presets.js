@@ -182,6 +182,25 @@ export function brandFontById(id) {
   return BRAND_FONT_PRESETS.find(f => f.id === id) || BRAND_FONT_PRESETS[0];
 }
 
+// Sprint 19A (task-43): CJK caption font stack - the family the export path
+// burns captions with when cue text contains CJK code points (subtitles.js
+// hasCjk). EMPIRICALLY verified on the reference Windows machine:
+//   - the face exists: C:\Windows\Fonts\msyh.ttc (Microsoft YaHei), and
+//   - libass resolves the NAME: the bundled ffmpeg's libass uses the
+//     DirectWrite (with GDI) font provider on Windows, which maps
+//     "Microsoft YaHei" -> MicrosoftYaHei; the Latin default (Arial) + CJK
+//     glyphs instead fall back to MicrosoftJhengHeiUI - a TRADITIONAL
+//     Chinese face, wrong for zh-CN content.
+//   - the drawtext side already routes CJK text to the same face by FILE
+//     (util.js fontFor -> C:/Windows/Fonts/msyh.ttc), so both burn-in paths
+//     land on one consistent family. SimHei/Noto Sans CJK SC are NOT
+//     installed here (verified by registry enumeration), so YaHei is the
+//     stack; a machine without it degrades through libass's per-glyph
+//     fallback rather than rendering blanks.
+// Non-CJK projects are untouched: exporter.js only swaps this family in when
+// a burned event actually contains CJK (byte-identical Arial output otherwise).
+export const CJK_FONT_FAMILY = 'Microsoft YaHei';
+
 // Ready-to-use card copy for promos.
 export const CARD_TEMPLATES = [
   { id: 'hook', label: 'Hook', title: 'wait for it…', subtitle: 'stay till the end 💗' },

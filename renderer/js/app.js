@@ -90,6 +90,14 @@ import {
   restorePlan, RETENTION_CAP, MEDIA_TAG_MAX, MEDIA_TAG_CHAR_MAX,
   MEDIA_KEYWORD_MAX, MEDIA_KEYWORD_CHAR_MAX
 } from './mediaorg.js';
+// Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
+// Pure ESM module (no DOM at import). Locale persistence rides the house
+// ui-prefs file below (the S8 tour flag lives there too); the data-i18n
+// walker + onLocaleChange subscriber re-render every extracted surface.
+import {
+  t, getLocale, setLocale, initLocale, setLocaleStore, onLocaleChange,
+  LOCALE_LABELS, SUPPORTED_LOCALES
+} from './i18n.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -460,7 +468,7 @@ function updateMediaBulkBar() {
   if (!bar) return;
   bar.classList.toggle('hidden', mediaSelection.size === 0);
   const count = $('media-sel-count');
-  if (count) count.textContent = `${mediaSelection.size} selected`;
+  if (count) count.textContent = t('bulk.count', { n: mediaSelection.size });
 }
 
 const BULK_ORG_COPY = {
@@ -2023,6 +2031,84 @@ async function writeUiPrefs(patch) {
   } catch (e) { /* the tour must never break the app */ }
 }
 
+// ---------- i18n (Sprint 19A) ----------
+// Locale persistence rides the house ui-prefs file (userData/ui-prefs.json -
+// the same file the S8 tour flag and smart albums live in). setLocaleStore
+// injects load/save; initLocale() resolves the boot locale (a persisted,
+// supported choice wins, else navigator.language 'zh*' -> zh-CN, else en).
+setLocaleStore({
+  load: async () => {
+    try {
+      const prefs = await readUiPrefs();
+      return typeof prefs.locale === 'string' ? prefs.locale : null;
+    } catch (e) { return null; }
+  },
+  save: (loc) => { writeUiPrefs({ locale: loc }); }
+});
+
+// The index.html static-text approach is ONE data-i18n walker (documented in
+// the Sprint 19A report): markup keeps its structure and ids, each translatable
+// surface carries an attribute contract -
+//   data-i18n       -> textContent        data-i18n-html -> innerHTML (catalog
+//     values are static/trusted strings, never user input)
+//   data-i18n-title -> title              data-i18n-aria -> aria-label
+//   data-i18n-ph    -> placeholder
+// Nodes whose text is JS-owned (status bar, selection counts, dynamic panels,
+// BULK_ORG_COPY titles) carry NO attribute; their render code calls t().
+function applyLocaleDom() {
+  for (const el of document.querySelectorAll('[data-i18n]')) {
+    el.textContent = t(el.getAttribute('data-i18n'));
+  }
+  for (const el of document.querySelectorAll('[data-i18n-html]')) {
+    el.innerHTML = t(el.getAttribute('data-i18n-html'));
+  }
+  for (const el of document.querySelectorAll('[data-i18n-title]')) {
+    el.setAttribute('title', t(el.getAttribute('data-i18n-title')));
+  }
+  for (const el of document.querySelectorAll('[data-i18n-aria]')) {
+    el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria')));
+  }
+  for (const el of document.querySelectorAll('[data-i18n-ph]')) {
+    el.setAttribute('placeholder', t(el.getAttribute('data-i18n-ph')));
+  }
+  // screen readers + spellcheck follow the UI language (a11y).
+  document.documentElement.lang = getLocale() === 'zh-CN' ? 'zh-CN' : 'en';
+  updateLocaleButton();
+}
+
+// The switcher button shows the locale you would SWITCH TO (house toolbar
+// convention: compact icon-style button with title + aria-label).
+function updateLocaleButton() {
+  const btn = $('btn-locale');
+  if (!btn) return;
+  const cur = getLocale();
+  const other = SUPPORTED_LOCALES.find(l => l !== cur) || SUPPORTED_LOCALES[0];
+  btn.textContent = LOCALE_LABELS[other] || other;
+}
+
+function wireLocale() {
+  const btn = $('btn-locale');
+  if (btn) {
+    btn.addEventListener('click', () => {
+      const cur = getLocale();
+      const other = SUPPORTED_LOCALES.find(l => l !== cur) || SUPPORTED_LOCALES[0];
+      setLocale(other); // persists via ui-prefs + notifies; the subscriber re-renders
+    });
+  }
+  onLocaleChange(() => {
+    applyLocaleDom();
+    // Re-render the JS-built/open surfaces that carry extracted strings.
+    const help = $('help-modal');
+    if (help && !help.classList.contains('hidden')) openHelp();
+    updateMediaBulkBar();
+    const versions = $('versions-modal');
+    if (versions && !versions.classList.contains('hidden') && $('vs-cap-note')) {
+      $('vs-cap-note').textContent = t('versions.capnote', { n: RETENTION_CAP });
+    }
+  });
+  applyLocaleDom();
+}
+
 async function maybeStartTour() {
   if (tourFlagChecked || tourOpen) return;
   tourFlagChecked = true;
@@ -2157,16 +2243,16 @@ function wireTimelineTools() {
   $('btn-close-gap').addEventListener('click', () => {
     const sel = selectedClip();
     const track = sel ? findClipTrack(sel.id) : state.project.tracks[0];
-    if (closeGap(track ? track.id : null)) toast('Gap closed', 'good');
-    else toast('No gap to close here', 'warn');
+    if (closeGap(track ? track.id : null)) toast(t('toast.gap.closed'), 'good');
+    else toast(t('toast.gap.nogap'), 'warn');
   });
   $('chk-beats').addEventListener('change', e => { toggleBeatGrid(e.target.checked); renderBeatsInfo(); });
 }
 
 function addMarkerAtPlayhead() {
   addMarker(state.playhead, 'marker');
-  setStatus(`Marker at ${fmtTC(state.playhead, state.project.fps)}`);
-  toast('Marker added', 'info', 1600);
+  setStatus(t('status.marker', { tc: fmtTC(state.playhead, state.project.fps) }));
+  toast(t('toast.marker.added'), 'info', 1600);
 }
 
 // Ctrl+Shift+K (Sprint 9B): key ALL FOUR motion properties of the selected
@@ -2176,22 +2262,25 @@ function addMarkerAtPlayhead() {
 // section (props.js) stays the per-property editing surface.
 function addKeyframesAtPlayhead() {
   const clip = selectedClip();
-  if (!clip) { toast('Select a clip first — keyframes animate one clip', 'warn', 2200); return; }
+  if (!clip) { toast(t('toast.keyframe.needclip'), 'warn', 2200); return; }
   const media = getMedia(clip.mediaId);
-  if (!media || media.kind !== 'video') { toast('Motion keyframes apply to video clips', 'warn', 2200); return; }
-  const t = Math.min(Math.max(0, state.playhead - clip.start), Math.max(0, clip.duration));
-  const rt = resolveTransform(clip, t); // effective value per prop (keys or statics)
+  if (!media || media.kind !== 'video') { toast(t('toast.keyframe.videoonly'), 'warn', 2200); return; }
+  const t0 = Math.min(Math.max(0, state.playhead - clip.start), Math.max(0, clip.duration));
+  const rt = resolveTransform(clip, t0); // effective value per prop (keys or statics)
   let list = Array.isArray(clip.keyframes) ? clip.keyframes : [];
   let added = 0;
   for (const prop of KEYFRAME_PROPS) {
-    if (keyAt(list, t, prop)) continue; // already keyed right here
-    list = addKeyframe(list, { t, prop, value: rt[prop], ease: 'linear' });
+    if (keyAt(list, t0, prop)) continue; // already keyed right here
+    list = addKeyframe(list, { t: t0, prop, value: rt[prop], ease: 'linear' });
     added++;
   }
-  if (!added) { toast('All four properties are already keyed at the playhead', 'info', 2200); return; }
+  if (!added) { toast(t('toast.keyframe.allkeyed'), 'info', 2200); return; }
   setClipProp(clip.id, 'keyframes', list); // one history step
-  toast(`◆ Keyframe${added === 1 ? '' : 's'} at ${fmtTC(state.playhead, state.project.fps)} — ${added} propert${added === 1 ? 'y' : 'ies'}`, 'good', 2400);
-  setStatus(`Keyframe added at ${fmtTC(state.playhead, state.project.fps)}`);
+  const tc = fmtTC(state.playhead, state.project.fps);
+  // English needs singular/plural variants; Chinese does not - the catalog
+  // carries both forms per locale and t() interpolates what each uses.
+  toast(t(added === 1 ? 'toast.keyframe.added.one' : 'toast.keyframe.added.many', { tc, n: added }), 'good', 2400);
+  setStatus(t('status.keyframe', { tc }));
 }
 
 // ---------- toolbar ----------
@@ -2219,16 +2308,16 @@ function wireToolbar() {
   $('btn-safe').addEventListener('click', () => {
     state.safeZones = !state.safeZones;
     $('btn-safe').classList.toggle('active', state.safeZones);
-    toast(state.safeZones ? 'Safe-zone guides on' : 'Safe-zone guides off', 'info', 1800);
+    toast(state.safeZones ? t('toast.safe.on') : t('toast.safe.off'), 'info', 1800);
   });
   $('btn-format').addEventListener('click', openFormatModal);
 
   $('tool-select').addEventListener('click', () => setTool('select'));
   $('tool-razor').addEventListener('click', () => setTool('razor'));
-  $('btn-split').addEventListener('click', () => { if (splitAtPlayhead().length) setStatus('Split at playhead'); else setStatus('Nothing to split at the playhead'); });
-  $('btn-delete').addEventListener('click', () => { if (deleteSelection()) setStatus('Deleted'); refreshPreviewEmpty(); });
-  $('btn-undo').addEventListener('click', () => { if (!undo()) setStatus('Nothing to undo'); refreshPreviewEmpty(); });
-  $('btn-redo').addEventListener('click', () => { if (!redo()) setStatus('Nothing to redo'); refreshPreviewEmpty(); });
+  $('btn-split').addEventListener('click', () => { if (splitAtPlayhead().length) setStatus(t('status.split')); else setStatus(t('status.split.none')); });
+  $('btn-delete').addEventListener('click', () => { if (deleteSelection()) setStatus(t('status.deleted')); refreshPreviewEmpty(); });
+  $('btn-undo').addEventListener('click', () => { if (!undo()) setStatus(t('status.undo.none')); refreshPreviewEmpty(); });
+  $('btn-redo').addEventListener('click', () => { if (!redo()) setStatus(t('status.redo.none')); refreshPreviewEmpty(); });
   $('chk-snap').addEventListener('change', e => { state.snap = e.target.checked; });
 
   $('project-name').addEventListener('change', (e) => {
@@ -2252,10 +2341,10 @@ function wireToolbar() {
     const subs = paths.filter(isSubtitleFile);
     const mediaPaths = paths.filter(p => !isSubtitleFile(p));
     if (mediaPaths.length) {
-      setStatus(`Importing ${paths.length} file(s)…`);
+      setStatus(t('status.importing', { n: paths.length }));
       await importMedia(mediaPaths);
       renderMediaBin();
-      toast(`Imported ${mediaPaths.length} file(s)`, 'good');
+      toast(t('toast.imported', { n: mediaPaths.length }), 'good');
     }
     for (const sp of subs) {
       try {
@@ -4202,7 +4291,7 @@ function wireDiskReport() {
 // safety copy (the safety copy is newest, so it always survives).
 async function openVersions() {
   if (!state.project) return;
-  $('vs-cap-note').textContent = `newest ${RETENTION_CAP}`;
+  $('vs-cap-note').textContent = t('versions.capnote', { n: RETENTION_CAP });
   $('versions-modal').classList.remove('hidden');
   await renderVersions();
 }
@@ -6610,67 +6699,69 @@ function wireFormatModal() {
 }
 
 // ---------- help ----------
+// Sprint 19A: every label/keys-column string that carries words goes through
+// t(); pure shortcut tokens ("Space", "Ctrl + K", "← →") stay literal.
 function openHelp() {
   const host = $('help-body');
   if (!host) return;
   const groups = [
-    ['Playback', [
-      ['Play / pause', 'Space'],
-      ['Rewind 1s / pause / play', 'J · K · L'],
-      ['Step one frame', '← →'],
-      ['Step 10 frames', 'Shift + ← →'],
-      ['Jump to start / end', 'Home · End'],
-      ['Loop playback', '🔁 in the transport bar']
+    [t('help.group.playback'), [
+      [t('help.row.play'), 'Space'],
+      [t('help.row.rewind'), 'J · K · L'],
+      [t('help.row.frame'), '← →'],
+      [t('help.row.frames10'), 'Shift + ← →'],
+      [t('help.row.jump'), 'Home · End'],
+      [t('help.row.loop'), t('help.row.loop.keys')]
     ]],
-    ['Editing', [
-      ['Import media', 'Ctrl + I'],
-      ['Split at playhead', 'Ctrl + K'],
-      ['Razor tool / select tool', 'R · V'],
-      ['Delete selection', 'Del'],
-      ['Ripple delete (close the hole)', 'Right-click a clip'],
-      ['Undo / redo', 'Ctrl + Z / Ctrl + Y'],
-      ['Add a marker', 'M or 📍 Marker'],
-      ['Cycle clip fit mode', 'F'],
-      ['Select all clips', 'Ctrl + A'],
-      ['Zoom timeline', 'Ctrl + wheel'],
-      ['Zoom to fit', 'Ctrl + 0']
+    [t('help.group.editing'), [
+      [t('help.row.import'), 'Ctrl + I'],
+      [t('help.row.split'), 'Ctrl + K'],
+      [t('help.row.razor'), 'R · V'],
+      [t('help.row.delete'), 'Del'],
+      [t('help.row.ripple'), t('help.row.ripple.keys')],
+      [t('help.row.undoredo'), 'Ctrl + Z / Ctrl + Y'],
+      [t('help.row.marker'), t('help.row.marker.keys')],
+      [t('help.row.fit'), 'F'],
+      [t('help.row.selectall'), 'Ctrl + A'],
+      [t('help.row.zoom'), 'Ctrl + wheel'],
+      [t('help.row.zoomfit'), 'Ctrl + 0']
     ]],
-    ['Creator tools', [
-      ['Title card generator', 'Ctrl + T'],
-      ['Templates — intro / outro / hook / lower third', 'Ctrl + Shift + B'],
-      ['Auto montage', 'Ctrl + M'],
-      ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
-      ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
-      ['🎥 Multicam — angle groups, waveform sync, switch-plan live cuts', '🎥 Multicam toolbar button'],
-      ['🖼 Covers — platform-sized thumbnails, safe-zone guide, A/B test set', '🖼 Covers toolbar button'],
-      ['💬 Review — time-stamped comments, annotated frame exports & contact sheets', '💬 Review toolbar button'],
-      ['🗂 Smart albums — saved tag / rating / name filters over the library', 'Media panel → 🗂 Albums'],
-      ['📦 Disk report — sizes, orphans & missing files', 'Media panel → 📦 Disk'],
-      ['🕘 Project versions — snapshots & restore (safety copy first)', 'Media panel → 🕘 Versions'],
-      ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
-      ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
-      ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
-      ['Save frame / thumbnail', 'Ctrl + Shift + E'],
-      ['Safe-zone guides', 'Ctrl + Shift + G'],
-      ['Punchy caption split / .srt / .vtt export', 'Captions tab'],
-      ['Word-level caption timing — ⏱ auto-time from local audio, ⬆ import whisper-style .json, karaoke highlight', 'Captions tab'],
-      ['SFX library — whoosh, pop, ding & co.', '🔊 SFX in the transport bar'],
-      ['Noise removal + voice presets', 'Studio tab → 🎚 Sound'],
-      ['Export', 'Ctrl + E'],
-      ['Shortcuts & tips', 'F1']
+    [t('help.group.creator'), [
+      [t('help.row.card'), 'Ctrl + T'],
+      [t('help.row.templates'), 'Ctrl + Shift + B'],
+      [t('help.row.montage'), 'Ctrl + M'],
+      [t('help.row.autocut'), 'Ctrl + Shift + X'],
+      [t('help.row.scenecuts'), 'Ctrl + Shift + D'],
+      [t('help.row.multicam'), t('help.row.multicam.keys')],
+      [t('help.row.covers'), t('help.row.covers.keys')],
+      [t('help.row.review'), t('help.row.review.keys')],
+      [t('help.row.albums'), t('help.row.albums.keys')],
+      [t('help.row.disk'), t('help.row.disk.keys')],
+      [t('help.row.versions'), t('help.row.versions.keys')],
+      [t('help.row.keyframes'), 'Ctrl + Shift + K'],
+      [t('help.row.color'), t('help.row.color.keys')],
+      [t('help.row.shorts'), 'Ctrl + Shift + H'],
+      [t('help.row.saveframe'), 'Ctrl + Shift + E'],
+      [t('help.row.safezone'), 'Ctrl + Shift + G'],
+      [t('help.row.punchy'), t('help.row.punchy.keys')],
+      [t('help.row.wordtiming'), t('help.row.wordtiming.keys')],
+      [t('help.row.sfx'), t('help.row.sfx.keys')],
+      [t('help.row.noise'), t('help.row.noise.keys')],
+      [t('help.row.export'), 'Ctrl + E'],
+      [t('help.row.shortcuts'), 'F1']
     ]],
-    ['Media organization', [
-      ['Tags, ★ ratings & keywords per media', 'Media panel — hover a clip'],
-      ['Bulk tag / rate / keyword ("tag 50 clips")', 'Click + Ctrl+click media → bulk bar'],
-      ['🔗 Relink a missing file', '📦 Disk report → missing row'],
-      ['💡 B-roll for short shots — one-click drops', '🎞 Scene cuts → suggestions']
+    [t('help.group.media'), [
+      [t('help.row.tags'), t('help.row.tags.keys')],
+      [t('help.row.bulk'), t('help.row.bulk.keys')],
+      [t('help.row.relink'), t('help.row.relink.keys')],
+      [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
-    ['Projects', [
-      ['New project', 'Ctrl + N'],
-      ['Open project', 'Ctrl + O'],
-      ['Save / save as', 'Ctrl + S / Ctrl + Shift + S'],
-      ['Start screen', 'Click the logo or Ctrl + Shift + W'],
-      ['Background export queue', '📦 panel bottom-right while renders run']
+    [t('help.group.projects'), [
+      [t('help.row.new'), 'Ctrl + N'],
+      [t('help.row.open'), 'Ctrl + O'],
+      [t('help.row.save'), 'Ctrl + S / Ctrl + Shift + S'],
+      [t('help.row.startscreen'), t('help.row.startscreen.keys')],
+      [t('help.row.queue'), t('help.row.queue.keys')]
     ]]
   ];
   host.innerHTML = '';
@@ -6698,7 +6789,7 @@ function openHelp() {
   img.src = 'assets/mascot-tip.png';
   img.alt = '';
   const text = document.createElement('div');
-  text.innerHTML = '<b>Creator tip:</b> keep captions inside the safe zone, set the format first (9:16 for Reels/Shorts), and use <b>Fit → Blur fill</b> when landscape clips meet a vertical frame.';
+  text.innerHTML = t('help.tip'); // static catalog string
   tip.append(img, text);
   host.appendChild(tip);
   // restart the first-run guided tour from here (S8)
@@ -6706,8 +6797,8 @@ function openHelp() {
   tourBtn.className = 'tbtn';
   tourBtn.style.gridColumn = '1 / -1';
   tourBtn.style.justifySelf = 'start';
-  tourBtn.textContent = '🌸 Restart the guided tour';
-  tourBtn.setAttribute('aria-label', 'Restart the guided tour');
+  tourBtn.textContent = t('help.tour');
+  tourBtn.setAttribute('aria-label', t('help.tour.aria'));
   tourBtn.addEventListener('click', () => {
     $('help-modal').classList.add('hidden');
     startTour();
@@ -6869,6 +6960,9 @@ function wireTime() {
 // ---------- boot ----------
 async function boot() {
   newProject();
+  // Sprint 19A: resolve the UI locale before any surface renders (persisted
+  // ui-prefs choice wins, else navigator.language, else en).
+  try { await initLocale(); } catch (e) { /* i18n must never block boot */ }
   await loadMediaToken(); // every /__media/ URL needs the per-launch token
 
   // OFL fonts are copied out of app.asar so ffmpeg can read them for drawtext
@@ -6910,6 +7004,7 @@ async function boot() {
   wireKeys();
   wireMenus();
   wireTime();
+  wireLocale();   // Sprint 19A: EN/中文 switcher + data-i18n walker
 
   renderMediaBin();
   renderStudio();
@@ -6935,7 +7030,7 @@ async function boot() {
   window.addEventListener('beforeunload', () => { autosaveTick(); });
 
   await openWelcome();
-  setStatus('Ready — import media (Ctrl+I) to begin ✨');
+  setStatus(t('status.ready.begin'));
 
   // debug/automation hooks: only when the page is opened with ?dev=1
   const devParam = new URLSearchParams(location.search).get('dev') === '1';

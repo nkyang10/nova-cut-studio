@@ -235,3 +235,49 @@ test('ducking with a single music bed splits the voice instead of reusing its la
   assert.match(g, /asplit=2/, 'the single voice feed must be split for sidechain + final mix');
   assertNoDoubleConsumedLabel(g);
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 19A (task-43): CJK caption routing on the drawtext side. util.js
+// fontFor() maps CJK text to the Microsoft YaHei font FILE
+// (C:/Windows/Fonts/msyh.ttc - verified installed on the reference Windows
+// machine); the graph must carry that fontfile for CJK captions/titles and
+// the unchanged Arial for Latin ones (byte-identity: no CJK routing may leak
+// into a non-CJK graph).
+// ---------------------------------------------------------------------------
+
+test('CJK caption cues route drawtext to the CJK font file', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('a', 'm1', 0, 4)])],
+    [M1],
+    { subtitles: [
+      { id: 's1', start: 0, end: 2, text: '大家好，欢迎回来' },
+      { id: 's2', start: 2, end: 4, text: 'hello everyone' }
+    ] }
+  );
+  const g = graph(p).graph;
+  const cjkDraws = (g.match(/msyh\.ttc/g) || []).length;
+  assert.equal(cjkDraws, 1, 'exactly the CJK cue draws with msyh.ttc');
+  assert.ok(g.includes('arial.ttf'), 'the Latin cue keeps the default face');
+});
+
+test('CJK title overlays route drawtext to the CJK font file', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 2, { title: { on: true, text: '本周精选', x: 960, y: 540, size: 64, color: '#fff' } })])],
+    [M1]
+  );
+  const g = graph(p).graph;
+  assert.match(g, /msyh\.ttc/, 'CJK title must draw with the CJK font file');
+});
+
+test('non-CJK graphs keep the default font (no CJK routing leak)', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 4, { title: { on: true, text: 'this week', x: 960, y: 540, size: 64, color: '#fff' } })])],
+    [M1],
+    { subtitles: [{ id: 's1', start: 0, end: 2, text: 'hello everyone' }] }
+  );
+  const r = E.buildExportArgs(p, settings(), 'out.mp4', { textFiles: { 't:c': 'C:\\tmp\\t_c.txt', 's:s1': 'C:\\tmp\\s_s1.txt' } });
+  const g = r.filterScript || r.args[r.args.indexOf('-filter_complex') + 1];
+  assert.ok(!g.includes('msyh'), 'no CJK font may leak into a Latin graph');
+  const arialDraws = g.split('arial.ttf').length - 1;
+  assert.equal(arialDraws, 2, 'title + caption both draw Arial');
+});

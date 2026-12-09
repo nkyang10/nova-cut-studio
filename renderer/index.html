@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src 'self' blob:; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
-<title>NovaCut Studio — cute edits, happy feeds</title>
+<title data-i18n="app.tagline">NovaCut Studio — cute edits, happy feeds</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
@@ -11,53 +11,56 @@
 
   <!-- ======= TOP TOOLBAR ======= -->
   <header id="toolbar">
-    <button id="btn-logo" class="logo" title="Open the start screen">
+    <button id="btn-logo" class="logo" data-i18n-title="toolbar.logo.title" title="Open the start screen">
       <span class="logo-mark" aria-hidden="true">🌸</span>
       <span class="logo-text">NovaCut <b>Studio</b></span>
     </button>
 
     <div class="tb-group project-group">
-      <input id="project-name" class="proj-name" value="Untitled Project" spellcheck="false" aria-label="Project name" title="Click to rename this project">
-      <span id="dirty-dot" class="dirty-dot hidden" title="Unsaved changes"></span>
+      <input id="project-name" class="proj-name" value="Untitled Project" spellcheck="false" data-i18n-aria="toolbar.project.name.aria" data-i18n-title="toolbar.project.name.title" aria-label="Project name" title="Click to rename this project">
+      <span id="dirty-dot" class="dirty-dot hidden" data-i18n-title="toolbar.dirty.title" title="Unsaved changes"></span>
     </div>
 
     <div class="tb-sep"></div>
 
     <div class="tb-group">
-      <button id="btn-new" class="tbtn" title="New project (Ctrl+N)">New</button>
-      <button id="btn-open" class="tbtn" title="Open project (Ctrl+O)">Open</button>
-      <button id="btn-save" class="tbtn" title="Save project (Ctrl+S)">Save</button>
-      <button id="btn-import" class="tbtn accent" title="Import media (Ctrl+I)">＋ Media</button>
+      <button id="btn-new" class="tbtn" data-i18n="toolbar.new" data-i18n-title="toolbar.new.title" title="New project (Ctrl+N)">New</button>
+      <button id="btn-open" class="tbtn" data-i18n="toolbar.open" data-i18n-title="toolbar.open.title" title="Open project (Ctrl+O)">Open</button>
+      <button id="btn-save" class="tbtn" data-i18n="toolbar.save" data-i18n-title="toolbar.save.title" title="Save project (Ctrl+S)">Save</button>
+      <button id="btn-import" class="tbtn accent" data-i18n="toolbar.import" data-i18n-title="toolbar.import.title" title="Import media (Ctrl+I)">＋ Media</button>
     </div>
 
     <div class="tb-sep"></div>
 
     <div class="tb-group tools">
-      <button id="tool-select" class="tbtn tool active" title="Select / move (V)">➤</button>
-      <button id="tool-razor" class="tbtn tool" title="Razor — split clips (R)">✂</button>
-      <button id="btn-split" class="tbtn" title="Split at playhead (Ctrl+K)">Split</button>
-      <button id="btn-delete" class="tbtn" title="Delete selection (Del)">Delete</button>
-      <button id="btn-undo" class="tbtn" title="Undo (Ctrl+Z)">↶</button>
-      <button id="btn-redo" class="tbtn" title="Redo (Ctrl+Y)">↷</button>
-      <label class="chk"><input type="checkbox" id="chk-snap" checked> Snap</label>
+      <button id="tool-select" class="tbtn tool active" data-i18n-title="toolbar.tool.select.title" title="Select / move (V)">➤</button>
+      <button id="tool-razor" class="tbtn tool" data-i18n-title="toolbar.tool.razor.title" title="Razor — split clips (R)">✂</button>
+      <button id="btn-split" class="tbtn" data-i18n="toolbar.split" data-i18n-title="toolbar.split.title" title="Split at playhead (Ctrl+K)">Split</button>
+      <button id="btn-delete" class="tbtn" data-i18n="toolbar.delete" data-i18n-title="toolbar.delete.title" title="Delete selection (Del)">Delete</button>
+      <button id="btn-undo" class="tbtn" data-i18n-title="toolbar.undo.title" title="Undo (Ctrl+Z)">↶</button>
+      <button id="btn-redo" class="tbtn" data-i18n-title="toolbar.redo.title" title="Redo (Ctrl+Y)">↷</button>
+      <label class="chk"><input type="checkbox" id="chk-snap" checked> <span data-i18n="toolbar.snap">Snap</span></label>
     </div>
 
     <div class="tb-spacer"></div>
 
     <div class="tb-group right-tools">
-      <button id="btn-autocut" class="tbtn cute" title="Auto Cut — trim silences &amp; dead air (Ctrl+Shift+X)">✂ Auto Cut</button>
-      <button id="btn-scenecuts" class="tbtn cute" title="Scene cuts — shot-change markers, jump-cuts &amp; B-roll suggestions (Ctrl+Shift+D)">🎞 Scene cuts</button>
-      <button id="btn-shorts" class="tbtn cute" title="⚡ Shorts Factory — score your best moments into postable shorts (Ctrl+Shift+H)">⚡ Shorts</button>
-      <button id="btn-montage" class="tbtn cute" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
-      <button id="btn-templates" class="tbtn cute" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
-      <button id="btn-multicam" class="tbtn cute" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
-      <button id="btn-covers" class="tbtn cute" title="Cover Studio — platform-sized thumbnails, safe-zone guide &amp; A/B test set">🖼 Covers</button>
-      <button id="btn-review" class="tbtn cute" title="Review &amp; Feedback — time-stamped 💬 comments, annotated frame exports &amp; contact sheets">💬 Review</button>
-      <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
-      <button id="btn-safe" class="tbtn icon" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
-      <button id="btn-help" class="tbtn icon" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
-      <button id="btn-format" class="format-chip" title="Change the video format / aspect ratio">16:9 · YouTube</button>
-      <button id="btn-export" class="tbtn export" title="Export video (Ctrl+E)">⬆ Export</button>
+      <button id="btn-autocut" class="tbtn cute" data-i18n="toolbar.autocut" data-i18n-title="toolbar.autocut.title" title="Auto Cut — trim silences &amp; dead air (Ctrl+Shift+X)">✂ Auto Cut</button>
+      <button id="btn-scenecuts" class="tbtn cute" data-i18n="toolbar.scenecuts" data-i18n-title="toolbar.scenecuts.title" title="Scene cuts — shot-change markers, jump-cuts &amp; B-roll suggestions (Ctrl+Shift+D)">🎞 Scene cuts</button>
+      <button id="btn-shorts" class="tbtn cute" data-i18n="toolbar.shorts" data-i18n-title="toolbar.shorts.title" title="⚡ Shorts Factory — score your best moments into postable shorts (Ctrl+Shift+H)">⚡ Shorts</button>
+      <button id="btn-montage" class="tbtn cute" data-i18n="toolbar.montage" data-i18n-title="toolbar.montage.title" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
+      <button id="btn-templates" class="tbtn cute" data-i18n="toolbar.templates" data-i18n-title="toolbar.templates.title" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
+      <button id="btn-multicam" class="tbtn cute" data-i18n="toolbar.multicam" data-i18n-title="toolbar.multicam.title" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
+      <button id="btn-covers" class="tbtn cute" data-i18n="toolbar.covers" data-i18n-title="toolbar.covers.title" title="Cover Studio — platform-sized thumbnails, safe-zone guide &amp; A/B test set">🖼 Covers</button>
+      <button id="btn-review" class="tbtn cute" data-i18n="toolbar.review" data-i18n-title="toolbar.review.title" title="Review &amp; Feedback — time-stamped 💬 comments, annotated frame exports &amp; contact sheets">💬 Review</button>
+      <button id="btn-titlecard" class="tbtn cute" data-i18n="toolbar.titlecard" data-i18n-title="toolbar.titlecard.title" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
+      <button id="btn-safe" class="tbtn icon" data-i18n-aria="toolbar.safe.aria" data-i18n-title="toolbar.safe.title" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
+      <button id="btn-help" class="tbtn icon" data-i18n-aria="toolbar.help.aria" data-i18n-title="toolbar.help.title" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
+      <!-- Sprint 19A: locale switcher - shows the locale you would SWITCH TO
+           (app.js keeps the label in sync via onLocaleChange). -->
+      <button id="btn-locale" class="tbtn locale" data-i18n-aria="toolbar.locale.aria" data-i18n-title="toolbar.locale.title" aria-label="Switch language" title="Switch language / 切换语言">中文</button>
+      <button id="btn-format" class="format-chip" data-i18n-title="toolbar.format.title" title="Change the video format / aspect ratio">16:9 · YouTube</button>
+      <button id="btn-export" class="tbtn export" data-i18n="toolbar.export" data-i18n-title="toolbar.export.title" title="Export video (Ctrl+E)">⬆ Export</button>
     </div>
   </header>
 
@@ -67,105 +70,105 @@
     <!-- Left panel: media / captions / studio -->
     <aside id="left-panel">
       <div class="panel-tabs">
-        <button id="tab-media" class="ptab active">Media</button>
-        <button id="tab-subs" class="ptab">Captions</button>
-        <button id="tab-project" class="ptab">Studio</button>
+        <button id="tab-media" class="ptab active" data-i18n="tabs.media">Media</button>
+        <button id="tab-subs" class="ptab" data-i18n="tabs.captions">Captions</button>
+        <button id="tab-project" class="ptab" data-i18n="tabs.studio">Studio</button>
       </div>
 
       <!-- MEDIA -->
       <div id="media-view" class="panel-view">
         <div class="mini-toolbar">
-          <button id="btn-import2" class="mini pill" title="Import media / subtitles">＋ Add</button>
-          <button id="btn-card2" class="mini pill" title="Generate a title card">✨ Card</button>
-          <button id="btn-montage2" class="mini pill" title="Auto montage">🎬 Montage</button>
-          <button id="btn-albums" class="mini pill" title="Smart albums — saved tag / rating / name filters over your library">🗂 Albums</button>
-          <button id="btn-disk" class="mini pill" title="Disk report — what your media costs, orphans &amp; missing files">📦 Disk</button>
-          <button id="btn-versions" class="mini pill" title="Project versions — timestamped snapshots of the project file">🕘 Versions</button>
+          <button id="btn-import2" class="mini pill" data-i18n="media.add" data-i18n-title="media.add.title" title="Import media / subtitles">＋ Add</button>
+          <button id="btn-card2" class="mini pill" data-i18n="media.card" data-i18n-title="media.card.title" title="Generate a title card">✨ Card</button>
+          <button id="btn-montage2" class="mini pill" data-i18n="media.montage" data-i18n-title="media.montage.title" title="Auto montage">🎬 Montage</button>
+          <button id="btn-albums" class="mini pill" data-i18n="media.albums" data-i18n-title="media.albums.title" title="Smart albums — saved tag / rating / name filters over your library">🗂 Albums</button>
+          <button id="btn-disk" class="mini pill" data-i18n="media.disk" data-i18n-title="media.disk.title" title="Disk report — what your media costs, orphans &amp; missing files">📦 Disk</button>
+          <button id="btn-versions" class="mini pill" data-i18n="media.versions" data-i18n-title="media.versions.title" title="Project versions — timestamped snapshots of the project file">🕘 Versions</button>
         </div>
         <!-- Sprint 18B: bulk bar appears while media are selected (Ctrl+click) -->
-        <div id="media-bulk-bar" class="media-bulk-bar hidden" role="region" aria-label="Bulk media actions">
+        <div id="media-bulk-bar" class="media-bulk-bar hidden" role="region" data-i18n-aria="bulk.aria" aria-label="Bulk media actions">
           <span id="media-sel-count" class="media-sel-count">0 selected</span>
-          <button id="btn-bulk-tag" class="mini pill" title="Add a tag to every selected media (case-insensitive)">🏷 Tag…</button>
-          <button id="btn-bulk-rate" class="mini pill" title="Rate every selected media 0–5 stars (empty clears)">★ Rate…</button>
-          <button id="btn-bulk-kw" class="mini pill" title="Add a keyword token to every selected media">🔑 Keyword…</button>
-          <button id="btn-bulk-all" class="mini pill" title="Select every media shown in the list">All</button>
-          <button id="btn-bulk-clear" class="mini pill" title="Clear the media selection">Clear</button>
+          <button id="btn-bulk-tag" class="mini pill" data-i18n="bulk.tag" data-i18n-title="bulk.tag.title" title="Add a tag to every selected media (case-insensitive)">🏷 Tag…</button>
+          <button id="btn-bulk-rate" class="mini pill" data-i18n="bulk.rate" data-i18n-title="bulk.rate.title" title="Rate every selected media 0–5 stars (empty clears)">★ Rate…</button>
+          <button id="btn-bulk-kw" class="mini pill" data-i18n="bulk.keyword" data-i18n-title="bulk.keyword.title" title="Add a keyword token to every selected media">🔑 Keyword…</button>
+          <button id="btn-bulk-all" class="mini pill" data-i18n="bulk.all" data-i18n-title="bulk.all.title" title="Select every media shown in the list">All</button>
+          <button id="btn-bulk-clear" class="mini pill" data-i18n="bulk.clear" data-i18n-title="bulk.clear.title" title="Clear the media selection">Clear</button>
         </div>
         <!-- Sprint 18B: shown while a smart album filters the library -->
-        <div id="media-album-bar" class="media-album-bar hidden" role="region" aria-label="Active smart album">
+        <div id="media-album-bar" class="media-album-bar hidden" role="region" data-i18n-aria="album.bar.aria" aria-label="Active smart album">
           <span class="media-album-label" aria-hidden="true">🗂</span>
           <span id="media-album-name" class="media-album-name"></span>
           <span id="media-album-count" class="media-album-count"></span>
-          <button id="media-album-clear" class="mini pill" title="Leave the album and show the whole library">✕ Show all</button>
+          <button id="media-album-clear" class="mini pill" data-i18n="album.showall" data-i18n-title="album.showall.title" title="Leave the album and show the whole library">✕ Show all</button>
         </div>
         <div id="media-list"></div>
         <div id="media-empty" class="empty-state">
           <img class="empty-art" src="assets/empty-media.png" alt="">
-          <div class="empty-title">Drop your clips here</div>
-          <div class="empty-sub">Videos, photos, music and subtitles<br>or press <b>Ctrl+I</b></div>
+          <div class="empty-title" data-i18n="media.empty.title">Drop your clips here</div>
+          <div class="empty-sub" data-i18n-html="media.empty.sub">Videos, photos, music and subtitles<br>or press <b>Ctrl+I</b></div>
         </div>
       </div>
 
       <!-- CAPTIONS -->
       <div id="subs-view" class="panel-view hidden">
         <div class="mini-toolbar">
-          <button id="btn-subs-add" class="mini pill" title="Add a cue at the playhead">＋ Cue</button>
-          <button id="btn-subs-import" class="mini pill" title="Import .srt / .vtt / .ass">⬆ Import</button>
-          <button id="btn-subs-split" class="mini pill" title="Split long cues into short ones">✂ Split</button>
-          <button id="btn-subs-punchy" class="mini pill" title="Break cues into short punchy phrases (≤5 words)">✂ Punchy</button>
-          <button id="btn-subs-autotime" class="mini pill" title="Estimate word timings from the audio under every cue (voiceover track first)">⏱ Time all cues</button>
-          <button id="btn-subs-wordimport" class="mini pill" title="Import whisper-style word timings (.json) and align them onto the cues in order">⬆ Word timings</button>
-          <button id="btn-subs-export" class="mini pill" title="Download all cues as .srt or .vtt">⬇ Export</button>
-          <select id="sub-export-fmt" class="toolbar-select" aria-label="Caption export format" title="Export format">
+          <button id="btn-subs-add" class="mini pill" data-i18n="subs.add" data-i18n-title="subs.add.title" title="Add a cue at the playhead">＋ Cue</button>
+          <button id="btn-subs-import" class="mini pill" data-i18n="subs.import" data-i18n-title="subs.import.title" title="Import .srt / .vtt / .ass">⬆ Import</button>
+          <button id="btn-subs-split" class="mini pill" data-i18n="subs.split" data-i18n-title="subs.split.title" title="Split long cues into short ones">✂ Split</button>
+          <button id="btn-subs-punchy" class="mini pill" data-i18n="subs.punchy" data-i18n-title="subs.punchy.title" title="Break cues into short punchy phrases (≤5 words)">✂ Punchy</button>
+          <button id="btn-subs-autotime" class="mini pill" data-i18n="subs.autotime" data-i18n-title="subs.autotime.title" title="Estimate word timings from the audio under every cue (voiceover track first)">⏱ Time all cues</button>
+          <button id="btn-subs-wordimport" class="mini pill" data-i18n="subs.wordimport" data-i18n-title="subs.wordimport.title" title="Import whisper-style word timings (.json) and align them onto the cues in order">⬆ Word timings</button>
+          <button id="btn-subs-export" class="mini pill" data-i18n="subs.export" data-i18n-title="subs.export.title" title="Download all cues as .srt or .vtt">⬇ Export</button>
+          <select id="sub-export-fmt" class="toolbar-select" data-i18n-aria="subs.exportfmt.aria" data-i18n-title="subs.exportfmt.title" aria-label="Caption export format" title="Export format">
             <option value="srt">SRT</option>
             <option value="vtt">VTT</option>
           </select>
         </div>
         <div id="sub-styles" class="style-row"></div>
         <div id="subs-style">
-          <label class="chk"><input type="checkbox" id="sub-on" checked> Burn-in</label>
-          <label class="chk"><input type="checkbox" id="sub-bg"> Sticker</label>
-          <label class="chk"><input type="checkbox" id="sub-outline" checked> Outline</label>
-          <label class="chk"><input type="checkbox" id="sub-upper"> CAPS</label>
-          <label class="fld">Size <input type="number" id="sub-size" value="48" min="8" max="200"></label>
-          <label class="fld">Bottom <input type="number" id="sub-bottom" value="60" min="0" max="1200"></label>
-          <label class="fld">Text <input type="color" id="sub-color" value="#ffffff"></label>
-          <label class="fld">Sticker <input type="color" id="sub-bgcolor" value="#ff8fc7"></label>
-          <label class="fld">Anim
+          <label class="chk"><input type="checkbox" id="sub-on" checked> <span data-i18n="subs.burnin">Burn-in</span></label>
+          <label class="chk"><input type="checkbox" id="sub-bg"> <span data-i18n="subs.sticker">Sticker</span></label>
+          <label class="chk"><input type="checkbox" id="sub-outline" checked> <span data-i18n="subs.outline">Outline</span></label>
+          <label class="chk"><input type="checkbox" id="sub-upper"> <span data-i18n="subs.caps">CAPS</span></label>
+          <label class="fld"><span data-i18n="subs.size">Size</span> <input type="number" id="sub-size" value="48" min="8" max="200"></label>
+          <label class="fld"><span data-i18n="subs.bottom">Bottom</span> <input type="number" id="sub-bottom" value="60" min="0" max="1200"></label>
+          <label class="fld"><span data-i18n="subs.text">Text</span> <input type="color" id="sub-color" value="#ffffff"></label>
+          <label class="fld"><span data-i18n="subs.bgcolor">Sticker</span> <input type="color" id="sub-bgcolor" value="#ff8fc7"></label>
+          <label class="fld"><span data-i18n="subs.anim">Anim</span>
             <select id="sub-anim">
-              <option value="fade">Fade</option>
-              <option value="pop">Pop</option>
-              <option value="slideup">Slide up</option>
-              <option value="none">None</option>
+              <option value="fade" data-i18n="subs.anim.fade">Fade</option>
+              <option value="pop" data-i18n="subs.anim.pop">Pop</option>
+              <option value="slideup" data-i18n="subs.anim.slideup">Slide up</option>
+              <option value="none" data-i18n="subs.anim.none">None</option>
             </select>
           </label>
         </div>
         <div id="subs-list"></div>
-        <div class="panel-hint" id="subs-hint">Import an .srt / .vtt / .ass file, or add cues at the playhead.</div>
+        <div class="panel-hint" id="subs-hint" data-i18n="subs.hint">Import an .srt / .vtt / .ass file, or add cues at the playhead.</div>
       </div>
 
       <!-- STUDIO (project settings + promo helpers) -->
       <div id="project-view" class="panel-view hidden">
         <div class="card">
-          <div class="card-head">🎀 Format</div>
+          <div class="card-head" data-i18n="studio.format">🎀 Format</div>
           <div class="fmt-current"><span id="fmt-big">16:9</span><span id="fmt-sub">YouTube · 1920×1080 · 30 fps</span></div>
           <div id="preset-grid" class="preset-grid"></div>
           <div class="row-split">
             <label class="fld">W <input type="number" id="proj-w" min="2" max="16384"></label>
             <label class="fld">H <input type="number" id="proj-h" min="2" max="16384"></label>
             <label class="fld">fps <input type="number" id="proj-fps" min="1" max="240"></label>
-            <button id="btn-apply-size" class="mini pill">Apply</button>
+            <button id="btn-apply-size" class="mini pill" data-i18n="studio.apply">Apply</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">💗 Brand watermark</div>
-          <label class="chk"><input type="checkbox" id="brand-on"> Show my logo</label>
-          <label class="fld wide">Logo
-            <select id="brand-pick"><option value="">— choose an image from the media bin —</option></select>
+          <div class="card-head" data-i18n="studio.brand">💗 Brand watermark</div>
+          <label class="chk"><input type="checkbox" id="brand-on"> <span data-i18n="studio.brand.show">Show my logo</span></label>
+          <label class="fld wide"><span data-i18n="studio.brand.logo">Logo</span>
+            <select id="brand-pick"><option value="" data-i18n="studio.brand.logo.placeholder">— choose an image from the media bin —</option></select>
           </label>
           <div class="row-split">
-            <label class="fld">Corner
+            <label class="fld"><span data-i18n="studio.brand.corner">Corner</span>
               <select id="brand-corner">
                 <option value="tl">Top left</option>
                 <option value="tc">Top centre</option>
@@ -177,50 +180,50 @@
                 <option value="br" selected>Bottom right</option>
               </select>
             </label>
-            <label class="fld">Size <input type="range" id="brand-scale" min="0.04" max="0.5" step="0.01" value="0.16"></label>
+            <label class="fld"><span data-i18n="studio.brand.size">Size</span> <input type="range" id="brand-scale" min="0.04" max="0.5" step="0.01" value="0.16"></label>
           </div>
           <div class="row-split">
-            <label class="fld">Margin <input type="number" id="brand-margin" min="0" max="600" value="48"></label>
-            <label class="fld">Opacity <input type="range" id="brand-opacity" min="0.1" max="1" step="0.01" value="0.9"></label>
+            <label class="fld"><span data-i18n="studio.brand.margin">Margin</span> <input type="number" id="brand-margin" min="0" max="600" value="48"></label>
+            <label class="fld"><span data-i18n="studio.brand.opacity">Opacity</span> <input type="range" id="brand-opacity" min="0.1" max="1" step="0.01" value="0.9"></label>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">🎚 Sound</div>
-          <label class="chk"><input type="checkbox" id="mix-ducking"> Auto-duck music under voice</label>
-          <label class="chk"><input type="checkbox" id="mix-loudnorm"> Loudness normalise (−14 LUFS)</label>
-          <label class="chk"><input type="checkbox" id="mix-noise"> Noise removal (hiss &amp; hum)</label>
+          <div class="card-head" data-i18n="studio.sound">🎚 Sound</div>
+          <label class="chk"><input type="checkbox" id="mix-ducking"> <span data-i18n="studio.ducking">Auto-duck music under voice</span></label>
+          <label class="chk"><input type="checkbox" id="mix-loudnorm"> <span data-i18n="studio.loudnorm">Loudness normalise (−14 LUFS)</span></label>
+          <label class="chk"><input type="checkbox" id="mix-noise"> <span data-i18n="studio.noise">Noise removal (hiss &amp; hum)</span></label>
           <div class="row-split">
-            <label class="fld">Music <input type="range" id="mix-music" min="0" max="2" step="0.01" value="1"></label>
-            <label class="fld">Voice <input type="range" id="mix-voice" min="0" max="2" step="0.01" value="1"></label>
+            <label class="fld"><span data-i18n="studio.music">Music</span> <input type="range" id="mix-music" min="0" max="2" step="0.01" value="1"></label>
+            <label class="fld"><span data-i18n="studio.voice">Voice</span> <input type="range" id="mix-voice" min="0" max="2" step="0.01" value="1"></label>
           </div>
-          <label class="fld wide">Voice preset
+          <label class="fld wide"><span data-i18n="studio.voicepreset">Voice preset</span>
             <select id="mix-voice-preset">
-              <option value="none" selected>None</option>
-              <option value="podcast">Podcast</option>
-              <option value="punchy">Punchy</option>
-              <option value="asmr">ASMR</option>
+              <option value="none" selected data-i18n="studio.voicepreset.none">None</option>
+              <option value="podcast" data-i18n="studio.voicepreset.podcast">Podcast</option>
+              <option value="punchy" data-i18n="studio.voicepreset.punchy">Punchy</option>
+              <option value="asmr" data-i18n="studio.voicepreset.asmr">ASMR</option>
             </select>
           </label>
           <div id="mix-preset-hint" class="mix-hint"></div>
         </div>
 
         <div class="card">
-          <div class="card-head">🥁 Beat sync</div>
-          <div id="beats-info" class="beats-info">Pick a music track, then analyse its tempo.</div>
+          <div class="card-head" data-i18n="studio.beats">🥁 Beat sync</div>
+          <div id="beats-info" class="beats-info" data-i18n="studio.beats.info">Pick a music track, then analyse its tempo.</div>
           <div class="row-split">
-            <button id="btn-beats" class="mini pill">Analyse beats</button>
-            <button id="btn-beat-grid" class="mini pill">Beat grid</button>
+            <button id="btn-beats" class="mini pill" data-i18n="studio.beats.analyse">Analyse beats</button>
+            <button id="btn-beat-grid" class="mini pill" data-i18n="studio.beats.grid">Beat grid</button>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">✨ Promo helpers</div>
+          <div class="card-head" data-i18n="studio.promo">✨ Promo helpers</div>
           <div class="promo-list">
-            <button class="promo-btn" id="btn-montage3"><b>🎬 Auto montage</b><span>Cut selected clips to the beat</span></button>
-            <button class="promo-btn" id="btn-card3"><b>✨ Title card</b><span>Hook, end card or link-in-bio card</span></button>
-            <button class="promo-btn" id="btn-frame"><b>🖼 Save thumbnail</b><span>Export the current frame as PNG/JPG</span></button>
-            <button class="promo-btn" id="btn-batch"><b>📦 Multi-size export</b><span>YouTube + Shorts + Feed in one go</span></button>
+            <button class="promo-btn" id="btn-montage3"><b data-i18n="studio.promo.montage">🎬 Auto montage</b><span data-i18n="studio.promo.montage.sub">Cut selected clips to the beat</span></button>
+            <button class="promo-btn" id="btn-card3"><b data-i18n="studio.promo.card">✨ Title card</b><span data-i18n="studio.promo.card.sub">Hook, end card or link-in-bio card</span></button>
+            <button class="promo-btn" id="btn-frame"><b data-i18n="studio.promo.frame">🖼 Save thumbnail</b><span data-i18n="studio.promo.frame.sub">Export the current frame as PNG/JPG</span></button>
+            <button class="promo-btn" id="btn-batch"><b data-i18n="studio.promo.batch">📦 Multi-size export</b><span data-i18n="studio.promo.batch.sub">YouTube + Shorts + Feed in one go</span></button>
           </div>
         </div>
       </div>
@@ -233,19 +236,19 @@
           <canvas id="preview-canvas" width="1280" height="720"></canvas>
           <div id="preview-empty" class="preview-empty">
             <img src="assets/mascot-wave.png" alt="">
-            <div class="pe-title">Your stage is ready</div>
-            <div class="pe-sub">Import a clip and drop it on the timeline</div>
+            <div class="pe-title" data-i18n="preview.empty.title">Your stage is ready</div>
+            <div class="pe-sub" data-i18n="preview.empty.sub">Import a clip and drop it on the timeline</div>
           </div>
         </div>
       </div>
       <div id="transport">
         <div class="transport-left">
-          <button id="tp-start" class="tbtn round" aria-label="Go to start (Home)" title="Go to start (Home)">⏮</button>
-          <button id="tp-back" class="tbtn round" aria-label="Step back one frame (Left arrow)" title="Step back one frame (←)">◀◀</button>
-          <button id="tp-play" class="tbtn play" aria-label="Play or pause (Space)" title="Play / pause (Space)">▶</button>
-          <button id="tp-fwd" class="tbtn round" aria-label="Step forward one frame (Right arrow)" title="Step forward one frame (→)">▶▶</button>
-          <button id="tp-end" class="tbtn round" aria-label="Go to end (End)" title="Go to end (End)">⏭</button>
-          <button id="tp-loop" class="tbtn round" aria-label="Loop playback" title="Loop playback">🔁</button>
+          <button id="tp-start" class="tbtn round" data-i18n-aria="transport.start.aria" data-i18n-title="transport.start.title" aria-label="Go to start (Home)" title="Go to start (Home)">⏮</button>
+          <button id="tp-back" class="tbtn round" data-i18n-aria="transport.back.aria" data-i18n-title="transport.back.title" aria-label="Step back one frame (Left arrow)" title="Step back one frame (←)">◀◀</button>
+          <button id="tp-play" class="tbtn play" data-i18n-aria="transport.play.aria" data-i18n-title="transport.play.title" aria-label="Play or pause (Space)" title="Play / pause (Space)">▶</button>
+          <button id="tp-fwd" class="tbtn round" data-i18n-aria="transport.fwd.aria" data-i18n-title="transport.fwd.title" aria-label="Step forward one frame (Right arrow)" title="Step forward one frame (→)">▶▶</button>
+          <button id="tp-end" class="tbtn round" data-i18n-aria="transport.end.aria" data-i18n-title="transport.end.title" aria-label="Go to end (End)" title="Go to end (End)">⏭</button>
+          <button id="tp-loop" class="tbtn round" data-i18n-aria="transport.loop.aria" data-i18n-title="transport.loop.title" aria-label="Loop playback" title="Loop playback">🔁</button>
         </div>
         <div class="transport-center">
           <span id="time-current">00:00:00:00</span>
@@ -253,12 +256,12 @@
           <span id="time-total">00:00:00:00</span>
         </div>
         <div class="transport-right">
-          <button id="btn-sfx" class="tbtn" title="Browse the built-in sound-effect library">🔊 SFX</button>
-          <button id="btn-tts" class="tbtn" aria-label="Generate narration with text to speech" title="Generate narration from text (text-to-speech)">🗣 Narrate</button>
-          <button id="btn-record" class="tbtn rec" title="Record a voiceover">🎙 Voice</button>
+          <button id="btn-sfx" class="tbtn" data-i18n="transport.sfx" data-i18n-title="transport.sfx.title" title="Browse the built-in sound-effect library">🔊 SFX</button>
+          <button id="btn-tts" class="tbtn" data-i18n="transport.narrate" data-i18n-aria="transport.narrate.aria" data-i18n-title="transport.narrate.title" aria-label="Generate narration with text to speech" title="Generate narration from text (text-to-speech)">🗣 Narrate</button>
+          <button id="btn-record" class="tbtn rec" data-i18n="transport.record" data-i18n-title="transport.record.title" title="Record a voiceover">🎙 Voice</button>
           <span class="vol-icon" aria-hidden="true">🔊</span>
-          <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" aria-label="Master volume" title="Master volume">
-          <select id="zoom-select" aria-label="Timeline zoom" title="Timeline zoom">
+          <input type="range" id="master-volume" min="0" max="1" step="0.01" value="1" data-i18n-aria="transport.volume.aria" data-i18n-title="transport.volume.title" aria-label="Master volume" title="Master volume">
+          <select id="zoom-select" data-i18n-aria="transport.zoom.aria" data-i18n-title="transport.zoom.title" aria-label="Timeline zoom" title="Timeline zoom">
             <option value="0.5">50%</option>
             <option value="1" selected>100%</option>
             <option value="2">200%</option>
@@ -271,12 +274,12 @@
 
     <!-- Inspector -->
     <aside id="props-panel">
-      <div class="panel-title">Inspector</div>
+      <div class="panel-title" data-i18n="inspector.title">Inspector</div>
       <div id="props-body">
         <div class="empty-state small" id="props-empty">
           <img class="empty-art" src="assets/mascot-tip.png" alt="">
-          <div class="empty-title">Select a clip</div>
-          <div class="empty-sub">Pick a clip on the timeline to style it here.</div>
+          <div class="empty-title" data-i18n="inspector.empty.title">Select a clip</div>
+          <div class="empty-sub" data-i18n="inspector.empty.sub">Pick a clip on the timeline to style it here.</div>
         </div>
         <div id="props-form" class="hidden">
           <div class="prop-section" id="sec-basic">
@@ -366,22 +369,22 @@
   <!-- ======= TIMELINE ======= -->
   <footer id="timeline-panel">
     <div id="timeline-toolbar">
-      <span class="tl-label">Timeline</span>
+      <span class="tl-label" data-i18n="timeline.label">Timeline</span>
       <span class="tl-info" id="tl-info"></span>
       <div class="tb-spacer"></div>
-      <button id="btn-marker" class="mini pill" title="Add a marker at the playhead (Ctrl+Alt+M)">📍 Marker</button>
-      <button id="btn-close-gap" class="mini pill" title="Close the nearest gap on this track">⇤ Close gap</button>
-      <label class="chk"><input type="checkbox" id="chk-beats"> Beat grid</label>
-      <button id="tl-fit" class="mini pill" title="Zoom to fit (Ctrl+0)">Fit</button>
-      <button id="tl-zoom-out" class="mini" aria-label="Zoom timeline out" title="Zoom out">－</button>
-      <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" aria-label="Timeline zoom level" title="Zoom">
-      <button id="tl-zoom-in" class="mini" aria-label="Zoom timeline in" title="Zoom in">＋</button>
+      <button id="btn-marker" class="mini pill" data-i18n="timeline.marker" data-i18n-title="timeline.marker.title" title="Add a marker at the playhead (Ctrl+Alt+M)">📍 Marker</button>
+      <button id="btn-close-gap" class="mini pill" data-i18n="timeline.closegap" data-i18n-title="timeline.closegap.title" title="Close the nearest gap on this track">⇤ Close gap</button>
+      <label class="chk"><input type="checkbox" id="chk-beats"> <span data-i18n="timeline.beatgrid">Beat grid</span></label>
+      <button id="tl-fit" class="mini pill" data-i18n="timeline.fit" data-i18n-title="timeline.fit.title" title="Zoom to fit (Ctrl+0)">Fit</button>
+      <button id="tl-zoom-out" class="mini" data-i18n-aria="timeline.zoomout.aria" data-i18n-title="timeline.zoomout.title" aria-label="Zoom timeline out" title="Zoom out">－</button>
+      <input type="range" id="tl-zoom" min="0.2" max="8" step="0.05" value="1" data-i18n-aria="timeline.zoom.aria" data-i18n-title="timeline.zoom.title" aria-label="Timeline zoom level" title="Zoom">
+      <button id="tl-zoom-in" class="mini" data-i18n-aria="timeline.zoomin.aria" data-i18n-title="timeline.zoomin.title" aria-label="Zoom timeline in" title="Zoom in">＋</button>
     </div>
     <div id="timeline-scroll">
       <canvas id="timeline-canvas"></canvas>
       <div id="timeline-empty" class="timeline-empty hidden">
         <img src="assets/empty-timeline.png" alt="">
-        <div>Drag clips here from the Media panel<br><span>or press <b>Ctrl+M</b> for an instant montage</span></div>
+        <div data-i18n-html="timeline.empty">Drag clips here from the Media panel<br><span>or press <b>Ctrl+M</b> for an instant montage</span></div>
       </div>
     </div>
   </footer>
@@ -396,57 +399,57 @@
 </div>
 
 <!-- ======= START SCREEN ======= -->
-<div id="welcome" class="overlay" role="dialog" aria-modal="true" aria-label="NovaCut start screen">
+<div id="welcome" class="overlay" role="dialog" aria-modal="true" data-i18n-aria="welcome.aria" aria-label="NovaCut start screen">
   <div class="welcome-card">
-    <button id="welcome-close" class="mini close" aria-label="Close start screen (Esc)" title="Close (Esc)">✕</button>
+    <button id="welcome-close" class="mini close" data-i18n-aria="welcome.close.aria" data-i18n-title="welcome.close.title" aria-label="Close start screen (Esc)" title="Close (Esc)">✕</button>
     <div class="welcome-hero">
       <img class="hero-art" src="assets/mascot-hero.png" alt="NovaCut mascot">
       <div class="hero-copy">
-        <div class="hero-eyebrow">✨ NovaCut Studio</div>
-        <h1 class="hero-title">Make something<br>worth sharing.</h1>
-        <p class="hero-sub">Vertical Shorts, YouTube videos and Instagram promos — cut, captioned and exported in minutes. Everything stays on your PC.</p>
+        <div class="hero-eyebrow" data-i18n="welcome.eyebrow">✨ NovaCut Studio</div>
+        <h1 class="hero-title" data-i18n-html="welcome.title">Make something<br>worth sharing.</h1>
+        <p class="hero-sub" data-i18n="welcome.sub">Vertical Shorts, YouTube videos and Instagram promos — cut, captioned and exported in minutes. Everything stays on your PC.</p>
         <div class="hero-actions">
-          <button id="welcome-start" class="tbtn accent big">Start creating</button>
-          <button id="welcome-open" class="tbtn big">Open a project</button>
+          <button id="welcome-start" class="tbtn accent big" data-i18n="welcome.start">Start creating</button>
+          <button id="welcome-open" class="tbtn big" data-i18n="welcome.open">Open a project</button>
         </div>
-        <div class="hero-hint">Pick a format on the right, or just start and change it later.</div>
+        <div class="hero-hint" data-i18n="welcome.hint">Pick a format on the right, or just start and change it later.</div>
       </div>
     </div>
     <div class="welcome-body">
       <div class="welcome-section">
-        <div class="welcome-head">1 · What are you making?</div>
+        <div class="welcome-head" data-i18n="welcome.what">1 · What are you making?</div>
         <div id="preset-cards" class="preset-cards"></div>
       </div>
       <div class="welcome-section">
-        <div class="welcome-head">2 · Pick up where you left off</div>
-        <div id="recent-list" class="recent-list"><div class="recent-empty">No recent projects yet — your first edit will appear here.</div></div>
+        <div class="welcome-head" data-i18n="welcome.recent">2 · Pick up where you left off</div>
+        <div id="recent-list" class="recent-list"><div class="recent-empty" data-i18n="welcome.recent.empty">No recent projects yet — your first edit will appear here.</div></div>
       </div>
     </div>
     <div class="welcome-foot">
       <img src="assets/mascot-tip.png" alt="" class="foot-art">
-      <div class="foot-text"><b>Tip:</b> <span id="welcome-tip">Press <b>Ctrl+I</b> to import clips, then drag them onto the timeline.</span></div>
+      <div class="foot-text"><b data-i18n="welcome.tip.label">Tip:</b> <span id="welcome-tip" data-i18n-html="welcome.tip">Press <b>Ctrl+I</b> to import clips, then drag them onto the timeline.</span></div>
     </div>
   </div>
 </div>
 
 <!-- ======= SHORTCUTS / TIPS ======= -->
-<div id="help-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Shortcuts and tips">
+<div id="help-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="help.aria" aria-label="Shortcuts and tips">
   <div class="modal-box wide">
-    <div class="modal-title">Shortcuts &amp; tips <button id="help-close" class="mini close" aria-label="Close shortcuts and tips" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="help.title">Shortcuts &amp; tips</span> <button id="help-close" class="mini close" data-i18n-aria="help.close.aria" data-i18n-title="help.close.title" aria-label="Close shortcuts and tips" title="Close (Esc)">✕</button></div>
     <div class="modal-body" id="help-body"></div>
   </div>
 </div>
 
 <!-- ======= EXPORT ======= -->
-<div id="export-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Export your video">
+<div id="export-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="export.aria" aria-label="Export your video">
   <div class="modal-box wide">
-    <div class="modal-title">Export your video <button id="exp-close" class="mini close" aria-label="Close export dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="export.title">Export your video</span> <button id="exp-close" class="mini close" data-i18n-aria="export.close.aria" data-i18n-title="export.close.title" aria-label="Close export dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body export-body">
       <div class="export-left">
-        <div class="export-targets-head">Where is it going?</div>
+        <div class="export-targets-head" data-i18n="export.targets.head">Where is it going?</div>
         <div id="exp-targets" class="export-targets"></div>
-        <label class="chk"><input type="checkbox" id="exp-batch"> Also export the other checked sizes</label>
-        <div class="prop-row"><label>Format</label>
+        <label class="chk"><input type="checkbox" id="exp-batch"> <span data-i18n="export.batch">Also export the other checked sizes</span></label>
+        <div class="prop-row"><label data-i18n="export.format">Format</label>
           <select id="exp-format">
             <option value="mp4" selected>MP4 (H.264 / AAC)</option>
             <option value="mov">MOV (H.264 / AAC)</option>
@@ -455,7 +458,7 @@
             <option value="wav">WAV (audio only)</option>
           </select>
         </div>
-        <div class="prop-row"><label>Resolution</label>
+        <div class="prop-row"><label data-i18n="export.resolution">Resolution</label>
           <select id="exp-resolution">
             <option value="3840x2160">4K UHD (3840×2160)</option>
             <option value="1920x1080" selected>Full HD (1920×1080)</option>
@@ -464,24 +467,24 @@
             <option value="1080x1920">Vertical (1080×1920)</option>
             <option value="1080x1080">Square (1080×1080)</option>
             <option value="1080x1350">Portrait (1080×1350)</option>
-            <option value="custom">Custom…</option>
+            <option value="custom" data-i18n="export.resolution.custom">Custom…</option>
           </select>
         </div>
         <div class="prop-row hidden" id="exp-custom-row">
-          <label>W × H</label>
+          <label data-i18n="export.custom.wh">W × H</label>
           <input type="number" id="exp-custom-w" value="1920" style="width:80px"> ×
           <input type="number" id="exp-custom-h" value="1080" style="width:80px">
         </div>
-        <div class="prop-row"><label>Frame Rate</label>
+        <div class="prop-row"><label data-i18n="export.fps">Frame Rate</label>
           <select id="exp-fps">
             <option value="24">24 fps</option>
             <option value="25">25 fps</option>
             <option value="30" selected>30 fps</option>
             <option value="60">60 fps</option>
-            <option value="source">Match source</option>
+            <option value="source" data-i18n="export.fps.source">Match source</option>
           </select>
         </div>
-        <div class="prop-row"><label>Quality</label>
+        <div class="prop-row"><label data-i18n="export.quality">Quality</label>
           <select id="exp-quality">
             <option value="high">High (CRF 18)</option>
             <option value="medium" selected>Medium (CRF 21)</option>
@@ -491,90 +494,90 @@
         <!-- Sprint 15B (GPU &amp; Performance): encoder selection. Options are
              populated at runtime from the media:encoders IPC probe; the static
              Auto/x264 pair is the graceful state when the probe fails. -->
-        <div class="prop-row" id="exp-encoder-row"><label>Encoder</label>
+        <div class="prop-row" id="exp-encoder-row"><label data-i18n="export.encoder">Encoder</label>
           <select id="exp-encoder">
-            <option value="auto" selected>Auto (best available)</option>
-            <option value="libx264">x264 (CPU) - maximum compatibility</option>
+            <option value="auto" selected data-i18n="export.encoder.auto">Auto (best available)</option>
+            <option value="libx264" data-i18n="export.encoder.x264">x264 (CPU) - maximum compatibility</option>
           </select>
         </div>
-        <div class="prop-row hidden" id="exp-preset-row"><label>Encoder preset</label>
+        <div class="prop-row hidden" id="exp-preset-row"><label data-i18n="export.preset">Encoder preset</label>
           <select id="exp-preset"></select>
         </div>
         <div class="export-hint hidden" id="exp-encoder-note"></div>
       </div>
       <div class="export-right">
-        <div class="export-targets-head">Finishing touches</div>
-        <label class="chk"><input type="checkbox" id="exp-loudnorm"> Loudness normalise (−14 LUFS)</label>
-        <label class="chk"><input type="checkbox" id="exp-ducking"> Auto-duck music under voice</label>
-        <div class="prop-row"><label>When the frame differs</label>
+        <div class="export-targets-head" data-i18n="export.finish.head">Finishing touches</div>
+        <label class="chk"><input type="checkbox" id="exp-loudnorm"> <span data-i18n="export.loudnorm">Loudness normalise (−14 LUFS)</span></label>
+        <label class="chk"><input type="checkbox" id="exp-ducking"> <span data-i18n="export.ducking">Auto-duck music under voice</span></label>
+        <div class="prop-row"><label data-i18n="export.fit">When the frame differs</label>
           <select id="exp-fit">
-            <option value="">Use each clip's fit mode</option>
-            <option value="blur">Blur fill (recommended)</option>
-            <option value="cover">Fill and crop</option>
-            <option value="contain">Fit with bars</option>
+            <option value="" data-i18n="export.fit.clip">Use each clip's fit mode</option>
+            <option value="blur" data-i18n="export.fit.blur">Blur fill (recommended)</option>
+            <option value="cover" data-i18n="export.fit.cover">Fill and crop</option>
+            <option value="contain" data-i18n="export.fit.contain">Fit with bars</option>
           </select>
         </div>
         <div id="exp-summary" class="export-summary"></div>
-        <div class="prop-row"><label>Output</label><span id="exp-output" class="prop-static">choose…</span></div>
-        <button id="exp-choose" class="tbtn">Choose output file…</button>
-        <div class="export-hint" id="exp-hint">Tip: a thumbnail is just the current frame — use ✨ Save thumbnail in the Studio tab.</div>
+        <div class="prop-row"><label data-i18n="export.output">Output</label><span id="exp-output" class="prop-static" data-i18n="export.output.choose">choose…</span></div>
+        <button id="exp-choose" class="tbtn" data-i18n="export.choose">Choose output file…</button>
+        <div class="export-hint" id="exp-hint" data-i18n="export.hint">Tip: a thumbnail is just the current frame — use ✨ Save thumbnail in the Studio tab.</div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="exp-cancel" class="tbtn">Cancel</button>
-      <button id="exp-go" class="tbtn accent big">Start export</button>
+      <button id="exp-cancel" class="tbtn" data-i18n="export.cancel">Cancel</button>
+      <button id="exp-go" class="tbtn accent big" data-i18n="export.start">Start export</button>
     </div>
   </div>
 </div>
 
 <!-- background export queue dock (S8): renders continue while you keep editing -->
-<div id="export-queue" class="export-queue-dock hidden" role="region" aria-label="Export queue">
+<div id="export-queue" class="export-queue-dock hidden" role="region" data-i18n-aria="queue.aria" aria-label="Export queue">
   <div class="eq-head">
-    <span class="eq-title">📦 Export queue</span>
+    <span class="eq-title" data-i18n="queue.title">📦 Export queue</span>
     <span id="eq-count" class="eq-count"></span>
-    <button id="eq-cancel-all" class="mini pill" aria-label="Cancel all queued exports" title="Cancel every queued export">Cancel all</button>
-    <button id="eq-close" class="mini" aria-label="Close export queue panel" title="Clear finished jobs and close">✕</button>
+    <button id="eq-cancel-all" class="mini pill" data-i18n="queue.cancelall" data-i18n-aria="queue.cancelall.aria" data-i18n-title="queue.cancelall.title" aria-label="Cancel all queued exports" title="Cancel every queued export">Cancel all</button>
+    <button id="eq-close" class="mini" data-i18n-aria="queue.close.aria" data-i18n-title="queue.close.title" aria-label="Close export queue panel" title="Clear finished jobs and close">✕</button>
   </div>
   <div id="eq-list" class="eq-list"></div>
 </div>
 
 <!-- export success -->
-<div id="export-done" class="modal hidden" role="dialog" aria-modal="true" aria-label="Export complete">
+<div id="export-done" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="done.aria" aria-label="Export complete">
   <div class="modal-box">
-    <div class="modal-title">Export complete 🎉</div>
+    <div class="modal-title" data-i18n="done.title">Export complete 🎉</div>
     <div class="modal-body export-done-body">
       <img src="assets/celebrate.png" alt="" class="done-art">
-      <div id="exp-done-text" class="done-text">Your video is ready!</div>
+      <div id="exp-done-text" class="done-text" data-i18n="done.text">Your video is ready!</div>
       <div id="exp-done-list" class="done-list"></div>
     </div>
     <div class="modal-actions">
-      <button id="exp-done-reveal" class="tbtn">Show in folder</button>
-      <button id="exp-done-close" class="tbtn accent">Done</button>
+      <button id="exp-done-reveal" class="tbtn" data-i18n="done.reveal">Show in folder</button>
+      <button id="exp-done-close" class="tbtn accent" data-i18n="done.close">Done</button>
     </div>
   </div>
 </div>
 
 <!-- auto montage -->
-<div id="montage-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Auto montage">
+<div id="montage-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="montage.aria" aria-label="Auto montage">
   <div class="modal-box wide">
-    <div class="modal-title">Auto montage 🎬 <button id="mg-close" class="mini close" aria-label="Close auto montage dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="montage.title">Auto montage 🎬</span> <button id="mg-close" class="mini close" data-i18n-aria="montage.close.aria" data-i18n-title="montage.close.title" aria-label="Close auto montage dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body montage-body">
       <div class="montage-left">
-        <div class="export-targets-head">Clips to include</div>
+        <div class="export-targets-head" data-i18n="montage.clips">Clips to include</div>
         <div class="mini-toolbar">
-          <button id="mg-all" class="mini pill">All</button>
-          <button id="mg-none" class="mini pill">None</button>
-          <button id="mg-invert" class="mini pill">Invert</button>
+          <button id="mg-all" class="mini pill" data-i18n="montage.all">All</button>
+          <button id="mg-none" class="mini pill" data-i18n="montage.none">None</button>
+          <button id="mg-invert" class="mini pill" data-i18n="montage.invert">Invert</button>
         </div>
         <div id="mg-list" class="mg-list"></div>
       </div>
       <div class="montage-right">
-        <div class="export-targets-head">How it should cut</div>
-        <div class="prop-row"><label>Shot length</label>
+        <div class="export-targets-head" data-i18n="montage.how">How it should cut</div>
+        <div class="prop-row"><label data-i18n="montage.shot">Shot length</label>
           <input type="range" id="mg-shot" min="0.5" max="6" step="0.1" value="2">
           <span id="mg-shot-val" class="unit">2.0s</span>
         </div>
-        <div class="prop-row"><label>Transition</label>
+        <div class="prop-row"><label data-i18n="montage.transition">Transition</label>
           <select id="mg-transition">
             <option value="fade">Cross dissolve</option>
             <option value="zoomin">Zoom in</option>
@@ -584,106 +587,106 @@
             <option value="fadeblack">Fade to black</option>
           </select>
         </div>
-        <div class="prop-row"><label>Transition length</label>
+        <div class="prop-row"><label data-i18n="montage.transdur">Transition length</label>
           <input type="number" id="mg-trans-dur" min="0.1" max="2" step="0.05" value="0.35"><span class="unit">s</span>
         </div>
-        <label class="chk"><input type="checkbox" id="mg-beat"> Snap cuts to the beat</label>
-        <div class="prop-row"><label>Music</label>
-          <select id="mg-music"><option value="">— no music —</option></select>
+        <label class="chk"><input type="checkbox" id="mg-beat"> <span data-i18n="montage.beat">Snap cuts to the beat</span></label>
+        <div class="prop-row"><label data-i18n="montage.music">Music</label>
+          <select id="mg-music"><option value="" data-i18n="montage.music.none">— no music —</option></select>
         </div>
-        <div class="prop-row"><label>Add music</label><input type="checkbox" id="mg-add-music" checked></div>
+        <div class="prop-row"><label data-i18n="montage.addmusic">Add music</label><input type="checkbox" id="mg-add-music" checked></div>
         <div id="mg-summary" class="export-summary"></div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="mg-cancel" class="tbtn">Cancel</button>
-      <button id="mg-go" class="tbtn accent big">Build montage</button>
+      <button id="mg-cancel" class="tbtn" data-i18n="montage.cancel">Cancel</button>
+      <button id="mg-go" class="tbtn accent big" data-i18n="montage.build">Build montage</button>
     </div>
   </div>
 </div>
 
 <!-- auto cut: silence / dead-air removal -->
-<div id="autocut-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Auto Cut">
+<div id="autocut-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="autocut.aria" aria-label="Auto Cut">
   <div class="modal-box wide">
-    <div class="modal-title">Auto Cut ✂ <button id="ac-close" class="mini close" aria-label="Close Auto Cut dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="autocut.title">Auto Cut ✂</span> <button id="ac-close" class="mini close" data-i18n-aria="autocut.close.aria" data-i18n-title="autocut.close.title" aria-label="Close Auto Cut dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
-      <p class="mg-hint">Detects silences and dead air in your video clips and trims them out with a ripple — the talking-head time-saver. Everything runs locally on your machine.</p>
-      <div class="prop-row"><label> Silence threshold</label>
+      <p class="mg-hint" data-i18n="autocut.hint">Detects silences and dead air in your video clips and trims them out with a ripple — the talking-head time-saver. Everything runs locally on your machine.</p>
+      <div class="prop-row"><label data-i18n="autocut.threshold"> Silence threshold</label>
         <input type="range" id="ac-threshold" min="-60" max="-20" step="1" value="-35">
         <span id="ac-threshold-val" class="unit wide">-35 dB</span>
       </div>
-      <div class="prop-row"><label> Min silence length</label>
+      <div class="prop-row"><label data-i18n="autocut.minlen"> Min silence length</label>
         <input type="range" id="ac-min" min="0.2" max="3" step="0.1" value="0.6">
         <span id="ac-min-val" class="unit wide">0.6s</span>
       </div>
-      <div id="ac-status" class="export-summary">Analyzing media…</div>
+      <div id="ac-status" class="export-summary" data-i18n="autocut.status">Analyzing media…</div>
       <div id="ac-summary" class="export-summary"></div>
     </div>
     <div class="modal-actions">
-      <button id="ac-cancel" class="tbtn">Cancel</button>
-      <button id="ac-go" class="tbtn accent big" disabled>Apply cuts</button>
+      <button id="ac-cancel" class="tbtn" data-i18n="autocut.cancel">Cancel</button>
+      <button id="ac-go" class="tbtn accent big" disabled data-i18n="autocut.apply">Apply cuts</button>
     </div>
   </div>
 </div>
 
 <!-- scene cuts: shot-change intelligence -->
-<div id="scenecut-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Scene cuts">
+<div id="scenecut-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="scenecut.aria" aria-label="Scene cuts">
   <div class="modal-box wide">
-    <div class="modal-title">Scene cuts 🎬 <button id="sc-close" class="mini close" aria-label="Close scene cuts dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="scenecut.title">Scene cuts 🎬</span> <button id="sc-close" class="mini close" data-i18n-aria="scenecut.close.aria" data-i18n-title="scenecut.close.title" aria-label="Close scene cuts dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body scene-body">
       <div class="scene-left">
-        <div class="export-targets-head">Detected scenes</div>
-        <div class="prop-row"><label> Scene threshold</label>
+        <div class="export-targets-head" data-i18n="scenecut.detected">Detected scenes</div>
+        <div class="prop-row"><label data-i18n="scenecut.threshold"> Scene threshold</label>
           <input type="range" id="sc-threshold" min="0.1" max="0.9" step="0.05" value="0.35">
           <span id="sc-threshold-val" class="unit wide">0.35</span>
         </div>
-        <div id="sc-status" class="export-summary">Analyzing media…</div>
+        <div id="sc-status" class="export-summary" data-i18n="autocut.status">Analyzing media…</div>
         <div id="sc-list" class="mg-list"></div>
       </div>
       <div class="scene-right">
-        <div class="export-targets-head">Cut it</div>
+        <div class="export-targets-head" data-i18n="scenecut.cutit">Cut it</div>
         <div class="sc-actions">
-          <button id="sc-markers" class="tbtn" disabled>📍 Add markers at scenes</button>
-          <button id="sc-jumpcut" class="tbtn" disabled>✂ Jump-cut at scene changes</button>
+          <button id="sc-markers" class="tbtn" disabled data-i18n="scenecut.markers">📍 Add markers at scenes</button>
+          <button id="sc-jumpcut" class="tbtn" disabled data-i18n="scenecut.jumpcut">✂ Jump-cut at scene changes</button>
         </div>
-        <div class="export-targets-head">B-roll candidates</div>
-        <div class="prop-row"><label> Min shot length</label>
+        <div class="export-targets-head" data-i18n="scenecut.broll">B-roll candidates</div>
+        <div class="prop-row"><label data-i18n="scenecut.minshot"> Min shot length</label>
           <input type="range" id="sc-min" min="2" max="30" step="1" value="8">
           <span id="sc-min-val" class="unit wide">8s</span>
         </div>
-        <div class="prop-row"><label> B-roll media</label>
+        <div class="prop-row"><label data-i18n="scenecut.brollmedia"> B-roll media</label>
           <select id="sc-media"></select>
         </div>
         <div id="sc-broll" class="mg-list"></div>
-        <div id="sc-broll-hint" class="export-hint hidden">Long shots (≥ min length) appear here — pick a video or photo above and drop it over the shot.</div>
+        <div id="sc-broll-hint" class="export-hint hidden" data-i18n="scenecut.brollhint">Long shots (≥ min length) appear here — pick a video or photo above and drop it over the shot.</div>
         <!-- Sprint 18B: tagged-media suggestions for short shots / gaps -->
-        <div class="export-targets-head">💡 Tagged B-roll for short shots</div>
-        <div class="prop-row"><label> Max short shot</label>
+        <div class="export-targets-head" data-i18n="scenecut.tagged">💡 Tagged B-roll for short shots</div>
+        <div class="prop-row"><label data-i18n="scenecut.maxshort"> Max short shot</label>
           <input type="number" id="sg-sec" min="1" max="15" step="0.5" value="4"><span class="unit wide">s</span>
         </div>
         <div id="sg-list" class="mg-list"></div>
-        <div id="sg-hint" class="export-hint hidden">Every clip on the timeline is longer than the limit above — nothing needs covering right now.</div>
+        <div id="sg-hint" class="export-hint hidden" data-i18n="scenecut.taggedhint">Every clip on the timeline is longer than the limit above — nothing needs covering right now.</div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="sc-done" class="tbtn accent">Done</button>
+      <button id="sc-done" class="tbtn accent" data-i18n="scenecut.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- bulk organize prompt (Sprint 18B): tag/rate/keyword for a media selection.
      A modal, not window.prompt() - Electron does not support prompt(). -->
-<div id="bulk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Bulk media action">
+<div id="bulk-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="bulkmodal.aria" aria-label="Bulk media action">
   <div class="modal-box">
-    <div class="modal-title" id="bulk-title">Bulk action <button id="bulk-close" class="mini close" aria-label="Close bulk action dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span id="bulk-title">Bulk action</span> <button id="bulk-close" class="mini close" data-i18n-aria="bulkmodal.close.aria" data-i18n-title="bulkmodal.close.title" aria-label="Close bulk action dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
       <p class="mg-hint" id="bulk-hint"></p>
-      <label class="fld wide" id="bulk-input-row">Value
+      <label class="fld wide" id="bulk-input-row"><span data-i18n="bulkmodal.value">Value</span>
         <input type="text" id="bulk-input" maxlength="24" spellcheck="false" placeholder="type here…">
       </label>
-      <div class="prop-row hidden" id="bulk-rate-row"><label> Rating</label>
-        <select id="bulk-rate" aria-label="Rating to apply" title="The rating applied to every selected media">
-          <option value="clear" selected>Clear rating</option>
+      <div class="prop-row hidden" id="bulk-rate-row"><label data-i18n="bulkmodal.rating"> Rating</label>
+        <select id="bulk-rate" data-i18n-aria="bulkmodal.rating.aria" data-i18n-title="bulkmodal.rating.title" aria-label="Rating to apply" title="The rating applied to every selected media">
+          <option value="clear" selected data-i18n="bulkmodal.rating.clear">Clear rating</option>
           <option value="1">1 ★</option>
           <option value="2">2 ★★</option>
           <option value="3">3 ★★★</option>
@@ -693,30 +696,30 @@
       </div>
     </div>
     <div class="modal-actions">
-      <button id="bulk-cancel" class="tbtn">Cancel</button>
-      <button id="bulk-apply" class="tbtn accent big">Apply</button>
+      <button id="bulk-cancel" class="tbtn" data-i18n="bulkmodal.cancel">Cancel</button>
+      <button id="bulk-apply" class="tbtn accent big" data-i18n="bulkmodal.apply">Apply</button>
     </div>
   </div>
 </div>
 
 <!-- smart albums (Sprint 18B): saved filter sets over the media library -->
-<div id="albums-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Smart albums">
+<div id="albums-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="albums.aria" aria-label="Smart albums">
   <div class="modal-box wide">
-    <div class="modal-title">🗂 Smart albums <button id="sa-close" class="mini close" aria-label="Close smart albums dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="albums.title">🗂 Smart albums</span> <button id="sa-close" class="mini close" data-i18n-aria="albums.close.aria" data-i18n-title="albums.close.title" aria-label="Close smart albums dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body sa-body">
       <div class="sa-left">
-        <div class="export-targets-head">Filters <span class="sa-and">(AND-composed)</span></div>
-        <div class="prop-row"><label> Kinds</label>
-          <label class="chk"><input type="checkbox" id="sa-kind-video" checked> Video</label>
-          <label class="chk"><input type="checkbox" id="sa-kind-image" checked> Image</label>
-          <label class="chk"><input type="checkbox" id="sa-kind-audio"> Audio</label>
+        <div class="export-targets-head"><span data-i18n="albums.filters">Filters</span> <span class="sa-and" data-i18n="albums.filters.and">(AND-composed)</span></div>
+        <div class="prop-row"><label data-i18n="albums.kinds"> Kinds</label>
+          <label class="chk"><input type="checkbox" id="sa-kind-video" checked> <span data-i18n="albums.kind.video">Video</span></label>
+          <label class="chk"><input type="checkbox" id="sa-kind-image" checked> <span data-i18n="albums.kind.image">Image</span></label>
+          <label class="chk"><input type="checkbox" id="sa-kind-audio"> <span data-i18n="albums.kind.audio">Audio</span></label>
         </div>
-        <label class="fld wide">Tags (any of, comma-separated)
-          <input type="text" id="sa-tags" placeholder="beach, drone" spellcheck="false">
+        <label class="fld wide"><span data-i18n="albums.tags">Tags (any of, comma-separated)</span>
+          <input type="text" id="sa-tags" data-i18n-ph="albums.tags.ph" placeholder="beach, drone" spellcheck="false">
         </label>
-        <div class="prop-row"><label> Rating</label>
-          <select id="sa-rating" aria-label="Minimum rating" title="Only media rated at least this many stars">
-            <option value="" selected>any rating</option>
+        <div class="prop-row"><label data-i18n="albums.rating"> Rating</label>
+          <select id="sa-rating" data-i18n-aria="albums.rating.aria" data-i18n-title="albums.rating.title" aria-label="Minimum rating" title="Only media rated at least this many stars">
+            <option value="" selected data-i18n="albums.rating.any">any rating</option>
             <option value="1">1★ &amp; up</option>
             <option value="2">2★ &amp; up</option>
             <option value="3">3★ &amp; up</option>
@@ -724,180 +727,180 @@
             <option value="5">5★ only</option>
           </select>
         </div>
-        <label class="fld wide">Keyword (whole token)
-          <input type="text" id="sa-keyword" placeholder="sunset" spellcheck="false">
+        <label class="fld wide"><span data-i18n="albums.keyword">Keyword (whole token)</span>
+          <input type="text" id="sa-keyword" data-i18n-ph="albums.keyword.ph" placeholder="sunset" spellcheck="false">
         </label>
-        <label class="fld wide">Name contains
-          <input type="text" id="sa-nameinc" placeholder="drone" spellcheck="false">
+        <label class="fld wide"><span data-i18n="albums.nameinc">Name contains</span>
+          <input type="text" id="sa-nameinc" data-i18n-ph="albums.nameinc.ph" placeholder="drone" spellcheck="false">
         </label>
         <div id="sa-count" class="export-summary"></div>
         <div id="sa-results" class="mg-list"></div>
       </div>
       <div class="sa-right">
-        <div class="export-targets-head">Save the filter set</div>
-        <label class="fld wide">Album name
-          <input type="text" id="sa-album-name" maxlength="40" placeholder="Best beach B-roll">
+        <div class="export-targets-head" data-i18n="albums.savehead">Save the filter set</div>
+        <label class="fld wide"><span data-i18n="albums.albumname">Album name</span>
+          <input type="text" id="sa-album-name" maxlength="40" data-i18n-ph="albums.albumname.ph" placeholder="Best beach B-roll">
         </label>
-        <button id="sa-save" class="tbtn accent" style="width:100%">💾 Save album</button>
-        <div class="export-targets-head">Saved albums <span id="sa-albums-count" class="sa-and"></span></div>
+        <button id="sa-save" class="tbtn accent" style="width:100%" data-i18n="albums.save">💾 Save album</button>
+        <div class="export-targets-head"><span data-i18n="albums.saved">Saved albums</span> <span id="sa-albums-count" class="sa-and"></span></div>
         <div id="sa-albums" class="mg-list"></div>
-        <div class="export-hint sa-persist-note"><b>Where albums live:</b> saved albums are stored in your app data folder (the same <code>ui-prefs</code> file as the first-run tour flag) — <b>not</b> inside the <code>.ncproj</code>, so projects stay shareable. The album currently filtering the media panel is session-only.</div>
+        <div class="export-hint sa-persist-note" data-i18n-html="albums.persistnote"><b>Where albums live:</b> saved albums are stored in your app data folder (the same <code>ui-prefs</code> file as the first-run tour flag) — <b>not</b> inside the <code>.ncproj</code>, so projects stay shareable. The album currently filtering the media panel is session-only.</div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="sa-done" class="tbtn accent">Done</button>
+      <button id="sa-done" class="tbtn accent" data-i18n="albums.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- disk report (Sprint 18B): what the media library costs on disk -->
-<div id="disk-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Disk report">
+<div id="disk-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="disk.aria" aria-label="Disk report">
   <div class="modal-box wide">
-    <div class="modal-title">📦 Disk report <button id="dk-close" class="mini close" aria-label="Close disk report dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="disk.title">📦 Disk report</span> <button id="dk-close" class="mini close" data-i18n-aria="disk.close.aria" data-i18n-title="disk.close.title" aria-label="Close disk report dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body dk-body">
-      <div id="dk-status" class="export-summary">Scanning media files…</div>
+      <div id="dk-status" class="export-summary" data-i18n="disk.status">Scanning media files…</div>
       <div id="dk-totals" class="dk-totals hidden">
-        <span class="dk-total">On disk <b id="dk-total-bytes">—</b></span>
-        <span class="dk-total orphan">Orphaned <b id="dk-orphan-bytes">—</b> · <span id="dk-orphan-count">0 files</span></span>
-        <span class="dk-total missing">Missing <b id="dk-missing-count">0 files</b></span>
+        <span class="dk-total"><span data-i18n="disk.ondisk">On disk</span> <b id="dk-total-bytes">—</b></span>
+        <span class="dk-total orphan"><span data-i18n="disk.orphaned">Orphaned</span> <b id="dk-orphan-bytes">—</b> · <span id="dk-orphan-count">0 files</span></span>
+        <span class="dk-total missing"><span data-i18n="disk.missing">Missing</span> <b id="dk-missing-count">0 files</b></span>
       </div>
       <div class="prop-row" id="dk-controls">
-        <label> Show</label>
-        <button id="dk-f-all" class="mini pill dk-filter active" title="Show every media entry">All</button>
-        <button id="dk-f-used" class="mini pill dk-filter" title="Only media referenced by at least one clip">Used</button>
-        <button id="dk-f-orphan" class="mini pill dk-filter" title="Only media no clip references (safe to review for removal)">Orphaned</button>
-        <button id="dk-f-missing" class="mini pill dk-filter" title="Only media whose file could not be found">Missing</button>
-        <label> Sort</label>
-        <select id="dk-sort" aria-label="Sort the disk report" title="Row order">
-          <option value="library" selected>Library order</option>
-          <option value="size">Size (big first)</option>
-          <option value="name">Name (A→Z)</option>
+        <label data-i18n="disk.show"> Show</label>
+        <button id="dk-f-all" class="mini pill dk-filter active" data-i18n="disk.f.all" data-i18n-title="disk.f.all.title" title="Show every media entry">All</button>
+        <button id="dk-f-used" class="mini pill dk-filter" data-i18n="disk.f.used" data-i18n-title="disk.f.used.title" title="Only media referenced by at least one clip">Used</button>
+        <button id="dk-f-orphan" class="mini pill dk-filter" data-i18n="disk.f.orphan" data-i18n-title="disk.f.orphan.title" title="Only media no clip references (safe to review for removal)">Orphaned</button>
+        <button id="dk-f-missing" class="mini pill dk-filter" data-i18n="disk.f.missing" data-i18n-title="disk.f.missing.title" title="Only media whose file could not be found">Missing</button>
+        <label data-i18n="disk.sort"> Sort</label>
+        <select id="dk-sort" data-i18n-aria="disk.sort.aria" data-i18n-title="disk.sort.title" aria-label="Sort the disk report" title="Row order">
+          <option value="library" selected data-i18n="disk.sort.library">Library order</option>
+          <option value="size" data-i18n="disk.sort.size">Size (big first)</option>
+          <option value="name" data-i18n="disk.sort.name">Name (A→Z)</option>
         </select>
       </div>
       <div id="dk-table" class="dk-table"></div>
       <div id="dk-hint" class="export-hint hidden"></div>
     </div>
     <div class="modal-actions">
-      <button id="dk-select-orphans" class="tbtn" title="Select every orphaned media in the media panel — bulk-tag, rate or remove them">🎯 Select orphaned media</button>
-      <button id="dk-refresh" class="tbtn">🔄 Re-scan</button>
-      <button id="dk-done" class="tbtn accent">Done</button>
+      <button id="dk-select-orphans" class="tbtn" data-i18n="disk.selectorphans" data-i18n-title="disk.selectorphans.title" title="Select every orphaned media in the media panel — bulk-tag, rate or remove them">🎯 Select orphaned media</button>
+      <button id="dk-refresh" class="tbtn" data-i18n="disk.rescan">🔄 Re-scan</button>
+      <button id="dk-done" class="tbtn accent" data-i18n="disk.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- project versions (Sprint 18B): timestamped snapshots of the project file -->
-<div id="versions-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Project versions">
+<div id="versions-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="versions.aria" aria-label="Project versions">
   <div class="modal-box">
-    <div class="modal-title">🕘 Project versions <button id="vs-close" class="mini close" aria-label="Close project versions dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="versions.title">🕘 Project versions</span> <button id="vs-close" class="mini close" data-i18n-aria="versions.close.aria" data-i18n-title="versions.close.title" aria-label="Close project versions dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body vs-body">
-      <div class="export-hint vs-intro">Every snapshot is a plain sibling copy of your project file with the timestamp <b>embedded in its name</b> — no extra manifest files. The <b id="vs-cap-note">newest 10</b> are kept; older ones are deleted automatically after each snapshot or restore.</div>
+      <div class="export-hint vs-intro"><span data-i18n-html="versions.intro.1">Every snapshot is a plain sibling copy of your project file with the timestamp <b>embedded in its name</b> — no extra manifest files. The </span><b id="vs-cap-note">newest 10</b><span data-i18n-html="versions.intro.2"> are kept; older ones are deleted automatically after each snapshot or restore.</span></div>
       <div id="vs-status" class="export-summary"></div>
       <div id="vs-list" class="vs-list"></div>
       <div id="vs-hint" class="export-hint hidden"></div>
     </div>
     <div class="modal-actions">
-      <button id="vs-snapshot" class="tbtn accent">📸 Snapshot now</button>
-      <button id="vs-refresh" class="tbtn">🔄 Refresh</button>
-      <button id="vs-done" class="tbtn">Done</button>
+      <button id="vs-snapshot" class="tbtn accent" data-i18n="versions.snapshot">📸 Snapshot now</button>
+      <button id="vs-refresh" class="tbtn" data-i18n="versions.refresh">🔄 Refresh</button>
+      <button id="vs-done" class="tbtn" data-i18n="versions.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- shorts factory: score your best moments -->
-<div id="shorts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Shorts Factory">
+<div id="shorts-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="shorts.aria" aria-label="Shorts Factory">
   <div class="modal-box wide">
-    <div class="modal-title">⚡ Shorts Factory <button id="sh-close" class="mini close" aria-label="Close Shorts Factory dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="shorts.title">⚡ Shorts Factory</span> <button id="sh-close" class="mini close" data-i18n-aria="shorts.close.aria" data-i18n-title="shorts.close.title" aria-label="Close Shorts Factory dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body sh-body">
       <div class="sh-left">
-        <div class="export-targets-head">Proposed shorts</div>
-        <div class="prop-row"><label> Number of shorts</label>
+        <div class="export-targets-head" data-i18n="shorts.proposed">Proposed shorts</div>
+        <div class="prop-row"><label data-i18n="shorts.count"> Number of shorts</label>
           <input type="range" id="sh-count" min="1" max="10" step="1" value="3">
           <span id="sh-count-val" class="unit wide">3</span>
         </div>
-        <div class="prop-row"><label> Target length</label>
+        <div class="prop-row"><label data-i18n="shorts.target"> Target length</label>
           <input type="range" id="sh-target" min="15" max="90" step="1" value="50">
           <span id="sh-target-val" class="unit wide">50s</span>
         </div>
-        <div id="sh-status" class="export-summary">Scoring your best moments…</div>
+        <div id="sh-status" class="export-summary" data-i18n="shorts.status">Scoring your best moments…</div>
         <div id="sh-list" class="mg-list"></div>
       </div>
       <div class="sh-right">
-        <div class="export-targets-head">Turn it into shorts</div>
-        <p class="sh-hint">Each proposed short becomes its own video track with the highlight materialised as clips — speed, volume, fit and transform are carried over from your original edit so the short looks like your edit. Run <b>Scene cuts</b> and <b>Auto Cut</b> first for richer scoring (both optional).</p>
+        <div class="export-targets-head" data-i18n="shorts.turn">Turn it into shorts</div>
+        <p class="sh-hint" data-i18n-html="shorts.hint">Each proposed short becomes its own video track with the highlight materialised as clips — speed, volume, fit and transform are carried over from your original edit so the short looks like your edit. Run <b>Scene cuts</b> and <b>Auto Cut</b> first for richer scoring (both optional).</p>
         <div id="sh-summary" class="export-summary"></div>
         <div id="sh-warnings" class="export-summary"></div>
         <div class="sh-actions">
-          <button id="sh-analyze" class="tbtn">🔍 Re-analyze</button>
-          <button id="sh-go" class="tbtn accent big" disabled>⚡ Create short track(s)</button>
+          <button id="sh-analyze" class="tbtn" data-i18n="shorts.reanalyze">🔍 Re-analyze</button>
+          <button id="sh-go" class="tbtn accent big" disabled data-i18n="shorts.create">⚡ Create short track(s)</button>
         </div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="sh-cancel" class="tbtn">Cancel</button>
+      <button id="sh-cancel" class="tbtn" data-i18n="shorts.cancel">Cancel</button>
     </div>
   </div>
 </div>
 
 <!-- title card generator -->
-<div id="card-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Title card generator">
+<div id="card-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="card.aria" aria-label="Title card generator">
   <div class="modal-box wide">
-    <div class="modal-title">Title card ✨ <button id="cd-close" class="mini close" aria-label="Close title card dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="card.title">Title card ✨</span> <button id="cd-close" class="mini close" data-i18n-aria="card.close.aria" data-i18n-title="card.close.title" aria-label="Close title card dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body card-body">
       <div class="card-left">
-        <label class="fld wide">Template
+        <label class="fld wide"><span data-i18n="card.template">Template</span>
           <select id="cd-template"></select>
         </label>
-        <label class="fld wide">Title
-          <input type="text" id="cd-title" maxlength="80" placeholder="wait for it…">
+        <label class="fld wide"><span data-i18n="card.titlelabel">Title</span>
+          <input type="text" id="cd-title" maxlength="80" data-i18n-ph="card.title.ph" placeholder="wait for it…">
         </label>
-        <label class="fld wide">Subtitle
-          <input type="text" id="cd-subtitle" maxlength="80" placeholder="link in bio">
+        <label class="fld wide"><span data-i18n="card.subtitle">Subtitle</span>
+          <input type="text" id="cd-subtitle" maxlength="80" data-i18n-ph="card.subtitle.ph" placeholder="link in bio">
         </label>
-        <div class="fld wide">Colour
+        <div class="fld wide"><span data-i18n="card.colour">Colour</span>
           <div id="cd-styles" class="style-row"></div>
         </div>
-        <label class="chk"><input type="checkbox" id="cd-insert" checked> Insert on the timeline at the playhead</label>
-        <div class="prop-row"><label>Length</label><input type="number" id="cd-length" min="0.5" max="30" step="0.5" value="3"><span class="unit">s</span></div>
+        <label class="chk"><input type="checkbox" id="cd-insert" checked> <span data-i18n="card.insert">Insert on the timeline at the playhead</span></label>
+        <div class="prop-row"><label data-i18n="card.length">Length</label><input type="number" id="cd-length" min="0.5" max="30" step="0.5" value="3"><span class="unit">s</span></div>
       </div>
       <div class="card-right">
         <canvas id="cd-preview" width="270" height="480"></canvas>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="cd-cancel" class="tbtn">Cancel</button>
-      <button id="cd-go" class="tbtn accent big">Create card</button>
+      <button id="cd-cancel" class="tbtn" data-i18n="card.cancel">Cancel</button>
+      <button id="cd-go" class="tbtn accent big" data-i18n="card.create">Create card</button>
     </div>
   </div>
 </div>
 
 <!-- templates & brand kit -->
-<div id="templates-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Templates and brand kit">
+<div id="templates-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="templates.aria" aria-label="Templates and brand kit">
   <div class="modal-box wide">
-    <div class="modal-title">Templates ✨ <button id="tpl-close" class="mini close" aria-label="Close templates dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="templates.title">Templates ✨</span> <button id="tpl-close" class="mini close" data-i18n-aria="templates.close.aria" data-i18n-title="templates.close.title" aria-label="Close templates dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body tpl-body">
       <div class="tpl-left">
-        <div class="export-targets-head">Pick a template</div>
+        <div class="export-targets-head" data-i18n="templates.pick">Pick a template</div>
         <div id="tpl-list" class="tpl-list"></div>
       </div>
       <div class="tpl-right">
-        <div class="export-targets-head">Make it yours</div>
-        <label class="fld wide">Title
-          <input type="text" id="tpl-title" maxlength="60" placeholder="Welcome to my channel">
+        <div class="export-targets-head" data-i18n="templates.mine">Make it yours</div>
+        <label class="fld wide"><span data-i18n="templates.titlelabel">Title</span>
+          <input type="text" id="tpl-title" maxlength="60" data-i18n-ph="templates.title.ph" placeholder="Welcome to my channel">
         </label>
-        <label class="fld wide" id="tpl-subtitle-row"><span id="tpl-subtitle-label">Subtitle</span>
-          <input type="text" id="tpl-subtitle" maxlength="90" placeholder="tips &amp; tricks">
+        <label class="fld wide" id="tpl-subtitle-row"><span id="tpl-subtitle-label" data-i18n="templates.subtitle">Subtitle</span>
+          <input type="text" id="tpl-subtitle" maxlength="90" data-i18n-ph="templates.subtitle.ph" placeholder="tips &amp; tricks">
         </label>
-        <label class="fld wide hidden" id="tpl-handle-row">Your @handle
-          <input type="text" id="tpl-handle" maxlength="40" placeholder="yourhandle">
+        <label class="fld wide hidden" id="tpl-handle-row"><span data-i18n="templates.handle">Your @handle</span>
+          <input type="text" id="tpl-handle" maxlength="40" data-i18n-ph="templates.handle.ph" placeholder="yourhandle">
         </label>
-        <div class="fld wide">Brand palette
+        <div class="fld wide"><span data-i18n="templates.palette">Brand palette</span>
           <div id="tpl-palettes" class="style-row"></div>
         </div>
-        <div class="prop-row"><label>Duration</label>
+        <div class="prop-row"><label data-i18n="templates.duration">Duration</label>
           <input type="range" id="tpl-duration" min="0.5" max="15" step="0.5" value="3">
           <span id="tpl-duration-val" class="unit">3.0s</span>
         </div>
-        <label class="chk"><input type="checkbox" id="tpl-at-end"> Insert at the end of the timeline (great for outros)</label>
+        <label class="chk"><input type="checkbox" id="tpl-at-end"> <span data-i18n="templates.atend">Insert at the end of the timeline (great for outros)</span></label>
         <div class="card-right tpl-preview-wrap">
           <canvas id="tpl-preview" width="216" height="384"></canvas>
           <div id="tpl-overlay-preview" class="tpl-overlay-preview hidden">
@@ -908,188 +911,188 @@
       </div>
     </div>
     <div class="modal-actions">
-      <button id="tpl-cancel" class="tbtn">Cancel</button>
-      <button id="tpl-insert" class="tbtn accent big">Insert template</button>
+      <button id="tpl-cancel" class="tbtn" data-i18n="templates.cancel">Cancel</button>
+      <button id="tpl-insert" class="tbtn accent big" data-i18n="templates.insert">Insert template</button>
     </div>
   </div>
 </div>
 
 <!-- multicam: angle groups, waveform sync & switch plans (Sprint 13B) -->
-<div id="multicam-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Multicam groups">
+<div id="multicam-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="multicam.aria" aria-label="Multicam groups">
   <div class="modal-box wide">
-    <div class="modal-title">🎥 Multicam <button id="mc-close" class="mini close" aria-label="Close multicam dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="multicam.title">🎥 Multicam</span> <button id="mc-close" class="mini close" data-i18n-aria="multicam.close.aria" data-i18n-title="multicam.close.title" aria-label="Close multicam dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body mc-body">
       <div class="mc-left">
-        <div class="export-targets-head">Angle groups</div>
+        <div class="export-targets-head" data-i18n="multicam.groups">Angle groups</div>
         <div id="mc-groups" class="mc-groups"></div>
-        <div id="mc-empty" class="export-hint hidden">No groups yet. <b>The workflow:</b> select 2+ video clips on the timeline (they become the camera angles of one take) → <b>Create group</b> → <b>Sync angles</b> aligns every camera to angle A by waveform → set a switch interval and <b>Apply cut plan</b> to turn the angles into a live-cut program. Everything runs locally.</div>
+        <div id="mc-empty" class="export-hint hidden" data-i18n-html="multicam.empty">No groups yet. <b>The workflow:</b> select 2+ video clips on the timeline (they become the camera angles of one take) → <b>Create group</b> → <b>Sync angles</b> aligns every camera to angle A by waveform → set a switch interval and <b>Apply cut plan</b> to turn the angles into a live-cut program. Everything runs locally.</div>
       </div>
       <div class="mc-right">
-        <div class="export-targets-head">New group</div>
-        <p class="mg-hint">Select <b>2 or more video clips</b> on the timeline — marquee-drag or Ctrl+click. They become the group's camera angles in timeline order; each clip can belong to at most one group.</p>
+        <div class="export-targets-head" data-i18n="multicam.new">New group</div>
+        <p class="mg-hint" data-i18n-html="multicam.newhint">Select <b>2 or more video clips</b> on the timeline — marquee-drag or Ctrl+click. They become the group's camera angles in timeline order; each clip can belong to at most one group.</p>
         <div id="mc-selection" class="export-summary">No video clips selected.</div>
-        <label class="fld wide">Group name
-          <input type="text" id="mc-name" maxlength="120" placeholder="Multicam 1">
+        <label class="fld wide"><span data-i18n="multicam.groupname">Group name</span>
+          <input type="text" id="mc-name" maxlength="120" data-i18n-ph="multicam.groupname.ph" placeholder="Multicam 1">
         </label>
-        <button id="mc-create" class="tbtn accent big" style="width:100%" disabled>🎥 Create group from selection</button>
+        <button id="mc-create" class="tbtn accent big" style="width:100%" disabled data-i18n="multicam.create">🎥 Create group from selection</button>
         <div id="mc-status" class="export-summary hidden"></div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="mc-done" class="tbtn accent">Done</button>
+      <button id="mc-done" class="tbtn accent" data-i18n="multicam.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- covers: thumbnail & cover studio (Sprint 14B) -->
-<div id="covers-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Cover studio">
+<div id="covers-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="covers.aria" aria-label="Cover studio">
   <div class="modal-box wide">
-    <div class="modal-title">🖼 Covers <button id="cv-close" class="mini close" aria-label="Close cover studio dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="covers.title">🖼 Covers</span> <button id="cv-close" class="mini close" data-i18n-aria="covers.close.aria" data-i18n-title="covers.close.title" aria-label="Close cover studio dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body cv-body">
       <div class="cv-left">
-        <div class="export-targets-head">Template</div>
+        <div class="export-targets-head" data-i18n="covers.template">Template</div>
         <div id="cv-templates" class="cv-tpl-grid"></div>
-        <div class="export-targets-head">Platform size</div>
+        <div class="export-targets-head" data-i18n="covers.platform">Platform size</div>
         <div id="cv-sizes" class="cv-sizes"></div>
-        <div class="export-targets-head">Brand palette</div>
+        <div class="export-targets-head" data-i18n="covers.palette">Brand palette</div>
         <div id="cv-palettes" class="style-row"></div>
       </div>
       <div class="cv-right">
-        <div class="export-targets-head">Text</div>
-        <label class="fld wide" id="cv-headline-row">Headline
-          <input type="text" id="cv-headline" maxlength="60" placeholder="BOLD IDEA HERE">
+        <div class="export-targets-head" data-i18n="covers.text">Text</div>
+        <label class="fld wide" id="cv-headline-row"><span data-i18n="covers.headline">Headline</span>
+          <input type="text" id="cv-headline" maxlength="60" data-i18n-ph="covers.headline.ph" placeholder="BOLD IDEA HERE">
         </label>
-        <label class="fld wide" id="cv-subtext-row">Subtext
-          <input type="text" id="cv-subtext" maxlength="48" placeholder="with details inside">
+        <label class="fld wide" id="cv-subtext-row"><span data-i18n="covers.subtext">Subtext</span>
+          <input type="text" id="cv-subtext" maxlength="48" data-i18n-ph="covers.subtext.ph" placeholder="with details inside">
         </label>
-        <label class="fld wide hidden" id="cv-number-row">Number
+        <label class="fld wide hidden" id="cv-number-row"><span data-i18n="covers.number">Number</span>
           <input type="text" id="cv-number" maxlength="6" placeholder="10">
         </label>
         <div class="hidden" id="cv-beforeafter-row">
-          <label class="fld wide">Before
-            <input type="text" id="cv-before" maxlength="24" placeholder="BEFORE">
+          <label class="fld wide"><span data-i18n="covers.before">Before</span>
+            <input type="text" id="cv-before" maxlength="24" data-i18n-ph="covers.before.ph" placeholder="BEFORE">
           </label>
-          <label class="fld wide">After
-            <input type="text" id="cv-after" maxlength="24" placeholder="AFTER">
+          <label class="fld wide"><span data-i18n="covers.after">After</span>
+            <input type="text" id="cv-after" maxlength="24" data-i18n-ph="covers.after.ph" placeholder="AFTER">
           </label>
         </div>
-        <label class="fld wide hidden" id="cv-caption-row">Caption
-          <input type="text" id="cv-caption" maxlength="48" placeholder="reasons you need this">
+        <label class="fld wide hidden" id="cv-caption-row"><span data-i18n="covers.caption">Caption</span>
+          <input type="text" id="cv-caption" maxlength="48" data-i18n-ph="covers.caption.ph" placeholder="reasons you need this">
         </label>
         <div class="cv-preview-wrap">
           <canvas id="cv-preview" width="380" height="214" aria-label="Live cover preview"></canvas>
-          <label class="chk"><input type="checkbox" id="cv-safezone"> Safe-zone guide</label>
+          <label class="chk"><input type="checkbox" id="cv-safezone"> <span data-i18n="covers.safezone">Safe-zone guide</span></label>
         </div>
         <div class="cv-frame-actions">
-          <button id="cv-frame" class="mini pill">📸 Use current frame</button>
+          <button id="cv-frame" class="mini pill" data-i18n="covers.useframe">📸 Use current frame</button>
         </div>
         <div id="cv-frame-note" class="export-hint hidden"></div>
-        <div class="export-targets-head">A/B set</div>
+        <div class="export-targets-head" data-i18n="covers.abset">A/B set</div>
         <div id="cv-variants" class="cv-variants"></div>
-        <div id="cv-variants-hint" class="export-hint">Generate a deterministic <b>Cover A / B / C</b> set (rotating palettes, mirrored odd variants) — YouTube “Test &amp; Compare” style — then export all three as full-size PNGs.</div>
+        <div id="cv-variants-hint" class="export-hint" data-i18n-html="covers.abhint">Generate a deterministic <b>Cover A / B / C</b> set (rotating palettes, mirrored odd variants) — YouTube “Test &amp; Compare” style — then export all three as full-size PNGs.</div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="cv-generate" class="tbtn">🧪 Generate A/B set</button>
-      <button id="cv-export-all" class="tbtn" disabled>⬇ Export all</button>
-      <button id="cv-done" class="tbtn">Done</button>
-      <button id="cv-save" class="tbtn accent big">💾 Save this cover</button>
+      <button id="cv-generate" class="tbtn" data-i18n="covers.generate">🧪 Generate A/B set</button>
+      <button id="cv-export-all" class="tbtn" disabled data-i18n="covers.exportall">⬇ Export all</button>
+      <button id="cv-done" class="tbtn" data-i18n="covers.done">Done</button>
+      <button id="cv-save" class="tbtn accent big" data-i18n="covers.save">💾 Save this cover</button>
     </div>
   </div>
 </div>
 
 <!-- review & feedback lite (Sprint 17B) -->
-<div id="review-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Review and feedback">
+<div id="review-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="review.aria" aria-label="Review and feedback">
   <div class="modal-box wide">
-    <div class="modal-title">💬 Review <button id="rv-close" class="mini close" aria-label="Close review dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="review.title">💬 Review</span> <button id="rv-close" class="mini close" data-i18n-aria="review.close.aria" data-i18n-title="review.close.title" aria-label="Close review dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body rv-body">
       <div class="rv-left">
-        <div class="export-targets-head">New comment at the playhead</div>
+        <div class="export-targets-head" data-i18n="review.newcomment">New comment at the playhead</div>
         <div id="rv-playhead" class="export-summary"></div>
-        <label class="fld wide">Author
-          <input type="text" id="rv-author" placeholder="Reviewer name">
+        <label class="fld wide"><span data-i18n="review.author">Author</span>
+          <input type="text" id="rv-author" data-i18n-ph="review.author.ph" placeholder="Reviewer name">
           <span id="rv-author-count" class="rv-count">0 / 40</span>
         </label>
-        <label class="fld wide">Label
-          <input type="text" id="rv-label" placeholder="hook, intro, sound…">
+        <label class="fld wide"><span data-i18n="review.label">Label</span>
+          <input type="text" id="rv-label" data-i18n-ph="review.label.ph" placeholder="hook, intro, sound…">
           <span id="rv-label-count" class="rv-count">0 / 24</span>
         </label>
-        <label class="fld wide">Comment
-          <textarea id="rv-text" rows="4" spellcheck="false" placeholder="What should change here? Full 500-character feedback — the project keeps every word (marker labels truncate)."></textarea>
+        <label class="fld wide"><span data-i18n="review.comment">Comment</span>
+          <textarea id="rv-text" rows="4" spellcheck="false" data-i18n-ph="review.comment.ph" placeholder="What should change here? Full 500-character feedback — the project keeps every word (marker labels truncate)."></textarea>
           <span id="rv-text-count" class="rv-count">0 / 500</span>
         </label>
-        <button id="rv-add" class="tbtn accent big" style="width:100%">💬 Add pin at playhead</button>
-        <div class="export-hint" style="margin-top:10px">Pins ride the timeline ruler as 💬 chips — click one to jump there. The CLI's <b>feedback-import</b> writes 💬 <b>markers</b> instead (120-char labels); this dialog is the full-text home, and <b>Import review JSON</b> dedupes re-imports.</div>
+        <button id="rv-add" class="tbtn accent big" style="width:100%" data-i18n="review.addpin">💬 Add pin at playhead</button>
+        <div class="export-hint" style="margin-top:10px" data-i18n-html="review.pinhint">Pins ride the timeline ruler as 💬 chips — click one to jump there. The CLI's <b>feedback-import</b> writes 💬 <b>markers</b> instead (120-char labels); this dialog is the full-text home, and <b>Import review JSON</b> dedupes re-imports.</div>
       </div>
       <div class="rv-right">
-        <div class="export-targets-head">Pins <span id="rv-count-pill" class="rv-count-pill"></span></div>
+        <div class="export-targets-head"><span data-i18n="review.pins">Pins</span> <span id="rv-count-pill" class="rv-count-pill"></span></div>
         <div id="rv-list" class="rv-list"></div>
-        <div id="rv-empty" class="export-hint hidden">No review comments yet. <b>The workflow:</b> play to a moment a reviewer flagged (or import their <b>novacut-review JSON</b>), type the feedback and <b>Add pin at playhead</b> — then <b>Export annotated frame</b> per pin or one <b>contact sheet</b> for the whole set. Everything stays local.</div>
+        <div id="rv-empty" class="export-hint hidden" data-i18n-html="review.empty">No review comments yet. <b>The workflow:</b> play to a moment a reviewer flagged (or import their <b>novacut-review JSON</b>), type the feedback and <b>Add pin at playhead</b> — then <b>Export annotated frame</b> per pin or one <b>contact sheet</b> for the whole set. Everything stays local.</div>
       </div>
     </div>
     <div class="modal-actions">
-      <button id="rv-import" class="tbtn">⬆ Import review JSON</button>
-      <input type="file" id="rv-file" accept=".json,application/json" class="hidden" aria-label="NovaCut review JSON file" tabindex="-1">
-      <button id="rv-export" class="tbtn">⬇ Export review JSON</button>
-      <button id="rv-sheet" class="tbtn">🎞 Export contact sheet</button>
-      <button id="rv-done" class="tbtn">Done</button>
+      <button id="rv-import" class="tbtn" data-i18n="review.import">⬆ Import review JSON</button>
+      <input type="file" id="rv-file" accept=".json,application/json" class="hidden" data-i18n-aria="review.file.aria" aria-label="NovaCut review JSON file" tabindex="-1">
+      <button id="rv-export" class="tbtn" data-i18n="review.export">⬇ Export review JSON</button>
+      <button id="rv-sheet" class="tbtn" data-i18n="review.sheet">🎞 Export contact sheet</button>
+      <button id="rv-done" class="tbtn" data-i18n="review.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- SFX library -->
-<div id="sfx-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="SFX library">
+<div id="sfx-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="sfx.aria" aria-label="SFX library">
   <div class="modal-box">
-    <div class="modal-title">🔊 SFX library <button id="sfx-close" class="mini close" aria-label="Close SFX library dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="sfx.title">🔊 SFX library</span> <button id="sfx-close" class="mini close" data-i18n-aria="sfx.close.aria" data-i18n-title="sfx.close.title" aria-label="Close SFX library dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
-      <div class="export-hint sfx-intro">Built-in effects synthesised locally by FFmpeg — nothing to download. <b>Generate</b> renders a wav and drops it on an SFX track at the playhead (the track is created on demand).</div>
+      <div class="export-hint sfx-intro" data-i18n-html="sfx.intro">Built-in effects synthesised locally by FFmpeg — nothing to download. <b>Generate</b> renders a wav and drops it on an SFX track at the playhead (the track is created on demand).</div>
       <div id="sfx-list" class="sfx-list"></div>
     </div>
     <div class="modal-actions">
-      <button id="sfx-done" class="tbtn accent">Done</button>
+      <button id="sfx-done" class="tbtn accent" data-i18n="sfx.done">Done</button>
     </div>
   </div>
 </div>
 
 <!-- Narration generator (Voice Kit) -->
-<div id="tts-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Narration generator">
+<div id="tts-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="tts.aria" aria-label="Narration generator">
   <div class="modal-box">
-    <div class="modal-title">🗣 Narrate <button id="tts-close" class="mini close" aria-label="Close narration dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="tts.title">🗣 Narrate</span> <button id="tts-close" class="mini close" data-i18n-aria="tts.close.aria" data-i18n-title="tts.close.title" aria-label="Close narration dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
-      <div class="export-hint tts-intro">Type or paste your script — Windows speaks it <b>offline</b> (System.Speech, nothing leaves your machine). The narration is saved to your app data folder and dropped on a <b>voice track at the playhead</b> (the track is created on demand). Prefer your own voice? Use 🎙 Voice to record the microphone instead.</div>
-      <label class="fld wide tts-field" for="tts-text">Script
-        <textarea id="tts-text" rows="6" spellcheck="false" placeholder="Welcome to the channel…"></textarea>
+      <div class="export-hint tts-intro" data-i18n-html="tts.intro">Type or paste your script — Windows speaks it <b>offline</b> (System.Speech, nothing leaves your machine). The narration is saved to your app data folder and dropped on a <b>voice track at the playhead</b> (the track is created on demand). Prefer your own voice? Use 🎙 Voice to record the microphone instead.</div>
+      <label class="fld wide tts-field" for="tts-text"><span data-i18n="tts.script">Script</span>
+        <textarea id="tts-text" rows="6" spellcheck="false" data-i18n-ph="tts.script.ph" placeholder="Welcome to the channel…"></textarea>
         <span id="tts-count" class="tts-count">0 / 5000</span>
       </label>
-      <label class="fld wide tts-field" for="tts-voice">Voice
+      <label class="fld wide tts-field" for="tts-voice"><span data-i18n="tts.voice">Voice</span>
         <select id="tts-voice"></select>
         <span id="tts-voice-status" class="export-hint tts-voice-status"></span>
       </label>
-      <label class="fld wide tts-field" for="tts-rate">Rate <span id="tts-rate-val" class="tts-slider-val">0</span>
+      <label class="fld wide tts-field" for="tts-rate"><span data-i18n="tts.rate">Rate</span> <span id="tts-rate-val" class="tts-slider-val">0</span>
         <input type="range" id="tts-rate" min="-10" max="10" step="1" value="0">
       </label>
-      <label class="fld wide tts-field" for="tts-pitch">Pitch <span id="tts-pitch-val" class="tts-slider-val">0</span>
+      <label class="fld wide tts-field" for="tts-pitch"><span data-i18n="tts.pitch">Pitch</span> <span id="tts-pitch-val" class="tts-slider-val">0</span>
         <input type="range" id="tts-pitch" min="-10" max="10" step="1" value="0">
       </label>
-      <div class="export-hint">Rate −10…10 changes speaking speed (0 = voice default). Pitch −10…10 shifts the voice up or down via a local FFmpeg pass (0 = unchanged).</div>
+      <div class="export-hint" data-i18n="tts.ratehint">Rate −10…10 changes speaking speed (0 = voice default). Pitch −10…10 shifts the voice up or down via a local FFmpeg pass (0 = unchanged).</div>
     </div>
     <div class="modal-actions">
-      <button id="tts-cancel" class="tbtn">Cancel</button>
-      <button id="tts-generate" class="tbtn accent">Generate narration</button>
+      <button id="tts-cancel" class="tbtn" data-i18n="tts.cancel">Cancel</button>
+      <button id="tts-generate" class="tbtn accent" data-i18n="tts.generate">Generate narration</button>
     </div>
   </div>
 </div>
 
 <!-- format picker -->
-<div id="format-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Video format">
+<div id="format-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="format.aria" aria-label="Video format">
   <div class="modal-box wide">
-    <div class="modal-title">Video format <button id="fmt-close" class="mini close" aria-label="Close video format dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="format.title">Video format</span> <button id="fmt-close" class="mini close" data-i18n-aria="format.close.aria" data-i18n-title="format.close.title" aria-label="Close video format dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
       <div id="format-grid" class="preset-cards"></div>
-      <div class="export-hint">Changing the format re-frames the preview and export. Clips keep their positions; use each clip's <b>Fit</b> mode to choose how footage fills the new frame.</div>
+      <div class="export-hint" data-i18n-html="format.hint">Changing the format re-frames the preview and export. Clips keep their positions; use each clip's <b>Fit</b> mode to choose how footage fills the new frame.</div>
     </div>
     <div class="modal-actions">
-      <button id="fmt-cancel" class="tbtn">Close</button>
+      <button id="fmt-cancel" class="tbtn" data-i18n="format.close">Close</button>
     </div>
   </div>
 </div>

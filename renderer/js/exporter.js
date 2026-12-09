@@ -7,9 +7,13 @@ import {
 } from './util.js';
 import {
   wrapSubText, parseEmphasis, hasEmphasis, stripEmphasis, wrapSubRuns,
-  hasWordTimings, sanitizeWordTimings
+  hasWordTimings, sanitizeWordTimings, hasCjk
 } from './subtitles.js';
 import { VOICE_PRESETS } from './validate.js';
+// Sprint 19A (task-43): the CJK caption family for the ASS burn-in path (the
+// drawtext side routes through util.js fontFor, which already maps CJK text
+// to the Microsoft YaHei font file). presets.js is pure data - no cycle.
+import { CJK_FONT_FAMILY } from './presets.js';
 import { keyframeExpr } from './keyframes.js';
 import { buildColorFilters, lutById } from './color.js';
 // Sprint 15B (task-32): encoder argv shapes come from the shipped engine, not
@@ -264,6 +268,12 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
 
   const emphEvents = [];
   const karEvents = [];
+  // Sprint 19A: per-style CJK detection - a style's Fontname only swaps to
+  // the CJK family when one of ITS events carries CJK code points, so a
+  // purely Latin burn-in stays byte-identical to the Sprint 2 document
+  // (Arial), and mixed projects keep Arial for their Latin events.
+  let emphHasCjk = false;
+  let karHasCjk = false;
   for (const cue of cues) {
     const start = Math.max(0, num(cue.start, 0));
     const end = Math.max(start + 0.05, num(cue.end, start + 1));
@@ -276,6 +286,7 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
       if (!words.length) continue;
       const text = assKaraokeDialogue(words, !!st.uppercase);
       if (!text) continue;
+      if (hasCjk(text)) karHasCjk = true;
       const evStart = words[0].start;
       const evEnd = Math.max(end, evStart + 0.01);
       karEvents.push(`Dialogue: 0,${assTime(evStart)},${assTime(evEnd)},NovaKar,,0,0,0,,${assFadTag(evStart, evEnd, anim)}${text}`);
@@ -288,18 +299,19 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null) 
       .filter(t => t.length)
       .join('\\N');
     if (!text) continue;
+    if (hasCjk(text)) emphHasCjk = true;
     emphEvents.push(`Dialogue: 0,${assTime(start)},${assTime(end)},NovaCap,,0,0,0,,${assFadTag(start, end, anim)}${text}`);
   }
   if (!emphEvents.length && !karEvents.length) return null;
 
   const styleFormat = 'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding';
-  const styleFields = (name, pc, sc) =>
-    `Style: ${name},Arial,${size},${pc},${sc},${outlineColor},${backColor},${bold},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginX},${marginX},${bottom},1`;
+  const styleFields = (name, pc, sc, font) =>
+    `Style: ${name},${font || 'Arial'},${size},${pc},${sc},${outlineColor},${backColor},${bold},0,0,0,100,100,0,0,${borderStyle},${outline},0,2,${marginX},${marginX},${bottom},1`;
   const styleLines = [styleFormat];
-  if (emphEvents.length) styleLines.push(styleFields('NovaCap', primary, '&H000000FF'));
+  if (emphEvents.length) styleLines.push(styleFields('NovaCap', primary, '&H000000FF', emphHasCjk ? CJK_FONT_FAMILY : 'Arial'));
   // Karaoke style: libass fills \kf words SecondaryColour -> PrimaryColour,
   // so unfilled = cue colour, fill progress = the Sprint-2 accent.
-  if (karEvents.length) styleLines.push(styleFields('NovaKar', highlight, primary));
+  if (karEvents.length) styleLines.push(styleFields('NovaKar', highlight, primary, karHasCjk ? CJK_FONT_FAMILY : 'Arial'));
 
   return [
     '[Script Info]',

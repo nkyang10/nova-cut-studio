@@ -58,6 +58,26 @@ export function isSubtitleFile(p) {
   return /\.(srt|vtt|ass|ssa)$/i.test(p);
 }
 
+// ---------- CJK awareness (Sprint 19A, task-43) ----------
+// True when the text carries at least one CJK code point. Range choice:
+//   - \u2E80-\u9FFF   CJK radicals supplement .. unified ideographs (covers
+//                    Simplified + Traditional Han, the zh-CN/zh-TW core)
+//   - \u3040-\u30FF   Hiragana + Katakana
+//   - \uAC00-\uD7AF   Hangul syllables
+//   - \uF900-\uFAFF   CJK compatibility ideographs
+//   - \u3000-\u303F   CJK symbols and punctuation (。、《》「」…) - broader
+//                    than util.js fontFor's historical range on purpose: a
+//                    punctuation-only cue still needs the CJK face
+//   - \uFF00-\uFFEF   halfwidth/fullwidth forms (，！：…)
+// The export paths consult this to pick a CJK-capable font (see exporter.js
+// ASS routing + util.js fontFor for the drawtext side). Pure + total: never
+// throws on junk input.
+const CJK_RE = /[\u2E80-\u9FFF\u3040-\u30FF\u3000-\u303F\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+export function hasCjk(text) {
+  return CJK_RE.test(String(text == null ? '' : text));
+}
+
 // ---------- keyword emphasis markup ----------
 // Caption cue text may carry *word* / *phrase* emphasis markup (asterisks
 // around keywords). Parsing is pure and total: it never throws and malformed

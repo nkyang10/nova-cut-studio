@@ -192,6 +192,10 @@ button { cursor: pointer; }
 .tbtn.danger { background: #FFF0F0; border-color: #FFC7C7; color: #D93B3B; }
 .tbtn.danger:hover { background: #FFE0E0; }
 .tbtn.icon { width: 34px; padding: 0; height: 34px; font-size: 14px; }
+/* Sprint 19A: EN/中文 locale toggle - compact utility button that shows the
+   locale you would switch TO; tighter padding so the CJK label stays toolbar-
+   sized (hover/focus/disabled states are inherited from .tbtn). */
+.tbtn.locale { padding: 7px 10px; font-size: 12px; letter-spacing: .02em; }
 .tbtn.round { width: 34px; height: 34px; padding: 0; font-size: 11px; }
 .tbtn.big { padding: 11px 22px; font-size: 14px; }
 .tbtn.tool { padding: 7px 11px; }
