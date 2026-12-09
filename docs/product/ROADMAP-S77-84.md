@@ -61,11 +61,11 @@
 | Sprint | Theme | Status |
 |---|---|---|
 | 77 | Kinetic typography (title/text animation) | ✅ done — engine ✅ (task-129: 6ec7d84, 20-id registry + per-frame-verified drawtext + canvas mirror 1e-9, 28 tests) + GUI ✅ (task-132: Studio text-animation card (20 ids grouped 7 ways) + live canvas preview + title.kinetic carrier key (validate whitelists title.animation so kinetic rides a passthrough key) + additive exporter/preview rendering wiring (legacy byte-identical, golden pins green); 46 i18n keys; 381/381; commit ab6bb85) |
-| 78 | Text templates / lower thirds | 🟡 engine ✅ (task-130: texttemplates.js NEW — 11 lower-third/title-card/quote/social templates as clip.title patches (on:true forced) + frame scaling + all-or-nothing library + group apply, composes S6 overlay contract (zero exporter surgery); 26 tests; commit 8ddfd24); GUI queued (S78-B) |
+| 78 | Text templates / lower thirds | 🟡 engine ✅ (task-130: texttemplates.js NEW — 11 lower-third/title-card/quote/social templates as clip.title patches (on:true forced) + frame scaling + all-or-nothing library + group apply, composes S6 overlay contract (zero exporter surgery); 26 tests; commit 8ddfd24); GUI 🔄 in progress (S78-B dispatched) |
 | 79 | Subtitle styling & burn-in | 🟡 engine ✅ (task-131: subtitlestyle.js NEW — style model mirroring exporter DEFAULT_CAPTION + karaoke word-highlight (\kf rides word-timings) + burn-in config (ass/subtitles force_style + soft muxes, ass→mp4 refused), empirically verified zero-libass-warning renders + ffprobe muxes; 31 tests; commit 551a173); GUI queued (S79-B) |
-| 80 | Text layout & positioning | ⚪ planned (wave 2 engine) |
-| 81 | Text effects (shadow/gradient/stroke) | ⚪ planned (wave 2 engine, exporter-touching) |
-| 82 | Text presets / workflow | ⚪ planned (after the text engines) |
+| 80 | Text layout & positioning | 🟡 engine ✅ (task-134: textlayout.js NEW — alignment/margins/safe-zone ratios + line-height/wrap, layoutToDrawtext anchor+clamp baked widths, layoutToSubtitlePosition \an grid, 32 tests; commit 4795396); GUI queued (S80-B) |
+| 81 | Text effects (shadow/gradient/stroke) | 🟡 engine ✅ (task-133: texteffects.js NEW — shadow/stroke/gradient/rounded-bg slots, effectToDrawtext, gradientTextGraph gradients+alphamerge+overlay, effectToAssOverrides \p1 with 3 pinned libass quirks; 33 tests; commit 7189435); GUI queued (S81-B, additive exporter wiring documented in engine header) |
+| 82 | Text presets / workflow | 🟡 engine ✅ (task-135: textpresets.js NEW — 8 built-in presets composing all five text engines, legacy-animation mirror rule in presetToPatches, all-or-nothing library, batch applyTextPresetsToGroup for one undo step; 34 tests; commit 2189040); GUI queued (S82-B, composes the rest) |
 | 83 | Phase-10 polish + audit | ⚪ planned |
 | 84 | v2.8.0 release gate | ⚪ planned |
 
