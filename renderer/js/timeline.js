@@ -7,10 +7,11 @@ import {
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
   addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION,
   setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker,
-  getProxyPath
+  getProxyPath, getGroupForClip
 } from './store.js';
 import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
 import { getSceneData, allSceneData, planSceneMarkers } from './scenes.js';
+import { angleBadgeLabel, groupColor, allSwitchPreviews } from './multicam.js';
 import { hasKeyframes } from './keyframes.js';
 
 const HEADER_W = 186;
@@ -411,6 +412,15 @@ function drawClip(clip, track, ty, sl) {
   const selected = state.selection.has(clip.id);
   const [c1, c2] = clipColors(clip);
   const media = getMedia(clip.mediaId);
+  // Multicam (S13-B): this clip is an angle of a multicam group -> it gets a
+  // group-colored edge and an A/B/C angle badge (passive indicator - no
+  // hit-test, same policy as the Auto Cut stripes).
+  const mcGroup = getGroupForClip(clip.id);
+  const mcAngleIndex = mcGroup && Array.isArray(mcGroup.angles)
+    ? mcGroup.angles.findIndex(a => a && a.clipId === clip.id) : -1;
+  const mcColor = mcAngleIndex >= 0
+    ? groupColor(Math.max(0, (state.project.multicamGroups || []).indexOf(mcGroup)))
+    : null;
 
   ctx.save();
   // soft sticker shadow under selected clips
@@ -528,6 +538,33 @@ function drawClip(clip, track, ty, sl) {
     ctx.restore();
   }
 
+  // Multicam angle badge (S13-B): a small group-colored disc with the angle
+  // letter (A/B/C...) in the clip's top-right corner - the same paint
+  // convention as the keyframe diamonds (clipped to the clip rect, own
+  // save/restore). Skipped on clips too narrow to carry it.
+  if (mcColor && w >= 24) {
+    ctx.save();
+    roundRect(Math.max(x, headerRight + 1), y, w, h, 9);
+    ctx.clip();
+    const bx = x + w - 13;
+    const by = y + 12;
+    ctx.beginPath();
+    ctx.arc(bx, by, 8, 0, Math.PI * 2);
+    ctx.fillStyle = mcColor;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,.95)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = "800 9.5px Nunito, 'Segoe UI', sans-serif";
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(angleBadgeLabel(mcAngleIndex), bx, by + 0.5);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.restore();
+  }
+
   // Keyframe diamonds (Sprint 9B): one per unique key time along the clip's
   // top edge. The selected clip's keys accent pink, the others stay muted.
   // No keyframes -> nothing drawn (byte-identical to before Sprint 9B).
@@ -570,9 +607,10 @@ function drawClip(clip, track, ty, sl) {
   }
   ctx.restore();
 
-  // border
+  // border (multicam angles wear their group color while unselected; the
+  // selection border always wins)
   ctx.lineWidth = selected ? 2.5 : 1.5;
-  ctx.strokeStyle = selected ? COLORS.selBorder : COLORS.clipBorder;
+  ctx.strokeStyle = selected ? COLORS.selBorder : (mcColor || COLORS.clipBorder);
   roundRect(Math.max(x, headerRight + 1) + 0.75, y + 0.75, w - 1.5, h - 1.5, 9);
   ctx.stroke();
 
@@ -714,6 +752,35 @@ function drawRuler(sl, st) {
       ctx.moveTo(sx + 0.5, st + RULER_H - 8);
       ctx.lineTo(sx + 0.5, st + RULER_H - 1);
       ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // Multicam switch-plan preview ticks (S13-B): group-colored marks at the
+  // planned window boundaries, from the multicam.js session cache (written
+  // by the dialog's Preview plan button, cleared on apply/delete). Interior
+  // window ends only - the plan's first start / last end are program
+  // bounds, not switches. Groups deleted while a preview was cached are
+  // skipped (defensive: the dialog clears the entry on delete).
+  const previews = allSwitchPreviews();
+  const previewIds = Object.keys(previews);
+  if (previewIds.length) {
+    ctx.save();
+    ctx.lineWidth = 2;
+    for (const gid of previewIds) {
+      const gi = (state.project.multicamGroups || []).findIndex(g => g && g.id === gid);
+      if (gi < 0) continue;
+      const sw = previews[gid];
+      if (!Array.isArray(sw) || sw.length < 2) continue;
+      ctx.strokeStyle = groupColor(gi);
+      for (let i = 0; i < sw.length - 1; i++) {
+        const sx = timeToX(sw[i].end);
+        if (sx < sl + HEADER_W - 4 || sx > sl + canvas.width) continue;
+        ctx.beginPath();
+        ctx.moveTo(sx + 0.5, st + RULER_H - 12);
+        ctx.lineTo(sx + 0.5, st + RULER_H - 1);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }

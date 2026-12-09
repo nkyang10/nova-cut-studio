@@ -606,3 +606,201 @@ export function normalizeMulticamGroup(group, opts = {}) {
 
   return { group: { id, name, angles, switches }, warnings };
 }
+
+// =====================================================================
+// S13-B (task-33) - GUI-side additions. The engine above is shipped and
+// tested; everything appended here is what the Multicam dialog (app.js)
+// and the timeline overlay (timeline.js) need ON TOP of it. Two kinds:
+//   5. pure UI-math helpers - DOM-free, node --test unit-testable
+//   6. the switch-preview session cache - module-local, mirrors the
+//      scenes.js module-Map pattern (session-only, never serialized)
+// =====================================================================
+
+// ---------- 5. pure GUI helpers (S13-B) ----------
+
+// Pastel palette for group colors (timeline badge/edge, ruler preview
+// ticks, dialog card accents). Deterministic by the group's position
+// index in project.multicamGroups - no randomness, no serialization.
+const GROUP_COLORS = [
+  '#FF5C93', // pink
+  '#6FB3F2', // sky
+  '#5ED3B4', // mint
+  '#FFC94D', // butter
+  '#B79BFF', // lavender
+  '#FF8FC7', // blush
+  '#4FC3A1', // deep mint
+  '#FFA94D'  // apricot
+];
+
+// Badge letter for an angle index: 0 -> 'A' ... 25 -> 'Z'; indices past
+// the alphabet fall back to the decimal number (1-based, 26 -> '27'), so
+// all MULTICAM_MAX_ANGLES entries stay distinguishable. Junk -> '?':
+// null/undefined/empty/boolean read '?', numbers coerce like the rest of
+// the module (Number(), so '3' behaves like 3), everything else (non-
+// integer, negative) is '?'. The GUI only ever passes real indices.
+export function angleBadgeLabel(index) {
+  const raw = typeof index === 'string' ? index.trim() : index;
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return '?';
+  const i = Number(raw);
+  if (!Number.isInteger(i) || i < 0) return '?';
+  if (i < 26) return String.fromCharCode(65 + i);
+  return String(i + 1);
+}
+
+// Deterministic group color by position index (see GROUP_COLORS). Indices
+// wrap modulo the palette length; non-integer/negative indices fold to 0.
+// Always a valid '#rrggbb' literal - safe for canvas fills and CSS.
+export function groupColor(index) {
+  const i = Number(index);
+  const k = Number.isInteger(i) && i >= 0 ? i : 0;
+  return GROUP_COLORS[k % GROUP_COLORS.length];
+}
+
+// Program duration for the switch planner, in timeline seconds: the latest
+// end (start + duration) across the group's angle clips. Clips that are
+// missing, or whose span is not finite/positive, are ignored; 0 when the
+// group has no usable angle (the GUI treats <= 0 as "nothing to plan" and
+// never reaches planAngleSwitches, which THROWS on duration <= 0).
+// clips: array of { id, start, duration } (anything else ignored). Pure.
+export function planDurationForGroup(group, clips) {
+  const ids = new Set();
+  const rawAngles = isObj(group) && Array.isArray(group.angles) ? group.angles : [];
+  for (const a of rawAngles) {
+    if (!isObj(a)) continue;
+    const clipId = typeof a.clipId === 'string' ? a.clipId.trim() : '';
+    if (clipId) ids.add(clipId);
+  }
+  if (!ids.size) return 0;
+  let max = 0;
+  for (const c of Array.isArray(clips) ? clips : []) {
+    if (!isObj(c) || typeof c.id !== 'string' || !ids.has(c.id)) continue;
+    const start = Number(c.start), dur = Number(c.duration);
+    if (!Number.isFinite(start) || !Number.isFinite(dur)) continue;
+    const end = start + dur;
+    if (Number.isFinite(end) && end > max) max = end;
+  }
+  return r6(max);
+}
+
+// Snap boundaries for the group's plan, in TIMELINE seconds: every scene
+// change of every angle clip's media, mapped through that clip's timeline
+// placement - start + (t - inPoint) / speed, the exact mapping the Auto
+// Cut stripes and scene ticks use (timeline.js). scenesByMedia is the
+// scenes.js session-cache shape { mediaId: [{ time, score }] }, passed in
+// by the GUI so this module stays import-free of scenes.js (header
+// contract: beat.js + util.js only). Entries with non-finite times drop;
+// out-of-range filtering is planAngleSwitches' job (it drops anything
+// outside (0, duration) itself). Sorted ascending. Pure.
+export function planBoundariesForGroup(group, clips, scenesByMedia) {
+  const out = [];
+  const byId = new Map();
+  for (const c of Array.isArray(clips) ? clips : []) {
+    if (isObj(c) && typeof c.id === 'string' && c.id && !byId.has(c.id)) byId.set(c.id, c);
+  }
+  const rawAngles = isObj(group) && Array.isArray(group.angles) ? group.angles : [];
+  const seen = new Set();
+  for (const a of rawAngles) {
+    if (!isObj(a)) continue;
+    const clipId = typeof a.clipId === 'string' ? a.clipId.trim() : '';
+    if (!clipId || seen.has(clipId)) continue; // one angle entry per clip
+    seen.add(clipId);
+    const clip = byId.get(clipId);
+    if (!clip) continue;
+    const scenes = isObj(scenesByMedia) ? scenesByMedia[clip.mediaId] : null;
+    if (!Array.isArray(scenes) || !scenes.length) continue;
+    const start = Number(clip.start) || 0;
+    const speedRaw = Number(clip.speed);
+    const speed = Number.isFinite(speedRaw) && speedRaw > 0 ? speedRaw : 1;
+    const inPoint = Math.max(0, Number(clip.inPoint) || 0);
+    for (const s of scenes) {
+      const t = s ? Number(s.time) : NaN;
+      if (!Number.isFinite(t)) continue;
+      out.push(r6(start + (t - inPoint) / speed));
+    }
+  }
+  out.sort((x, y) => x - y);
+  return out;
+}
+
+// Layout ONE clip's flattenMulticamPlan ops into fragment descriptors for
+// the GUI's apply step - the multicam twin of store.applyAutoCutPlan's
+// fragment rebuild, which cannot be reused directly: a clip's multicam ops
+// are NOT contiguous on the timeline (other angles play between them - the
+// tape-pause model), and applyAutoCutPlan lays fragments back-to-back from
+// a single shift. Input: the ops array for one clip, any order. Output, in
+// program order (sorted by start): [{ start, inPoint, duration, first,
+// last }]. Non-finite fields and non-positive durations drop; start/inPoint
+// clamp to >= 0; times round to r6 like the flatten output. The GUI maps
+// `first` onto the original clip object (id stability for the group's
+// angle refs) and gives `last` the clip's outgoing transition - the
+// applyAutoCutPlan conventions. Pure.
+export function multicamFragmentLayout(ops) {
+  const list = [];
+  for (const op of Array.isArray(ops) ? ops : []) {
+    if (!isObj(op)) continue;
+    const start = Number(op.start), inPoint = Number(op.inPoint), duration = Number(op.duration);
+    if (!Number.isFinite(start) || !Number.isFinite(inPoint) || !Number.isFinite(duration)) continue;
+    if (duration <= 0) continue;
+    list.push({ start: Math.max(0, r6(start)), inPoint: Math.max(0, r6(inPoint)), duration: r6(duration) });
+  }
+  list.sort((a, b) => a.start - b.start);
+  return list.map((f, i) => ({ ...f, first: i === 0, last: i === list.length - 1 }));
+}
+
+// ---------- 6. switch-preview session cache (GUI-side, module-local) ----------
+// Mirrors the scenes.js module-Map pattern (and store.autoCut's silence
+// cache): groupId -> planned switches [{ start, end, angleIndex }] in the
+// planAngleSwitches output shape. The GUI writes it from the planning
+// controls (Preview plan), timeline.js paints the ruler ticks from
+// allSwitchPreviews(), and the entry is dropped when the plan is applied
+// or its group is deleted. Session-only (never serialized); the CLI import
+// path simply never uses it.
+
+const switchPreviewCache = new Map();
+
+// Clean a preview list: drop junk entries, clamp negative starts, round to
+// ms, sort by start, cap at MULTICAM_MAX_SWITCHES (validate.js policy).
+const cleanSwitches = (switches) => {
+  const out = [];
+  for (const s of Array.isArray(switches) ? switches : []) {
+    if (!isObj(s)) continue;
+    const start = Number(s.start), end = Number(s.end), idx = Number(s.angleIndex);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || !(end > start)) continue;
+    if (!Number.isInteger(idx) || idx < 0) continue;
+    out.push({ start: Math.max(0, r3(start)), end: r3(end), angleIndex: idx });
+  }
+  out.sort((a, b) => a.start - b.start); // stable: equal starts keep order
+  if (out.length > MULTICAM_MAX_SWITCHES) out.length = MULTICAM_MAX_SWITCHES;
+  return out;
+};
+
+// Cache the preview plan for one group. Empty/invalid input clears the entry.
+export function setSwitchPreview(groupId, switches) {
+  const key = String(groupId ?? '');
+  if (!key) return;
+  const clean = cleanSwitches(switches);
+  if (clean.length) switchPreviewCache.set(key, clean);
+  else switchPreviewCache.delete(key);
+}
+
+// Cached preview plan for one group (fresh copies — callers must not
+// mutate the cache), or null when nothing is cached.
+export function getSwitchPreview(groupId) {
+  const hit = switchPreviewCache.get(String(groupId ?? ''));
+  return hit ? hit.map(s => ({ ...s })) : null;
+}
+
+// Snapshot of the whole cache: { groupId: [{start, end, angleIndex}, ...] }
+// (fresh copies). timeline.js iterates this for the ruler ticks.
+export function allSwitchPreviews() {
+  const out = {};
+  for (const [id, sw] of switchPreviewCache) out[id] = sw.map(s => ({ ...s }));
+  return out;
+}
+
+// Drop cached previews: clearSwitchPreview() empties the cache,
+// clearSwitchPreview(groupId) removes just that group's entry.
+export function clearSwitchPreview(groupId) {
+  if (groupId === undefined) switchPreviewCache.clear();
+  else switchPreviewCache.delete(String(groupId));
+}

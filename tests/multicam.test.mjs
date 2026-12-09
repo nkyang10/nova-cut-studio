@@ -759,3 +759,152 @@ test('store: removeMulticamGroup + getGroupForClip', () => {
   assert.equal(S.undo(), true);
   assert.equal(S.state.project.multicamGroups.length, 1);
 });
+
+// ---------------------------------------------------------------------------
+// S13-B (task-33): GUI pure helpers + the switch-preview session cache.
+// Hermetic: multicam.js stays DOM-free, so the dialog/timeline helpers are
+// unit-testable exactly like the engine.
+// ---------------------------------------------------------------------------
+
+test('mc: angleBadgeLabel letters, overflow and junk', () => {
+  assert.equal(MC.angleBadgeLabel(0), 'A');
+  assert.equal(MC.angleBadgeLabel(1), 'B');
+  assert.equal(MC.angleBadgeLabel(25), 'Z');
+  // past the alphabet: the decimal number (1-based), all 32 angles distinct
+  assert.equal(MC.angleBadgeLabel(26), '27');
+  assert.equal(MC.angleBadgeLabel(31), '32');
+  assert.equal(MC.angleBadgeLabel(-1), '?');
+  assert.equal(MC.angleBadgeLabel(1.5), '?');
+  assert.equal(MC.angleBadgeLabel(null), '?');
+  assert.equal(MC.angleBadgeLabel(undefined), '?');
+  assert.equal(MC.angleBadgeLabel(''), '?');
+  assert.equal(MC.angleBadgeLabel(true), '?');
+  // numeric strings coerce like the rest of the module (Number())
+  assert.equal(MC.angleBadgeLabel('3'), 'D');
+});
+
+test('mc: groupColor is deterministic, hex-valid, wrapping and junk-safe', () => {
+  const re = /^#[0-9a-fA-F]{6}$/;
+  for (let i = 0; i < 40; i++) assert.match(MC.groupColor(i), re);
+  assert.equal(MC.groupColor(0), MC.groupColor(0));
+  assert.notEqual(MC.groupColor(0), MC.groupColor(1)); // palette starts distinct
+  // wraps modulo the palette length (8 entries in GROUP_COLORS)
+  assert.equal(MC.groupColor(8), MC.groupColor(0));
+  // junk folds to index 0 instead of throwing
+  assert.equal(MC.groupColor(-3), MC.groupColor(0));
+  assert.equal(MC.groupColor(1.5), MC.groupColor(0));
+  assert.equal(MC.groupColor(null), MC.groupColor(0));
+});
+
+test('mc: planDurationForGroup takes the latest angle-clip end', () => {
+  const group = { angles: [{ clipId: 'A' }, { clipId: 'B' }, { clipId: 'ghost' }] };
+  const clips = [
+    { id: 'A', start: 0, duration: 30 },
+    { id: 'B', start: 2.5, duration: 10 },   // ends at 12.5
+    { id: 'C', start: 0, duration: 99 },     // not an angle: ignored
+    { id: 'A', start: 40, duration: 5 }      // same angle id again: latest end wins
+  ];
+  assert.equal(MC.planDurationForGroup(group, clips), 45);
+  assert.equal(MC.planDurationForGroup(group, []), 0);
+  assert.equal(MC.planDurationForGroup(group, null), 0);
+  assert.equal(MC.planDurationForGroup({ angles: [] }, clips), 0);
+  assert.equal(MC.planDurationForGroup(null, clips), 0);
+  // non-finite spans never contribute
+  assert.equal(MC.planDurationForGroup(group, [{ id: 'A', start: 'x', duration: 5 }]), 0);
+  assert.equal(MC.planDurationForGroup(group, [{ id: 'A', start: 0, duration: NaN }]), 0);
+  // junk angle entries are skipped without throwing
+  assert.equal(MC.planDurationForGroup({ angles: [null, 5, { clipId: '  ' }] }, clips), 0);
+});
+
+test('mc: planBoundariesForGroup maps scene times through each angle clip', () => {
+  const group = { angles: [{ clipId: 'A' }, { clipId: 'B' }] };
+  const clips = [
+    { id: 'A', mediaId: 'm1', start: 0, inPoint: 2, speed: 1, duration: 30 },
+    { id: 'B', mediaId: 'm2', start: 1, inPoint: 0, speed: 2, duration: 30 }
+  ];
+  const scenesByMedia = {
+    m1: [{ time: 12 }, { time: 22.5 }],   // -> 0+(12-2)/1=10, 20.5 timeline
+    m2: [{ time: 6 }, { time: 'junk' }],  // speed 2: 1+(6-0)/2=4; junk dropped
+    m3: [{ time: 999 }]                   // media no angle uses: ignored
+  };
+  assert.deepEqual(MC.planBoundariesForGroup(group, clips, scenesByMedia), [4, 10, 20.5]);
+  assert.deepEqual(MC.planBoundariesForGroup(group, clips, {}), []);
+  assert.deepEqual(MC.planBoundariesForGroup(group, clips, null), []);
+  assert.deepEqual(MC.planBoundariesForGroup(null, clips, scenesByMedia), []);
+  assert.deepEqual(MC.planBoundariesForGroup(group, [], scenesByMedia), []);
+  // duplicate angle entries collapse (one angle per clip)
+  const dup = { angles: [{ clipId: 'A' }, { clipId: 'A' }] };
+  assert.deepEqual(MC.planBoundariesForGroup(dup, clips, { m1: [{ time: 12 }] }), [10]);
+});
+
+test('mc: multicamFragmentLayout sorts, flags first/last and drops junk', () => {
+  const ops = [
+    { clipId: 'A', start: 8, inPoint: 4, duration: 4 },
+    { clipId: 'A', start: 0, inPoint: 0, duration: 8 },
+    { clipId: 'A', start: 'x', inPoint: 0, duration: 2 },  // dropped: non-finite
+    { clipId: 'A', start: 12, inPoint: 8, duration: 0 }    // dropped: zero duration
+  ];
+  assert.deepEqual(MC.multicamFragmentLayout(ops), [
+    { start: 0, inPoint: 0, duration: 8, first: true, last: false },
+    { start: 8, inPoint: 4, duration: 4, first: false, last: true }
+  ]);
+  assert.deepEqual(MC.multicamFragmentLayout([]), []);
+  assert.deepEqual(MC.multicamFragmentLayout(null), []);
+  assert.deepEqual(MC.multicamFragmentLayout([null, 'x', 7]), []);
+  // a single op is both first and last (the transition stays with it)
+  const single = MC.multicamFragmentLayout([{ start: 0, inPoint: 0, duration: 5 }]);
+  assert.equal(single.length, 1);
+  assert.ok(single[0].first && single[0].last);
+  // negative starts/inPoints clamp to 0
+  const neg = MC.multicamFragmentLayout([{ start: -2, inPoint: -1, duration: 3 }])[0];
+  assert.deepEqual(neg, { start: 0, inPoint: 0, duration: 3, first: true, last: true });
+});
+
+test('mc: switch preview cache round-trips, isolates, caps and clears', () => {
+  MC.clearSwitchPreview(); // start from a clean module cache
+  assert.equal(MC.getSwitchPreview('g1'), null);
+  assert.deepEqual(MC.allSwitchPreviews(), {});
+
+  MC.setSwitchPreview('g1', [
+    { start: 8, end: 16, angleIndex: 1 },
+    { start: 0, end: 8, angleIndex: 0 },
+    { start: 'x', end: 4, angleIndex: 0 },    // dropped: non-finite start
+    { start: 4, end: 4, angleIndex: 0 },      // dropped: end == start
+    { start: 16, end: 20, angleIndex: 9.5 }   // dropped: non-integer index
+  ]);
+  assert.deepEqual(MC.getSwitchPreview('g1'), [
+    { start: 0, end: 8, angleIndex: 0 },   // sorted by start
+    { start: 8, end: 16, angleIndex: 1 }
+  ]);
+  // fresh copies: mutating a result never touches the cache
+  const hit = MC.getSwitchPreview('g1');
+  hit[0].start = 999;
+  assert.equal(MC.getSwitchPreview('g1')[0].start, 0);
+  // snapshot isolates too
+  MC.setSwitchPreview('g2', [{ start: 0, end: 5, angleIndex: 0 }]);
+  const snap = MC.allSwitchPreviews();
+  assert.deepEqual(Object.keys(snap).sort(), ['g1', 'g2']);
+  snap.g1[0].end = -1;
+  assert.equal(MC.getSwitchPreview('g1')[0].end, 8);
+  // empty/invalid input deletes the entry
+  MC.setSwitchPreview('g2', []);
+  assert.equal(MC.getSwitchPreview('g2'), null);
+  MC.setSwitchPreview('g2', 'nope');
+  assert.equal(MC.getSwitchPreview('g2'), null);
+  // single clear vs clear-all
+  MC.setSwitchPreview('g2', [{ start: 0, end: 5, angleIndex: 0 }]);
+  MC.clearSwitchPreview('g1');
+  assert.equal(MC.getSwitchPreview('g1'), null);
+  assert.ok(MC.getSwitchPreview('g2'), 'the other entry survives a single clear');
+  MC.clearSwitchPreview();
+  assert.deepEqual(MC.allSwitchPreviews(), {});
+  // cap at MULTICAM_MAX_SWITCHES (validate.js policy)
+  const many = [];
+  for (let i = 0; i < MC.MULTICAM_MAX_SWITCHES + 5; i++) {
+    many.push({ start: i * 2, end: i * 2 + 1, angleIndex: 0 });
+  }
+  MC.setSwitchPreview('g3', many);
+  assert.equal(MC.getSwitchPreview('g3').length, MC.MULTICAM_MAX_SWITCHES);
+  MC.clearSwitchPreview();
+  assert.deepEqual(MC.allSwitchPreviews(), {});
+});

@@ -10,7 +10,8 @@ import {
   setProjectPreset, setProjectFormat, setProjectName,
   addMarker, setBrand, setMix, setTrackRole, setClipFit,
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
-  setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip
+  setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip,
+  createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -30,6 +31,14 @@ import {
   SCENE_DEFAULTS, planSceneMarkers, sceneCandidates, mapSourceRange,
   setSceneData, getSceneData, clearSceneData, allSceneData
 } from './scenes.js';
+// Sprint 13B (task-33): the shipped multicam engine + the GUI helpers and
+// switch-preview session cache appended to it in S13-B.
+import {
+  correlationSync, planAngleSwitches, flattenMulticamPlan,
+  setSwitchPreview, clearSwitchPreview,
+  angleBadgeLabel, groupColor, planDurationForGroup, planBoundariesForGroup,
+  multicamFragmentLayout, MULTICAM_NAME_MAX
+} from './multicam.js';
 import { planShorts, shortsSummary, HIGHLIGHT_DEFAULTS } from './highlights.js';
 import { drawCard, cardFileName } from './cards.js';
 import {
@@ -3278,6 +3287,614 @@ function wireSceneCuts() {
   on('scenes-open', openSceneCuts);
 }
 
+// ---------- multicam (Sprint 13B: Multicam & Sync, GUI half) ----------
+// The GUI half of the shipped multicam.js engine + the store.js group APIs:
+// the 🎥 Multicam dialog manages angle groups, "Sync angles" decodes each
+// angle's media through the SAME PCM path word timing uses (getWordAudio:
+// /__media/ fetch -> decodeAudioData -> mono mixdown, cached per mediaId)
+// and correlates every angle against angle[0] with correlationSync, and the
+// switch-plan controls preview planAngleSwitches as ruler ticks (the
+// multicam.js session cache, painted by timeline.js) and apply
+// flattenMulticamPlan ops as a history-safe program rebuild.
+//
+// STORE-GAP DOCUMENTATION (why some writes are bulk patches, not mutators):
+// The store exposes create/remove/add-angle/setGroupSwitches but NO offset
+// setter, NO rename and NO bulk clip rebuild. The house pattern for a bulk
+// write through a gap is timeAllCues': pushHistory() ONCE, patch state
+// directly, emit('change') - one undo step, exactly what the store's own
+// mutators do internally. Sync offsets + renames use it. The apply step
+// mirrors store.applyAutoCutPlan's fragment strategy (first fragment keeps
+// the original clip object + id so the group's angle refs stay valid, last
+// fragment keeps the outgoing transition, generated fragments carry no
+// keyframes) instead of calling applyAutoCutPlan, because multicam ops of
+// one clip are NOT contiguous on the timeline (other angles play between
+// them - the tape-pause model) and applyAutoCutPlan lays fragments
+// back-to-back from a single shift. Locked tracks veto the whole apply.
+
+let mcRunId = 0;                 // sync-run guard (superseded runs bail out)
+const mcSyncResults = new Map(); // groupId -> { [clipId]: { offsetSec, confidence, ok, note? } }
+const mcPlanPrefs = new Map();   // groupId -> { intervalSec, snap } (survives card re-renders)
+
+function findMcGroup(id) {
+  const groups = Array.isArray(state.project.multicamGroups) ? state.project.multicamGroups : [];
+  return groups.find(g => g && g.id === id) || null;
+}
+
+function mcAngleClipName(clipId) {
+  const c = getClip(clipId);
+  if (!c) return '(missing clip)';
+  const m = getMedia(c.mediaId);
+  return m ? m.name : c.id;
+}
+
+// Selected video clips in timeline order (track order, then start) - the
+// group's angles follow the timeline left-to-right, which is what the user
+// sees. Clips already claimed by another group are listed but excluded from
+// creation (the store rejects them anyway; we surface it up front).
+function mcSelectionClips() {
+  const out = [];
+  for (const track of state.project.tracks) {
+    if (track.kind !== 'video') continue;
+    for (const c of clipsSorted(track)) {
+      if (!state.selection.has(c.id)) continue;
+      const media = getMedia(c.mediaId);
+      if (!media || media.kind === 'image') continue;
+      out.push({ clip: c, media, claimed: !!getGroupForClip(c.id) });
+    }
+  }
+  return out;
+}
+
+function renderMcSelection() {
+  const sel = $('mc-selection');
+  const createBtn = $('mc-create');
+  const picks = mcSelectionClips();
+  const free = picks.filter(p => !p.claimed);
+  sel.textContent = '';
+  if (!picks.length) {
+    sel.textContent = 'No video clips selected — marquee-drag or Ctrl+click clips on the timeline.';
+  } else {
+    const bold = (t) => { const b = document.createElement('b'); b.textContent = t; return b; };
+    sel.append(bold(`${free.length} unclaimed video clip${free.length === 1 ? '' : 's'} selected`));
+    if (picks.length - free.length) {
+      sel.append(document.createTextNode(` · ${picks.length - free.length} already in a group (skipped)`));
+    }
+    if (free.length) {
+      sel.append(document.createTextNode(' · angles in timeline order: '));
+      sel.append(document.createTextNode(
+        free.map((p, i) => `${angleBadgeLabel(i)} ${p.media.name}`).join(', ').slice(0, 200)
+      ));
+    }
+  }
+  createBtn.disabled = free.length < 2;
+}
+
+function renderMulticamGroups() {
+  const host = $('mc-groups');
+  const empty = $('mc-empty');
+  const groups = Array.isArray(state.project.multicamGroups) ? state.project.multicamGroups : [];
+  host.textContent = '';
+  empty.classList.toggle('hidden', groups.length > 0);
+  groups.forEach((g, gi) => host.appendChild(buildMulticamCard(g, gi)));
+}
+
+function renderMulticam() {
+  renderMcSelection();
+  renderMulticamGroups();
+}
+
+function buildMulticamCard(group, gIndex) {
+  const color = groupColor(gIndex);
+  const card = document.createElement('div');
+  card.className = 'mc-card';
+  card.style.setProperty('--mc-color', color);
+
+  // ---- head: color dot, rename, angle count, delete ----
+  const head = document.createElement('div');
+  head.className = 'mc-card-head';
+  const dot = document.createElement('span');
+  dot.className = 'mc-dot';
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.className = 'mc-rename';
+  nameInput.value = group.name;
+  nameInput.maxLength = MULTICAM_NAME_MAX;
+  nameInput.setAttribute('aria-label', `Rename group ${group.name}`);
+  nameInput.addEventListener('change', () => renameMulticamGroup(group, nameInput.value));
+  nameInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); nameInput.blur(); }
+  });
+  const count = document.createElement('span');
+  count.className = 'mc-anglecount';
+  count.textContent = `${group.angles.length} angle${group.angles.length === 1 ? '' : 's'}`;
+  const del = document.createElement('button');
+  del.className = 'mini close mc-del';
+  del.textContent = '🗑';
+  del.title = 'Delete group — the angle clips stay on the timeline';
+  del.setAttribute('aria-label', `Delete group ${group.name}`);
+  del.addEventListener('click', () => deleteMulticamGroup(group));
+  head.append(dot, nameInput, count, del);
+  card.appendChild(head);
+
+  // ---- angle rows: badge, clip name, offset readout, confidence, remove ----
+  const rows = document.createElement('div');
+  rows.className = 'mc-angles';
+  const results = mcSyncResults.get(group.id) || null;
+  group.angles.forEach((a, ai) => {
+    const row = document.createElement('div');
+    row.className = 'mc-angle-row';
+    const badge = document.createElement('span');
+    badge.className = 'mc-badge';
+    badge.textContent = angleBadgeLabel(ai);
+    const name = document.createElement('span');
+    name.className = 'mc-clipname';
+    name.textContent = mcAngleClipName(a.clipId);
+    name.title = `clip id: ${a.clipId}`;
+    const off = document.createElement('span');
+    const hit = results ? results[a.clipId] : null;
+    const offSec = Number(a.offsetSec);
+    if (ai === 0 && !hit) {
+      off.className = 'mc-offset ref';
+      off.textContent = 'reference';
+      off.title = 'Angle A is the sync reference (offset 0)';
+    } else if (hit) {
+      off.className = 'mc-offset' + (hit.ok ? '' : ' low');
+      off.textContent = hit.offsetSec === null
+        ? '—'
+        : `${offSec >= 0 ? '+' : ''}${offSec}s`;
+      off.title = hit.note || (hit.ok
+        ? 'waveform-synced offset vs angle A (positive = this recording started later)'
+        : 'low-confidence offset — written, but double-check by ear');
+    } else {
+      off.className = 'mc-offset none';
+      off.textContent = Number.isFinite(offSec) && offSec !== 0
+        ? `${offSec >= 0 ? '+' : ''}${offSec}s`
+        : 'not synced';
+      off.title = 'Run Sync angles to measure this angle’s delay vs angle A';
+    }
+    row.append(badge, name, off);
+    if (hit) {
+      const conf = document.createElement('span');
+      conf.className = 'mc-conf ' + (hit.ok ? 'ok' : 'warn');
+      if (hit.offsetSec === null) {
+        conf.textContent = '⚠ failed';
+        conf.title = hit.note || 'sync failed';
+      } else {
+        const pct = Math.round((Number(hit.confidence) || 0) * 100);
+        conf.textContent = hit.ok ? `✓ ${pct}%` : `⚠ ${pct}% low`;
+        conf.title = hit.ok
+          ? 'correlation peak is unambiguous'
+          : 'weak/ambiguous peak — the offset was still written; you can still apply the plan manually';
+      }
+      row.appendChild(conf);
+    }
+    const rm = document.createElement('button');
+    rm.className = 'mini mc-rm-angle';
+    rm.textContent = '✕';
+    rm.title = `Remove angle ${angleBadgeLabel(ai)} from the group (the clip stays on the timeline)`;
+    rm.setAttribute('aria-label', rm.title);
+    rm.addEventListener('click', () => {
+      if (removeAngleFromGroup(group.id, a.clipId)) {
+        clearSwitchPreview(group.id); // angle removal shifts switch indices
+        renderMulticamGroups();
+        toast(`Removed angle ${angleBadgeLabel(ai)} from "${group.name}"`, 'info', 2200);
+      } else {
+        toast('Could not remove that angle', 'warn');
+      }
+    });
+    row.appendChild(rm);
+    rows.appendChild(row);
+  });
+  if (!group.angles.length) {
+    const hint = document.createElement('div');
+    hint.className = 'export-hint';
+    hint.textContent = 'This group has no angles — delete it, or build a new group from 2+ selected clips.';
+    rows.appendChild(hint);
+  }
+  card.appendChild(rows);
+
+  // ---- sync action ----
+  const actions = document.createElement('div');
+  actions.className = 'mc-card-actions';
+  const syncBtn = document.createElement('button');
+  syncBtn.className = 'tbtn mc-sync';
+  syncBtn.textContent = '🔄 Sync angles';
+  syncBtn.title = 'Decode every angle’s audio locally and correlate it against angle A (waveform sync)';
+  syncBtn.addEventListener('click', () => syncGroupAngles(group));
+  actions.appendChild(syncBtn);
+  card.appendChild(actions);
+
+  // ---- switch plan controls ----
+  const pref = mcPlanPrefs.get(group.id) || { intervalSec: 8, snap: false };
+  const plan = document.createElement('div');
+  plan.className = 'mc-plan';
+  const planHead = document.createElement('div');
+  planHead.className = 'export-targets-head';
+  planHead.textContent = 'Switch plan';
+  const intervalRow = document.createElement('div');
+  intervalRow.className = 'prop-row';
+  const ilabel = document.createElement('label');
+  ilabel.textContent = ' Interval';
+  const intervalInput = document.createElement('input');
+  intervalInput.type = 'number';
+  intervalInput.className = 'mc-interval';
+  intervalInput.min = '0.5';
+  intervalInput.max = '600';
+  intervalInput.step = '0.5';
+  intervalInput.value = String(pref.intervalSec);
+  intervalInput.setAttribute('aria-label', 'Switch interval in seconds');
+  const iunit = document.createElement('span');
+  iunit.className = 'unit';
+  iunit.textContent = 's';
+  intervalRow.append(ilabel, intervalInput, iunit);
+  const snapRow = document.createElement('label');
+  snapRow.className = 'chk';
+  const snapChk = document.createElement('input');
+  snapChk.type = 'checkbox';
+  snapChk.checked = !!pref.snap;
+  snapRow.append(snapChk, document.createTextNode(' Snap to scene boundaries'));
+  const boundsHint = document.createElement('div');
+  boundsHint.className = 'mc-bounds-hint';
+  let nScenes = 0;
+  for (const a of group.angles) {
+    const c = getClip(a.clipId);
+    if (!c) continue;
+    const d = getSceneData(c.mediaId);
+    if (d) nScenes += d.length;
+  }
+  boundsHint.textContent = nScenes
+    ? `${nScenes} scene boundar${nScenes === 1 ? 'y' : 'ies'} cached from Scene cuts analysis`
+    : 'No scene data cached — run 🎞 Scene cuts to enable snapping';
+  const savePref = () => {
+    mcPlanPrefs.set(group.id, {
+      intervalSec: parseFloat(intervalInput.value) || 8,
+      snap: snapChk.checked
+    });
+  };
+  intervalInput.addEventListener('input', savePref);
+  snapChk.addEventListener('change', savePref);
+  const planActions = document.createElement('div');
+  planActions.className = 'mc-plan-actions';
+  const previewBtn = document.createElement('button');
+  previewBtn.className = 'tbtn mc-preview';
+  previewBtn.textContent = '👁 Preview plan';
+  previewBtn.title = 'Paint the switch plan as group-colored ticks on the ruler';
+  const applyBtn = document.createElement('button');
+  applyBtn.className = 'tbtn accent mc-apply';
+  applyBtn.textContent = '✂ Apply cut plan';
+  applyBtn.title = 'Rebuild the angles into the multicam program (one undo step)';
+  planActions.append(previewBtn, applyBtn);
+  const planStatus = document.createElement('div');
+  planStatus.className = 'export-summary hidden mc-plan-status';
+  plan.append(planHead, intervalRow, snapRow, boundsHint, planActions, planStatus);
+  card.appendChild(plan);
+
+  const ctl = { interval: intervalInput, snap: snapChk };
+  previewBtn.addEventListener('click', () => {
+    planStatus.classList.remove('hidden');
+    previewSwitchPlan(group, ctl, planStatus);
+  });
+  applyBtn.addEventListener('click', () => applyMulticamPlan(group, ctl));
+  return card;
+}
+
+function renameMulticamGroup(group, rawName) {
+  const g = findMcGroup(group.id);
+  if (!g) { renderMulticamGroups(); return; }
+  const name = String(rawName == null ? '' : rawName).trim().slice(0, MULTICAM_NAME_MAX);
+  if (!name || name === g.name) { renderMulticamGroups(); return; } // empty keeps the old name
+  pushHistory(); // bulk pattern: one undo step (the store has no rename API)
+  g.name = name;
+  emit('change');
+  renderMulticamGroups();
+  toast(`Group renamed to "${name}"`, 'good', 2000);
+}
+
+function deleteMulticamGroup(group) {
+  if (!removeMulticamGroup(group.id)) { toast('Could not delete that group', 'warn'); return; }
+  clearSwitchPreview(group.id);
+  mcSyncResults.delete(group.id);
+  mcPlanPrefs.delete(group.id);
+  renderMulticamGroups();
+  renderMcSelection();
+  toast(`Deleted group "${group.name}" — its angle clips stay on the timeline`, 'info', 2800);
+  setStatus('Multicam group deleted');
+}
+
+function createMulticamFromSelection() {
+  const picks = mcSelectionClips().filter(p => !p.claimed);
+  if (picks.length < 2) {
+    toast('Select 2 or more unclaimed video clips on the timeline first', 'warn', 3600);
+    return;
+  }
+  const g = createMulticamGroup($('mc-name').value, picks.map(p => p.clip.id));
+  if (!g) {
+    toast('Could not create the group — a clip may have been claimed in between, or the 16-group cap is reached', 'warn', 4200);
+    return;
+  }
+  $('mc-name').value = '';
+  const status = $('mc-status');
+  status.classList.remove('hidden');
+  status.textContent = '';
+  const bold = document.createElement('b');
+  bold.textContent = `Created "${g.name}" with ${g.angles.length} angles`;
+  status.append(bold, document.createTextNode(' — next: 🔄 Sync angles, then a switch plan.'));
+  renderMulticamGroups();
+  renderMcSelection();
+  toast(`Group "${g.name}" created with ${g.angles.length} angles 🎥`, 'good', 3000);
+  setStatus(`Multicam: "${g.name}" — sync the angles, then plan switches`);
+}
+
+// "Sync angles": decode every angle's media through getWordAudio (the
+// wordtiming PCM path - /__media/ fetch -> decodeAudioData -> mono mixdown,
+// cached per mediaId) and correlationSync each angle against angle[0].
+// Positive offset = that angle's recording was DELAYED vs the reference.
+// Confidence is session display only (the group data model persists
+// offsetSec, not confidence); low-confidence results are flagged, never
+// blocked - the user can still apply the plan manually.
+async function syncGroupAngles(group) {
+  const runId = ++mcRunId;
+  const g = findMcGroup(group.id);
+  if (!g) { renderMulticamGroups(); return; }
+  if (g.angles.length < 2) { toast('A group needs at least 2 angles to sync', 'warn'); return; }
+  setStatus(`Multicam sync: decoding ${g.angles.length} angles…`);
+  toast(`Syncing ${g.angles.length} angles of "${g.name}" — decoding audio locally…`, 'info', 2400);
+  const results = {};
+  const ref = { samples: null, sampleRate: 0 };
+  let okCount = 0, lowCount = 0, failCount = 0;
+  for (let k = 0; k < g.angles.length; k++) {
+    if (runId !== mcRunId) return; // superseded by a newer sync run
+    const angle = g.angles[k];
+    const clip = getClip(angle.clipId);
+    const media = clip ? getMedia(clip.mediaId) : null;
+    const hasAudio = !!media && media.kind !== 'image' && media.hasAudio !== false;
+    if (!hasAudio) {
+      // offsetSec null = "no measurement": the write-back below skips it, so
+      // a failed sync never erases a previously synced offset.
+      results[angle.clipId] = { offsetSec: null, confidence: 0, ok: false, note: 'no audio stream to sync' };
+      failCount++;
+      continue;
+    }
+    let audio;
+    try {
+      audio = await getWordAudio(media);
+    } catch (e) {
+      if (runId !== mcRunId) return;
+      results[angle.clipId] = { offsetSec: null, confidence: 0, ok: false, note: `decode failed: ${e.message}` };
+      failCount++;
+      continue;
+    }
+    if (runId !== mcRunId) return;
+    if (k === 0) {
+      ref.samples = audio.samples; // angle A is the reference: offset 0 by definition
+      ref.sampleRate = audio.sampleRate;
+      continue;
+    }
+    if (!ref.samples) {
+      results[angle.clipId] = { offsetSec: null, confidence: 0, ok: false, note: 'angle A could not be decoded' };
+      failCount++;
+      continue;
+    }
+    const r = correlationSync({
+      samplesA: ref.samples, sampleRateA: ref.sampleRate,
+      samplesB: audio.samples, sampleRateB: audio.sampleRate
+    });
+    results[angle.clipId] = { offsetSec: r.offsetSec, confidence: r.confidence, ok: r.ok };
+    if (r.ok) okCount++; else lowCount++;
+    if (runId === mcRunId) setStatus(`Multicam sync: angle ${k + 1}/${g.angles.length} done…`);
+  }
+  if (runId !== mcRunId) return;
+  mcSyncResults.set(group.id, results);
+  // The run survived awaits: re-find the group (an undo during the run
+  // replaced state.project wholesale) before writing anything back.
+  const gNow = findMcGroup(group.id);
+  if (!gNow) {
+    renderMulticamGroups();
+    toast('The group changed during sync — offsets were not written', 'warn', 3800);
+    return;
+  }
+  // Write the offsets in ONE history step (the timeAllCues bulk pattern -
+  // see the section header): the store has no per-angle offset setter, and
+  // remove+re-add would reorder the rotation and burn two undo steps.
+  // Failed angles carry offsetSec null and are skipped (no erasing).
+  const changed = gNow.angles.some(a => {
+    const hit = results[a.clipId];
+    return hit && Number.isFinite(hit.offsetSec) && hit.offsetSec !== Number(a.offsetSec);
+  });
+  if (changed) {
+    pushHistory();
+    for (const a of gNow.angles) {
+      const hit = results[a.clipId];
+      if (hit && Number.isFinite(hit.offsetSec)) a.offsetSec = hit.offsetSec;
+    }
+    emit('change');
+  }
+  renderMulticamGroups();
+  const parts = [];
+  if (okCount) parts.push(`${okCount} confident`);
+  if (lowCount) parts.push(`${lowCount} low-confidence`);
+  if (failCount) parts.push(`${failCount} failed`);
+  const kind = failCount && !okCount && !lowCount ? 'bad' : ((lowCount || failCount) ? 'warn' : 'good');
+  toast(`Sync done — ${parts.join(', ') || 'nothing'}${changed ? '; offsets written (one undo step)' : ''}`, kind, 4600);
+  setStatus(`Multicam sync: "${group.name}" — ${parts.join(', ')}`);
+}
+
+// Shared by Preview + Apply: the plan from the card's current controls.
+// Duration = the latest angle-clip end (planDurationForGroup); boundaries
+// come from the scenes.js session cache when the snap box is checked.
+// planAngleSwitches THROWS on invalid geometry - the guards here are what
+// keep it safe (an empty angle list is rejected up front).
+function multicamPlanForGroup(group, ctl) {
+  if (!group.angles.length) {
+    toast('This group has no angles — nothing to plan', 'warn');
+    return null;
+  }
+  const clips = allClips();
+  const duration = planDurationForGroup(group, clips);
+  if (!(duration > 0)) {
+    toast('The group’s angles have no timeline span — place them on the timeline first', 'warn', 3800);
+    return null;
+  }
+  const intervalSec = clamp(parseFloat(ctl.interval.value) || 8, 0.5, 600);
+  const boundaries = ctl.snap.checked ? planBoundariesForGroup(group, clips, allSceneData()) : [];
+  try {
+    const plan = planAngleSwitches({ angles: group.angles.length, duration }, { intervalSec, boundaries });
+    return { plan, duration };
+  } catch (e) {
+    toast(`Switch plan failed: ${e.message}`, 'bad', 4200);
+    return null;
+  }
+}
+
+function previewSwitchPlan(group, ctl, statusEl) {
+  const res = multicamPlanForGroup(group, ctl);
+  if (!res) return;
+  setSwitchPreview(group.id, res.plan);
+  const end = res.plan.length ? res.plan[res.plan.length - 1].end : 0;
+  statusEl.textContent = '';
+  const bold = document.createElement('b');
+  bold.textContent = `${res.plan.length} window${res.plan.length === 1 ? '' : 's'}`;
+  statusEl.append(bold, document.createTextNode(
+    ` over ${fmtDur(end)} — ruler ticks are painted in the group’s color until you apply or delete the plan`
+  ));
+  toast(`Switch plan previewed — ${res.plan.length} window${res.plan.length === 1 ? '' : 's'}, ticks on the ruler 🎥`, 'good', 2600);
+  setStatus(`Multicam: "${group.name}" plan previewed (${res.plan.length} windows)`);
+}
+
+// A generated fragment twin of an angle clip (applyAutoCutPlan's fragment
+// recipe): static look/feel carries over with detached chroma/color (the
+// nested bg/lut objects must not be shared), NO keyframes (clip-relative
+// times would need remapping - the same documented compromise as
+// applyAutoCutPlan), no transition (the caller assigns it).
+function mcFragmentFrom(clip) {
+  const chroma = clip.chroma && typeof clip.chroma === 'object'
+    ? { ...clip.chroma, bg: { ...(clip.chroma.bg || {}) } } : null;
+  const color = clip.color && typeof clip.color === 'object' && !Array.isArray(clip.color)
+    ? {
+        ...clip.color,
+        ...(clip.color.lut && typeof clip.color.lut === 'object' && !Array.isArray(clip.color.lut)
+          ? { lut: { ...clip.color.lut } } : {})
+      }
+    : null;
+  return {
+    id: uid(), mediaId: clip.mediaId, start: 0, inPoint: 0, duration: 1,
+    speed: clip.speed, volume: clip.volume, opacity: clip.opacity, muted: clip.muted,
+    fit: clip.fit || 'contain',
+    transform: { ...(clip.transform || { x: 0, y: 0, scale: 1, rotation: 0 }) },
+    fadeIn: clip.fadeIn || 0, fadeOut: clip.fadeOut || 0,
+    title: clip.title ? { ...clip.title } : {
+      on: false, text: '', x: 960, y: 540, size: 64, color: '#ffffff',
+      animation: 'fade', bg: false, bgColor: '#FF8FC7', bgOpacity: 0.9, uppercase: false, font: 'rounded'
+    },
+    ...(chroma ? { chroma } : {}),
+    ...(color ? { color } : {}),
+    transition: null
+  };
+}
+
+// "Apply cut plan": flatten the current plan and rebuild the group's angle
+// clips into the multicam program - windows back-to-back from t=0, each
+// angle's tape read from inPoint + offsetSec * speed. ONE history step:
+// per track the angle clips are replaced by their fragment runs (first
+// fragment reuses the original clip object, so the group's angle refs stay
+// valid), then the applied plan is persisted on the group in the same step.
+// Angles without windows are left untouched (surfaced as a toast); locked
+// tracks veto the whole apply.
+function applyMulticamPlan(group, ctl) {
+  const g = findMcGroup(group.id);
+  if (!g) { renderMulticamGroups(); return; }
+  const res = multicamPlanForGroup(g, ctl);
+  if (!res) return;
+  const plan = res.plan;
+  const { ops, warnings } = flattenMulticamPlan({ group: g, clips: allClips() });
+  if (!ops.length) {
+    toast(`The plan produced no fragments — ${warnings[0] || 'nothing to apply'}`, 'warn', 4600);
+    return;
+  }
+  // ---- pre-flight: per-clip ops, locked tracks, zero-window angles ----
+  const opsByClip = new Map();
+  for (const op of ops) {
+    const list = opsByClip.get(op.clipId);
+    if (list) list.push(op); else opsByClip.set(op.clipId, [op]);
+  }
+  const locked = [];
+  const untouched = [];
+  for (const a of g.angles) {
+    if (!opsByClip.has(a.clipId)) { untouched.push(mcAngleClipName(a.clipId)); continue; }
+    const track = findClipTrack(a.clipId);
+    if (!track || track.locked) locked.push(mcAngleClipName(a.clipId));
+  }
+  if (locked.length) {
+    toast(`Cannot apply: ${locked.join(', ')} sit${locked.length === 1 ? 's' : ''} on a locked track — unlock it first`, 'bad', 4600);
+    return;
+  }
+  // ---- ONE history step for the whole rebuild (applyAutoCutPlan precedent) ----
+  pushHistory();
+  let fragments = 0;
+  for (const track of state.project.tracks) {
+    if (!track.clips.some(c => opsByClip.has(c.id))) continue;
+    const newClips = [];
+    for (const clip of track.clips) {
+      const clipOps = opsByClip.get(clip.id);
+      if (!clipOps) { newClips.push(clip); continue; }
+      const frags = multicamFragmentLayout(clipOps);
+      if (!frags.length) { newClips.push(clip); continue; } // defensive
+      const origTransition = clip.transition || null;
+      for (let i = 0; i < frags.length; i++) {
+        const f = frags[i];
+        const c = i > 0 ? mcFragmentFrom(clip) : clip; // first keeps the original object + id
+        c.start = f.start;
+        c.inPoint = f.inPoint;
+        c.duration = f.duration;
+        // the outgoing transition survives on the LAST fragment only; inner
+        // window boundaries are hard cuts (applyAutoCutPlan convention).
+        c.transition = f.last ? origTransition : null;
+        newClips.push(c);
+        fragments++;
+      }
+    }
+    track.clips = newClips;
+    reconcileTrack(track);
+  }
+  // Persist the applied plan on the group IN THE SAME history step: the
+  // project then records what the program is (setGroupSwitches would burn a
+  // second undo step; the plan is valid by construction - planAngleSwitches
+  // output, angleIndex within range).
+  g.switches = plan.map(s => ({ start: s.start, end: s.end, angleIndex: s.angleIndex }));
+  clearSwitchPreview(g.id); // plan materialised - the preview ticks go away
+  state.selection.clear();
+  emit('change');
+  renderMulticamGroups();
+  zoomFit();
+  refreshPreviewEmpty();
+  toast(`Cut plan applied — ${fragments} fragment${fragments === 1 ? '' : 's'} in one undo step ✂`, 'good', 4200);
+  for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  if (warnings.length > 3) toast(`…and ${warnings.length - 3} more flatten warning${warnings.length - 3 === 1 ? '' : 's'}`, 'warn', 5200);
+  if (untouched.length) {
+    toast(`Angles without windows were left untouched: ${untouched.join(', ')}`, 'warn', 5200);
+  }
+  setStatus(`Multicam: "${g.name}" cut plan applied — ${fragments} fragments`);
+}
+
+function openMulticam() {
+  if (!state.project) return;
+  $('mc-status').classList.add('hidden');
+  $('multicam-modal').classList.remove('hidden');
+  renderMulticam();
+}
+
+function wireMulticam() {
+  $('btn-multicam').addEventListener('click', openMulticam);
+  $('mc-close').addEventListener('click', () => $('multicam-modal').classList.add('hidden'));
+  $('mc-done').addEventListener('click', () => $('multicam-modal').classList.add('hidden'));
+  $('mc-create').addEventListener('click', createMulticamFromSelection);
+  // keep the candidate list fresh while the dialog is open (selection only -
+  // the group cards never depend on it)
+  on('selection', () => {
+    if (!$('multicam-modal').classList.contains('hidden')) renderMcSelection();
+  });
+}
+
 // ---------- ⚡ Shorts Factory (Sprint 7) ----------
 // The GUI half of highlights.js / the CLI `shorts` command: score the current
 // edit for postable moments (marker weights, scene-change clusters, beat
@@ -3981,6 +4598,7 @@ function openHelp() {
       ['Auto montage', 'Ctrl + M'],
       ['Auto Cut (remove silences)', 'Ctrl + Shift + X'],
       ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
+      ['🎥 Multicam — angle groups, waveform sync, switch-plan live cuts', '🎥 Multicam toolbar button'],
       ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
       ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
@@ -4063,6 +4681,7 @@ function wireKeys() {
       $('montage-modal').classList.add('hidden');
       $('autocut-modal').classList.add('hidden');
       $('scenecut-modal').classList.add('hidden');
+      $('multicam-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
@@ -4212,6 +4831,7 @@ async function boot() {
   wireMontage();
   wireAutoCut();
   wireSceneCuts();
+  wireMulticam();
   wireShorts();
   wireCard();
   wireTemplates();
@@ -4266,7 +4886,7 @@ async function boot() {
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam
     };
   }
 }

@@ -50,6 +50,7 @@
       <button id="btn-shorts" class="tbtn cute" title="⚡ Shorts Factory — score your best moments into postable shorts (Ctrl+Shift+H)">⚡ Shorts</button>
       <button id="btn-montage" class="tbtn cute" title="Build a beat-synced promo montage (Ctrl+M)">🎬 Montage</button>
       <button id="btn-templates" class="tbtn cute" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
+      <button id="btn-multicam" class="tbtn cute" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
       <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
       <button id="btn-safe" class="tbtn icon" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
       <button id="btn-help" class="tbtn icon" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
@@ -749,6 +750,33 @@
     <div class="modal-actions">
       <button id="tpl-cancel" class="tbtn">Cancel</button>
       <button id="tpl-insert" class="tbtn accent big">Insert template</button>
+    </div>
+  </div>
+</div>
+
+<!-- multicam: angle groups, waveform sync & switch plans (Sprint 13B) -->
+<div id="multicam-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Multicam groups">
+  <div class="modal-box wide">
+    <div class="modal-title">🎥 Multicam <button id="mc-close" class="mini close" aria-label="Close multicam dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body mc-body">
+      <div class="mc-left">
+        <div class="export-targets-head">Angle groups</div>
+        <div id="mc-groups" class="mc-groups"></div>
+        <div id="mc-empty" class="export-hint hidden">No groups yet. <b>The workflow:</b> select 2+ video clips on the timeline (they become the camera angles of one take) → <b>Create group</b> → <b>Sync angles</b> aligns every camera to angle A by waveform → set a switch interval and <b>Apply cut plan</b> to turn the angles into a live-cut program. Everything runs locally.</div>
+      </div>
+      <div class="mc-right">
+        <div class="export-targets-head">New group</div>
+        <p class="mg-hint">Select <b>2 or more video clips</b> on the timeline — marquee-drag or Ctrl+click. They become the group's camera angles in timeline order; each clip can belong to at most one group.</p>
+        <div id="mc-selection" class="export-summary">No video clips selected.</div>
+        <label class="fld wide">Group name
+          <input type="text" id="mc-name" maxlength="120" placeholder="Multicam 1">
+        </label>
+        <button id="mc-create" class="tbtn accent big" style="width:100%" disabled>🎥 Create group from selection</button>
+        <div id="mc-status" class="export-summary hidden"></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="mc-done" class="tbtn accent">Done</button>
     </div>
   </div>
 </div>
