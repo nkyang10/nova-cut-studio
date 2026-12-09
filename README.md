@@ -13,7 +13,7 @@
 
 NovaCut Studio is a bright, friendly desktop video editor for **creators** — YouTubers, Reels/TikTok/Shorts makers and anyone promoting a small brand. It keeps the precision of a real editing suite (multi-track timeline, 16 transitions, frame-accurate trimming, subtitles, voiceover) and adds the things promo videos actually need: **format presets and one-click reframing, beat-synced auto montages, one-click silence-removing Auto Cut, cute title cards, styled captions, a brand watermark, safe-zone guides, tag/rating/smart-album organization for large media libraries, disk-space and project-version reports, auto-ducking + loudness normalisation, batch export in every aspect ratio and a background export queue that keeps rendering while you keep editing** — all powered by a bundled FFmpeg engine, **entirely on your machine, with no subscriptions and no uploads.**
 
-It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, analyse beats, plan montages, render preview frames and export finished videos without opening a window.
+It also ships a **headless automation CLI** that drives the exact same project and export engine, so scripts and AI agents can build timelines, analyse beats, plan montages, render preview frames and export finished videos without opening a window. Declarative **automation recipes** (`.ncrecipe`) replay whole workflows step-by-step, and a dependency-free **MCP server** lets Claude/ChatGPT-style agents drive the editor directly ([docs/AGENT-MCP.md](docs/AGENT-MCP.md)). The UI ships in **English and 简体中文** with a toolbar locale switcher.
 
 ---
 
@@ -100,11 +100,14 @@ Transitions are created simply by **overlapping two clips** on the same track �
 ### Performance
 - **Proxy media** — while you edit, NovaCut lazily generates cached low-res proxies so large clips scrub and preview smoothly; exports always render from your original files
 - **Serial rendering, responsive UI** — FFmpeg renders one job at a time and the export queue simply holds the rest, so the editor never fights the encoder for the main thread
+- **Level-of-detail timeline (1000+ clip projects)** — every paint picks a detail tier from the visible-clip geometry (full detail → simplified → flat rects), and a session perf guard degrades detail after consecutive over-budget paints and recovers slowly (hysteresis), so scrolling and zooming huge projects stays fluid. Budgets + measured numbers: [docs/PERF.md](docs/PERF.md)
+- **Hardware-accelerated encoding** — the export dialog detects NVIDIA NVENC / Intel QSV / AMD AMF / VAAPI encoders and lets you pick them instead of CPU x264 (details under *Projects & Export* below)
 
 ### Projects & Export
 - **Save and load projects** in the native `.ncproj` format (`Ctrl+S` / `Ctrl+Shift+S` / `Ctrl+O`)
 - **Autosave + recovery** — unsaved edits are written every 20 seconds; if the app closes unexpectedly the start screen offers to recover them, and the last 8 projects are always one click away
-- **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV use H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
+- **Export to MP4, MOV, WebM, MP3, or WAV** — MP4 and MOV default to H.264 video with AAC audio; WebM uses VP9/Opus; MP3 and WAV are audio-only
+- **Encoder selection** — *Auto* ranks the best hardware H.264 encoder your machine exposes (NVIDIA NVENC, Intel QSV, AMD AMF, VAAPI — x264 fallback). The picker also lists probed **HEVC/AV1 GPU encoders** (opt-in — they never win Auto) and the CPU families **x264** (maximum compatibility) and **x265**, each with a validated preset ladder and an honest speed note ("faster than x264 medium — A/B before delivery" for hardware; "slower than x264 — pick it for file size, not speed" for software). SVT-AV1 is catalogued but not compiled into the bundled FFmpeg build (the CLI falls back to x264 with a warning). The CLI mirrors the whole surface: `--encoder`, `--encoder-preset`, `--benchmark`
 - **Creator sizes** — YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p, 4K, plus custom width × height
 - **Batch export** — tick extra sizes and NovaCut queues every one as its own render job, applying **blur-fill** automatically when the aspect ratio changes
 - **Quality presets** (Low / Medium / High) applied to every format — H.264 CRF for MP4/MOV, VP9 CRF for WebM, and bitrate for MP3
@@ -155,7 +158,7 @@ Transitions are created simply by **overlapping two clips** on the same track �
 | **Audio (import)** | MP3, WAV, AAC, M4A, FLAC, OGG, WMA, Opus |
 | **Images (import)** | JPG, PNG, BMP, WebP, TIFF |
 | **Subtitles (import)** | SRT, VTT, ASS, SSA |
-| **Export** | MP4 (H.264/AAC), MOV (H.264/AAC), WebM (VP9/Opus), MP3 (audio only), WAV (audio only) |
+| **Export** | MP4/MOV — H.264 (default) or HEVC/AV1 by encoder choice, AAC audio; WebM (VP9/Opus); MP3, WAV (audio only) |
 | **Projects** | `.ncproj` |
 
 ---
@@ -177,6 +180,8 @@ Transitions are created simply by **overlapping two clips** on the same track �
 2. Run the setup and follow the on-screen instructions.
 3. Alternatively, use the **portable executable** — no installation required; simply run it.
 
+The installer is an assisted **per-user** setup (no admin rights required, the install directory is changeable) and creates a desktop shortcut. Everything the app writes locally — autosaves, proxies, caches, recordings, optional crash logs — stays inside its app-data folder; see [docs/LAUNCH.md](docs/LAUNCH.md) for the full launch/release picture.
+
 FFmpeg is bundled with NovaCut Studio, so no additional media codecs or dependencies are needed.
 
 ---
@@ -187,14 +192,14 @@ FFmpeg is bundled with NovaCut Studio, so no additional media codecs or dependen
 
 Create your first promo in six steps:
 
-1. **Pick a format** on the start screen — Shorts/Reels for vertical, YouTube for 16:9 — or press the format chip later to change it (titles and captions re-scale automatically).
+1. **Pick a format** on the start screen — Shorts/Reels for vertical, YouTube for 16:9 — or press the format chip later to change it (titles and captions re-scale automatically). In a hurry? **Load sample project** on the start screen builds a generated-content demo (two title cards + a caption cue — no media files needed) you can tweak and export right away.
 2. **Import** your media — drag files onto the window or press `Ctrl+I`.
 3. **Drag clips to the timeline** — place them on video and music tracks. Choose a **fit** mode per clip (whole frame / fill / blur fill) so landscape footage sits nicely in a vertical frame.
 4. **Make it move** — add transitions by overlapping clips, or press `Ctrl+M` for a **beat-synced montage**, and `Ctrl+T` for a **title card**.
 5. **Dress it up** — captions (style + animation), a brand watermark, markers and safe-zone guides.
 6. **Export** — `Ctrl+E`, tick extra sizes if you post in several places, and render.
 
-> 🌸 **First launch?** A five-step guided tour walks you through import → timeline → creator tools → export. Skip it anytime — and restart it whenever you like from **Shortcuts & tips** (`F1`).
+> 🌸 **First launch?** A guided tour walks you through import → timeline → creator tools → multicam → covers → review → media management → language switcher → export, and the start screen's **Load sample project** button builds a generated-content demo you can export immediately. Skip the tour anytime — and restart it whenever you like from **Shortcuts & tips** (`F1`).
 
 ---
 
@@ -321,12 +326,13 @@ Media items also support **click / Ctrl+click multi-selection** — the bulk bar
 1. Press `Ctrl+E` or choose **Export**.
 2. Choose the **output file location** and name.
 3. Choose the **format** from the Format dropdown: **MP4, MOV, WebM** (video), or **MP3 / WAV** (audio only — the video encoder is skipped entirely, so audio-only exports are fast).
-4. Pick a **resolution**: the creator sizes (YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p), 4K, or a custom width × height (not applicable to audio-only formats).
-5. Tick **“Also export the other checked sizes”** and select extra sizes to render the same edit for several platforms in one go — aspect changes use **blur fill** automatically.
-6. Select a **frame rate**: 24, 25, 30, or 60 fps, or **match source** to your footage.
-7. Select a **quality preset** (Low / Medium / High / Custom).
-8. Optionally enable **loudness normalisation (−14 LUFS)** and **auto-ducking**, and force a **fit** mode for this render. Noise removal and voice presets are project-wide settings under **Studio → 🎚 Sound** and apply to every export.
-9. Click **Start export** — the dialog closes and rendering continues in the **background export queue** (bottom-right panel): each job shows its own progress, you can cancel a single job or the whole queue, and finished files get a **Show in folder** button. **Editing continues while renders run** — you can even queue more exports from the same dialog. When the queue drains, a confetti *Done* moment lists every finished file.
+4. Choose an **encoder** (MP4/MOV only — the row hides for WebM and audio-only): *Auto* picks the best hardware H.264 encoder your machine exposes (x264 fallback). The picker lists every probed GPU encoder — NVIDIA NVENC, Intel QSV, AMD AMF (H.264, plus **HEVC/AV1** on supported generations, opt-in only) — and the CPU families **x264** and **x265**, each with its own validated preset ladder. Non-default picks show an honest speed note; encoder choice never fails an export (anything unavailable falls back to x264 with a warning).
+5. Pick a **resolution**: the creator sizes (YouTube 1080p, Shorts/Reels 9:16, IG Feed 1:1, IG Portrait 4:5, HD 720p), 4K, or a custom width × height (not applicable to audio-only formats).
+6. Tick **“Also export the other checked sizes”** and select extra sizes to render the same edit for several platforms in one go — aspect changes use **blur fill** automatically.
+7. Select a **frame rate**: 24, 25, 30, or 60 fps, or **match source** to your footage.
+8. Select a **quality preset** (Low / Medium / High / Custom).
+9. Optionally enable **loudness normalisation (−14 LUFS)** and **auto-ducking**, and force a **fit** mode for this render. Noise removal and voice presets are project-wide settings under **Studio → 🎚 Sound** and apply to every export.
+10. Click **Start export** — the dialog closes and rendering continues in the **background export queue** (bottom-right panel): each job shows its own progress, you can cancel a single job or the whole queue, and finished files get a **Show in folder** button. **Editing continues while renders run** — you can even queue more exports from the same dialog. When the queue drains, a confetti *Done* moment lists every finished file.
 
 > **Note:** Render time depends on project length, resolution, and your computer's performance. A 1080p project typically renders faster than a 4K project. For fastest results, use **High** or **Medium** quality and export at the resolution your audience needs.
 
@@ -377,10 +383,13 @@ Most useful commands:
 - `sfx --list` / `sfx --generate --id whoosh --out whoosh.wav` — browse or render the built-in sound effects headlessly (no project needed)
 - `tts --text "..." --out narration.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10]` — synthesise narration with Windows SAPI (no project needed; Windows only; the GUI's 🗣 Narrate, headless — pitch rides a local FFmpeg pass and keeps the duration; data `{out, voice, usedVoice, fellBack, rate, pitch, warnings}`)
 - `transcript-import --project P --file words.json` — snap caption words onto a whisper-style word-timing file (greedy in-order match, times are timeline seconds; data `{imported, cues, warnings}`)
-- `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"]` — render the final video (one file per target)
+- `export --project P --out O [--format mp4|...] [--quality high|medium|low] [--targets "youtube,shorts"] [--encoder nvenc|qsv|hevc_nvenc|av1_nvenc|libx264|libx265|auto ...] [--encoder-preset <per-family>] [--benchmark]` — render the final video (one file per target); `--benchmark` times the primary render and reports `data.benchmark { encoder, elapsedMs, fps, sizeBytes, speedupVsSoftware }`; an encoder that is not compiled in or fails at runtime falls back to x264 with a warning — an export never fails because of encoder choice
 - `frame --project P --at <sec> --out PNG` — render one preview frame headlessly for visual inspection
+- `recipe --list` / `recipe --check pack.ncrecipe` / `recipe --run pack.ncrecipe --project P [--dry-run] [--no-save]` — declarative automation packs (`.ncrecipe` JSON): built-in starter packs, strict schema validation (exit 2 + every error listed), fail-fast replay through the same mutator commands; `--dry-run` previews against a throwaway copy so the project file is never written
 
 **Output contract:** exactly one JSON object on stdout (`{ok:true, command, data}` or `{ok:false, command, error, warnings:[...]}`); progress on stderr as JSON lines. Exit codes: `0` ok, `2` usage/validation error, `3` external tool failure. Projects use the native `.ncproj` format and modifying commands auto-save unless `--no-save`. The CLI runs locally with your permissions and never opens network ports.
+
+**Agent channel (MCP):** from the repo checkout, `node tools/mcp-server.mjs` starts a **dependency-free stdio MCP server** (newline-delimited JSON-RPC 2.0, 17 typed tools with JSON input schemas) that wraps the same CLI contract — Claude, ChatGPT-plugin-style agents and Codex-style runners can operate NovaCut directly, no GUI involved. Integration guide: [docs/AGENT-MCP.md](docs/AGENT-MCP.md).
 
 Full documentation, the complete command reference, and a recommended agent feedback loop: [docs/CLI.md](docs/CLI.md).
 
@@ -398,7 +407,8 @@ The app also runs a hardened shell:
 - the renderer cannot navigate away from the app origin, and new windows are denied;
 - every IPC call is rejected unless it comes from the app origin, and media thumbnails are confined to the user-data folder;
 - user text is written to temporary files and passed to FFmpeg with `textfile=` (no filter-string escaping pitfalls), and
-  project-controlled values (colors, sizes, transition types) are validated before they reach the filter graph.
+  project-controlled values (colors, sizes, transition types) are validated before they reach the filter graph;
+- crash reporting is **opt-in and local-only** — default OFF, no telemetry, no network: when enabled, unexpected main-process failures land as plain-text logs (timestamp, version, locale, failure kind, stack trace — never file contents or media) in your app-data folder and stay there. The app itself never phones home; the optional auto-update channel is the only network surface that can ever be enabled and it points at a feed you configure yourself ([docs/LAUNCH.md](docs/LAUNCH.md)).
 
 Run the automated suites (Node 24, no extra dependencies):
 
@@ -406,7 +416,8 @@ Run the automated suites (Node 24, no extra dependencies):
 npm test                        # store, validation, export-graph, CLI-contract, creator and UI-wiring suites
 npm run check                   # syntax-check main/preload plus every ESM module
 node tests/check-syntax.mjs     # parse-check every ESM module (DOM modules included)
-node tools/export-smoke.mjs     # render 9 real exports (fit modes, titles, captions, ducking, brand)
+node tools/export-smoke.mjs     # render 10 real exports (fit modes, titles, captions, ducking, brand, still-blur)
+node tools/perf-probe.mjs       # launch performance budgets (startup + 1000+ clip timeline LOD) -> docs/PERF.md
 ```
 
 The UI itself can be exercised without a human: start the app with a debug port and drive it over CDP
