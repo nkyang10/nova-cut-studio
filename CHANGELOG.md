@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.5.0 — the batch & automation release (sprints 53–58, phase 7)
+
+NovaCut Studio v2.5.0 turns single-project editing into fleet operations: a render queue that understands priorities and dependencies, a macro recorder for Photoshop-Actions-style replay, CSV-driven batch generation, a reusable project-template library, unattended batch rendering that never stops on a failure, and multi-step automation chains — all deterministic and local, no ML, no cloud.
+
+### 📦 Sprint 53 — Render Queue v2: Priorities & Dependencies
+- Queue jobs carry a **priority** (high/normal/low) and **depends-on** edges; an app-side scheduler runs `resolveDependencies` (Kahn topological, priority-aware) into the serial gate so execution order == resolver order; a dependency **cycle refuses the whole queue** with a clear banner. Restart-persistence carries the meta (old snapshots migrate with defaults).
+
+### 🎬 Sprint 54 — Macro Recorder
+- Record a sequence of editing actions (wrapper-routed through 10 store-op call sites) into a named macro; **literal replay** or **batch-apply over a selection** (anchor retargeted, time params shifted). The engine never half-applies (pre-pass refusal + mid-replay rollback); the library persists in ui-prefs (cap 64).
+
+### 📊 Sprint 55 — Batch from Data
+- A template/recipe + a CSV → one variation per row: quote-aware parsing, auto column-mapping over detected headers, a live preview of the coerced params, per-row project snapshots feeding the appliers, queued through the v2 funnel. A missing mapped column is a refusal, not a silent skip.
+
+### 📋 Sprint 56 — Project Template Library
+- Save a project's reusable structure (tracks, presets, intro, bin organization — media as relink placeholders) as a named template; start a fresh project from one, with the batch-relink wizard wired to the placeholders. The install path navigates validate.js's absolute-path rule via newProject + state swap; merge-into-existing is a documented boundary.
+
+### 🤖 Sprint 57 — Unattended Batch Render
+- Render a list of queue jobs or recent projects unattended: the run **captures failures and continues**, summarizes (succeeded/failed/skipped), and **resumes** the remainder. A test-pinned guarantee: zero native dialogs during a run; progress is data, and an interrupted run restores through the queue persistence.
+
+### 🔗 Sprint 58 — Automation Chains
+- Chain ordered recipe/preset steps into one deterministic patch, preview the composed ops, and apply as **ONE undo step** through the recipe execution path. The ABORT policy is all-or-nothing (a failing step refuses the whole chain, with exact rollback); chains persist in a library (cap 64).
+
+### 🌏 Sprint 59 — Polish + Audit
+- Template-save-modal Esc-sweep gap fixed (a stuck dialog); chain param key-input aria-label collision fixed; `--nc-danger` retokenized + new `--nc-accent-ink` so every phase-7 priority/status/plan/chain ink holds WCAG AA (hue-locked, recomputed pins); 13 zh-CN strings normalized to the house 「」 style. Coverage 100% (2363 keys).
+
+### Quality gate
+- `npm test`: **1579/1579** across 36 suites; `tools/export-smoke.mjs` all scenarios; `tools/perf-probe.mjs` pass (the 6 new engine modules add ~16.5ms first-import eval, zero browser-API at load).
+- Live-app staged CDP smoke: macro/template/chain cards, batch + batch-render dialogs, cycle-error banner, all phase-7 dev hooks — **zero native dialogs fired, zero page errors**.
+
 ## v2.4.0 — the foundations release (sprints 45–51, phase 6)
 
 NovaCut Studio v2.4.0 pays down the cross-phase backlog and hardens the foundations: every deferred contrast item is now WCAG AA, the destructive voice-replace pair is complete, project/media management catches up with everyday NLE practice, and a post-phase-5 friction audit fixed a real queue data-loss path and restored the undo-depth promise phase 5 had eroded.
