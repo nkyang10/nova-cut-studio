@@ -3428,8 +3428,12 @@ input[type=checkbox]:checked::after { transform: scale(1); }
    stance). The canvases ride the house surface/border/radius tokens; the ink
    tiers are the S46-audited --nc-text-soft labels / --nc-text-muted status.
    The canvas DRAW colors live in app.js's scopesDraw* routines (canvas
-   pixels are outside the CSS token system - the graticule stays legible on
-   the white surface in both themes). */
+   pixels are outside the CSS token system). S75 contrast audit (round 6):
+   every data-carrying + frame draw in app.js was re-measured against the
+   white surface and lifted to WCAG 1.4.11's 3:1 - the histogram channel
+   strokes, the baseline/graticule inks and the vectorscope scatter; the .18
+   waveform quarter gridlines stay as the documented decorative scale
+   furniture (the band + mean line carry the measurement). */
 .csc-block { margin-top: 8px; }
 .csc-label {
   font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
@@ -3460,8 +3464,12 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   margin-top: 8px; max-height: 264px; overflow-y: auto;
 }
 .lut-row { cursor: pointer; }
+/* S75 contrast audit: the selection border is a STATE indicator (WCAG 1.4.11
+   wants 3:1) - the flat brand pink measured 2.91:1 on the white row, so the
+   border steps one lightness deeper onto --nc-accent-deep (3.67:1, the S67
+   met-bar-fill precedent, same pink hue family). */
 .lut-row.selected {
-  border-color: var(--nc-accent);
+  border-color: var(--nc-accent-deep);
   background: var(--nc-surface);
 }
 .lut-empty {
@@ -3503,7 +3511,11 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1px solid var(--nc-border); border-radius: var(--r-sm);
   font-size: 11px; padding: 4px 6px;
 }
-.cm-pick-row select:focus { outline: none; border-color: var(--nc-accent); }
+/* S75 a11y: the focus highlight moved :focus -> :focus-visible - the plain
+   :focus rule's outline:none was killing the generic S8 keyboard ring on the
+   pickers (the S19-B media-item pattern: the ring stays, the border highlight
+   rides focus-visible on top of it). */
+.cm-pick-row select:focus-visible { border-color: var(--nc-accent); }
 .cm-side-readout {
   font-size: 10.5px; color: var(--nc-text-muted); margin-top: 4px;
   font-variant-numeric: tabular-nums;
@@ -3588,7 +3600,9 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1px solid var(--nc-border); border-radius: var(--r-sm);
   font-size: 11px; padding: 2px 4px; font-variant-numeric: tabular-nums;
 }
-.ag-point-num:focus { outline: none; border-color: var(--nc-accent); }
+/* S75 a11y: same :focus -> :focus-visible move as the cm pickers - the
+   generic S8 ring stays on keyboard focus. */
+.ag-point-num:focus-visible { border-color: var(--nc-accent); }
 .ag-point-del { flex: none; }
 .ag-group { margin-top: 8px; }
 .ag-group-label {
@@ -3638,8 +3652,11 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   letter-spacing: .4px; margin-top: 4px;
 }
 .lk-row { cursor: pointer; }
+/* S75 contrast audit: same selection-border step as the lut rows - the flat
+   brand pink measured 2.91:1, the state border rides --nc-accent-deep
+   (3.67:1, the S67 precedent). */
 .lk-row.selected {
-  border-color: var(--nc-accent);
+  border-color: var(--nc-accent-deep);
   background: var(--nc-surface);
 }
 .lk-empty {

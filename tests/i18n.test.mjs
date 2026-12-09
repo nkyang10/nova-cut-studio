@@ -376,3 +376,43 @@ test('S59: the phase-7 zh strings ride the house 「」 quote style', () => {
   const offenders = Object.keys(zh).filter(k => phase7.test(k) && /[“”]/.test(zh[k]));
   assert.deepEqual(offenders, [], 'phase-7 zh strings must ride the house 「」 style');
 });
+
+// =====================================================================
+// Sprint 75 (task-128) - Phase-9 Polish + Audit: the round-6 pre-gate pass
+// over the phase-9 color-cluster families (S69-B scopes / S70-B LUT /
+// S71-B match / S72-B advanced / S73-B looks / S74-B group grading) rode
+// the S59 precedent: the family stance gates live here in the i18n test,
+// the re-wording pins live in ui-wiring.test.mjs. No key was added or
+// dropped by the pass - the coverage bar stands with the same catalog.
+// =====================================================================
+
+test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-machine-translation)', () => {
+  const zh = I.CATALOGS['zh-CN'];
+  const en = I.CATALOGS.en;
+  const phase9 = /^(csc|lut|cm|ag|lk|gg)\.|^help\.row\.(scopes|lut|match|advgraded|looks|gg)(\.keys)?$/;
+  const keys = Object.keys(zh).filter(k => phase9.test(k));
+  assert.ok(keys.length >= 250, `expected a substantial phase-9 family, got ${keys.length} keys`);
+  const SQ = String.fromCharCode(34);
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const straight = [], curly = [], tokens = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) straight.push(k);
+    if (/[“”]/.test(zh[k])) curly.push(k); // the house rides 「」/（）/——
+    if (tokenRe.test(zh[k])) tokens.push(k);
+    if (tokenRe.test(en[k])) tokens.push('en:' + k);
+  }
+  assert.deepEqual(straight, [], 'phase-9 zh strings must not carry ASCII straight quotes');
+  assert.deepEqual(curly, [], 'phase-9 zh strings must ride the house 「」 style');
+  assert.deepEqual(tokens, [], 'phase-9 strings must not carry internal sprint tokens');
+  // the S75 de-machine-translation markers stay OUT of the families (the
+  // S67 契约/手艺 precedent: the fixed words are the product vocabulary)
+  const banned = ['度量货币', '携带意图', '完整门类', '缩小采样'];
+  const offenders = keys.filter(k => banned.some(w => zh[k].includes(w)));
+  assert.deepEqual(offenders, [], 'phase-9 zh strings must not ride the S75-banned machine-translation markers');
+  // the coverage bar stands (the naturalness pass re-worded values only -
+  // the S19-A baseline pin over the phase-9 catalog)
+  const rep = I.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.equal(rep.translated + rep.missing.length, rep.total);
+  assert.ok(rep.total >= 2878, `the phase-9 catalog stands at ${rep.total} keys`);
+});

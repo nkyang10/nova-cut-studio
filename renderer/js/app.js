@@ -22402,8 +22402,11 @@ function scopesDrawHistogram(hist) {
   const ctx = cv.getContext('2d');
   const W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
-  // baseline axis - always drawn (the empty fallback renders empty axes)
-  ctx.strokeStyle = 'rgba(74, 59, 82, 0.35)';
+  // baseline axis - always drawn (the empty fallback renders empty axes).
+  // S75 contrast audit: the axis ink moved 0.35 -> 0.65 - the 0.35 alpha
+  // measured 1.90:1 on the white canvas surface (WCAG 1.4.11 wants 3:1 for
+  // the measurement frame); 0.65 measures 3.79:1 (recomputed in ui-wiring).
+  ctx.strokeStyle = 'rgba(74, 59, 82, 0.65)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(0, H - 0.5);
@@ -22438,16 +22441,29 @@ function scopesDrawHistogram(hist) {
       ctx.stroke();
     }
   };
-  chan(hist.red, 'rgba(214, 69, 69, 0.40)');
-  chan(hist.green, 'rgba(58, 148, 84, 0.40)');
-  chan(hist.blue, 'rgba(64, 118, 214, 0.40)');
+  // S75 contrast audit (the fill-vs-stroke stance): the channel FILLS stay
+  // the soft .40 wash - decorative reinforcement of the curve (measured
+  // 1.62-1.76:1; at .40 alpha even a PURE BLACK fill caps at 2.85:1 on the
+  // white surface, so the fill alone can never carry WCAG 1.4.11). The DATA
+  // line itself rides a same-hue .90 stroke per channel instead - the
+  // Rec.601 luma stroke precedent - and each stroke measures >= 3.25:1
+  // (R 3.81 / G 3.25 / B 3.70, recomputed in ui-wiring). The channel hues
+  // stay the shipped ones; only the stroke carries the legibility.
+  chan(hist.red, 'rgba(214, 69, 69, 0.40)', 'rgba(214, 69, 69, 0.90)');
+  chan(hist.green, 'rgba(58, 148, 84, 0.40)', 'rgba(58, 148, 84, 0.90)');
+  chan(hist.blue, 'rgba(64, 118, 214, 0.40)', 'rgba(64, 118, 214, 0.90)');
   chan(hist.luma, null, 'rgba(42, 36, 51, 0.9)'); // Rec.601 luma on top
 }
 
 // Waveform monitor: the per-column min->max luma band (the body) + the
 // per-column MEAN as the accent line (the S67 non-text stance: a distinct,
 // readable overlay - the band alone is the range). Quarter gridlines anchor
-// the 0..255 luma scale.
+// the 0..255 luma scale. S75 contrast audit: the body (.55 = 3.53:1) and the
+// mean line (.85 = 4.50:1) already hold WCAG 1.4.11 on the white surface;
+// the .18 quarter gridlines stay as shipped - they are the decorative scale
+// furniture behind the data band (the band + the mean carry the measurement,
+// the match card's numeric readouts carry the exact values), the documented
+// 1.4.11 exception the audit table records.
 function scopesDrawWaveform(wave) {
   const cv = $('csc-wave');
   if (!cv) return;
@@ -22491,6 +22507,11 @@ function scopesDrawWaveform(wave) {
 // (red difference, UP positive) - gray (0.5, 0.5) lands on the centre dot,
 // saturation is the radius, hue the angle. One batched path keeps the
 // ~10k-point scatter (20.7k px / stride 2) to a single fill.
+// S75 contrast audit: the graticule ink moved .30 -> .65 (1.72:1 -> 3.79:1 -
+// the measurement frame carries WCAG 1.4.11 like the histogram baseline);
+// the scatter rides a hue-locked (h 260.4) lightness-darkened purple at .55
+// (the S46/S51/S59 darkening stance - 1.66:1 -> 3.19:1); the centre dot
+// (.8 = 5.73:1) already held.
 function scopesDrawVectorscope(vec) {
   const cv = $('csc-vec');
   if (!cv) return;
@@ -22499,7 +22520,7 @@ function scopesDrawVectorscope(vec) {
   ctx.clearRect(0, 0, W, H);
   const cx = W / 2, cy = H / 2;
   const R = Math.min(W, H) / 2 - 4;
-  ctx.strokeStyle = 'rgba(74, 59, 82, 0.30)';
+  ctx.strokeStyle = 'rgba(74, 59, 82, 0.65)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.arc(cx, cy, R, 0, Math.PI * 2);
@@ -22515,7 +22536,7 @@ function scopesDrawVectorscope(vec) {
   ctx.stroke();
   if (!vec || !vec.count || !vec.points.length) return; // shaped-empty: face only
   const size = Math.min(W, H);
-  ctx.fillStyle = 'rgba(120, 84, 190, 0.35)';
+  ctx.fillStyle = 'rgba(65, 42, 111, 0.55)';
   ctx.beginPath();
   for (const p of vec.points) {
     const x = p.x * size;
@@ -22739,6 +22760,11 @@ function buildLutRow(r) {
   const row = document.createElement('div');
   row.className = 'macro-row lut-row';
   row.setAttribute('role', 'listitem'); // #lut-list is role="list"
+  // S75 a11y round 6 (the S19-B media-bin / find-moment row precedent): the
+  // row is click-to-SELECT, so it is Tab-discoverable + Enter/Space-operable.
+  // dataset.lut lets the re-render hand focus back to the same row.
+  row.tabIndex = 0;
+  row.dataset.lut = lutRowKey(r);
   if (lutSelected && lutRowKey(lutSelected) === lutRowKey(r)) row.classList.add('selected');
 
   const info = document.createElement('div');
@@ -22774,6 +22800,16 @@ function buildLutRow(r) {
 
   row.append(info, actions);
   row.addEventListener('click', () => lutSelectRow(r));
+  // S75: Enter/Space run the row click (select). stopPropagation keeps the
+  // global wireKeys shortcuts (Space = play/pause) from double-firing, and
+  // the e.target guard lets the nested ▶/🗑 buttons own their keys.
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation();
+      lutSelectRow(r);
+    }
+  });
   return row;
 }
 
@@ -22803,6 +22839,15 @@ function lutSelectRow(r) {
   const nameEl = $('lut-entry-name');
   if (nameEl && !nameEl.value.trim()) nameEl.value = lutRowName(r).slice(0, LUT_NAME_MAX_UI);
   renderLutBrowser();
+  // S75 a11y: the re-render rebuilds every row - hand focus back to the same
+  // row (the media-bin dataset-scan precedent) so the keyboard flow survives
+  // the select.
+  const host = $('lut-list');
+  if (host) {
+    const key = lutRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.lut === key);
+    if (again) again.focus();
+  }
 }
 
 // ---------- apply ----------
@@ -23971,6 +24016,11 @@ function buildLkRow(r) {
   const row = document.createElement('div');
   row.className = 'macro-row lk-row';
   row.setAttribute('role', 'listitem'); // #lk-list is role="list"
+  // S75 a11y round 6 (the S70-B lut-row / S19-B media-bin precedent): the row
+  // is click-to-SELECT (+ previews), so it is Tab-discoverable +
+  // Enter/Space-operable. dataset.lk lets the re-render hand focus back.
+  row.tabIndex = 0;
+  row.dataset.lk = lkRowKey(r);
   if (lkSelected && lkRowKey(lkSelected) === lkRowKey(r)) row.classList.add('selected');
 
   const info = document.createElement('div');
@@ -24005,6 +24055,16 @@ function buildLkRow(r) {
 
   row.append(info, actions);
   row.addEventListener('click', () => lkSelectRow(r));
+  // S75: Enter/Space run the row click (select + preview). stopPropagation
+  // keeps the global wireKeys shortcuts from double-firing; the e.target
+  // guard lets the nested ▶/🗑 buttons own their keys.
+  row.addEventListener('keydown', (e) => {
+    if (e.target !== row) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault(); e.stopPropagation();
+      lkSelectRow(r);
+    }
+  });
   return row;
 }
 
@@ -24035,6 +24095,14 @@ function lkSelectRow(r) {
   renderLooksBrowser();
   renderLkPreview();
   lkRenderStatus();
+  // S75 a11y: the re-render rebuilds every row - hand focus back to the same
+  // row (the S70-B lut-row precedent) so the keyboard flow survives.
+  const host = $('lk-list');
+  if (host) {
+    const key = lkRowKey(r);
+    const again = [...host.children].find((el) => el.dataset && el.dataset.lk === key);
+    if (again) again.focus();
+  }
 }
 
 function lkApplyRow(r) {
