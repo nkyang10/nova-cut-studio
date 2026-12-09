@@ -23605,7 +23605,17 @@ function renderPxioFinal(results) {
   const apply = $('pxio-apply');
   if (!host) return;
   host.textContent = '';
-  if (apply) apply.classList.add('hidden');
+  if (apply) {
+    // S99 audit (round 9): the confirm button hides under the final report -
+    // if it held focus when the landing ran, hand focus to Cancel (the
+    // modal's remaining safe action; the S91 hand-back precedent).
+    const hadFocus = apply === document.activeElement || apply.contains(document.activeElement);
+    apply.classList.add('hidden');
+    if (hadFocus) {
+      const cancel = $('pxio-cancel');
+      if (cancel) { try { cancel.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ } }
+    }
+  }
   for (const r of results) {
     if (r.engineId === '*') {
       // the loud all-or-nothing refusal: the refused rows carry the engine's
@@ -24316,6 +24326,10 @@ function scrBuildStepRow(step, index) {
   const opSel = document.createElement('select');
   opSel.className = 'scr-step-select';
   opSel.setAttribute('aria-label', t('script.step.op.aria'));
+  // S99 audit (round 9): the stable focus key - the op change / move / remove
+  // paths ALL rebuild the rows, so every control carries its key (the
+  // S91 mem-trim hand-back precedent: focus survives the re-render).
+  opSel.setAttribute('data-scr-key', index + '|op');
   for (const op of scriptapi.OP_NAMES) {
     const o = document.createElement('option');
     o.value = op;
@@ -24326,7 +24340,7 @@ function scrBuildStepRow(step, index) {
   opSel.addEventListener('change', () => {
     step.op = opSel.value;
     step.raw = {}; // params do not transfer across ops (documented: the typing table is per-op)
-    scrRenderSteps();
+    scrRenderSteps(); // the captured |op key hands focus back to the new select
     scrEditorValidate();
   });
   head.append(seq, opSel);
@@ -24338,15 +24352,21 @@ function scrBuildStepRow(step, index) {
   }
   const btns = document.createElement('span');
   btns.className = 'scr-step-btns';
-  btns.appendChild(scrMiniBtn(t('script.step.up'), t('script.step.up.title'), () => scrMoveStep(index, -1)));
-  btns.appendChild(scrMiniBtn(t('script.step.down'), t('script.step.down.title'), () => scrMoveStep(index, 1)));
-  btns.appendChild(scrMiniBtn(t('script.step.remove'), t('script.step.remove.title'), () => scrRemoveStep(index)));
+  // the move buttons hand focus to the SAME-role button at the step's NEW
+  // position (scrMoveStep rides the role through)
+  const upBtn = scrMiniBtn(t('script.step.up'), t('script.step.up.title'), () => scrMoveStep(index, -1, 'up'));
+  upBtn.setAttribute('data-scr-key', index + '|up');
+  const downBtn = scrMiniBtn(t('script.step.down'), t('script.step.down.title'), () => scrMoveStep(index, 1, 'down'));
+  downBtn.setAttribute('data-scr-key', index + '|down');
+  const removeBtn = scrMiniBtn(t('script.step.remove'), t('script.step.remove.title'), () => scrRemoveStep(index));
+  removeBtn.setAttribute('data-scr-key', index + '|remove');
+  btns.append(upBtn, downBtn, removeBtn);
   head.appendChild(btns);
   row.appendChild(head);
 
   const params = document.createElement('div');
   params.className = 'scr-step-params';
-  scrRenderStepParams(params, step);
+  scrRenderStepParams(params, step, index);
   row.appendChild(params);
   return row;
 }
@@ -24386,6 +24406,13 @@ function scrBindControl(host, holder, key, p, rerender, keyOfByKey) {
       const slotHost = document.createElement('span');
       slotHost.className = 'scr-param-ctrl';
       scrBindControl(slotHost, holder[key], slotName, slotSpec, rerender);
+      // S99 audit (round 9): the slot control carries its OWN SR name (the
+      // slot label span is a sibling, not a wrapper - the control owns the
+      // accessible name). The slot controls ride no focus key (the byKey
+      // rebind hand-back covers the param-level control; the slot-level edge
+      // is documented in the S99 audit).
+      const slotFocusable = slotHost.querySelector('select, input, textarea');
+      if (slotFocusable) slotFocusable.setAttribute('aria-label', `${slotName}: ${scrTypeToken(slotSpec)}`);
       slotWrap.append(slotLab, slotHost);
       slots.appendChild(slotWrap);
     }
@@ -24461,13 +24488,19 @@ function scrBindControl(host, holder, key, p, rerender, keyOfByKey) {
   host.appendChild(note);
 }
 
-function scrRenderStepParams(host, step) {
+function scrRenderStepParams(host, step, index) {
   host.textContent = '';
   const spec = scriptapi.SCRIPT_OP_SPECS[step.op];
   if (!spec) return;
+  // S99 audit (round 9): the byKey rebind rebuild is focus-safe too - the
+  // focused param control's key is captured BEFORE the rebuild and handed
+  // back after it (the key select rebinds in place; the S91 hand-back
+  // precedent).
+  const act = document.activeElement;
+  const prevKey = (act && host.contains(act)) ? act.getAttribute('data-scr-key') : null;
   // the rerender callback: the byKey key select rides it (the dependent
   // value control rebinds to the new key's case spec)
-  const rerender = () => scrRenderStepParams(host, step);
+  const rerender = () => scrRenderStepParams(host, step, index);
   const byKeyKeyParams = new Set(
     Object.values(spec.params).filter((sp) => sp.type === 'byKey').map((sp) => sp.keyParam)
   );
@@ -24482,16 +24515,41 @@ function scrRenderStepParams(host, step) {
     const ctrl = document.createElement('span');
     ctrl.className = 'scr-param-ctrl';
     scrBindControl(ctrl, step.raw, name, p, rerender, byKeyKeyParams.has(name));
+    // S99 audit (round 9): the param control carries the label's text as its
+    // accessible name (the label span is a sibling, not a wrapper) + the
+    // stable focus key for the rebind hand-back.
+    const focusable = ctrl.querySelector('select, input, textarea');
+    if (focusable) {
+      focusable.setAttribute('aria-label', lab.textContent);
+      focusable.setAttribute('data-scr-key', index + '|param|' + name);
+    }
     wrap.append(lab, ctrl);
     host.appendChild(wrap);
   }
+  if (prevKey) {
+    const next = host.querySelector('[data-scr-key="' + prevKey + '"]');
+    if (next) { try { next.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ } }
+  }
 }
 
-function scrRenderSteps() {
+function scrRenderSteps(focusKey) {
   const host = $('scr-steps');
   if (!host || !scrEditor) return;
+  // S99 audit (round 9): focus survives the rebuild - every row rebuild
+  // (op change / move / remove) destroys the focused control, so WITHOUT an
+  // explicit hand-back key the focused control's own data-scr-key is
+  // captured BEFORE the rebuild and handed back after it (the position-
+  // stable keys; the S91 mem-trim hand-back precedent).
+  if (!focusKey) {
+    const act = document.activeElement;
+    if (act && host.contains(act)) focusKey = act.getAttribute('data-scr-key');
+  }
   host.innerHTML = '';
   scrEditor.steps.forEach((step, i) => host.appendChild(scrBuildStepRow(step, i)));
+  if (focusKey) {
+    const next = host.querySelector('[data-scr-key="' + focusKey + '"]');
+    if (next) { try { next.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ } }
+  }
 }
 
 function scrAddStep() {
@@ -24501,21 +24559,33 @@ function scrAddStep() {
   scrEditorValidate();
 }
 
-function scrMoveStep(index, delta) {
+function scrMoveStep(index, delta, role) {
   if (!scrEditor) return;
   const j = index + delta;
   if (j < 0 || j >= scrEditor.steps.length) return;
   const [step] = scrEditor.steps.splice(index, 1);
   scrEditor.steps.splice(j, 0, step);
-  scrRenderSteps();
+  // S99 audit (round 9): the hand-back rides the step's NEW position - the
+  // same-role button at index j (the moved step's own button).
+  scrRenderSteps(j + '|' + (role === 'down' ? 'down' : 'up'));
   scrEditorValidate();
 }
 
 function scrRemoveStep(index) {
   if (!scrEditor) return;
   scrEditor.steps.splice(index, 1);
-  scrRenderSteps();
+  // S99 audit (round 9): the removed row's button is gone - the hand-back
+  // lands on the same position's up button (clamped to the new length), or
+  // the Add step button when the list emptied.
+  const focusKey = scrEditor.steps.length
+    ? Math.min(index, scrEditor.steps.length - 1) + '|up'
+    : null;
+  scrRenderSteps(focusKey);
   scrEditorValidate();
+  if (!focusKey) {
+    const add = $('scr-add');
+    if (add) { try { add.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ } }
+  }
 }
 
 function scrEditorScript() {
@@ -25081,13 +25151,20 @@ function renderMcpCatalog() {
     if (!tools.length) continue;
     const g = document.createElement('div');
     g.className = 'mcp-group';
+    // S99 audit (round 9): the group announces as a list and every row (the
+    // group head included - the S91 stu phase-table precedent: one list item
+    // per row, head first) stays inside the list walk; the chips ride TEXT
+    // (read-only/destructive/local-only), never colour alone.
+    g.setAttribute('role', 'list');
     const head = document.createElement('div');
     head.className = 'mcp-group-head';
+    head.setAttribute('role', 'listitem');
     head.textContent = t(MCP_CLASS_KEYS[klass]);
     g.appendChild(head);
     for (const tool of tools) {
       const row = document.createElement('div');
       row.className = 'mcp-row' + (tool.annotations.destructiveHint ? ' mcp-row-dest' : '');
+      row.setAttribute('role', 'listitem');
       const rowHead = document.createElement('div');
       rowHead.className = 'mcp-row-head';
       const name = document.createElement('b');

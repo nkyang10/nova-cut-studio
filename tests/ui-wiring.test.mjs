@@ -12365,3 +12365,181 @@ test('S97-B: the README feature stack leads with the preset-interchange bullet',
   const s95Idx = readme.indexOf('- **📜 Scripting (S95-B)**');
   assert.ok(s95Idx > 0 && idx < s95Idx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 99 (task-162) - phase-12 polish + a11y/i18n audit round 9 (the
+// S91 round-8 pattern): the audit-round pins appended for the five phase-12
+// surfaces (🔌 MCP card, 📜 scripting card + step editor, 💼 interchange
+// card + import preview, the .cube export buttons, the CLI/MCP
+// documentation stance). Every test is two-arg (the four-arg VACUOUS
+// trap). NO pre-existing pin was edited (the S75 lesson) - the additions
+// are pure appends at the tail.
+// =====================================================================
+
+test('S99: the phase-12 modals hand focus back across their rebuilds (the S91 mem-trim precedent) + the step editor SR-names every param control', () => {
+  // the stable focus keys: the op select + the move/remove buttons carry them
+  // (the op change / move / remove paths ALL rebuild the rows)
+  assert.match(appJs, /opSel\.setAttribute\('data-scr-key', index \+ '\|op'\);/);
+  assert.match(appJs, /upBtn\.setAttribute\('data-scr-key', index \+ '\|up'\);/);
+  assert.match(appJs, /downBtn\.setAttribute\('data-scr-key', index \+ '\|down'\);/);
+  assert.match(appJs, /removeBtn\.setAttribute\('data-scr-key', index \+ '\|remove'\);/);
+  // the rebuild is focus-safe: WITHOUT an explicit key, the focused
+  // control's own key is captured BEFORE the rebuild + handed back after
+  assert.match(appJs, /function scrRenderSteps\(focusKey\) \{/);
+  assert.match(appJs, /if \(act && host\.contains\(act\)\) focusKey = act\.getAttribute\('data-scr-key'\);/);
+  assert.match(appJs, /host\.querySelector\('\[data-scr-key="' \+ focusKey \+ '"\]'\)/);
+  // the move rides the role through to the step's NEW position; the remove
+  // clamps to the new length (or the Add step button when the list empties)
+  assert.match(appJs, /function scrMoveStep\(index, delta, role\) \{/);
+  assert.match(appJs, /scrRenderSteps\(j \+ '\|' \+ \(role === 'down' \? 'down' : 'up'\)\);/);
+  assert.match(appJs, /Math\.min\(index, scrEditor\.steps\.length - 1\) \+ '\|up'/);
+  assert.match(appJs, /scrMoveStep\(index, -1, 'up'\)/, 'the up button rides the role');
+  assert.match(appJs, /scrMoveStep\(index, 1, 'down'\)/, 'the down button rides the role');
+  assert.ok(!/function scrMoveStep\(index, delta\) \{/.test(appJs), 'the focus-losing move shape is gone');
+  // the param controls carry the label's text as their accessible name (the
+  // label span is a sibling, not a wrapper) + the stable focus key
+  assert.match(appJs, /function scrRenderStepParams\(host, step, index\) \{/);
+  assert.match(appJs, /focusable\.setAttribute\('aria-label', lab\.textContent\);/);
+  assert.match(appJs, /focusable\.setAttribute\('data-scr-key', index \+ '\|param\|' \+ name\);/);
+  // the byKey rebind rebuild is focus-safe too (the key select rebinds in place)
+  assert.match(appJs, /const prevKey = \(act && host\.contains\(act\)\) \? act\.getAttribute\('data-scr-key'\) : null;/);
+  assert.match(appJs, /const next = host\.querySelector\('\[data-scr-key="' \+ prevKey \+ '"\]'\);/);
+  // the patch slot controls carry their OWN SR name
+  assert.match(appJs, /slotFocusable\.setAttribute\('aria-label', `\$\{slotName\}: \$\{scrTypeToken\(slotSpec\)\}`\);/);
+  // the engine data still renders verbatim (the S95-B pins' lines untouched)
+  assert.match(appJs, /o\.textContent = op; \/\/ engine data verbatim/);
+  assert.match(appJs, /lab\.textContent = `\$\{name\}: \$\{scrTypeToken\(p\)\}`;/);
+  // the import preview's confirm hand-back: the apply button hides under the
+  // final report - focus rides to Cancel when it held focus (the S91 shape)
+  assert.match(appJs, /const hadFocus = apply === document\.activeElement \|\| apply\.contains\(document\.activeElement\);/);
+  assert.match(appJs, /if \(hadFocus\) \{\r?\n\s+const cancel = \$\('pxio-cancel'\);/);
+});
+
+test('S99: the MCP catalogue announces as lists (the S91 phase-table stance) and the annotation chips ride TEXT', () => {
+  // the group announces as a list; the head + every tool row are list items
+  // (the S91 stu precedent: one list item per row, the head first)
+  assert.match(appJs, /g\.className = 'mcp-group';[\s\S]{0,500}?g\.setAttribute\('role', 'list'\);/);
+  assert.match(appJs, /head\.className = 'mcp-group-head';\r?\n\s+head\.setAttribute\('role', 'listitem'\);/);
+  assert.match(appJs, /row\.className = 'mcp-row' \+ \(tool\.annotations\.destructiveHint \? ' mcp-row-dest' : ''\);\r?\n\s+row\.setAttribute\('role', 'listitem'\);/);
+  // the annotation chips ride TEXT (read-only / destructive / local-only -
+  // never colour alone): the chip's textContent is the catalog key's value
+  assert.match(appJs, /s\.textContent = t\(keys\[kind\]\);/);
+  // the titles + descriptions stay verbatim engine data (the S93-B pins stand)
+  assert.match(appJs, /name\.textContent = tool\.title; \/\/ engine data, verbatim/);
+  assert.match(appJs, /desc\.textContent = tool\.description; \/\/ engine data, verbatim/);
+});
+
+test('S99: the phase-12 zh terminology rides the house terms (GUI / 数据批量 / 内置风格 / 包含) + the coverage bar stands', () => {
+  const zh = I18N.CATALOGS['zh-CN'];
+  const en = I18N.CATALOGS.en;
+  const fams = ['mcp.', 'script.', 'pxio.'];
+  const keys = Object.keys(zh).filter((k) => fams.some((f) => k.startsWith(f))
+    || k.startsWith('help.row.mcp') || k.startsWith('help.row.scripting') || k.startsWith('help.row.presetio'));
+  assert.ok(keys.length >= 195, `the phase-12 zh families stand at ${keys.length} keys`);
+  // the round-9 residual smells are ZERO across the families (the fixes are
+  // value-only in place - the S83/S91 discipline)
+  const smells = ['图形界面', '携带', '佩戴', '打包外观', '即将要', '从数据批量', '洁净'];
+  const hits = [];
+  for (const s of smells) for (const k of keys) if (String(zh[k]).includes(s)) hits.push(s + ':' + k);
+  assert.deepEqual(hits, [], 'the round-9 zh smells are zero across the phase-12 families');
+  // the house terms ride: GUI raw (the S54B/S58B GUI-application precedent),
+  // 数据批量 (the batch surface's own name), 内置风格/内置 LUT (the
+  // lut.kinds.pack house term), 包含 for the no-local-paths rule
+  assert.match(zh['mcp.status.doc'], /本 GUI/);
+  assert.match(zh['mcp.deferred.macro'], /GUI 侧/);
+  assert.match(zh['mcp.deferred.queue'], /由 GUI 执行/);
+  assert.match(zh['script.seam.note'], /「数据批量」/);
+  assert.match(zh['script.preview.csv.label'], /数据批量的接缝/);
+  assert.match(zh['pxio.lut.cube.title'], /内置风格/);
+  assert.match(zh['pxio.lk.cube.title'], /内置 LUT/);
+  assert.match(zh['pxio.hint'], /绝不包含机器本地路径/);
+  assert.match(zh['pxio.export.bundle.title'], /绝不包含机器本地路径/);
+  assert.match(zh['script.save.unclean'], /库级干净/);
+  assert.match(zh['script.safety.dest'], /会显示警示标注/);
+  assert.match(zh['script.policy.note'], /须清理干净后才能保存/);
+  assert.match(zh['mcp.row.note.library'], /无法无头应用到项目/);
+  // the deferred notes keep the pinned class words (the S93-B pins stand)
+  assert.match(zh['mcp.deferred.macro'], /宏/);
+  assert.match(zh['mcp.deferred.queue'], /队列/);
+  assert.match(zh['mcp.deferred.reports'], /报告/);
+  // the house stance re-asserts: no straight/curly quotes, no sprint tokens
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const DQ = String.fromCharCode(8220);
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (zh[k].includes(DQ)) offenders.push(`curly:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'the phase-12 families stay quote/token clean');
+  // coverage: 100% with the phase-12 catalog standing
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+  assert.ok(rep.total >= 3625, `the phase-12 catalog stands at ${rep.total} keys`);
+});
+
+test('S99: the census bands + the hook-adjacency chain re-assert after the round-9 edits', () => {
+  // the round-9 edits ride the phase-12 section bodies (ABOVE every census
+  // marker), the help-row roster (untouched - the S93/95/97-B registration
+  // pins stand) + the i18n values: no band moves, no marker shifts, no span
+  // crosses its pin (the S91 census-pin precedent).
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  // the phase-12 span (S97B -> S95B -> S93B -> the S90B boundary) carries
+  // ZERO setClipProp / pushHistory / confirm / prompt sites
+  const s97 = appJs.indexOf(s97Marker);
+  const s90 = appJs.indexOf('// ---------- Sprint 90B (task-153): Lane Virtualization + Mini-map GUI (timeline surfaces) ----------');
+  assert.ok(s97 > 0 && s90 > s97, 'the phase-12 span must be located');
+  const p12 = strip(appJs.slice(s97, s90));
+  assert.equal((p12.match(/setClipProp\(/g) || []).length, 0, 'the phase-12 sections carry ZERO setClipProp call sites');
+  assert.equal((p12.match(/pushHistory\(/g) || []).length, 0, 'the phase-12 sections carry ZERO pushHistory call sites');
+  assert.equal((p12.match(/[^.\w]confirm\(/g) || []).length, 0, 'the phase-12 sections carry no confirm() call');
+  assert.equal((p12.match(/[^.\w]prompt\(/g) || []).length, 0, 'the phase-12 sections carry no prompt() call');
+  // the golden census bands stand unchanged (the S83 re-assert shape)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M81 = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const M80 = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const M78 = '// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------';
+  const M79 = '// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------';
+  const M77 = '// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s81 = appJs.indexOf(M81);
+  const s80 = appJs.indexOf(M80);
+  const s78 = appJs.indexOf(M78);
+  const s79 = appJs.indexOf(M79);
+  const s77 = appJs.indexOf(M77);
+  const s69 = appJs.indexOf('// ---------- Sprint 69B (task-119): Color Scopes GUI ----------');
+  const s71 = appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------');
+  assert.ok([s82, s81, s80, s78, s79, s77, s69, s71].every((i) => i > 0), 'every census marker still exists');
+  assert.ok(s97 < s82, 'the phase-12 sections ride above every census marker');
+  const census = (a, b) => (strip(appJs.slice(a, b)).match(/setClipProp\(/g) || []).length;
+  assert.equal(census(s82, s81), 1, 'S82B -> S81B band = 1 (the S82-B slice pin)');
+  assert.equal(census(s81, s80), 1, 'S81B -> S80B band = 1 (the S81-B pin)');
+  assert.equal(census(s80, s78), 1, 'S80B -> S78B band = 1 (the S80-B pin)');
+  assert.equal(census(s78, s77), 1, 'S78B -> S77B band = 1 (the S78-B pin)');
+  assert.equal(census(s77, s69), 2, 'S77B -> S69B band = 2 (the S77-B pin)');
+  assert.equal(census(s71, appJs.length), 2, 'S71B -> EOF band = 2 (the S71-B pin)');
+  // the decorated census markers stay unique
+  for (const [name, markerStr] of [['S82B', M82], ['S81B', M81], ['S80B', M80], ['S78B', M78], ['S79B', M79], ['S77B', M77]]) {
+    assert.equal(appJs.split(markerStr).length - 1, 1, `the ${name} decorated marker stays unique`);
+  }
+  // the phase-12 hook adjacency chain stands (the S93/95/97-B pins' lines)
+  assert.match(appJs, /bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),\r?\n\s*\/\/ Sprint 95B \(task-160\): scripting surface session/, 'the S97B hook block rides above the S95B block');
+  assert.match(appJs, /scriptSaveNow: \(name\) => scrSaveNow\(name\),\r?\n\s*\/\/ Sprint 93B \(task-159\): MCP catalogue session/, 'the S95B hook block rides above the S93B block');
+  assert.match(appJs, /getMcpCatalogSession: \(\) => mcpCatalogSession\(\),\r?\n\s*\/\/ Sprint 80B \(task-138\)/, 'the S93B hook block rides above the S80B block');
+  // every tly->X span budget stands UNCHANGED (the round-9 edits ride the
+  // section bodies, ABOVE the hook block - every span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /getLaneSession: \(\) => laneSessionData\(\),[\s\S]{0,1500}?getProxyPolicySession: \(\) => ppxSessionData\(\),/);
+  assert.match(appJs, /getProxyPolicySession: \(\) => ppxSessionData\(\),[\s\S]{0,2000}?getStartupLedger: \(\) => stSessionData\(\),/);
+  assert.match(appJs, /getStartupLedger: \(\) => stSessionData\(\),[\s\S]{0,1000}?getMemorySession: \(\) => memSessionData\(\),/);
+  assert.match(appJs, /getScriptSession: \(\) => scrSessionData\(\),[\s\S]{0,1500}?getMcpCatalogSession: \(\) => mcpCatalogSession\(\),/, 'the S95B hook block keeps its span budget');
+  assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'the S97B hook block keeps its span budget');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
