@@ -101,7 +101,7 @@
           <span id="media-album-count" class="media-album-count"></span>
           <button id="media-album-clear" class="mini pill" data-i18n="album.showall" data-i18n-title="album.showall.title" title="Leave the album and show the whole library">✕ Show all</button>
         </div>
-        <div id="media-list"></div>
+        <div id="media-list" role="list"></div>
         <div id="media-empty" class="empty-state">
           <img class="empty-art" src="assets/empty-media.png" alt="">
           <div class="empty-title" data-i18n="media.empty.title">Drop your clips here</div>
@@ -285,13 +285,13 @@
           <div class="prop-section" id="sec-basic">
             <div class="prop-head">Clip</div>
             <div class="prop-row"><label>Name</label><span id="prop-name" class="prop-static"></span></div>
-            <div class="prop-row"><label>Start</label><input type="number" id="prop-start" step="0.1" min="0"><span class="unit">s</span></div>
-            <div class="prop-row"><label>Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-start" for="prop-start">Start</label><input type="number" id="prop-start" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-duration" for="prop-duration">Duration</label><input type="number" id="prop-duration" step="0.1" min="0.1"><span class="unit">s</span></div>
           </div>
 
           <div class="prop-section" id="sec-video">
             <div class="prop-head">Frame</div>
-            <div class="prop-row"><label>Fit</label>
+            <div class="prop-row"><label id="lbl-prop-fit" for="prop-fit">Fit</label>
               <select id="prop-fit">
                 <option value="contain">Fit — whole frame</option>
                 <option value="cover">Fill — crop edges</option>
@@ -299,31 +299,31 @@
                 <option value="stretch">Stretch</option>
               </select>
             </div>
-            <div class="prop-row"><label>Speed</label><input type="number" id="prop-speed" step="0.05" min="0.1" max="10"><span class="unit">×</span></div>
-            <div class="prop-row"><label>Opacity</label><input type="range" id="prop-opacity" min="0" max="1" step="0.01"><span id="prop-opacity-val" class="unit"></span></div>
-            <div class="prop-row"><label>Scale</label><input type="number" id="prop-scale" step="0.05" min="0.1" max="5"><span class="unit">×</span></div>
-            <div class="prop-row"><label>Rotation</label><input type="number" id="prop-rotation" step="1" min="-180" max="180"><span class="unit">°</span></div>
-            <div class="prop-row"><label>Position X</label><input type="number" id="prop-x" step="1"><span class="unit">px</span></div>
-            <div class="prop-row"><label>Position Y</label><input type="number" id="prop-y" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-speed" for="prop-speed">Speed</label><input type="number" id="prop-speed" step="0.05" min="0.1" max="10"><span class="unit">×</span></div>
+            <div class="prop-row"><label id="lbl-prop-opacity" for="prop-opacity">Opacity</label><input type="range" id="prop-opacity" min="0" max="1" step="0.01"><span id="prop-opacity-val" class="unit"></span></div>
+            <div class="prop-row"><label id="lbl-prop-scale" for="prop-scale">Scale</label><input type="number" id="prop-scale" step="0.05" min="0.1" max="5"><span class="unit">×</span></div>
+            <div class="prop-row"><label id="lbl-prop-rotation" for="prop-rotation">Rotation</label><input type="number" id="prop-rotation" step="1" min="-180" max="180"><span class="unit">°</span></div>
+            <div class="prop-row"><label id="lbl-prop-x" for="prop-x">Position X</label><input type="number" id="prop-x" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-y" for="prop-y">Position Y</label><input type="number" id="prop-y" step="1"><span class="unit">px</span></div>
           </div>
 
           <div class="prop-section" id="sec-audio">
             <div class="prop-head">Audio</div>
-            <div class="prop-row"><label>Volume</label><input type="range" id="prop-volume" min="0" max="2" step="0.01"><span id="prop-volume-val" class="unit"></span></div>
-            <div class="prop-row"><label>Mute</label><input type="checkbox" id="prop-muted"></div>
-            <div class="prop-row"><label>Fade In</label><input type="number" id="prop-fadein" step="0.1" min="0"><span class="unit">s</span></div>
-            <div class="prop-row"><label>Fade Out</label><input type="number" id="prop-fadeout" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-volume" for="prop-volume">Volume</label><input type="range" id="prop-volume" min="0" max="2" step="0.01"><span id="prop-volume-val" class="unit"></span></div>
+            <div class="prop-row"><label id="lbl-prop-muted" for="prop-muted">Mute</label><input type="checkbox" id="prop-muted"></div>
+            <div class="prop-row"><label id="lbl-prop-fadein" for="prop-fadein">Fade In</label><input type="number" id="prop-fadein" step="0.1" min="0"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-fadeout" for="prop-fadeout">Fade Out</label><input type="number" id="prop-fadeout" step="0.1" min="0"><span class="unit">s</span></div>
           </div>
 
           <div class="prop-section" id="sec-title">
-            <div class="prop-head">Title overlay</div>
-            <div class="prop-row"><label>Show</label><input type="checkbox" id="prop-title-on"></div>
-            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" placeholder="Your hook goes here…"></textarea></div>
-            <div class="prop-row"><label>Size</label><input type="number" id="prop-title-size" step="1" min="8" max="300"></div>
-            <div class="prop-row"><label>Colour</label><input type="color" id="prop-title-color" value="#ffffff"></div>
-            <div class="prop-row"><label>X</label><input type="number" id="prop-title-x" step="1"><span class="unit">px</span></div>
-            <div class="prop-row"><label>Y</label><input type="number" id="prop-title-y" step="1"><span class="unit">px</span></div>
-            <div class="prop-row"><label>Anim</label>
+            <div class="prop-head" id="lbl-sec-title">Title overlay</div>
+            <div class="prop-row"><label id="lbl-prop-title-on" for="prop-title-on">Show</label><input type="checkbox" id="prop-title-on"></div>
+            <div class="prop-row wide"><textarea id="prop-title-text" rows="2" placeholder="Your hook goes here…" aria-labelledby="lbl-sec-title"></textarea></div>
+            <div class="prop-row"><label id="lbl-prop-title-size" for="prop-title-size">Size</label><input type="number" id="prop-title-size" step="1" min="8" max="300"></div>
+            <div class="prop-row"><label id="lbl-prop-title-color" for="prop-title-color">Colour</label><input type="color" id="prop-title-color" value="#ffffff"></div>
+            <div class="prop-row"><label id="lbl-prop-title-x" for="prop-title-x">X</label><input type="number" id="prop-title-x" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-title-y" for="prop-title-y">Y</label><input type="number" id="prop-title-y" step="1"><span class="unit">px</span></div>
+            <div class="prop-row"><label id="lbl-prop-title-anim" for="prop-title-anim">Anim</label>
               <select id="prop-title-anim">
                 <option value="fade">Fade in</option>
                 <option value="pop">Pop</option>
@@ -331,14 +331,14 @@
                 <option value="none">None</option>
               </select>
             </div>
-            <div class="prop-row"><label>Sticker</label><input type="checkbox" id="prop-title-bg"></div>
-            <div class="prop-row"><label>Sticker colour</label><input type="color" id="prop-title-bgcolor" value="#ff8fc7"></div>
-            <div class="prop-row"><label>CAPS</label><input type="checkbox" id="prop-title-upper"></div>
+            <div class="prop-row"><label id="lbl-prop-title-bg" for="prop-title-bg">Sticker</label><input type="checkbox" id="prop-title-bg"></div>
+            <div class="prop-row"><label id="lbl-prop-title-bgcolor" for="prop-title-bgcolor">Sticker colour</label><input type="color" id="prop-title-bgcolor" value="#ff8fc7"></div>
+            <div class="prop-row"><label id="lbl-prop-title-upper" for="prop-title-upper">CAPS</label><input type="checkbox" id="prop-title-upper"></div>
           </div>
 
           <div class="prop-section" id="sec-transition">
             <div class="prop-head">Transition</div>
-            <div class="prop-row"><label>Type</label>
+            <div class="prop-row"><label id="lbl-prop-trans-type" for="prop-trans-type">Type</label>
               <select id="prop-trans-type">
                 <option value="fade">Cross Dissolve</option>
                 <option value="fadeblack">Fade to Black</option>
@@ -358,7 +358,7 @@
                 <option value="zoomin">Zoom In</option>
               </select>
             </div>
-            <div class="prop-row"><label>Duration</label><input type="number" id="prop-trans-duration" step="0.1" min="0.1" max="10"><span class="unit">s</span></div>
+            <div class="prop-row"><label id="lbl-prop-trans-duration" for="prop-trans-duration">Duration</label><input type="number" id="prop-trans-duration" step="0.1" min="0.1" max="10"><span class="unit">s</span></div>
             <div class="prop-hint" id="prop-trans-hint">Overlap two clips on the same track to create a transition.</div>
           </div>
         </div>
@@ -409,7 +409,7 @@
         <h1 class="hero-title" data-i18n-html="welcome.title">Make something<br>worth sharing.</h1>
         <p class="hero-sub" data-i18n="welcome.sub">Vertical Shorts, YouTube videos and Instagram promos — cut, captioned and exported in minutes. Everything stays on your PC.</p>
         <div class="hero-actions">
-          <button id="welcome-start" class="tbtn accent big" data-i18n="welcome.start">Start creating</button>
+          <button id="welcome-start" class="tbtn accent big" data-autofocus data-i18n="welcome.start">Start creating</button>
           <button id="welcome-open" class="tbtn big" data-i18n="welcome.open">Open a project</button>
         </div>
         <div class="hero-hint" data-i18n="welcome.hint">Pick a format on the right, or just start and change it later.</div>
@@ -449,7 +449,7 @@
         <div class="export-targets-head" data-i18n="export.targets.head">Where is it going?</div>
         <div id="exp-targets" class="export-targets"></div>
         <label class="chk"><input type="checkbox" id="exp-batch"> <span data-i18n="export.batch">Also export the other checked sizes</span></label>
-        <div class="prop-row"><label data-i18n="export.format">Format</label>
+        <div class="prop-row"><label id="lbl-exp-format" for="exp-format" data-i18n="export.format">Format</label>
           <select id="exp-format">
             <option value="mp4" selected>MP4 (H.264 / AAC)</option>
             <option value="mov">MOV (H.264 / AAC)</option>
@@ -458,7 +458,7 @@
             <option value="wav">WAV (audio only)</option>
           </select>
         </div>
-        <div class="prop-row"><label data-i18n="export.resolution">Resolution</label>
+        <div class="prop-row"><label id="lbl-exp-resolution" for="exp-resolution" data-i18n="export.resolution">Resolution</label>
           <select id="exp-resolution">
             <option value="3840x2160">4K UHD (3840×2160)</option>
             <option value="1920x1080" selected>Full HD (1920×1080)</option>
@@ -471,11 +471,11 @@
           </select>
         </div>
         <div class="prop-row hidden" id="exp-custom-row">
-          <label data-i18n="export.custom.wh">W × H</label>
-          <input type="number" id="exp-custom-w" value="1920" style="width:80px"> ×
-          <input type="number" id="exp-custom-h" value="1080" style="width:80px">
+          <label id="lbl-exp-custom" data-i18n="export.custom.wh">W × H</label>
+          <input type="number" id="exp-custom-w" value="1920" style="width:80px" aria-labelledby="lbl-exp-custom"> ×
+          <input type="number" id="exp-custom-h" value="1080" style="width:80px" aria-labelledby="lbl-exp-custom">
         </div>
-        <div class="prop-row"><label data-i18n="export.fps">Frame Rate</label>
+        <div class="prop-row"><label id="lbl-exp-fps" for="exp-fps" data-i18n="export.fps">Frame Rate</label>
           <select id="exp-fps">
             <option value="24">24 fps</option>
             <option value="25">25 fps</option>
@@ -484,7 +484,7 @@
             <option value="source" data-i18n="export.fps.source">Match source</option>
           </select>
         </div>
-        <div class="prop-row"><label data-i18n="export.quality">Quality</label>
+        <div class="prop-row"><label id="lbl-exp-quality" for="exp-quality" data-i18n="export.quality">Quality</label>
           <select id="exp-quality">
             <option value="high">High (CRF 18)</option>
             <option value="medium" selected>Medium (CRF 21)</option>
@@ -494,13 +494,13 @@
         <!-- Sprint 15B (GPU &amp; Performance): encoder selection. Options are
              populated at runtime from the media:encoders IPC probe; the static
              Auto/x264 pair is the graceful state when the probe fails. -->
-        <div class="prop-row" id="exp-encoder-row"><label data-i18n="export.encoder">Encoder</label>
+        <div class="prop-row" id="exp-encoder-row"><label id="lbl-exp-encoder" for="exp-encoder" data-i18n="export.encoder">Encoder</label>
           <select id="exp-encoder">
             <option value="auto" selected data-i18n="export.encoder.auto">Auto (best available)</option>
             <option value="libx264" data-i18n="export.encoder.x264">x264 (CPU) - maximum compatibility</option>
           </select>
         </div>
-        <div class="prop-row hidden" id="exp-preset-row"><label data-i18n="export.preset">Encoder preset</label>
+        <div class="prop-row hidden" id="exp-preset-row"><label id="lbl-exp-preset" for="exp-preset" data-i18n="export.preset">Encoder preset</label>
           <select id="exp-preset"></select>
         </div>
         <div class="export-hint hidden" id="exp-encoder-note"></div>
@@ -509,7 +509,7 @@
         <div class="export-targets-head" data-i18n="export.finish.head">Finishing touches</div>
         <label class="chk"><input type="checkbox" id="exp-loudnorm"> <span data-i18n="export.loudnorm">Loudness normalise (−14 LUFS)</span></label>
         <label class="chk"><input type="checkbox" id="exp-ducking"> <span data-i18n="export.ducking">Auto-duck music under voice</span></label>
-        <div class="prop-row"><label data-i18n="export.fit">When the frame differs</label>
+        <div class="prop-row"><label id="lbl-exp-fit" for="exp-fit" data-i18n="export.fit">When the frame differs</label>
           <select id="exp-fit">
             <option value="" data-i18n="export.fit.clip">Use each clip's fit mode</option>
             <option value="blur" data-i18n="export.fit.blur">Blur fill (recommended)</option>
@@ -573,11 +573,11 @@
       </div>
       <div class="montage-right">
         <div class="export-targets-head" data-i18n="montage.how">How it should cut</div>
-        <div class="prop-row"><label data-i18n="montage.shot">Shot length</label>
+        <div class="prop-row"><label id="lbl-mg-shot" for="mg-shot" data-i18n="montage.shot">Shot length</label>
           <input type="range" id="mg-shot" min="0.5" max="6" step="0.1" value="2">
           <span id="mg-shot-val" class="unit">2.0s</span>
         </div>
-        <div class="prop-row"><label data-i18n="montage.transition">Transition</label>
+        <div class="prop-row"><label id="lbl-mg-transition" for="mg-transition" data-i18n="montage.transition">Transition</label>
           <select id="mg-transition">
             <option value="fade">Cross dissolve</option>
             <option value="zoomin">Zoom in</option>
@@ -587,14 +587,14 @@
             <option value="fadeblack">Fade to black</option>
           </select>
         </div>
-        <div class="prop-row"><label data-i18n="montage.transdur">Transition length</label>
+        <div class="prop-row"><label id="lbl-mg-trans-dur" for="mg-trans-dur" data-i18n="montage.transdur">Transition length</label>
           <input type="number" id="mg-trans-dur" min="0.1" max="2" step="0.05" value="0.35"><span class="unit">s</span>
         </div>
         <label class="chk"><input type="checkbox" id="mg-beat"> <span data-i18n="montage.beat">Snap cuts to the beat</span></label>
-        <div class="prop-row"><label data-i18n="montage.music">Music</label>
+        <div class="prop-row"><label id="lbl-mg-music" for="mg-music" data-i18n="montage.music">Music</label>
           <select id="mg-music"><option value="" data-i18n="montage.music.none">— no music —</option></select>
         </div>
-        <div class="prop-row"><label data-i18n="montage.addmusic">Add music</label><input type="checkbox" id="mg-add-music" checked></div>
+        <div class="prop-row"><label id="lbl-mg-add-music" for="mg-add-music" data-i18n="montage.addmusic">Add music</label><input type="checkbox" id="mg-add-music" checked></div>
         <div id="mg-summary" class="export-summary"></div>
       </div>
     </div>
@@ -611,15 +611,15 @@
     <div class="modal-title"><span data-i18n="autocut.title">Auto Cut ✂</span> <button id="ac-close" class="mini close" data-i18n-aria="autocut.close.aria" data-i18n-title="autocut.close.title" aria-label="Close Auto Cut dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body">
       <p class="mg-hint" data-i18n="autocut.hint">Detects silences and dead air in your video clips and trims them out with a ripple — the talking-head time-saver. Everything runs locally on your machine.</p>
-      <div class="prop-row"><label data-i18n="autocut.threshold"> Silence threshold</label>
+      <div class="prop-row"><label id="lbl-ac-threshold" for="ac-threshold" data-i18n="autocut.threshold"> Silence threshold</label>
         <input type="range" id="ac-threshold" min="-60" max="-20" step="1" value="-35">
         <span id="ac-threshold-val" class="unit wide">-35 dB</span>
       </div>
-      <div class="prop-row"><label data-i18n="autocut.minlen"> Min silence length</label>
+      <div class="prop-row"><label id="lbl-ac-min" for="ac-min" data-i18n="autocut.minlen"> Min silence length</label>
         <input type="range" id="ac-min" min="0.2" max="3" step="0.1" value="0.6">
         <span id="ac-min-val" class="unit wide">0.6s</span>
       </div>
-      <div id="ac-status" class="export-summary" data-i18n="autocut.status">Analyzing media…</div>
+      <div id="ac-status" class="export-summary" aria-live="polite" data-i18n="autocut.status">Analyzing media…</div>
       <div id="ac-summary" class="export-summary"></div>
     </div>
     <div class="modal-actions">
@@ -636,11 +636,11 @@
     <div class="modal-body scene-body">
       <div class="scene-left">
         <div class="export-targets-head" data-i18n="scenecut.detected">Detected scenes</div>
-        <div class="prop-row"><label data-i18n="scenecut.threshold"> Scene threshold</label>
+        <div class="prop-row"><label id="lbl-sc-threshold" for="sc-threshold" data-i18n="scenecut.threshold"> Scene threshold</label>
           <input type="range" id="sc-threshold" min="0.1" max="0.9" step="0.05" value="0.35">
           <span id="sc-threshold-val" class="unit wide">0.35</span>
         </div>
-        <div id="sc-status" class="export-summary" data-i18n="autocut.status">Analyzing media…</div>
+        <div id="sc-status" class="export-summary" aria-live="polite" data-i18n="autocut.status">Analyzing media…</div>
         <div id="sc-list" class="mg-list"></div>
       </div>
       <div class="scene-right">
@@ -650,18 +650,18 @@
           <button id="sc-jumpcut" class="tbtn" disabled data-i18n="scenecut.jumpcut">✂ Jump-cut at scene changes</button>
         </div>
         <div class="export-targets-head" data-i18n="scenecut.broll">B-roll candidates</div>
-        <div class="prop-row"><label data-i18n="scenecut.minshot"> Min shot length</label>
+        <div class="prop-row"><label id="lbl-sc-min" for="sc-min" data-i18n="scenecut.minshot"> Min shot length</label>
           <input type="range" id="sc-min" min="2" max="30" step="1" value="8">
           <span id="sc-min-val" class="unit wide">8s</span>
         </div>
-        <div class="prop-row"><label data-i18n="scenecut.brollmedia"> B-roll media</label>
+        <div class="prop-row"><label id="lbl-sc-media" for="sc-media" data-i18n="scenecut.brollmedia"> B-roll media</label>
           <select id="sc-media"></select>
         </div>
         <div id="sc-broll" class="mg-list"></div>
         <div id="sc-broll-hint" class="export-hint hidden" data-i18n="scenecut.brollhint">Long shots (≥ min length) appear here — pick a video or photo above and drop it over the shot.</div>
         <!-- Sprint 18B: tagged-media suggestions for short shots / gaps -->
         <div class="export-targets-head" data-i18n="scenecut.tagged">💡 Tagged B-roll for short shots</div>
-        <div class="prop-row"><label data-i18n="scenecut.maxshort"> Max short shot</label>
+        <div class="prop-row"><label id="lbl-sg-sec" for="sg-sec" data-i18n="scenecut.maxshort"> Max short shot</label>
           <input type="number" id="sg-sec" min="1" max="15" step="0.5" value="4"><span class="unit wide">s</span>
         </div>
         <div id="sg-list" class="mg-list"></div>
@@ -682,7 +682,7 @@
     <div class="modal-body">
       <p class="mg-hint" id="bulk-hint"></p>
       <label class="fld wide" id="bulk-input-row"><span data-i18n="bulkmodal.value">Value</span>
-        <input type="text" id="bulk-input" maxlength="24" spellcheck="false" placeholder="type here…">
+        <input type="text" id="bulk-input" maxlength="24" spellcheck="false" data-autofocus placeholder="type here…">
       </label>
       <div class="prop-row hidden" id="bulk-rate-row"><label data-i18n="bulkmodal.rating"> Rating</label>
         <select id="bulk-rate" data-i18n-aria="bulkmodal.rating.aria" data-i18n-title="bulkmodal.rating.title" aria-label="Rating to apply" title="The rating applied to every selected media">
@@ -733,8 +733,8 @@
         <label class="fld wide"><span data-i18n="albums.nameinc">Name contains</span>
           <input type="text" id="sa-nameinc" data-i18n-ph="albums.nameinc.ph" placeholder="drone" spellcheck="false">
         </label>
-        <div id="sa-count" class="export-summary"></div>
-        <div id="sa-results" class="mg-list"></div>
+        <div id="sa-count" class="export-summary" aria-live="polite"></div>
+        <div id="sa-results" class="mg-list" role="list"></div>
       </div>
       <div class="sa-right">
         <div class="export-targets-head" data-i18n="albums.savehead">Save the filter set</div>
@@ -743,7 +743,7 @@
         </label>
         <button id="sa-save" class="tbtn accent" style="width:100%" data-i18n="albums.save">💾 Save album</button>
         <div class="export-targets-head"><span data-i18n="albums.saved">Saved albums</span> <span id="sa-albums-count" class="sa-and"></span></div>
-        <div id="sa-albums" class="mg-list"></div>
+        <div id="sa-albums" class="mg-list" role="list"></div>
         <div class="export-hint sa-persist-note" data-i18n-html="albums.persistnote"><b>Where albums live:</b> saved albums are stored in your app data folder (the same <code>ui-prefs</code> file as the first-run tour flag) — <b>not</b> inside the <code>.ncproj</code>, so projects stay shareable. The album currently filtering the media panel is session-only.</div>
       </div>
     </div>
@@ -758,7 +758,7 @@
   <div class="modal-box wide">
     <div class="modal-title"><span data-i18n="disk.title">📦 Disk report</span> <button id="dk-close" class="mini close" data-i18n-aria="disk.close.aria" data-i18n-title="disk.close.title" aria-label="Close disk report dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body dk-body">
-      <div id="dk-status" class="export-summary" data-i18n="disk.status">Scanning media files…</div>
+      <div id="dk-status" class="export-summary" aria-live="polite" data-i18n="disk.status">Scanning media files…</div>
       <div id="dk-totals" class="dk-totals hidden">
         <span class="dk-total"><span data-i18n="disk.ondisk">On disk</span> <b id="dk-total-bytes">—</b></span>
         <span class="dk-total orphan"><span data-i18n="disk.orphaned">Orphaned</span> <b id="dk-orphan-bytes">—</b> · <span id="dk-orphan-count">0 files</span></span>
@@ -777,7 +777,7 @@
           <option value="name" data-i18n="disk.sort.name">Name (A→Z)</option>
         </select>
       </div>
-      <div id="dk-table" class="dk-table"></div>
+      <div id="dk-table" class="dk-table" role="list"></div>
       <div id="dk-hint" class="export-hint hidden"></div>
     </div>
     <div class="modal-actions">
@@ -794,8 +794,8 @@
     <div class="modal-title"><span data-i18n="versions.title">🕘 Project versions</span> <button id="vs-close" class="mini close" data-i18n-aria="versions.close.aria" data-i18n-title="versions.close.title" aria-label="Close project versions dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body vs-body">
       <div class="export-hint vs-intro"><span data-i18n-html="versions.intro.1">Every snapshot is a plain sibling copy of your project file with the timestamp <b>embedded in its name</b> — no extra manifest files. The </span><b id="vs-cap-note">newest 10</b><span data-i18n-html="versions.intro.2"> are kept; older ones are deleted automatically after each snapshot or restore.</span></div>
-      <div id="vs-status" class="export-summary"></div>
-      <div id="vs-list" class="vs-list"></div>
+      <div id="vs-status" class="export-summary" aria-live="polite"></div>
+      <div id="vs-list" class="vs-list" role="list"></div>
       <div id="vs-hint" class="export-hint hidden"></div>
     </div>
     <div class="modal-actions">
@@ -813,15 +813,15 @@
     <div class="modal-body sh-body">
       <div class="sh-left">
         <div class="export-targets-head" data-i18n="shorts.proposed">Proposed shorts</div>
-        <div class="prop-row"><label data-i18n="shorts.count"> Number of shorts</label>
+        <div class="prop-row"><label id="lbl-sh-count" for="sh-count" data-i18n="shorts.count"> Number of shorts</label>
           <input type="range" id="sh-count" min="1" max="10" step="1" value="3">
           <span id="sh-count-val" class="unit wide">3</span>
         </div>
-        <div class="prop-row"><label data-i18n="shorts.target"> Target length</label>
+        <div class="prop-row"><label id="lbl-sh-target" for="sh-target" data-i18n="shorts.target"> Target length</label>
           <input type="range" id="sh-target" min="15" max="90" step="1" value="50">
           <span id="sh-target-val" class="unit wide">50s</span>
         </div>
-        <div id="sh-status" class="export-summary" data-i18n="shorts.status">Scoring your best moments…</div>
+        <div id="sh-status" class="export-summary" aria-live="polite" data-i18n="shorts.status">Scoring your best moments…</div>
         <div id="sh-list" class="mg-list"></div>
       </div>
       <div class="sh-right">
@@ -860,7 +860,7 @@
           <div id="cd-styles" class="style-row"></div>
         </div>
         <label class="chk"><input type="checkbox" id="cd-insert" checked> <span data-i18n="card.insert">Insert on the timeline at the playhead</span></label>
-        <div class="prop-row"><label data-i18n="card.length">Length</label><input type="number" id="cd-length" min="0.5" max="30" step="0.5" value="3"><span class="unit">s</span></div>
+        <div class="prop-row"><label id="lbl-cd-length" for="cd-length" data-i18n="card.length">Length</label><input type="number" id="cd-length" min="0.5" max="30" step="0.5" value="3"><span class="unit">s</span></div>
       </div>
       <div class="card-right">
         <canvas id="cd-preview" width="270" height="480"></canvas>
@@ -896,7 +896,7 @@
         <div class="fld wide"><span data-i18n="templates.palette">Brand palette</span>
           <div id="tpl-palettes" class="style-row"></div>
         </div>
-        <div class="prop-row"><label data-i18n="templates.duration">Duration</label>
+        <div class="prop-row"><label id="lbl-tpl-duration" for="tpl-duration" data-i18n="templates.duration">Duration</label>
           <input type="range" id="tpl-duration" min="0.5" max="15" step="0.5" value="3">
           <span id="tpl-duration-val" class="unit">3.0s</span>
         </div>
@@ -930,12 +930,12 @@
       <div class="mc-right">
         <div class="export-targets-head" data-i18n="multicam.new">New group</div>
         <p class="mg-hint" data-i18n-html="multicam.newhint">Select <b>2 or more video clips</b> on the timeline — marquee-drag or Ctrl+click. They become the group's camera angles in timeline order; each clip can belong to at most one group.</p>
-        <div id="mc-selection" class="export-summary">No video clips selected.</div>
+        <div id="mc-selection" class="export-summary" aria-live="polite">No video clips selected.</div>
         <label class="fld wide"><span data-i18n="multicam.groupname">Group name</span>
           <input type="text" id="mc-name" maxlength="120" data-i18n-ph="multicam.groupname.ph" placeholder="Multicam 1">
         </label>
         <button id="mc-create" class="tbtn accent big" style="width:100%" disabled data-i18n="multicam.create">🎥 Create group from selection</button>
-        <div id="mc-status" class="export-summary hidden"></div>
+        <div id="mc-status" class="export-summary hidden" aria-live="polite"></div>
       </div>
     </div>
     <div class="modal-actions">
@@ -1026,7 +1026,7 @@
       </div>
       <div class="rv-right">
         <div class="export-targets-head"><span data-i18n="review.pins">Pins</span> <span id="rv-count-pill" class="rv-count-pill"></span></div>
-        <div id="rv-list" class="rv-list"></div>
+        <div id="rv-list" class="rv-list" role="list"></div>
         <div id="rv-empty" class="export-hint hidden" data-i18n-html="review.empty">No review comments yet. <b>The workflow:</b> play to a moment a reviewer flagged (or import their <b>novacut-review JSON</b>), type the feedback and <b>Add pin at playhead</b> — then <b>Export annotated frame</b> per pin or one <b>contact sheet</b> for the whole set. Everything stays local.</div>
       </div>
     </div>
@@ -1109,16 +1109,17 @@
       <button id="tour-skip" class="mini pill" aria-label="Skip the guided tour">Skip</button>
       <span class="tb-spacer"></span>
       <button id="tour-back" class="mini pill" aria-label="Previous tour step">Back</button>
-      <button id="tour-next" class="tbtn accent" aria-label="Next tour step">Next</button>
+      <button id="tour-next" class="tbtn accent" data-autofocus aria-label="Next tour step">Next</button>
     </div>
   </div>
 </div>
 
 <!-- context menu -->
-<div id="ctxmenu" class="hidden"></div>
+<div id="ctxmenu" class="hidden" role="menu"></div>
 
-<!-- toasts -->
-<div id="toast-wrap"></div>
+<!-- toasts: a polite live region - every toast() append is announced without
+     stealing focus (S19-B a11y round 2) -->
+<div id="toast-wrap" role="status" aria-live="polite"></div>
 
 <script type="module" src="js/app.js"></script>
 </body>

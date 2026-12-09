@@ -234,6 +234,22 @@ Create your first promo in six steps:
 | `Ctrl` / `Alt` + Wheel | Zoom timeline at cursor |
 | `Ctrl+0` | Zoom timeline to fit |
 | `Ctrl+Shift+W` | Start screen |
+| `Tab` | Move focus through every control (toolbar, media bin, dialogs) |
+| `Enter` / `Space` | On a focused media bin item: add at playhead / select |
+| `Esc` | Close any dialog, menu or the start screen |
+
+---
+
+## Accessibility
+
+NovaCut Studio is built for keyboard-first editing, with an accessibility pass (S8) and a round-2 pass (S19-B):
+
+- **Keyboard-only editing** — every toolbar button is a native `<button>` (Enter/Space activate), the core loop has shortcuts (import `Ctrl+I`, split `Ctrl+K`, trim via the Inspector's Start/Duration fields, props in the Inspector, export `Ctrl+E`), the media bin is Tab-discoverable (**Enter** adds at the playhead, **Space** selects), rating stars and tag/keyword chips are real buttons, and every dialog manages focus: focus moves in on open, `Tab` is trapped while open, `Esc` closes and focus returns where it came from. Context-menu items are keyboard-operable when open (↑/↓ + Home/End + Enter/Space, `Esc` closes).
+- **Screen readers** — toasts announce through a polite `aria-live` region without stealing focus; async status lines (Auto Cut / Scene cuts / Shorts scoring / Disk scan / Versions / multicam sync) announce as they update; lists (media bin, smart albums, disk report, project versions, review pins) carry list semantics; icon-only buttons carry translated `aria-label`s; sliders and inputs are label-wired (`for=`/`aria-labelledby`); the UI language drives `<html lang>`.
+- **High-contrast theme** — the UI rides a semantic token set (`--nc-bg/--nc-surface/--nc-text/--nc-accent/--nc-border/…`); when the OS asks for more contrast (`prefers-contrast: more`) the app switches to a high-contrast palette: body text **17.8:1** on the page background (WCAG AAA), secondary text ≥ 9:1, solid (gradient-free) accent buttons, a solid near-black focus ring, and the decorative sparkle pattern removed.
+- **Reduced motion** — `prefers-reduced-motion: reduce` collapses every animation and transition (verified across the S13–S18 surfaces, which reuse the shared keyframes) and skips the DOM confetti entirely.
+- **Theme stance** — NovaCut ships one deliberate light “Sugar Studio” theme; there is **no automatic dark inversion** (a dark pastel re-tune is its own sprint, not a half-shipped toggle) and `color-scheme: light` keeps form controls pinned to the light theme on dark-mode systems.
+- **Languages** — EN + zh-CN with a toolbar locale switcher; every extracted surface, accessible name included, re-renders in the active language.
 
 ---
 
@@ -248,7 +264,7 @@ Create your first promo in six steps:
 
 ## Right-Click Menus
 
-Context menus in NovaCut Studio put the most common editing actions one click away. What appears depends on what you right-click:
+Context menus in NovaCut Studio put the most common editing actions one click away. What appears depends on what you right-click. Menus are also keyboard-operable once open (↑/↓ to move, Home/End to jump, Enter/Space to run, `Esc` to close), and most actions have a shortcut or panel equivalent listed in **Shortcuts & tips** (`F1`):
 
 ### Clips
 - **Split at Playhead** — cut the clip at the current playhead position

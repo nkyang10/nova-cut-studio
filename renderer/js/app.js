@@ -230,6 +230,14 @@ function renderMediaBin() {
     const item = document.createElement('div');
     item.className = 'media-item' + (mediaSelection.has(m.id) ? ' selected' : '');
     item.draggable = true;
+    // S19-B a11y: keyboard-discoverable + operable rows. Enter = the dblclick
+    // action (add at playhead), Space = the click action (select). data-mid
+    // lets re-renders hand focus back to the same row.
+    item.dataset.mid = m.id;
+    item.tabIndex = 0;
+    item.setAttribute('role', 'listitem');
+    item.setAttribute('aria-label',
+      `${m.name}, ${m.kind === 'image' ? 'Still image' : fmtDur(m.duration)} - ${t('media.item.keys.aria')}`);
     item.title = `${m.name}\n${m.path}\nDrag to the timeline · double-click to add at the playhead\nClick to select · Ctrl+click adds · hover for tags ★ rating keywords`;
     // top row: thumb + name/dur + badge + stars (the original layout + stars)
     const top = document.createElement('div');
@@ -272,10 +280,9 @@ function renderMediaBin() {
     });
     // click-to-select (the timeline's model): plain click selects only this
     // media (clicking the sole selection clears it), Ctrl/Meta/Shift adds or
-    // toggles. Detail >= 2 belongs to the dblclick handler.
-    item.addEventListener('click', (e) => {
-      if (e.detail >= 2) return;
-      const additive = e.ctrlKey || e.metaKey || e.shiftKey;
+    // toggles. Detail >= 2 belongs to the dblclick handler. S19-B: the same
+    // logic backs the Space key, so keyboard and mouse behave identically.
+    const clickSelect = (additive) => {
       if (additive) {
         if (mediaSelection.has(m.id)) mediaSelection.delete(m.id);
         else mediaSelection.add(m.id);
@@ -286,6 +293,26 @@ function renderMediaBin() {
         mediaSelection.add(m.id);
       }
       renderMediaBin();
+    };
+    item.addEventListener('click', (e) => {
+      if (e.detail >= 2) return;
+      clickSelect(e.ctrlKey || e.metaKey || e.shiftKey);
+    });
+    // S19-B a11y: Enter adds at the playhead (the dblclick action), Space
+    // selects (the click action). stopPropagation keeps the global wireKeys
+    // shortcuts (Space = play/pause) from double-firing on the row.
+    item.addEventListener('keydown', (e) => {
+      if (e.target !== item) return; // nested controls (stars, chips) own their keys
+      if (e.key === 'Enter') {
+        e.preventDefault(); e.stopPropagation();
+        addMediaAtPlayhead(m);
+      } else if (e.key === ' ') {
+        e.preventDefault(); e.stopPropagation();
+        clickSelect(e.ctrlKey || e.metaKey || e.shiftKey);
+        // dataset scan (not a selector): media ids come from project files
+        const again = [...list.children].find(el => el.dataset && el.dataset.mid === m.id);
+        if (again) again.focus();
+      }
     });
     item.addEventListener('dblclick', () => addMediaAtPlayhead(m));
     item.addEventListener('contextmenu', (e) => {
@@ -321,21 +348,33 @@ function renderMediaBin() {
 }
 
 // The star rating widget: 5 stars, click to set, click the current rating to
-// clear (setMediaRating(null) is the canonical unrated shape).
+// clear (setMediaRating(null) is the canonical unrated shape). S19-B a11y:
+// real <button>s (keyboard + screen-reader reachable) styled as glyphs; the
+// group carries the rating label, each star its own "rate N" name.
 function renderMediaStars(m) {
   const wrap = document.createElement('span');
   wrap.className = 'media-stars';
+  wrap.setAttribute('role', 'group');
+  wrap.setAttribute('aria-label', t('media.rating.aria'));
   wrap.title = 'Click a star to rate · click the current rating to clear';
   const rating = clampMediaRating(m.rating); // null when unrated/junk
   for (let i = 1; i <= 5; i++) {
-    const s = document.createElement('span');
+    const s = document.createElement('button');
+    s.type = 'button';
     s.className = 'media-star' + (rating !== null && i <= rating ? ' on' : '');
     s.textContent = '★';
+    s.setAttribute('aria-label', t('media.star.aria', { n: i }));
     s.addEventListener('click', (e) => {
       e.stopPropagation(); // never toggles the selection
       const cur = clampMediaRating(m.rating);
       if (setMediaRating(m.id, cur === i ? null : i)) {
         renderMediaBin();
+        // hand focus back to the same star after the re-render (dataset scan:
+        // media ids come from project files, never a selector)
+        const host = $('media-list');
+        const againItem = host && [...host.children].find(el => el.dataset && el.dataset.mid === m.id);
+        const againStar = againItem && againItem.querySelectorAll('.media-star')[i - 1];
+        if (againStar) againStar.focus();
       }
     });
     wrap.appendChild(s);
@@ -3913,6 +3952,7 @@ function renderSaResults() {
   for (const m of media.slice(0, SA_PREVIEW_MAX)) {
     const row = document.createElement('div');
     row.className = 'sa-row';
+    row.setAttribute('role', 'listitem'); // S19-B: #sa-results is role="list"
     row.draggable = true;
     row.addEventListener('dragstart', (e) => {
       e.dataTransfer.setData('text/novacut-media', m.id);
@@ -3981,6 +4021,7 @@ function renderSmartAlbumList() {
   for (const a of albums) {
     const row = document.createElement('div');
     row.className = 'sa-row' + (a.id === activeAlbumId ? ' active' : '');
+    row.setAttribute('role', 'listitem'); // S19-B: #sa-albums is role="list"
     const info = document.createElement('div');
     info.className = 'sa-row-info';
     const line1 = document.createElement('span');
@@ -4137,6 +4178,9 @@ function renderDiskReport() {
   table.textContent = '';
   const head = document.createElement('div');
   head.className = 'dk-row dk-head';
+  // S19-B: the column header is visual scaffolding - screen readers get a
+  // composed aria-label per data row instead (below).
+  head.setAttribute('aria-hidden', 'true');
   for (const [cls, label] of [
     ['dk-c-name', 'Media'], ['dk-c-size', 'Size'], ['dk-c-used', 'On timeline'],
     ['dk-c-clips', 'Clips'], ['dk-c-act', '']
@@ -4159,6 +4203,11 @@ function renderDiskReport() {
   for (const r of rows) {
     const row = document.createElement('div');
     row.className = 'dk-row';
+    row.setAttribute('role', 'listitem'); // S19-B: #dk-table is role="list"
+    // one-line summary of the grid cells for screen readers (existing literals)
+    row.setAttribute('aria-label',
+      `${r.name}, ${r.sizeBytes === null ? 'missing' : formatBytes(r.sizeBytes)}, ` +
+      `${r.usedByClips ? 'on timeline' : 'orphan'}, ${r.clipCount} clip${r.clipCount === 1 ? '' : 's'}`);
     const name = document.createElement('span');
     name.className = 'dk-c-name';
     name.textContent = r.name;
@@ -4325,6 +4374,7 @@ async function renderVersions() {
     for (const s of snaps) {
       const row = document.createElement('div');
       row.className = 'vs-row';
+      row.setAttribute('role', 'listitem'); // S19-B: #vs-list is role="list"
       const info = document.createElement('div');
       info.className = 'vs-row-info';
       const line1 = document.createElement('span');
@@ -5653,6 +5703,7 @@ function renderReviewList() {
   for (const c of comments) {
     const row = document.createElement('div');
     row.className = 'rv-row' + (near.has(c.id) ? ' active' : '');
+    row.setAttribute('role', 'listitem'); // S19-B: #rv-list is role="list"
     const head = document.createElement('div');
     head.className = 'rv-row-head';
     const time = document.createElement('span');
@@ -6724,7 +6775,9 @@ function openHelp() {
       [t('help.row.fit'), 'F'],
       [t('help.row.selectall'), 'Ctrl + A'],
       [t('help.row.zoom'), 'Ctrl + wheel'],
-      [t('help.row.zoomfit'), 'Ctrl + 0']
+      [t('help.row.zoomfit'), 'Ctrl + 0'],
+      // S19-B: dialogs and menus close with Esc (focus returns where it was)
+      [t('help.row.escdialog'), 'Esc']
     ]],
     [t('help.group.creator'), [
       [t('help.row.card'), 'Ctrl + T'],
@@ -6753,6 +6806,8 @@ function openHelp() {
     [t('help.group.media'), [
       [t('help.row.tags'), t('help.row.tags.keys')],
       [t('help.row.bulk'), t('help.row.bulk.keys')],
+      // S19-B: the media bin is keyboard-discoverable (Tab) and operable
+      [t('help.row.mediakeys'), t('help.row.mediakeys.keys')],
       [t('help.row.relink'), t('help.row.relink.keys')],
       [t('help.row.broll'), t('help.row.broll.keys')]
     ]],
@@ -6844,6 +6899,14 @@ function wireKeys() {
       return;
     }
     if (isTyping(e)) return;
+    // S19-B a11y: Space/Enter belong to the focused control - a native
+    // button/link/menuitem activation must not double-fire a global shortcut
+    // on top of it. (Text-like inputs are already excluded by isTyping;
+    // checkbox/range inputs are <input> too.)
+    const actTag = (e.target.tagName || '').toLowerCase();
+    const actRole = e.target.getAttribute ? e.target.getAttribute('role') : null;
+    if ((actTag === 'button' || actTag === 'a' || actTag === 'summary' || actRole === 'menuitem')
+        && (e.key === ' ' || e.key === 'Enter')) return;
     const mod = e.ctrlKey || e.metaKey;
 
     if (e.key === 'F1' || (e.key === '?' && !mod)) { e.preventDefault(); openHelp(); return; }
@@ -6957,6 +7020,160 @@ function wireTime() {
   update();
 }
 
+// ---------- modal focus management (Sprint 19B a11y round 2) ----------
+// Every dialog/overlay toggles its .hidden class from ~20 call sites. Rather
+// than wiring each open/close pair, ONE MutationObserver watches the class
+// attribute of every .modal/.overlay/#tour root: on open it records the
+// element that had focus and moves focus into the dialog (an explicit
+// [data-autofocus] target wins, else the first focusable control); on close
+// it restores focus (the recorded element when still visible, else the
+// next-open dialog, else the Import button). While any dialog is open, Tab is
+// trapped inside the TOPMOST one. Esc already closes everything (wireKeys +
+// wireWelcome); this manager handles the focus side of that sweep.
+const FOCUSABLE_SELECTOR = 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+const MODAL_ROOT_SELECTOR = '.modal, .overlay, #tour';
+const modalFocusStack = []; // { root, restoreTo } - innermost dialog last
+
+function focusablesIn(root) {
+  return [...root.querySelectorAll(FOCUSABLE_SELECTOR)]
+    .filter(el => el.getClientRects().length > 0);
+}
+
+function focusModalRoot(root) {
+  if (!root || root.classList.contains('hidden')) return;
+  const box = root.querySelector('.modal-box, .welcome-card, .tour-card') || root;
+  let target = box.querySelector('[data-autofocus]');
+  // the explicit target may itself be hidden (e.g. the bulk input in rate
+  // mode) - fall through to the first visible control then
+  if (target && !target.getClientRects().length) target = null;
+  if (!target) {
+    const els = focusablesIn(box);
+    target = els.length ? els[0] : box;
+  }
+  if (target === box && !box.hasAttribute('tabindex')) box.setAttribute('tabindex', '-1');
+  try { target.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
+}
+
+function restoreModalFocus(entry) {
+  // 1. the element that had focus when the dialog opened (still visible?),
+  // 2. else the first control of the next-open dialog, 3. else a sane anchor.
+  let target = null;
+  if (entry.restoreTo && entry.restoreTo.isConnected && entry.restoreTo.getClientRects().length) target = entry.restoreTo;
+  if (!target) {
+    for (let i = modalFocusStack.length - 1; i >= 0 && !target; i--) {
+      const els = focusablesIn(modalFocusStack[i].root);
+      if (els.length) target = els[0];
+    }
+  }
+  if (!target) target = $('btn-import') || document.body;
+  try { target.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+}
+
+function wireModalFocus() {
+  const mo = new MutationObserver((records) => {
+    for (const rec of records) {
+      const el = rec.target;
+      if (!el.matches(MODAL_ROOT_SELECTOR)) continue;
+      const idx = modalFocusStack.findIndex(x => x.root === el);
+      if (el.classList.contains('hidden')) {
+        if (idx >= 0) {
+          const [entry] = modalFocusStack.splice(idx, 1);
+          restoreModalFocus(entry);
+        }
+      } else if (idx < 0) {
+        const active = document.activeElement;
+        modalFocusStack.push({
+          root: el,
+          restoreTo: (active && active !== document.body && active.isConnected) ? active : null
+        });
+        // next frame: layout has settled and the popIn animation started
+        requestAnimationFrame(() => focusModalRoot(el));
+      }
+    }
+  });
+  for (const el of document.querySelectorAll(MODAL_ROOT_SELECTOR)) {
+    mo.observe(el, { attributes: true, attributeFilter: ['class'] });
+  }
+  // Roots that are ALREADY visible when wiring join the stack as if they had
+  // just opened: the start screen (#welcome) ships visible and boot() calls
+  // openWelcome() after this runs, so the class never changes on first open.
+  for (const el of document.querySelectorAll(MODAL_ROOT_SELECTOR)) {
+    if (el.classList.contains('hidden')) continue;
+    const active = document.activeElement;
+    modalFocusStack.push({
+      root: el,
+      restoreTo: (active && active !== document.body && active.isConnected) ? active : null
+    });
+    requestAnimationFrame(() => focusModalRoot(el));
+  }
+  // Tab trap: keep focus inside the topmost open dialog.
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab' || !modalFocusStack.length) return;
+    const top = modalFocusStack[modalFocusStack.length - 1];
+    if (!top.root.isConnected || top.root.classList.contains('hidden')) return;
+    const els = focusablesIn(top.root);
+    if (!els.length) { e.preventDefault(); return; }
+    const active = document.activeElement;
+    const inside = top.root.contains(active);
+    if (e.shiftKey) {
+      if (!inside || active === els[0]) { e.preventDefault(); els[els.length - 1].focus(); }
+    } else {
+      if (!inside || active === els[els.length - 1]) { e.preventDefault(); els[0].focus(); }
+    }
+  }, true);
+}
+
+// ---------- context-menu keyboard access (Sprint 19B a11y round 2) ----------
+// renderCtxMenu() (timeline.js - out of S19-B scope) builds plain divs.
+// Instead of editing it, app.js upgrades every freshly rendered menu:
+// role=menuitem + tabindex on the items (the root carries role=menu from
+// index.html), Arrow/Home/End navigation, Enter/Space activation. Menus open
+// on right-click (pointer modality), so focusing the first item is quiet -
+// the :focus-visible ring only appears for keyboard input. Esc already hides
+// the menu (wireKeys). Every menu-only action also has a documented route in
+// the S19-B audit table (shortcut / panel equivalent / Help row).
+function upgradeCtxMenu(menu) {
+  const items = [...menu.querySelectorAll('.ctx-item')];
+  for (const it of items) {
+    it.setAttribute('role', 'menuitem');
+    it.tabIndex = 0;
+  }
+  return items;
+}
+
+function wireCtxMenu() {
+  const menu = $('ctxmenu');
+  if (!menu) return;
+  menu.addEventListener('keydown', (e) => {
+    const items = [...menu.querySelectorAll('.ctx-item')];
+    if (!items.length) return;
+    const cur = items.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); e.stopPropagation();
+      const d = e.key === 'ArrowDown' ? 1 : -1;
+      const next = cur < 0 ? (d > 0 ? 0 : items.length - 1) : (cur + d + items.length) % items.length;
+      items[next].focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault(); e.stopPropagation(); items[0].focus();
+    } else if (e.key === 'End') {
+      e.preventDefault(); e.stopPropagation(); items[items.length - 1].focus();
+    } else if ((e.key === 'Enter' || e.key === ' ') && cur >= 0) {
+      e.preventDefault(); e.stopPropagation();
+      items[cur].click();
+    }
+  });
+  // upgrade + quiet first-item focus whenever a menu renders/opens
+  new MutationObserver((records) => {
+    for (const rec of records) {
+      if (rec.target.classList.contains('hidden')) continue;
+      const items = upgradeCtxMenu(rec.target);
+      if (items.length && !rec.target.contains(document.activeElement)) {
+        try { items[0].focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+      }
+    }
+  }).observe(menu, { attributes: true, attributeFilter: ['class'], childList: true });
+}
+
 // ---------- boot ----------
 async function boot() {
   newProject();
@@ -7002,6 +7219,8 @@ async function boot() {
   wireWelcome();
   wireTour();
   wireKeys();
+  wireModalFocus(); // S19-B: dialog focus on open / trap / restore
+  wireCtxMenu();    // S19-B: keyboard-operable context-menu items
   wireMenus();
   wireTime();
   wireLocale();   // Sprint 19A: EN/中文 switcher + data-i18n walker

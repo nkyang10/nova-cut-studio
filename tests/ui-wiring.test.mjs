@@ -130,3 +130,119 @@ test('assets referenced by the UI are shipped in renderer/assets', () => {
     assert.ok(fs.existsSync(nodePath.join(ROOT, 'renderer', 'assets', 'fonts', font)), 'missing font ' + font);
   }
 });
+
+// =====================================================================
+// Sprint 19B (task-44) - A11y round 2 + theming. Same hermetic, static
+// DOM-assert pattern as the S8 block above: read the shipped files, assert
+// the a11y contract holds. Nothing here launches Electron.
+// =====================================================================
+const css = read('renderer/css/style.css');
+
+test('S19-B: toasts announce through a polite aria-live region', () => {
+  const m = html.match(/<div id="toast-wrap"([^>]*)>/);
+  assert.ok(m, '#toast-wrap missing');
+  assert.match(m[1], /role="status"/, 'toast wrap needs role="status"');
+  assert.match(m[1], /aria-live="polite"/, 'toast wrap needs aria-live="polite" (announce without stealing focus)');
+});
+
+test('S19-B: semantic theme token set is defined and re-pointed for high contrast', () => {
+  // the pragmatic --nc-* subset the theming sprint documents
+  for (const tok of ['--nc-bg', '--nc-surface', '--nc-panel', '--nc-text', '--nc-text-soft',
+    '--nc-text-muted', '--nc-accent', '--nc-accent-deep', '--nc-on-accent', '--nc-border',
+    '--nc-border-strong', '--nc-danger', '--nc-focus', '--nc-focus-ring', '--nc-scrim']) {
+    assert.ok(css.includes(tok + ':'), 'token ' + tok + ' not defined');
+  }
+  // prefers-contrast: more re-points the core tokens at the high-contrast set
+  const hc = css.match(/@media \(prefers-contrast: more\) \{([\s\S]*?)\n\}/);
+  assert.ok(hc, 'no prefers-contrast: more block');
+  for (const tok of ['--nc-bg', '--nc-text', '--nc-accent', '--nc-border', '--nc-focus']) {
+    assert.ok(hc[1].includes(tok + ':'), 'high-contrast block must re-define ' + tok);
+  }
+  // the light-theme stance: color-scheme pins UA controls to light
+  assert.match(css, /color-scheme: light/, 'missing color-scheme: light stance');
+});
+
+test('S19-B: focus-visible rings cover every interactive control class (S8 rule + S19-B surfaces)', () => {
+  assert.match(css, /:where\(button, select, input, textarea, \[tabindex\]\):focus-visible/,
+    'the generic focus ring must cover buttons/inputs/[tabindex] (media items + ctx items are tabindex surfaces)');
+  assert.match(css, /\.tbtn:focus-visible/, '.tbtn ring missing');
+  assert.match(css, /--nc-focus\b/, 'focus ring should ride the --nc-focus token so high contrast can re-point it');
+  // S19-B made these focusable - they need hover-style focus highlights too
+  assert.match(css, /\.media-item:focus-visible/, '.media-item focus highlight missing');
+  assert.match(css, /\.ctx-item:focus-visible/, '.ctx-item focus highlight missing');
+});
+
+test('S19-B: modal focus management is wired (open/trap/restore + Esc)', () => {
+  assert.match(appJs, /function wireModalFocus\(\)/, 'wireModalFocus missing');
+  assert.match(appJs, /MODAL_ROOT_SELECTOR = '\.modal, \.overlay, #tour'/, 'modal roots must cover modals, the welcome overlay and the tour');
+  assert.match(appJs, /e\.key !== 'Tab'/, 'Tab trap missing');
+  assert.match(appJs, /function restoreModalFocus\(/, 'focus restore missing');
+  assert.match(appJs, /wireModalFocus\(\);/, 'boot must call wireModalFocus');
+  // explicit autofocus targets for the dialogs that know better than "first control"
+  for (const id of ['bulk-input', 'welcome-start', 'tour-next']) {
+    const m = html.match(new RegExp('<[^>]*id="' + id + '"[^>]*>'));
+    assert.ok(m && /data-autofocus/.test(m[0]), '#' + id + ' should carry data-autofocus');
+  }
+});
+
+test('S19-B: context-menu items are keyboard-operable', () => {
+  assert.match(html, /<div id="ctxmenu"[^>]*role="menu"/, '#ctxmenu needs role="menu"');
+  assert.match(appJs, /function upgradeCtxMenu\(/, 'ctx menu upgrade missing');
+  assert.match(appJs, /it\.setAttribute\('role', 'menuitem'\)/, 'ctx items need role="menuitem"');
+  assert.match(appJs, /e\.key === 'ArrowDown'/, 'ctx menu arrow navigation missing');
+  assert.match(appJs, /wireCtxMenu\(\);/, 'boot must call wireCtxMenu');
+});
+
+test('S19-B: media bin is keyboard-discoverable and operable', () => {
+  assert.match(html, /<div id="media-list" role="list">/, '#media-list needs role="list"');
+  assert.match(appJs, /item\.tabIndex = 0/, 'media items must be focusable');
+  assert.match(appJs, /item\.setAttribute\('role', 'listitem'\)/, 'media items need role="listitem"');
+  assert.match(appJs, /media\.item\.keys\.aria/, 'media item keyboard hint must route through t()');
+  // Enter = add at playhead, Space = select (the click action), with focus handed back
+  assert.match(appJs, /if \(e\.key === 'Enter'\) \{[\s\S]{0,120}addMediaAtPlayhead\(m\)/, 'Enter must add at the playhead');
+  assert.match(appJs, /if \(again\) again\.focus\(\);/, 'Space re-render must hand focus back');
+});
+
+test('S19-B: S13-S18 list surfaces carry list semantics', () => {
+  for (const id of ['sa-results', 'sa-albums', 'dk-table', 'vs-list', 'rv-list']) {
+    const m = html.match(new RegExp('<div id="' + id + '"([^>]*)>'));
+    assert.ok(m && /role="list"/.test(m[1]), '#' + id + ' needs role="list"');
+  }
+  const listitems = (appJs.match(/setAttribute\('role', 'listitem'\)/g) || []).length;
+  assert.ok(listitems >= 5, `expected listitem roles on the album/disk/versions/review/media rows, got ${listitems}`);
+  // the disk-report column header is visual scaffolding; rows carry composed aria-labels
+  assert.match(appJs, /head\.setAttribute\('aria-hidden', 'true'\)/, 'dk head should be aria-hidden');
+  assert.match(appJs, /row\.setAttribute\('aria-label',[\s\S]{0,80}r\.name/, 'dk rows need a composed aria-label');
+});
+
+test('S19-B: async status lines are polite live regions', () => {
+  const live = (html.match(/id="(ac-status|sc-status|sh-status|dk-status|vs-status|sa-count|mc-status|mc-selection)"[^>]*aria-live="polite"|aria-live="polite"[^>]*id="(ac-status|sc-status|sh-status|dk-status|vs-status|sa-count|mc-status|mc-selection)"/g) || []).length;
+  assert.ok(live >= 6, `expected polite live regions on the async status nodes, got ${live}`);
+});
+
+test('S19-B: slider/input labels are wired (for= pairs across modals + inspector)', () => {
+  for (const pair of [
+    ['lbl-mg-shot', 'mg-shot'], ['lbl-ac-threshold', 'ac-threshold'], ['lbl-sc-media', 'sc-media'],
+    ['lbl-sh-count', 'sh-count'], ['lbl-tpl-duration', 'tpl-duration'], ['lbl-exp-format', 'exp-format'],
+    ['lbl-prop-start', 'prop-start'], ['lbl-prop-opacity', 'prop-opacity'], ['lbl-prop-trans-duration', 'prop-trans-duration']
+  ]) {
+    assert.ok(html.includes(`id="${pair[0]}" for="${pair[1]}"`), `label ${pair[0]} must be wired for="${pair[1]}"`);
+  }
+  // the W × H pair shares one label via aria-labelledby (two inputs, one name)
+  assert.ok((html.match(/aria-labelledby="lbl-exp-custom"/g) || []).length === 2,
+    'both custom-resolution inputs must reference the shared W × H label');
+});
+
+test('S19-B: reduced motion round 2 - S8 universal kill still stands, JS confetti still gated', () => {
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?\*, \*::before, \*::after \{[\s\S]*?animation-duration: \.01ms !important;/,
+    'the universal reduced-motion collapse must survive the S13-S18 additions');
+  assert.match(appJs, /if \(!host \|\| prefersReducedMotion\(\)\) return;/, 'confetti() must stay gated on prefers-reduced-motion');
+});
+
+test('S19-B: global shortcuts never double-fire on a focused button (S19-B Space/Enter guard)', () => {
+  // wireKeys must skip Space/Enter when the event target is a native control
+  // (button/link/menuitem) - otherwise activating a focused toolbar button
+  // also toggles playback / splits, etc.
+  assert.match(appJs, /actTag === 'button'[\s\S]{0,160}e\.key === ' ' \|\| e\.key === 'Enter'/,
+    'the interactive-target guard is missing from wireKeys');
+});
