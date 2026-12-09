@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.9.0 — the performance & scale release (sprints 85–92, phase 11)
+
+NovaCut Studio v2.9.0 hardens the editor for the projects its buyers actually run: hundreds of clips, 4K sources, and long sessions. Six engines (scale model, preview-cache policy, memory hygiene, startup ledger, proxy policy, virtual-lane math) and six surfaces ship on top — every performance claim MEASURED on the real machine (the perf-probe scale ladder, live paint samples, real-render proxy batches), every optimization additive with the legacy path byte-stable below its pinned threshold. The scale story is now a coherent flow: 🩺 diagnose (scale/memory/startup sections) → ⚡ cache → 💧 proxy → lane virtualization at 10k clips.
+
+### 📈 Sprint 85 — Large-Project Hardening & Scale Benchmarks
+- The health dialog grows a scale section: the live project's clip/track/cue counts, the LOD tier, budget predicates (paint/frame always; startup/save opt-in), and tier-boundary predictions — all composed through the new scale model and labeled model predictions, never measurements. The scale model itself is calibrated to `docs/PERF.md` anchors (paint crossings at 850/2040/5100 visible clips, IEEE-exact) with a 495-combination LOD parity matrix against the live timeline helper, and a deterministic xorshift32 synthetic-project generator proven through the real validate.js pipeline. `tools/perf-probe.mjs --ladder` measures 100/500/1000/2000/5000-clip rungs into `docs/PERF.md` (tier parity 100/100; divergence recorded as data, not failure).
+
+### ⚡ Sprint 86 — Incremental Preview Rendering
+- A preview-cache surface (⚡ Studio card: strict toggle, MiB budget, live hit-rate stats, clear) on the new zero-import LRU policy engine: source-time frame quanta, per-edit-kind invalidation planning (composite/clip/media/project-format scopes; audio and overlay edits documented no-ops), deterministic reducer eviction, and a strict disabled pass-through. The executor wiring in preview.js is additive: a gate-before-decode hit blit over an offscreen un-alpha'd layer (time-varying alpha stays per-frame math), keyframed/blur-fill clips excluded, and the cache-off path pinned byte-stable. Smoke: 93.4% hit rate on real paint traffic, usedBytes exactly matching the engine's RGBA calibration.
+
+### 🧠 Sprint 87 — Memory Hygiene
+- The health dialog grows a memory section: measured undo-stack bytes vs the 288 MB cap (the S51 incident's projection calibrated to its real 4.753 MB/entry fixture), undo-depth guidance (safe depth at the current project size), four pressure signals (autosave payload, libraries, word-timings volume, artifacts) with honest estimated-vs-measured labels — and trim actions only behind an explicit in-app confirm, verified through real undos. Two additive store APIs (`getHistoryStats`/`trimHistoryTo`) keep the mutation/history discipline intact.
+
+### 🚀 Sprint 88 — Startup Time
+- Five boot deferrals applied (library restore with per-load re-render, card wiring split with the welcome path staying eager, queue restore, tour setup, version status) and two skipped with documented reasons (the dialog-build adoption chain, dev-hooks' zero production cost). A 21-phase startup ledger (derived from the real boot sequence with line refs) feeds a health-dialog startup section — phases, budgets, three-band verdict, baseline regression — plus `?dev=1` hooks. Startup measured 607→597 ms against the 553–696 variance band; the `docs/PERF.md` anchor literals were refreshed with the full measured series documented (data refresh, not pin weakening).
+
+### 💧 Sprint 89 — Proxy Automation
+- A 💧 Proxy policy card (sibling to the S8A ⚡ proxies card, whose eager path stays byte-intact): per-source recommendations from the policy engine (N51 resolution-match tiers riding the encoders registry), skip reasons never silent, a target-resolution ladder snapped to the project's edit resolution, thresholds as visible data, and a strict opt-in auto-proxy riding the import hook (coexisting with the S35 eager path through the shared dedupe). 💧 Generate feeds the plan's queue-compatible descriptors to the existing queue, with the pump routing proxy heads to the S8A execution path under S53-B pool semantics. Smoke: a real 601 s/108 MB qualifying import auto-enqueued, rendered, and re-planned as already-proxied.
+
+### 🗺️ Sprint 90 — Extreme-Scale Timeline Virtualization
+- Lane virtualization in the timeline draw path: at ≥2000 clips (the pinned threshold) the engine's windowed culling replaces the full iterate — proven equal to a linear reference scan on a 10k-clip track — while below the threshold the legacy path stays byte-identical. A mini-map strip (drag = direct scroll, click = seek) and `[` / `]` keyboard navigation (outside the remappable roster) make extreme-N editing usable. Smoke on a generated 5000-clip project: paint p50 3.6→2.1 ms, max 8.3→2.5 ms.
+
+### 🧹 Sprint 91 — Polish + Audit (round 8)
+- Trim-confirm focus hand-back on both refresh paths, screen-reader semantics (list roles on the startup/plan/stats rows, `role="img"` on the mini-map canvas), 7 zh-CN de-machine-translation rewrites, help-row terminology unified. Coverage 100% (3430 keys); census bands and hook adjacencies unchanged; the audit table ships as `docs/product/AUDIT-S91.md` (11 fixed / 8 deferred, timeline.js read-only deferrals documented).
+
+### Quality gate
+- `npm test`: **2477/2477** across 66 suites; `tools/export-smoke.mjs` all scenarios rendered (zero warnings); `tools/perf-probe.mjs` pass (startup 604 ms vs the 2500 ms budget; hermetic LOD 12/12) and `--ladder` all five rungs measured into `docs/PERF.md` (post-deferral numbers; virtualization visible at the 2000/5000 rungs).
+- Live-app staged CDP smoke over the six phase-11 surfaces: DOM presence, all session hooks, a cache round-trip (enable/budget/clear), the honest trim refusal, the startup ledger verdict, an empty-library proxy plan, graceful lane degradation, health-dialog section rendering — **zero native dialogs fired, zero page errors**.
+
 ## v2.8.0 — the kinetic-text release (sprints 77–84, phase 10)
 
 NovaCut Studio v2.8.0 makes text a first-class surface. Six engines (kinetic typography, text templates, subtitle styling, text layout, text effects, text presets) and six Studio/Captions-tab cards ship on top of them — every filter shape empirically verified against the bundled FFmpeg 6.1.1 with libass 0.17.0-63 (real renders, pixel measurements, zero-warning libass probes), and the one exporter-touching sprint (S81-B) landed additive-only with legacy byte-identity pinned against a pre-edit snapshot. The text cluster is now a coherent flow: ✨ animate → 🔤 template → 📐 place → ✦ style → 🎨 caption → 🎴 preset.
