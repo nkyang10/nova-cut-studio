@@ -2248,7 +2248,22 @@ export const CATALOGS = {
     'recent.guard.cancel': 'Cancel',
     'recent.guard.close.aria': 'Close',
     'help.row.recent': 'Recent projects — quick switcher in the toolbar and on the start screen',
-    'help.row.recent.keys': '🕘 Toolbar → Recent'
+    'help.row.recent.keys': '🕘 Toolbar → Recent',
+    // Sprint 50 (task-88): media-bin grouping (color-coded collapsible groups)
+    'media.group.aria': 'Group the media list',
+    'media.group.label': 'Group',
+    'media.group.mode.aria': 'Grouping mode',
+    'media.group.mode.none': 'Off',
+    'media.group.mode.kind': 'Kind',
+    'media.group.mode.tag': 'Tag',
+    'media.group.kind.video': 'Video',
+    'media.group.kind.image': 'Images',
+    'media.group.kind.audio': 'Audio',
+    'media.group.kind.other': 'Other',
+    'media.group.untagged': 'Untagged',
+    'media.group.toggle.title': 'Collapse or expand "{label}"',
+    'help.row.mediagroup': 'Media-bin grouping — color-coded collapsible groups by kind or tag',
+    'help.row.mediagroup.keys': 'Media panel → Group ▾'
   },
 
   'zh-CN': {
@@ -4451,7 +4466,22 @@ export const CATALOGS = {
     'recent.guard.cancel': '取消',
     'recent.guard.close.aria': '关闭',
     'help.row.recent': '最近项目 — 工具栏与开始屏幕上的快速切换器',
-    'help.row.recent.keys': '🕘 工具栏 → 最近项目'
+    'help.row.recent.keys': '🕘 工具栏 → 最近项目',
+    // Sprint 50 (task-88)：素材库分组（带颜色的可折叠分组）
+    'media.group.aria': '素材列表分组方式',
+    'media.group.label': '分组',
+    'media.group.mode.aria': '分组方式',
+    'media.group.mode.none': '关闭',
+    'media.group.mode.kind': '按类型',
+    'media.group.mode.tag': '按标签',
+    'media.group.kind.video': '视频',
+    'media.group.kind.image': '图片',
+    'media.group.kind.audio': '音频',
+    'media.group.kind.other': '其他',
+    'media.group.untagged': '未加标签',
+    'media.group.toggle.title': '收起或展开“{label}”',
+    'help.row.mediagroup': '素材库分组 — 按类型或标签着色的可折叠分组',
+    'help.row.mediagroup.keys': '素材面板 → 分组 ▾'
   }
 };
 

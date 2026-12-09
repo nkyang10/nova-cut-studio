@@ -819,3 +819,122 @@ test('S27: projectHealthReport is junk-tolerant, deterministic and pure', () => 
   assert.deepEqual(healthSection(coerced, 'save').value, { projectBytes: 50000 });
   assert.deepEqual(healthSection(coerced, 'timeline').value, { clipCount: 10, tier: 0 });
 });
+
+// ============================================================================
+// Sprint 50 (task-88) media-bin grouping - APPENDED. groupMedia() and the
+// color helpers are pure, so they are tested directly like the rest of the
+// module. The pins enforce the documented contracts: the pinned mode enum,
+// the kind group order, tag membership (multi-tag + untagged bucket), the
+// deterministic palette colors, junk tolerance, determinism and purity.
+// ============================================================================
+
+const groupKeys = (r) => r.groups.map(g => g.key);
+
+test('S50: MEDIA_GROUP_MODES pins the enum; none/junk modes degrade to the flat list', () => {
+  assert.deepEqual([...MO.MEDIA_GROUP_MODES], ['none', 'kind', 'tag']);
+  const flat = MO.groupMedia([med('a', 'a.mp4')], 'none');
+  assert.equal(flat.groups.length, 1);
+  assert.equal(flat.groups[0].key, null); // the GUI renders no header for it
+  assert.equal(flat.groups[0].color, null);
+  assert.deepEqual(flat.groups[0].media.map(m => m.id), ['a']);
+  assert.deepEqual(flat.warnings, []);
+  // an unknown mode warns and degrades to the flat list (a hand-edited
+  // ui-prefs file can never break the panel)
+  const junk = MO.groupMedia([med('a', 'a.mp4')], 'rating');
+  assert.deepEqual(groupKeys(junk), [null]);
+  assert.ok(junk.warnings.some(w => w.includes('not a known group mode')));
+  // undefined/null mode: the GUI default state - flat, silently
+  const quiet = MO.groupMedia([med('a', 'a.mp4')], undefined);
+  assert.deepEqual(groupKeys(quiet), [null]);
+  assert.deepEqual(quiet.warnings, []);
+});
+
+test('S50: kind groups follow the fixed video/image/audio order, unknown kinds and the empty bucket last', () => {
+  const list = [
+    med('v1', 'v1.mp4', { kind: 'video' }),
+    med('i1', 'i1.png', { kind: 'image' }),
+    med('a1', 'a1.mp3', { kind: 'audio' }),
+    med('x1', 'x1.bin', { kind: 'gif' }),   // unknown kind
+    med('j1', 'junk', { kind: '' }),        // empty/unknown-kind bucket
+  ];
+  const r = MO.groupMedia(list, 'kind');
+  // known kinds first in the FIXED order (only the ones present), then the
+  // other non-empty kinds ascending, the '' bucket LAST
+  assert.deepEqual(groupKeys(r), ['video', 'image', 'audio', 'gif', '']);
+  assert.deepEqual(r.groups.map(g => g.media.length), [1, 1, 1, 1, 1]);
+  // the curated kind colors ride the groups
+  const colorOf = (key) => r.groups.find(g => g.key === key).color;
+  assert.equal(colorOf('video'), MO.MEDIA_GROUP_KIND_COLORS.video);
+  assert.equal(colorOf('image'), MO.MEDIA_GROUP_KIND_COLORS.image);
+  assert.equal(colorOf('audio'), MO.MEDIA_GROUP_KIND_COLORS.audio);
+  // unknown + empty buckets take deterministic palette slots
+  assert.ok(MO.MEDIA_GROUP_PALETTE.includes(colorOf('gif')));
+  assert.ok(MO.MEDIA_GROUP_PALETTE.includes(colorOf('')));
+  // kind normalization: case-insensitive ('VIDEO' merges into 'video')
+  const mixed = MO.groupMedia([med('v', 'v.mp4', { kind: 'VIDEO' }), med('v2', 'v2.mp4')], 'kind');
+  assert.deepEqual(groupKeys(mixed), ['video']);
+  assert.equal(mixed.groups[0].media.length, 2);
+});
+
+test('S50: tag groups - multi-tag membership, per-media dedupe, untagged bucket, alphabetical order', () => {
+  const list = [
+    med('a', 'a.mp4', { tags: ['beach', 'drone'] }),
+    med('b', 'b.mp4', { tags: ['Beach'] }),          // case-insensitive merge
+    med('c', 'c.mp4', { tags: ['drone', 'drone'] }), // dedupe WITHIN one media
+    med('d', 'd.mp4'),                               // no tags -> '' bucket
+    med('e', 'e.mp4', { tags: ['', '   '] }),        // tags that normalize empty -> '' bucket
+  ];
+  const r = MO.groupMedia(list, 'tag');
+  // non-empty keys alphabetical, the '' (untagged) bucket LAST
+  assert.deepEqual(groupKeys(r), ['beach', 'drone', '']);
+  const g = (key) => r.groups.find(x => x.key === key);
+  assert.deepEqual(g('beach').media.map(m => m.id), ['a', 'b']);
+  // a multi-tag clip appears in EVERY matching group (documented membership)
+  assert.deepEqual(g('drone').media.map(m => m.id), ['a', 'c']);
+  assert.deepEqual(g('').media.map(m => m.id), ['d', 'e']);
+  // tag groups carry stable palette colors (no curated map)
+  for (const grp of r.groups) assert.ok(MO.MEDIA_GROUP_PALETTE.includes(grp.color));
+  // a library with no usable tags at all: one '' bucket, nothing else
+  const none = MO.groupMedia([med('d', 'd.mp4')], 'tag');
+  assert.deepEqual(groupKeys(none), ['']);
+});
+
+test('S50: colors are deterministic and palette-bound', () => {
+  assert.ok(Array.isArray(MO.MEDIA_GROUP_PALETTE));
+  assert.equal(MO.MEDIA_GROUP_PALETTE.length, 12);
+  for (const key of ['beach', 'drone', 'video', '', 'zzz', '🎬🎬']) {
+    assert.equal(MO.mediaGroupColor(key), MO.mediaGroupColor(key), 'unstable color for ' + key);
+    assert.ok(MO.MEDIA_GROUP_PALETTE.includes(MO.mediaGroupColor(key)), 'off-palette for ' + key);
+  }
+  // junk keys hash deterministically too (null reads as the '' key)
+  assert.equal(MO.mediaGroupColor(null), MO.mediaGroupColor(''));
+  // the curated kind colors are palette members too
+  for (const c of Object.values(MO.MEDIA_GROUP_KIND_COLORS)) {
+    assert.ok(MO.MEDIA_GROUP_PALETTE.includes(c));
+  }
+});
+
+test('S50: groupMedia is junk-tolerant, deterministic and pure', () => {
+  // a non-array mediaList warns and yields NO groups (the repair register)
+  const bad = MO.groupMedia('nope', 'kind');
+  assert.deepEqual(bad.groups, []);
+  assert.ok(bad.warnings.some(w => w.includes('not an array')));
+  // non-object entries are skipped with one summary warning (the
+  // smartAlbumQuery register)
+  const r = MO.groupMedia([med('a', 'a.mp4'), null, 42, 'x'], 'kind');
+  assert.ok(r.warnings.some(w => w.includes('skipped 3')));
+  // determinism: identical inputs -> deep-equal output (twice)
+  const list = [
+    med('a', 'a.mp4', { tags: ['b', 'a'] }),
+    med('b', 'b.mp4', { kind: 'audio' }),
+  ];
+  assert.deepEqual(MO.groupMedia(list, 'tag'), MO.groupMedia(list, 'tag'));
+  assert.deepEqual(MO.groupMedia(list, 'kind'), MO.groupMedia(list, 'kind'));
+  // purity: the inputs are never mutated (strict-mode frozen inputs make any
+  // attempted mutation throw; the deep-equal pins the values regardless)
+  const frozen = Object.freeze(list.map(m => Object.freeze(m)));
+  const before = JSON.stringify(list);
+  MO.groupMedia(frozen, 'tag');
+  MO.groupMedia(frozen, 'kind');
+  assert.equal(JSON.stringify(list), before, 'input objects mutated');
+});

@@ -868,3 +868,139 @@ export function projectHealthReport(project, opts = {}) {
 
   return { sections, warnings };
 }
+
+// ============================================================================
+// Sprint 50 (task-88) media-bin grouping - APPENDED, pure. Research signal
+// N32 (bins/folder organization is everyday media-management pain; Premiere
+// color-coded bins): the media bin's "Group" picker folds the bin into
+// COLOR-CODED COLLAPSIBLE GROUPS - by kind or by tag - each header carrying a
+// color chip, a count badge and a collapse toggle (rendered by app.js).
+// This block is the pure half: the grouping decision + the deterministic
+// color assignment. The module contract holds: pure ESM, dependency-free,
+// junk-tolerant (repairs with warnings instead of throwing), deterministic
+// (same input -> deep-equal output; no Date, no randomness) and it NEVER
+// mutates its inputs (the returned groups are NEW arrays of the SAME media
+// object references).
+// ============================================================================
+
+// The pinned mode enum (the GUI's select values): 'none' is the flat list
+// (the Off option); 'kind' groups by media kind; 'tag' groups by every tag
+// a media carries. MEDIA_GROUP_MODES.includes() is the single validation gate.
+export const MEDIA_GROUP_MODES = Object.freeze(['none', 'kind', 'tag']);
+
+// The kind grouping order (documented): the three known kinds lead in this
+// FIXED order (only the ones present), then any other non-empty kind in
+// ascending order, then the empty/unknown-kind bucket LAST.
+const MEDIA_GROUP_KIND_ORDER = ['video', 'image', 'audio'];
+
+// The 12-color group palette (Premiere-style bins; curated for contrast on
+// the light panel). The three known kinds take the curated slots below so
+// the bin reads identically every session; tag groups and unknown kinds take
+// a palette slot via mediaGroupColor()'s stable hash - deterministic, no
+// randomness anywhere.
+export const MEDIA_GROUP_PALETTE = Object.freeze([
+  '#5B8DEF', '#34B67A', '#E8A23C', '#E2606B', '#8E6CCD', '#3FB6C4',
+  '#D977B1', '#7A9A3E', '#C97B4A', '#5C7CFA', '#40A02B', '#9C6B4F'
+]);
+export const MEDIA_GROUP_KIND_COLORS = Object.freeze({
+  video: '#5B8DEF', image: '#34B67A', audio: '#E8A23C'
+});
+
+// Stable color for a group key: djb2 over the key's UTF-16 units, mod the
+// palette. Same key -> same color, every run, every machine. Empty/junk keys
+// hash deterministically too (the '' key always lands on the same slot).
+export function mediaGroupColor(key) {
+  const s = typeof key === 'string' ? key : '';
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h * 33) ^ s.charCodeAt(i)) >>> 0;
+  return MEDIA_GROUP_PALETTE[h % MEDIA_GROUP_PALETTE.length];
+}
+
+// groupMedia(mediaList, mode) -> { groups, warnings }
+//   groups: [{ key, color, media }] in the documented group order; each
+//           group's media is a NEW array (same object references).
+//   mode 'none' (or junk mode): ONE flat group { key: null, color: null,
+//           media } holding every entry (the GUI renders no header for it).
+//   mode 'kind': key = normalizeToken(media.kind, 32). Empty/junk kinds land
+//           in the '' bucket (the GUI labels it "Other").
+//   mode 'tag':  a media appears in EVERY tag group it carries (tags are
+//           normalized like the rest of the module - lowercase, deduped per
+//           media); media with no usable tag land in the '' bucket (the GUI
+//           labels it "Untagged"). Groups run alphabetically by key, the ''
+//           bucket LAST.
+// Junk policy (the smartAlbumQuery register): a non-array mediaList warns and
+// yields NO groups; non-object media entries are skipped with one summary
+// warning; an unknown mode warns and degrades to 'none' (junk-tolerant - a
+// hand-edited ui-prefs file can never break the panel).
+export function groupMedia(mediaList, mode) {
+  const warnings = [];
+  const warn = (msg) => {
+    if (warnings.length < MAX_WARNINGS) warnings.push(msg);
+    else if (warnings.length === MAX_WARNINGS) warnings.push('Further warnings suppressed.');
+  };
+  let m = mode;
+  if (!MEDIA_GROUP_MODES.includes(m)) {
+    if (m !== undefined && m !== null) {
+      warn(`mode "${String(m)}" is not a known group mode; rendering the flat list`);
+    }
+    m = 'none';
+  }
+  if (!Array.isArray(mediaList)) {
+    warn('mediaList is not an array; nothing to group');
+    return { groups: [], warnings };
+  }
+  if (m === 'none') {
+    // the flat list: one header-less group, same references, new array
+    return { groups: [{ key: null, color: null, media: [...mediaList] }], warnings };
+  }
+
+  const byKey = new Map(); // key -> media[] (insertion order irrelevant; the ordering below decides)
+  const push = (key, m2) => {
+    let arr = byKey.get(key);
+    if (!arr) { arr = []; byKey.set(key, arr); }
+    arr.push(m2);
+  };
+  let skipped = 0;
+  for (const m2 of mediaList) {
+    if (!isObj(m2)) { skipped++; continue; }
+    if (m === 'kind') {
+      push(normalizeToken(m2.kind, 32), m2);
+    } else {
+      // 'tag': every normalized tag of the media is one of its groups; no
+      // usable tag -> the '' (untagged) bucket
+      const tags = Array.isArray(m2.tags) ? m2.tags : [];
+      const seen = new Set();
+      let any = false;
+      for (const t of tags) {
+        const nt = normalizeToken(t, MEDIA_TAG_CHAR_MAX);
+        if (!nt || seen.has(nt)) continue;
+        seen.add(nt);
+        any = true;
+        push(nt, m2);
+      }
+      if (!any) push('', m2);
+    }
+  }
+  if (skipped) warn(`skipped ${skipped} non-object media entr${skipped === 1 ? 'y' : 'ies'}`);
+
+  // group order: kind mode = known kinds in the fixed order first, then the
+  // other non-empty keys ascending; tag mode = all non-empty keys ascending.
+  // The '' bucket is LAST in both modes.
+  const keys = [...byKey.keys()].filter(k => k !== '');
+  if (m === 'kind') {
+    const known = MEDIA_GROUP_KIND_ORDER.filter(k => byKey.has(k));
+    const rest = keys.filter(k => !MEDIA_GROUP_KIND_ORDER.includes(k)).sort();
+    keys.length = 0;
+    keys.push(...known, ...rest);
+  } else {
+    keys.sort();
+  }
+  if (byKey.has('')) keys.push('');
+
+  const groups = [];
+  for (const key of keys) {
+    const color = (m === 'kind' && MEDIA_GROUP_KIND_COLORS[key]) || mediaGroupColor(key);
+    groups.push({ key, color, media: byKey.get(key) });
+  }
+  return { groups, warnings };
+}

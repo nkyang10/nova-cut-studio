@@ -219,7 +219,11 @@ import {
   parseSnapshotStamp, suggestBroll, shortShotIntervals, clampMediaRating,
   restorePlan, RETENTION_CAP, MEDIA_TAG_MAX, MEDIA_TAG_CHAR_MAX,
   MEDIA_KEYWORD_MAX, MEDIA_KEYWORD_CHAR_MAX,
-  projectHealthReport
+  projectHealthReport,
+  // Sprint 50 (task-88): the media-bin grouping engine (pure half of the
+  // color-coded collapsible groups: groupMedia + the pinned mode enum; the
+  // palette colors ride the groups themselves)
+  groupMedia, MEDIA_GROUP_MODES
 } from './mediaorg.js';
 // Sprint 19A (task-43): i18n infrastructure - catalogs, t(), locale state.
 // Pure ESM module (no DOM at import). Locale persistence rides the house
@@ -436,7 +440,16 @@ function renderMediaBin() {
   if (empty) empty.classList.toggle('hidden', state.project.media.length > 0);
   updateMediaBulkBar();
   updateMediaAlbumBar();
-  for (const m of media) {
+  // Sprint 50 (task-88): the bin can fold into COLOR-CODED COLLAPSIBLE
+  // GROUPS (kind / tag) - the Group picker above the list. 'none' is one
+  // header-less flat section, so the item markup below is the single render
+  // path for every grouping mode (no forked item builders).
+  for (const sec of mediaGroupSections(media)) {
+    if (sec.key !== null) {
+      list.appendChild(renderMediaGroupHead(sec));
+      if (mediaGroupCollapsed.has(sec.key)) continue;
+    }
+    for (const m of sec.media) {
     const item = document.createElement('div');
     item.className = 'media-item' + (mediaSelection.has(m.id) ? ' selected' : '');
     item.draggable = true;
@@ -554,7 +567,116 @@ function renderMediaBin() {
       renderCtxMenu($('ctxmenu'), e.clientX, e.clientY, items);
     });
     list.appendChild(item);
+    } // inner per-media loop (Sprint 50 grouping sections)
+  } // outer section loop (Sprint 50 grouping)
+}
+
+// ---------- media bin grouping (Sprint 50, task-88) ----------
+// The GUI half of the mediaorg.js groupMedia engine: the Group picker folds
+// the bin into color-coded collapsible groups. DECISIONS (documented):
+//   - STATE HOME: the mode + the collapsed keys ride the house ui-prefs file
+//     (keys 'mediaGroupMode' / 'mediaGroupCollapsed') - the same file as the
+//     smart albums and the tour flag, never the .ncproj (S18-B album
+//     precedent: projects stay shareable, UI state stays machine-local).
+//   - WATCH-FOLDER AUTO-IMPORT was considered and DEFERRED: it needs new
+//     main-process fs.watch IPC + preload surface + a folder picker - a
+//     different risk class than this renderer-only polish (task-88 scope).
+//   - Standalone SORT (by name/rating) was also deferred: smart albums
+//     already cover sorting concerns; grouping + collapse + count badges is
+//     the everyday-organization win (research signal N32).
+let mediaGroupMode = 'none';              // 'none' | 'kind' | 'tag' (MEDIA_GROUP_MODES)
+const mediaGroupCollapsed = new Set();    // collapsed group keys (session + ui-prefs)
+
+async function loadMediaGroupPrefs() {
+  try {
+    const prefs = await readUiPrefs();
+    const mode = typeof prefs.mediaGroupMode === 'string' ? prefs.mediaGroupMode : 'none';
+    mediaGroupMode = MEDIA_GROUP_MODES.includes(mode) ? mode : 'none';
+    mediaGroupCollapsed.clear();
+    if (Array.isArray(prefs.mediaGroupCollapsed)) {
+      for (const k of prefs.mediaGroupCollapsed) {
+        if (typeof k === 'string' && k) mediaGroupCollapsed.add(k);
+      }
+    }
+  } catch (e) { /* unreadable prefs: Off + nothing collapsed */ }
+  const sel = $('media-group-mode');
+  if (sel) sel.value = mediaGroupMode;
+}
+
+function persistMediaGroupPrefs() {
+  try {
+    void writeUiPrefs({ mediaGroupMode, mediaGroupCollapsed: [...mediaGroupCollapsed] });
+  } catch (e) { /* grouping prefs must never break the bin */ }
+}
+
+// The sections the bin renders: 'none' -> one header-less flat section
+// (key null), kind/tag -> the groupMedia groups (key '' = the untagged/other
+// bucket, which still gets a header).
+function mediaGroupSections(media) {
+  if (mediaGroupMode === 'none') return [{ key: null, color: null, media }];
+  return groupMedia(media, mediaGroupMode).groups;
+}
+
+// The group label for a section key: kind mode uses the catalog kind keys
+// (unknown kinds fall back to the raw token), tag mode uses "#tag" (the ''
+// bucket reads "Untagged").
+function mediaGroupLabel(key) {
+  if (mediaGroupMode === 'tag') {
+    return key === '' ? t('media.group.untagged') : '#' + key;
   }
+  if (key === 'video') return t('media.group.kind.video');
+  if (key === 'image') return t('media.group.kind.image');
+  if (key === 'audio') return t('media.group.kind.audio');
+  return key === '' ? t('media.group.kind.other') : key;
+}
+
+// The collapsible group header: color chip + label + count badge + arrow.
+// A real <button> (keyboard-operable, S19-B house style); the click toggles
+// the key in the collapsed set, persists and re-renders.
+function renderMediaGroupHead(sec) {
+  const collapsed = mediaGroupCollapsed.has(sec.key);
+  const head = document.createElement('div');
+  head.className = 'media-group-head';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'media-group-toggle';
+  btn.setAttribute('aria-expanded', String(!collapsed));
+  const label = mediaGroupLabel(sec.key);
+  btn.title = t('media.group.toggle.title', { label });
+  const arrow = document.createElement('span');
+  arrow.className = 'media-group-arrow';
+  arrow.textContent = collapsed ? '▸' : '▾';
+  arrow.setAttribute('aria-hidden', 'true');
+  const chip = document.createElement('span');
+  chip.className = 'media-group-chip';
+  chip.style.background = sec.color || 'var(--nc-accent)';
+  chip.setAttribute('aria-hidden', 'true');
+  const name = document.createElement('span');
+  name.className = 'media-group-name';
+  name.textContent = label;
+  const count = document.createElement('span');
+  count.className = 'media-group-count';
+  count.textContent = String(sec.media.length);
+  btn.append(arrow, chip, name, count);
+  btn.addEventListener('click', () => {
+    if (mediaGroupCollapsed.has(sec.key)) mediaGroupCollapsed.delete(sec.key);
+    else mediaGroupCollapsed.add(sec.key);
+    persistMediaGroupPrefs();
+    renderMediaBin();
+  });
+  head.appendChild(btn);
+  return head;
+}
+
+// ?dev=1 parity: set the mode programmatically (validates against the pinned
+// enum, mirrors the select, persists + re-renders) and read the session state.
+function setMediaGroupMode(mode) {
+  mediaGroupMode = MEDIA_GROUP_MODES.includes(mode) ? mode : 'none';
+  const sel = $('media-group-mode');
+  if (sel) sel.value = mediaGroupMode;
+  persistMediaGroupPrefs();
+  renderMediaBin();
+  return mediaGroupMode;
 }
 
 // The star rating widget: 5 stars, click to set, click the current rating to
@@ -794,6 +916,19 @@ function bulkRate(ids) { openBulkOrg('rate', ids); }
 function bulkKeyword(ids) { openBulkOrg('kw', ids); }
 
 function wireMediaOrg() {
+  // Sprint 50 (task-88): the Group picker. The load path (loadMediaGroupPrefs,
+  // boot) syncs the select value; a change validates against the pinned enum,
+  // persists and re-renders the bin.
+  const groupSel = $('media-group-mode');
+  if (groupSel) {
+    groupSel.value = mediaGroupMode;
+    groupSel.addEventListener('change', () => {
+      const v = groupSel.value;
+      mediaGroupMode = MEDIA_GROUP_MODES.includes(v) ? v : 'none';
+      persistMediaGroupPrefs();
+      renderMediaBin();
+    });
+  }
   $('btn-bulk-tag').addEventListener('click', () => bulkTag([...mediaSelection]));
   $('btn-bulk-rate').addEventListener('click', () => bulkRate([...mediaSelection]));
   $('btn-bulk-kw').addEventListener('click', () => bulkKeyword([...mediaSelection]));
@@ -13775,6 +13910,8 @@ function openHelp() {
       [t('help.row.ctxpreview'), t('help.row.ctxpreview.keys')],
       [t('help.row.review'), t('help.row.review.keys')],
       [t('help.row.albums'), t('help.row.albums.keys')],
+      // Sprint 50 (task-88): media-bin grouping (color-coded collapsible groups)
+      [t('help.row.mediagroup'), t('help.row.mediagroup.keys')],
       [t('help.row.disk'), t('help.row.disk.keys')],
       [t('help.row.versions'), t('help.row.versions.keys')],
       [t('help.row.keyframes'), 'Ctrl + Shift + K'],
@@ -15549,6 +15686,11 @@ async function boot() {
   wireTime();
   wireLocale();   // Sprint 19A: EN/中文 switcher + data-i18n walker
 
+  // Sprint 50 (task-88): restore the media-bin grouping preference (ui-prefs;
+  // junk degrades to Off) BEFORE the first bin render, so the initial paint
+  // already honours the saved mode + collapsed groups.
+  try { await loadMediaGroupPrefs(); } catch (e) { /* defaults: Off */ }
+
   renderMediaBin();
   renderStudio();
   renderSubs();
@@ -15672,6 +15814,9 @@ async function boot() {
       // Sprint 18B (Media & Project Management) hooks
       openAlbums, openDiskReport, openVersions, mediaSelection, setMediaTags, setMediaRating,
       addMediaKeyword, removeMediaKeyword, dropBrollAt,
+      // Sprint 50 (task-88): media-bin grouping - mode setter + session
+      // inspection (mode + collapsed keys) for automation parity
+      setMediaGroupMode, getMediaGroupSession: () => ({ mode: mediaGroupMode, collapsed: [...mediaGroupCollapsed] }),
       // Sprint 26C (task-58): batch relink wizard
       openRelinkBatch, closeRelinkBatch, relinkMediaBatch,
       // Sprint 27 (task-59): project health report

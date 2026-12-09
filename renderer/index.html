@@ -98,6 +98,17 @@
           <button id="btn-disk" class="mini pill" data-i18n="media.disk" data-i18n-title="media.disk.title" title="Disk report — what your media costs, orphans &amp; missing files">📦 Disk</button>
           <button id="btn-versions" class="mini pill" data-i18n="media.versions" data-i18n-title="media.versions.title" title="Project versions — timestamped snapshots of the project file">🕘 Versions</button>
         </div>
+        <!-- Sprint 50 (task-88): media-bin grouping — the Group picker folds the
+             list into color-coded collapsible groups (kind / tag). Mode +
+             collapsed keys persist in ui-prefs (never the .ncproj). -->
+        <div id="media-group-bar" class="media-group-bar" role="group" data-i18n-aria="media.group.aria" aria-label="Group the media list">
+          <span class="media-group-label" data-i18n="media.group.label">Group</span>
+          <select id="media-group-mode" class="toolbar-select" data-i18n-aria="media.group.mode.aria" aria-label="Grouping mode">
+            <option value="none" data-i18n="media.group.mode.none">Off</option>
+            <option value="kind" data-i18n="media.group.mode.kind">Kind</option>
+            <option value="tag" data-i18n="media.group.mode.tag">Tag</option>
+          </select>
+        </div>
         <!-- Sprint 18B: bulk bar appears while media are selected (Ctrl+click) -->
         <div id="media-bulk-bar" class="media-bulk-bar hidden" role="region" data-i18n-aria="bulk.aria" aria-label="Bulk media actions">
           <span id="media-sel-count" class="media-sel-count">0 selected</span>

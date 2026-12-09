@@ -2459,3 +2459,105 @@ test('S49: the new key family resolves in both catalogs (natural zh, not transli
   assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.save'], '💾 保存并切换');
   assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.discard'], '🗑 放弃并切换');
 });
+
+/* -------------------------------------------------------------------- S50
+   Media-Bin Organization Polish (task-88, research signal N32: bins/folder
+   organization is everyday media-management pain). CHOSEN IMPROVEMENT: the
+   color-coded collapsible media-bin groups (by kind / tag) with count badges
+   - the pure grouping decision lives in mediaorg.js groupMedia() (pinned in
+   tests/mediaorg.test.mjs), the GUI in app.js. WATCH-FOLDER AUTO-IMPORT was
+   considered and DEFERRED (it needs new main-process fs.watch IPC + preload
+   surface - a different risk class than this renderer-only polish). Static
+   contract checks over app.js / index.html / style.css / the catalogs, the
+   S47-S49 pattern. Nothing launches Electron. */
+
+test('S50: the Group picker ships in index.html and is wired in app.js', () => {
+  assert.ok(htmlIds.has('media-group-bar'), '#media-group-bar must exist in index.html');
+  assert.ok(htmlIds.has('media-group-mode'), '#media-group-mode must exist in index.html');
+  // the three options carry the pinned mode values + catalog labels
+  assert.match(html, /<option value="none" data-i18n="media\.group\.mode\.none"/);
+  assert.match(html, /<option value="kind" data-i18n="media\.group\.mode\.kind"/);
+  assert.match(html, /<option value="tag" data-i18n="media\.group\.mode\.tag"/);
+  // the picker row sits between the media toolbar and the bulk bar
+  assert.match(html, /id="media-group-bar"[\s\S]*?id="media-bulk-bar"/);
+  // app.js validates the select value against the pinned enum
+  assert.match(appJs, /mediaGroupMode = MEDIA_GROUP_MODES\.includes\(v\) \? v : 'none';/);
+  // boot restores the preference BEFORE the first bin render (the initial
+  // paint already honours the saved mode + collapsed groups)
+  assert.match(appJs, /try \{ await loadMediaGroupPrefs\(\); \} catch \(e\) \{ \/\* defaults: Off \*\/ \}/);
+  const bootM = appJs.match(/try \{ await loadMediaGroupPrefs\(\); \} catch/);
+  const renderM = appJs.match(/renderMediaBin\(\);\s*\n\s*renderStudio\(\);\s*\n\s*renderSubs\(\);/);
+  assert.ok(bootM && renderM && renderM.index > bootM.index,
+    'loadMediaGroupPrefs must run before the first renderMediaBin()');
+});
+
+test('S50: renderMediaBin folds the bin through groupMedia sections (one shared item path)', () => {
+  // the engine import rides the S18B mediaorg block
+  assert.match(appJs, /groupMedia, MEDIA_GROUP_MODES[\s\S]*?\} from '\.\/mediaorg\.js';/);
+  // the sections helper + the header renderer exist
+  assert.match(appJs, /function mediaGroupSections\(media\) \{/);
+  assert.match(appJs, /function renderMediaGroupHead\(sec\) \{/);
+  // the bin loop is section-driven ('none' = one header-less flat section)
+  assert.match(appJs, /for \(const sec of mediaGroupSections\(media\)\) \{/);
+  assert.match(appJs, /if \(sec\.key !== null\) \{\s*\n\s*list\.appendChild\(renderMediaGroupHead\(sec\)\);\s*\n\s*if \(mediaGroupCollapsed\.has\(sec\.key\)\) continue;/);
+  // the header is a real button (S19-B keyboard-operable house style) with
+  // aria-expanded, the color chip and the count badge
+  assert.match(appJs, /btn\.setAttribute\('aria-expanded', String\(!collapsed\)\)/);
+  assert.match(appJs, /chip\.className = 'media-group-chip'/);
+  assert.match(appJs, /count\.className = 'media-group-count'/);
+  // labels: kind mode reads the catalog keys, tag mode reads "#tag", the ''
+  // bucket reads Untagged/Other
+  assert.match(appJs, /key === '' \? t\('media\.group\.untagged'\) : '#' \+ key/);
+  assert.match(appJs, /key === '' \? t\('media\.group\.kind\.other'\) : key/);
+});
+
+test('S50: grouping state rides the house ui-prefs pattern (never the .ncproj, never store.js)', () => {
+  const ld = appJs.match(/async function loadMediaGroupPrefs\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(ld, 'loadMediaGroupPrefs not found');
+  assert.match(ld[1], /readUiPrefs\(\)/, 'the mode + collapsed keys read through the house ui-prefs pattern');
+  assert.match(ld[1], /MEDIA_GROUP_MODES\.includes\(mode\) \? mode : 'none'/, 'junk modes degrade to Off');
+  const pe = appJs.match(/function persistMediaGroupPrefs\(\) \{([\s\S]*?)\n\}/);
+  assert.ok(pe, 'persistMediaGroupPrefs not found');
+  assert.match(pe[1], /writeUiPrefs\(\{ mediaGroupMode, mediaGroupCollapsed: \[\.\.\.mediaGroupCollapsed\] \}\)/);
+  // the collapse toggle persists + re-renders (the only mutation path)
+  assert.match(appJs, /persistMediaGroupPrefs\(\);\s*\n\s*renderMediaBin\(\);/);
+  // the mode setter validates too (?dev=1 parity path)
+  const sm = appJs.match(/function setMediaGroupMode\(mode\) \{([\s\S]*?)\n\}/);
+  assert.ok(sm, 'setMediaGroupMode not found');
+  assert.match(sm[1], /MEDIA_GROUP_MODES\.includes\(mode\) \? mode : 'none'/);
+  // NOT a store.js slice (the S18-B album precedent: UI state stays out of
+  // the project file)
+  assert.ok(!/mediaGroup/.test(read('renderer/js/store.js')), 'grouping state must NOT live in store.js (ui-prefs decision)');
+});
+
+test('S50: the new key family resolves in both catalogs (natural zh) + help row + dev hooks + CSS', () => {
+  const keys = [
+    'media.group.aria', 'media.group.label', 'media.group.mode.aria',
+    'media.group.mode.none', 'media.group.mode.kind', 'media.group.mode.tag',
+    'media.group.kind.video', 'media.group.kind.image', 'media.group.kind.audio',
+    'media.group.kind.other', 'media.group.untagged', 'media.group.toggle.title',
+    'help.row.mediagroup', 'help.row.mediagroup.keys'
+  ];
+  const missing = [];
+  for (const k of keys) {
+    for (const loc of ['en', 'zh-CN']) {
+      const v = I18N.CATALOGS[loc][k];
+      if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S50 keys missing from the catalogs');
+  assert.notEqual(I18N.CATALOGS['zh-CN']['media.group.mode.kind'], I18N.CATALOGS.en['media.group.mode.kind']);
+  assert.notEqual(I18N.CATALOGS['zh-CN']['help.row.mediagroup'], I18N.CATALOGS.en['help.row.mediagroup']);
+  // product Chinese, not transliteration (the house 素材 term for media)
+  assert.equal(I18N.CATALOGS['zh-CN']['media.group.untagged'], '未加标签');
+  assert.equal(I18N.CATALOGS['zh-CN']['media.group.mode.tag'], '按标签');
+  assert.ok(I18N.CATALOGS['zh-CN']['help.row.mediagroup'].includes('素材'));
+  // the help row is wired into the creator group of the help dialog
+  assert.match(appJs, /t\('help\.row\.mediagroup'\), t\('help\.row\.mediagroup\.keys'\)/);
+  // ?dev=1 automation parity: the mode setter + the session inspection
+  assert.match(appJs, /setMediaGroupMode, getMediaGroupSession: \(\) => \(\{ mode: mediaGroupMode, collapsed: \[\.\.\.mediaGroupCollapsed\] \}\),/);
+  // the CSS block is namespaced .media-group-* and shipped
+  assert.match(css, /\.media-group-toggle/);
+  assert.match(css, /\.media-group-chip/);
+  assert.match(css, /\.media-group-count/);
+});
