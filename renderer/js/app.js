@@ -11,7 +11,8 @@ import {
   addMarker, setBrand, setMix, setTrackRole, setClipFit,
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, splitClipAt, makeClip,
-  createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip
+  createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
+  addComment, removeComment, getCommentsAt, importReviewComments
 } from './store.js';
 import {
   parseSubtitles, isSubtitleFile, splitCuePunchy, cuesToSrt, cuesToVtt,
@@ -70,6 +71,13 @@ import {
 // (that set is not exported, so the dialog mirrors it below). encoders.js is
 // import-safe in the renderer (no DOM, no top-level node: imports).
 import { bestEncoder, HW_PREFERENCE } from './encoders.js';
+// Sprint 17B (task-37): the shipped Review & Feedback engine + the pure GUI
+// helpers appended to it in S17-B (comment dedupe key, annotation-op repair,
+// annotation-to-comment matching, review-doc builder). feedback.js is
+// dependency-free, so this import cannot create a cycle.
+import {
+  parseReviewDocument, buildReviewDocument, contactSheetLayout, FEEDBACK_LIMITS
+} from './feedback.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -4362,6 +4370,476 @@ function wireCovers() {
   }
 }
 
+// ---------- 💬 Review & Feedback Lite (Sprint 17B, GUI half) ----------
+// The GUI half of the shipped feedback.js engine: the 💬 dialog is the rich
+// home for review feedback that the S17-A CLI marker ride-along could not be
+// (marker labels truncate at 120 chars via reviewMarkerLabel; the project
+// comment store holds the full 500-char text, persists annotations and
+// dedupes review-file imports). The CLI feedback-import keeps writing 💬
+// MARKERS - they stay jump-compat (clicking one seeks) - see store.js for the
+// relationship. CARRIED GAPS closed here: (1) full text in project.comments,
+// (2) annotations persisted on the comment, (3) importReviewComments dedupes
+// r3-time + author + text, so re-importing a review file is a no-op.
+//
+// FRAME-GRAB DECISION — video seeking is async (preview.js paintClip sets
+// currentTime and repaints on 'seeked', with follow-up passes on its
+// repaintSoon schedule: rAF + ~90ms + ~280ms), so a frame at a comment time
+// cannot be grabbed synchronously like useCurrentFrame does. rvGrabFrameAt()
+// pauses, seeks, waits out that schedule (2 rAF + ~330ms) and only then calls
+// preview.frameDataUrl, which re-renders synchronously at the playhead.
+// DOCUMENTED HEURISTIC: a very slow decoder may deliver the frame a beat
+// late; the settle window mirrors the engine's own repaint schedule, and the
+// playhead is restored afterwards so the user never loses their place.
+//
+// BLUR TECHNIQUE — ctx.filter='blur(Npx)' region redraw: the zone plus a
+// 1.5x-radius padding ring (so the blur samples real neighbours instead of a
+// transparent edge) is drawn back over itself through the filter, clipped to
+// the zone. When the canvas filter is unavailable the op falls back to a
+// PIXELATED downscale (zone drawn to a tiny canvas, scaled back up with
+// smoothing off) - the content is still hidden either way.
+//
+// EXPORT PATHS — review JSON: util.js download() (blob + a.click(), the
+// caption-export pattern). PNGs (annotated frames, contact sheet):
+// window.api.saveCard (the covers / title-card canvas→PNG→file path, cards
+// folder) because util.js download() is text-only. Contact sheet: ONE PNG -
+// cells from contactSheetLayout at the project aspect, captions as an
+// overlay strip on each cell (the layout's cells are frame-sized; an
+// HTML-style caption row under each cell is not available - deferred).
+// Annotation geometry: every op coord is a fraction of the frame (0..1), the
+// ONE coordinate space shared with the CLI's headless review pipeline. Text
+// ops anchor their top-left at (x, y) (documented choice - the engine does
+// not prescribe an anchor).
+
+let rvFrameBusy = false;   // annotated-frame export guard
+let rvSheetBusy = false;   // contact-sheet export guard
+
+function rvComments() {
+  return Array.isArray(state.project.comments) ? state.project.comments : [];
+}
+
+// Deterministic display order: time, then author, then text (the store keeps
+// this order; the copy+sort defends against hand-edited project files).
+function rvSorted() {
+  return [...rvComments()].sort((a, b) =>
+    (a.time - b.time) ||
+    (a.author < b.author ? -1 : a.author > b.author ? 1 : 0) ||
+    (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+}
+
+function updateRvCounters() {
+  const pairs = [
+    ['rv-author', 'rv-author-count', FEEDBACK_LIMITS.author],
+    ['rv-label', 'rv-label-count', FEEDBACK_LIMITS.label],
+    ['rv-text', 'rv-text-count', FEEDBACK_LIMITS.text]
+  ];
+  for (const [id, spanId, max] of pairs) {
+    const el = $(id), span = $(spanId);
+    if (!el || !span) continue;
+    const n = [...el.value].length; // code points, like the engine's caps
+    span.textContent = `${n} / ${max}`;
+    span.classList.toggle('over', n > max);
+  }
+}
+
+function rvReviewName(suffix) {
+  return (state.project.name || 'review').replace(/[\\/:*?"<>|]+/g, '-') + suffix;
+}
+
+function renderReviewList() {
+  const host = $('rv-list');
+  const empty = $('rv-empty');
+  const pill = $('rv-count-pill');
+  const ph = $('rv-playhead');
+  if (!host) return;
+  const comments = rvSorted();
+  if (ph) ph.textContent = `Playhead: ${fmtTC(state.playhead, state.project.fps)}`;
+  host.textContent = '';
+  if (pill) pill.textContent = comments.length ? `${comments.length} pin${comments.length === 1 ? '' : 's'}` : '';
+  if (!comments.length) {
+    if (empty) empty.classList.remove('hidden');
+    return;
+  }
+  if (empty) empty.classList.add('hidden');
+  const fps = state.project.fps;
+  // the pin nearest the playhead (default 0.5s window) reads as "current"
+  const near = new Set(getCommentsAt(state.playhead).map(c => c.id));
+  for (const c of comments) {
+    const row = document.createElement('div');
+    row.className = 'rv-row' + (near.has(c.id) ? ' active' : '');
+    const head = document.createElement('div');
+    head.className = 'rv-row-head';
+    const time = document.createElement('span');
+    time.className = 'rv-time';
+    time.textContent = fmtTC(c.time, fps);
+    const who = document.createElement('span');
+    who.className = 'rv-who';
+    who.textContent = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ') || '💬 comment';
+    head.append(time, who);
+    const annCount = Array.isArray(c.annotations) ? c.annotations.length : 0;
+    if (annCount) {
+      const chip = document.createElement('span');
+      chip.className = 'rv-ann-chip';
+      chip.textContent = `🖍 ${annCount}`;
+      chip.title = `${annCount} annotation${annCount === 1 ? '' : 's'} on this pin`;
+      head.appendChild(chip);
+    }
+    const body = document.createElement('div');
+    body.className = 'rv-text';
+    body.textContent = typeof c.text === 'string' ? c.text : '';
+    const actions = document.createElement('div');
+    actions.className = 'rv-row-actions';
+    const jump = document.createElement('button');
+    jump.className = 'mini pill';
+    jump.type = 'button';
+    jump.textContent = '⤓ Jump';
+    jump.title = 'Seek the playhead to this comment';
+    jump.addEventListener('click', () => setPlayhead(c.time));
+    const shot = document.createElement('button');
+    shot.className = 'mini pill';
+    shot.type = 'button';
+    shot.textContent = annCount ? '🖼 Annotated frame' : '📸 Frame';
+    shot.title = annCount
+      ? 'Grab the frame at this time with its annotations drawn on'
+      : 'Grab the plain preview frame at this time';
+    shot.addEventListener('click', () => { rvExportAnnotatedFrame(c); });
+    const del = document.createElement('button');
+    del.className = 'mini close rv-del';
+    del.type = 'button';
+    del.textContent = '✕';
+    del.title = 'Delete this comment';
+    del.setAttribute('aria-label', `Delete comment at ${fmtTC(c.time, fps)}`);
+    del.addEventListener('click', () => {
+      if (removeComment(c.id)) {
+        renderReviewList();
+        toast('Comment removed', 'info', 1800);
+      }
+    });
+    actions.append(jump, shot, del);
+    row.append(head, body, actions);
+    host.appendChild(row);
+  }
+}
+
+function addReviewComment() {
+  const rawText = $('rv-text').value;
+  const text = rawText.trim();
+  if (!text) { toast('Write the comment first', 'warn'); return; }
+  if ([...text].length > FEEDBACK_LIMITS.text) {
+    toast(`Comment truncated to ${FEEDBACK_LIMITS.text} characters`, 'warn');
+  }
+  const comment = addComment({
+    time: state.playhead,
+    author: $('rv-author').value,
+    label: $('rv-label').value,
+    text
+  });
+  if (!comment) { toast(`The ${FEEDBACK_LIMITS.pins}-comment cap is reached`, 'warn', 4200); return; }
+  $('rv-text').value = '';
+  updateRvCounters();
+  renderReviewList();
+  toast(`💬 Comment pinned at ${fmtTC(comment.time, state.project.fps)}`, 'good', 2400);
+  setStatus(`Review comment at ${fmtTC(comment.time, state.project.fps)}`);
+}
+
+// ---------- review JSON export / import ----------
+function exportReviewJSON() {
+  const comments = rvSorted();
+  if (!comments.length) { toast('No review comments to export yet', 'warn'); return; }
+  const { doc, warnings } = buildReviewDocument(comments, { project: state.project.name });
+  const name = rvReviewName('-review.json');
+  download(name, JSON.stringify(doc, null, 2));
+  toast(`Exported ${doc.comments.length} review comment${doc.comments.length === 1 ? '' : 's'} → ${name}`, 'good', 4200);
+  for (const w of warnings.slice(0, 3)) toast(w, 'warn', 5200);
+  setStatus(`Review exported: ${name}`);
+}
+
+async function importReviewJSON(file) {
+  let text;
+  try {
+    text = await file.text();
+  } catch (e) {
+    toast('Could not read that file', 'bad');
+    return;
+  }
+  const { doc, errors, warnings } = parseReviewDocument(text);
+  if (!doc) {
+    toast('Not a NovaCut review file — ' + (errors[0] || 'unknown problem'), 'bad', 6200);
+    for (const err of errors.slice(1, 3)) toast(err, 'bad', 6200);
+    return;
+  }
+  const dur = timelineDuration();
+  const res = importReviewComments(doc, dur > 0 ? { projectDuration: dur } : {});
+  const kind = res.imported ? 'good' : 'warn';
+  toast(
+    `Imported ${res.imported} comment${res.imported === 1 ? '' : 's'}` +
+    (res.skipped ? ` · ${res.skipped} duplicate${res.skipped === 1 ? '' : 's'} skipped` : ''),
+    kind, 5200
+  );
+  for (const w of res.warnings.slice(0, 4)) toast(w, 'warn', 5600);
+  if (res.warnings.length > 4) {
+    toast(`…and ${res.warnings.length - 4} more warning${res.warnings.length - 4 === 1 ? '' : 's'}`, 'warn', 5600);
+  }
+  renderReviewList();
+  setStatus(`Review imported: ${res.imported} comment${res.imported === 1 ? '' : 's'}`);
+}
+
+// ---------- annotated frame export ----------
+function rvSleep(ms) { return new Promise(r => setTimeout(r, ms)); }
+function rvNextFrame() { return new Promise(r => requestAnimationFrame(() => r())); }
+
+// Pause + seek to `t`, wait out preview.js's repaintSoon schedule, then grab
+// synchronously. Returns the frame dataURL (or null), leaving the playhead AT
+// `t` - callers restore it. See the FRAME-GRAB DECISION note above.
+async function rvGrabFrameAt(t) {
+  preview.pause();
+  setPlayhead(Math.max(0, t));
+  await rvNextFrame();
+  await rvNextFrame();
+  await rvSleep(330); // repaintSoon's last follow-up pass lands at ~280ms
+  const prevSafe = state.safeZones; // guides must never bake in (saveFrame pattern)
+  let data = null;
+  try {
+    state.safeZones = false;
+    data = preview.frameDataUrl('image/png');
+  } finally {
+    state.safeZones = prevSafe;
+  }
+  return data;
+}
+
+function rvLoadImage(src) {
+  return new Promise(resolve => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+// Draw one annotation op set on a W x H canvas (fraction coords x frame size).
+// Arrow: pink shaft + solid head. Text: white with a dark outline, top-left
+// anchored. Rect: gold zone outline. Blur: region redraw (see the header
+// note - ctx.filter with a pixelated-downscale fallback).
+function rvDrawAnnotations(ctx, ops, W, H) {
+  if (!Array.isArray(ops)) return;
+  const lw = Math.max(2, H * 0.006);
+  for (const op of ops) {
+    if (!op || typeof op !== 'object') continue;
+    if (op.kind === 'arrow') {
+      const x1 = op.x1 * W, y1 = op.y1 * H, x2 = op.x2 * W, y2 = op.y2 * H;
+      ctx.save();
+      ctx.strokeStyle = '#FF3D7F';
+      ctx.fillStyle = '#FF3D7F';
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      const ang = Math.atan2(y2 - y1, x2 - x1);
+      const head = Math.max(8, lw * 4);
+      ctx.beginPath();
+      ctx.moveTo(x2, y2);
+      ctx.lineTo(x2 - head * Math.cos(ang - 0.46), y2 - head * Math.sin(ang - 0.46));
+      ctx.lineTo(x2 - head * Math.cos(ang + 0.46), y2 - head * Math.sin(ang + 0.46));
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (op.kind === 'text' && op.text) {
+      ctx.save();
+      const size = Math.max(8, (Number(op.size) || 0.05) * H); // size: fraction of frame height
+      ctx.font = `700 ${size}px Fredoka, Nunito, 'Segoe UI', sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top'; // x,y anchor the block's top-left (documented)
+      ctx.lineWidth = Math.max(2, size * 0.12);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = 'rgba(23,20,28,.85)';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeText(op.text, op.x * W, op.y * H);
+      ctx.fillText(op.text, op.x * W, op.y * H);
+      ctx.restore();
+    } else if (op.kind === 'rect') {
+      ctx.save();
+      ctx.strokeStyle = '#FFC94D';
+      ctx.lineWidth = lw;
+      ctx.strokeRect(op.x * W, op.y * H, op.w * W, op.h * H);
+      ctx.restore();
+    } else if (op.kind === 'blur') {
+      rvBlurRegion(ctx, op, W, H);
+    }
+  }
+}
+
+function rvBlurRegion(ctx, op, W, H) {
+  const zx = op.x * W, zy = op.y * H, zw = op.w * W, zh = op.h * H;
+  if (!(zw > 0 && zh > 0)) return;
+  const px = Math.max(1, (Number(op.radius) || 0.05) * W); // radius: fraction of frame width
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(zx, zy, zw, zh);
+  ctx.clip();
+  let filterOk = false;
+  try {
+    ctx.filter = `blur(${px}px)`;
+    filterOk = ctx.filter !== 'none'; // supported canvases echo the set value
+  } catch (e) { filterOk = false; }
+  if (filterOk) {
+    // pad ring so the blur samples real neighbours, not a transparent edge
+    const pad = Math.ceil(px * 1.5) + 2;
+    const sx = Math.max(0, zx - pad), sy = Math.max(0, zy - pad);
+    const sw = Math.min(W, zx + zw + pad) - sx;
+    const sh = Math.min(H, zy + zh + pad) - sy;
+    if (sw > 0 && sh > 0) ctx.drawImage(ctx.canvas, sx, sy, sw, sh, sx, sy, sw, sh);
+  } else {
+    // fallback: pixelated downscale - block size tracks the blur radius
+    const scale = Math.max(2, Math.round(px / 3));
+    const tw = Math.max(1, Math.ceil(zw / scale));
+    const th = Math.max(1, Math.ceil(zh / scale));
+    const small = document.createElement('canvas');
+    small.width = tw;
+    small.height = th;
+    const sctx = small.getContext('2d');
+    sctx.drawImage(ctx.canvas, zx, zy, zw, zh, 0, 0, tw, th);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(small, 0, 0, tw, th, zx, zy, zw, zh);
+    ctx.imageSmoothingEnabled = true;
+  }
+  ctx.filter = 'none';
+  ctx.restore();
+}
+
+async function rvExportAnnotatedFrame(comment) {
+  if (!comment || rvFrameBusy) return;
+  rvFrameBusy = true;
+  const prevPlayhead = state.playhead;
+  try {
+    setStatus(`Grabbing the frame at ${fmtTC(comment.time, state.project.fps)}…`);
+    const dataUrl = await rvGrabFrameAt(comment.time);
+    if (!dataUrl) { toast('Could not render the frame', 'bad'); return; }
+    const img = await rvLoadImage(dataUrl);
+    if (!img) { toast('Could not decode the frame', 'bad'); return; }
+    const W = state.project.width, H = state.project.height;
+    const cv = document.createElement('canvas');
+    cv.width = W;
+    cv.height = H;
+    const ctx = cv.getContext('2d');
+    ctx.drawImage(img, 0, 0, W, H);
+    const ops = Array.isArray(comment.annotations) ? comment.annotations : [];
+    rvDrawAnnotations(ctx, ops, W, H);
+    const out = cv.toDataURL('image/png');
+    const name = rvReviewName(`-review-${fmtTC(comment.time, state.project.fps).replace(/:/g, '-')}.png`);
+    const p = await window.api.saveCard(out, name);
+    if (p) {
+      toast(`Annotated frame saved → ${name}`, 'good', 4200);
+      setStatus(`Annotated frame exported: ${name}`);
+    }
+  } catch (e) {
+    toast('Could not export the annotated frame: ' + e.message, 'bad', 5200);
+  } finally {
+    setPlayhead(prevPlayhead); // the user never loses their place
+    rvFrameBusy = false;
+  }
+}
+
+// ---------- contact sheet ----------
+// ONE PNG: a frame at every comment time in a contactSheetLayout grid (cells
+// keep the project aspect), each captioned "author · label · timecode" on an
+// overlay strip. Sequential grabs with a status-bar progress note - a 100-pin
+// review takes ~35s of decode settling; the button stays disabled meanwhile.
+async function rvExportContactSheet() {
+  const comments = rvSorted();
+  if (!comments.length) { toast('No review comments for a contact sheet yet', 'warn'); return; }
+  if (rvSheetBusy) return;
+  rvSheetBusy = true;
+  const btn = $('rv-sheet');
+  btn.disabled = true;
+  const prevPlayhead = state.playhead;
+  try {
+    const W = state.project.width, H = state.project.height;
+    const frameW = 1600; // sheet base width; the layout keeps the cell aspect
+    const layout = contactSheetLayout({
+      count: comments.length,
+      frameW,
+      frameH: frameW * (H / Math.max(1, W)),
+      gap: 8,
+      margin: 16
+    });
+    const cv = document.createElement('canvas');
+    cv.width = Math.ceil(layout.width);
+    cv.height = Math.ceil(layout.height);
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    for (let i = 0; i < comments.length; i++) {
+      const c = comments[i];
+      const cell = layout.cells[i];
+      if (!cell) continue;
+      setStatus(`Contact sheet: frame ${i + 1} of ${comments.length}…`);
+      const dataUrl = await rvGrabFrameAt(c.time);
+      const img = dataUrl ? await rvLoadImage(dataUrl) : null;
+      ctx.fillStyle = img ? '#17141C' : '#FFF0F7'; // undecodable cell: blush placeholder
+      ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
+      if (img) ctx.drawImage(img, cell.x, cell.y, cell.w, cell.h);
+      // caption strip (overlay - documented choice: layout cells are
+      // frame-sized, there is no caption row to hang text under)
+      const caption = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ');
+      const text = (caption ? caption + ' · ' : '') + fmtTC(c.time, state.project.fps);
+      const stripH = Math.max(14, cell.h * 0.2);
+      ctx.fillStyle = 'rgba(23,20,28,.72)';
+      ctx.fillRect(cell.x, cell.y + cell.h - stripH, cell.w, stripH);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `700 ${Math.max(9, stripH * 0.5)}px Nunito, 'Segoe UI', sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText(text.slice(0, 60), cell.x + 6, cell.y + cell.h - stripH / 2 + 0.5);
+      ctx.textBaseline = 'alphabetic';
+    }
+    const out = cv.toDataURL('image/png');
+    const name = rvReviewName('-contact-sheet.png');
+    const p = await window.api.saveCard(out, name);
+    if (p) {
+      toast(`Contact sheet saved — ${comments.length} frame${comments.length === 1 ? '' : 's'} → ${name}`, 'good', 5200);
+      setStatus(`Contact sheet exported: ${name}`);
+    }
+  } catch (e) {
+    toast('Contact sheet failed: ' + e.message, 'bad', 5600);
+  } finally {
+    setPlayhead(prevPlayhead);
+    rvSheetBusy = false;
+    btn.disabled = false;
+  }
+}
+
+function openReview() {
+  if (!state.project) return;
+  $('review-modal').classList.remove('hidden');
+  updateRvCounters();
+  renderReviewList();
+}
+
+function wireReview() {
+  $('btn-review').addEventListener('click', openReview);
+  $('rv-close').addEventListener('click', () => $('review-modal').classList.add('hidden'));
+  $('rv-done').addEventListener('click', () => $('review-modal').classList.add('hidden'));
+  $('rv-add').addEventListener('click', addReviewComment);
+  $('rv-export').addEventListener('click', exportReviewJSON);
+  $('rv-sheet').addEventListener('click', rvExportContactSheet);
+  $('rv-import').addEventListener('click', () => $('rv-file').click());
+  $('rv-file').addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = ''; // the same file can be re-imported after an edit
+    if (file) importReviewJSON(file);
+  });
+  for (const id of ['rv-author', 'rv-label', 'rv-text']) {
+    $(id).addEventListener('input', updateRvCounters);
+  }
+  // keep the pin list fresh while the dialog is open (the multicam
+  // on('selection') precedent): store changes re-render the list
+  on('change', () => {
+    if (!$('review-modal').classList.contains('hidden')) renderReviewList();
+  });
+  on('review-open', openReview); // timeline context-menu entry
+}
+
 // ---------- ⚡ Shorts Factory (Sprint 7) ----------
 // The GUI half of highlights.js / the CLI `shorts` command: score the current
 // edit for postable moments (marker weights, scene-change clusters, beat
@@ -5067,6 +5545,7 @@ function openHelp() {
       ['Scene cuts — markers, jump-cuts, B-roll', 'Ctrl + Shift + D'],
       ['🎥 Multicam — angle groups, waveform sync, switch-plan live cuts', '🎥 Multicam toolbar button'],
       ['🖼 Covers — platform-sized thumbnails, safe-zone guide, A/B test set', '🖼 Covers toolbar button'],
+      ['💬 Review — time-stamped comments, annotated frame exports & contact sheets', '💬 Review toolbar button'],
       ['Keyframe at playhead — all four motion properties', 'Ctrl + Shift + K'],
       ['Color Studio — grade, LUT looks, ✨ auto color, before/after compare', 'Inspector → 🎨 Color'],
       ['⚡ Shorts — score your best moments into postable shorts', 'Ctrl + Shift + H'],
@@ -5151,6 +5630,7 @@ function wireKeys() {
       $('scenecut-modal').classList.add('hidden');
       $('multicam-modal').classList.add('hidden');
       $('covers-modal').classList.add('hidden');
+      $('review-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('card-modal').classList.add('hidden');
       $('templates-modal').classList.add('hidden');
@@ -5302,6 +5782,7 @@ async function boot() {
   wireSceneCuts();
   wireMulticam();
   wireCovers();
+  wireReview();
   wireShorts();
   wireCard();
   wireTemplates();
@@ -5356,7 +5837,7 @@ async function boot() {
       addSubtitleCue, importSubtitleCues, updateSubtitleCue, removeSubtitleCue, setSubtitleStyle,
       setProjectPreset, setProjectFormat, setBrand, setMix, setClipFit, setBeats, toggleBeatGrid,
       applyMontage, insertCard, openMontage, openCardModal, openExportModal, openWelcome,
-      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers
+      closeWelcome, saveFrame, analyseBeats, addMarkerAtPlayhead, drawCard, openAutoCut, openSceneCuts, openTemplates, openSfxModal, openShorts, openTtsModal, openMulticam, openCovers, openReview
     };
   }
 }

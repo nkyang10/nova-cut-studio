@@ -52,6 +52,7 @@
       <button id="btn-templates" class="tbtn cute" title="Templates — intro, outro, hook &amp; lower-third cards in your brand palette (Ctrl+Shift+B)">✨ Templates</button>
       <button id="btn-multicam" class="tbtn cute" title="Multicam — group camera angles, sync their audio &amp; plan live-cut switches">🎥 Multicam</button>
       <button id="btn-covers" class="tbtn cute" title="Cover Studio — platform-sized thumbnails, safe-zone guide &amp; A/B test set">🖼 Covers</button>
+      <button id="btn-review" class="tbtn cute" title="Review &amp; Feedback — time-stamped 💬 comments, annotated frame exports &amp; contact sheets">💬 Review</button>
       <button id="btn-titlecard" class="tbtn cute" title="Generate a title / end card (Ctrl+T)">✨ Title card</button>
       <button id="btn-safe" class="tbtn icon" aria-label="Toggle platform safe-zone guides (Ctrl+Shift+G)" title="Show platform safe-zone guides (Ctrl+Shift+G)">🛡</button>
       <button id="btn-help" class="tbtn icon" aria-label="Shortcuts and tips (F1)" title="Shortcuts &amp; tips (F1)">?</button>
@@ -835,6 +836,45 @@
       <button id="cv-export-all" class="tbtn" disabled>⬇ Export all</button>
       <button id="cv-done" class="tbtn">Done</button>
       <button id="cv-save" class="tbtn accent big">💾 Save this cover</button>
+    </div>
+  </div>
+</div>
+
+<!-- review & feedback lite (Sprint 17B) -->
+<div id="review-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="Review and feedback">
+  <div class="modal-box wide">
+    <div class="modal-title">💬 Review <button id="rv-close" class="mini close" aria-label="Close review dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body rv-body">
+      <div class="rv-left">
+        <div class="export-targets-head">New comment at the playhead</div>
+        <div id="rv-playhead" class="export-summary"></div>
+        <label class="fld wide">Author
+          <input type="text" id="rv-author" placeholder="Reviewer name">
+          <span id="rv-author-count" class="rv-count">0 / 40</span>
+        </label>
+        <label class="fld wide">Label
+          <input type="text" id="rv-label" placeholder="hook, intro, sound…">
+          <span id="rv-label-count" class="rv-count">0 / 24</span>
+        </label>
+        <label class="fld wide">Comment
+          <textarea id="rv-text" rows="4" spellcheck="false" placeholder="What should change here? Full 500-character feedback — the project keeps every word (marker labels truncate)."></textarea>
+          <span id="rv-text-count" class="rv-count">0 / 500</span>
+        </label>
+        <button id="rv-add" class="tbtn accent big" style="width:100%">💬 Add pin at playhead</button>
+        <div class="export-hint" style="margin-top:10px">Pins ride the timeline ruler as 💬 chips — click one to jump there. The CLI's <b>feedback-import</b> writes 💬 <b>markers</b> instead (120-char labels); this dialog is the full-text home, and <b>Import review JSON</b> dedupes re-imports.</div>
+      </div>
+      <div class="rv-right">
+        <div class="export-targets-head">Pins <span id="rv-count-pill" class="rv-count-pill"></span></div>
+        <div id="rv-list" class="rv-list"></div>
+        <div id="rv-empty" class="export-hint hidden">No review comments yet. <b>The workflow:</b> play to a moment a reviewer flagged (or import their <b>novacut-review JSON</b>), type the feedback and <b>Add pin at playhead</b> — then <b>Export annotated frame</b> per pin or one <b>contact sheet</b> for the whole set. Everything stays local.</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="rv-import" class="tbtn">⬆ Import review JSON</button>
+      <input type="file" id="rv-file" accept=".json,application/json" class="hidden" aria-label="NovaCut review JSON file" tabindex="-1">
+      <button id="rv-export" class="tbtn">⬇ Export review JSON</button>
+      <button id="rv-sheet" class="tbtn">🎞 Export contact sheet</button>
+      <button id="rv-done" class="tbtn">Done</button>
     </div>
   </div>
 </div>

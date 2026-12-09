@@ -357,3 +357,335 @@ test('feedback.js is pure: dependency-free, no DOM/require leakage', () => {
   assert.ok(!/\bdocument\b|\bwindow\b|\brequire\(/.test(src), 'no DOM/require usage');
   assert.ok(!/\bnode:/.test(src), 'no node: imports');
 });
+
+// ============================================================================
+// Sprint 17B (task-37): the GUI comment-store half. The pure helpers appended
+// to feedback.js in S17-B are tested here (same hermetic contract), plus the
+// store.js comment APIs (store.js is importable in Node - the store.test.mjs
+// pattern) and the validate.js load path (absent-stays-absent byte stability,
+// caps matching feedback.js, id stability, annotation repair).
+// ============================================================================
+
+const S = await core('store');
+const V = await core('validate');
+
+// ---------- commentDedupeKey ----------
+
+test('commentDedupeKey keys on r3 time + author + text', () => {
+  const k1 = fb.commentDedupeKey({ time: 1.2344, author: 'A', text: 't' });
+  const k2 = fb.commentDedupeKey({ time: 1.23449, author: 'A', text: 't' });
+  assert.equal(k1, k2, 'r3-equal times must share a key');
+  assert.notEqual(k1, fb.commentDedupeKey({ time: 1.235, author: 'A', text: 't' }), 'different r3 time -> different key');
+  assert.notEqual(k1, fb.commentDedupeKey({ time: 1.2344, author: 'B', text: 't' }));
+  assert.notEqual(k1, fb.commentDedupeKey({ time: 1.2344, author: 'A', text: 'other' }));
+  // junk never throws: junk time falls to 0, junk strings to ''
+  assert.equal(fb.commentDedupeKey(null), fb.commentDedupeKey({ time: 0, author: '', text: '' }));
+  assert.equal(fb.commentDedupeKey({ time: -5, author: 'A', text: 't' }), fb.commentDedupeKey({ time: 0, author: 'A', text: 't' }));
+});
+
+// ---------- normalizeCommentOps ----------
+
+test('normalizeCommentOps validates ops through the geometry builders', () => {
+  const { ops, warnings } = fb.normalizeCommentOps([
+    { kind: 'arrow', x1: 0.1, y1: 0.1, x2: 0.9, y2: 0.8 },
+    { kind: 'text', x: 0.2, y: 0.3, text: 'fix this', size: 0.08 },
+    { kind: 'rect', x: 0.5, y: 0.5, w: 0.2, h: 0.1 },
+    { kind: 'blur', x: 0.1, y: 0.6, w: 0.3, h: 0.2, radius: 0.04 },
+    { kind: 'wobble' },                       // unknown kind -> dropped
+    { kind: 'arrow', x1: 0.1, y1: 0.1 },      // half arrow -> dropped
+    { kind: 'text', x: 0, y: 0, text: '   ' }, // no usable text -> dropped
+    'junk'                                    // not an object -> dropped
+  ]);
+  assert.equal(ops.length, 4);
+  assert.equal(ops[0].kind, 'arrow');
+  assert.equal(ops[1].size, 0.08);
+  assert.equal(ops[3].radius, 0.04);
+  assert.ok(warnings.some(w => /wobble/.test(w)));
+  assert.ok(warnings.filter(w => /dropped/.test(w)).length >= 4);
+  // cap like parseAnnotation: opsPerAnnotation
+  const many = fb.normalizeCommentOps(Array.from({ length: 300 }, () => ({ kind: 'rect', x: 0, y: 0, w: 0.1, h: 0.1 })));
+  assert.equal(many.ops.length, fb.FEEDBACK_LIMITS.opsPerAnnotation);
+  assert.ok(many.warnings.some(w => /beyond/.test(w)));
+  // junk list repairs, never throws
+  const bad = fb.normalizeCommentOps('nope');
+  assert.deepEqual(bad.ops, []);
+  assert.ok(bad.warnings.length >= 1);
+});
+
+// ---------- attachAnnotationsToComments ----------
+
+test('attachAnnotationsToComments matches pinId, exact time, then nearest', () => {
+  const comments = [
+    { id: 'c1', time: 1.0, author: 'A', text: 'one' },
+    { id: 'c2', time: 5.0, author: 'B', text: 'two' },
+    { id: 'c3', time: 9.0, author: 'C', text: 'three' }
+  ];
+  const annotations = [
+    { pinId: 'c3', time: 0, ops: [{ kind: 'rect', x: 0, y: 0, w: 0.1, h: 0.1 }] }, // pinId beats a junk time
+    { time: 5.0, ops: [{ kind: 'text', x: 0.1, y: 0.1, text: 'here' }] },          // exact r3 time
+    { time: 5.4, ops: [{ kind: 'rect', x: 0.2, y: 0.2, w: 0.1, h: 0.1 }] },        // nearest within 2s -> c2
+    { time: 30, ops: [{ kind: 'rect', x: 0, y: 0, w: 0.1, h: 0.1 }] }              // orphan
+  ];
+  const { assignments, orphans, warnings } = fb.attachAnnotationsToComments(comments, annotations);
+  assert.equal(assignments.length, 3);
+  assert.equal(assignments[0].length, 0);
+  assert.equal(assignments[1].length, 2, 'exact + nearest both land on c2');
+  assert.equal(assignments[2].length, 1, 'pinId wins over the time');
+  assert.equal(orphans, 1);
+  assert.ok(warnings.some(w => /orphaned/.test(w)));
+  // junk tolerance falls back to the 2s default with a warning
+  const t2 = fb.attachAnnotationsToComments(comments, [{ time: 6.5, ops: [{ kind: 'rect', x: 0, y: 0, w: 0.1, h: 0.1 }] }],
+    { annotationToleranceSec: -3 });
+  assert.ok(t2.warnings.some(w => /annotationToleranceSec/.test(w)));
+  assert.equal(t2.assignments[1].length, 1, '6.5 is 1.5s from c2 -> inside the 2s default');
+  // junk inputs never throw
+  const junk = fb.attachAnnotationsToComments('nope', 'nope');
+  assert.deepEqual(junk.assignments, []);
+  assert.equal(junk.orphans, 0);
+});
+
+// ---------- buildReviewDocument ----------
+
+test('buildReviewDocument builds a parseable novacut-review doc', () => {
+  const comments = [
+    { id: 'cm1', time: 2.5, author: 'Alice', label: 'hook', text: 'punchier intro' },
+    { id: 'cm2', time: 7.0, author: 'Bob', label: '', text: 'trim this',
+      annotations: [
+        { kind: 'rect', x: 0.2, y: 0.3, w: 0.4, h: 0.2 },
+        { kind: 'arrow', x1: 0.1, y1: 0.9, x2: 0.3, y2: 0.5 }
+      ] }
+  ];
+  const { doc, warnings } = fb.buildReviewDocument(comments, { project: 'My Show' });
+  assert.deepEqual(warnings, []);
+  assert.equal(doc.format, 'novacut-review');
+  assert.equal(doc.version, 1);
+  assert.equal(doc.project, 'My Show');
+  assert.equal(doc.comments.length, 2);
+  assert.equal(doc.annotations.length, 1);
+  assert.equal(doc.annotations[0].pinId, 'cm2');
+  assert.equal(doc.annotations[0].time, 7);
+  assert.equal(doc.annotations[0].ops.length, 2);
+  // the GUI export must parse cleanly back into the same shape (round-trip)
+  const back = fb.parseReviewDocument(JSON.stringify(doc));
+  assert.deepEqual(back.errors, []);
+  assert.equal(back.doc.comments.length, 2);
+  assert.equal(back.doc.annotations.length, 1);
+  assert.equal(back.doc.annotations[0].ops.length, 2);
+  assert.equal(back.doc.annotations[0].pinId, 'cm2');
+  // junk entries repair with warnings instead of throwing
+  const junk = fb.buildReviewDocument([null, { time: -5, author: 'A'.repeat(60), text: 'x' }]);
+  assert.equal(junk.doc.comments.length, 2);
+  assert.equal(junk.doc.comments[0].time, 0);
+  assert.equal(junk.doc.comments[1].author.length, 40);
+  assert.ok(junk.warnings.length >= 1);
+  // over-cap lists trim with a warning
+  const over = fb.buildReviewDocument(Array.from({ length: fb.FEEDBACK_LIMITS.pins + 1 }, (_, i) => ({ time: i, text: 't' + i })));
+  assert.equal(over.doc.comments.length, fb.FEEDBACK_LIMITS.pins);
+  assert.ok(over.warnings.some(w => /too many comments/.test(w)));
+});
+
+// ---------- store.js comment APIs (Node-importable, store.test.mjs pattern) ----------
+
+const LEGACY_PROJECT = JSON.stringify({
+  format: 'novacut-project', version: 2,
+  project: {
+    name: 'legacy', width: 1920, height: 1080, fps: 30,
+    tracks: [{ id: 't1', kind: 'video', name: 'V', height: 64, muted: false, locked: false, visible: true, clips: [] }],
+    media: [], subtitles: [], subtitleStyle: {}, markers: []
+  }
+});
+
+test('addComment normalizes fields, keeps canonical key order and takes one history step', () => {
+  S.newProject();
+  assert.ok(Array.isArray(S.state.project.comments), 'newProject seeds the array');
+  const c = S.addComment({ time: 3.4567, author: 'A'.repeat(60), label: 'L'.repeat(40), text: 'T'.repeat(600) });
+  assert.ok(c && c.id);
+  assert.equal(c.time, 3.457);                    // r3 like the engine
+  assert.equal(c.author.length, 40);
+  assert.equal(c.label.length, 24);
+  assert.equal([...c.text].length, 500);          // emoji-safe cap
+  assert.deepEqual(Object.keys(c), ['id', 'time', 'author', 'label', 'text']);
+  assert.equal(S.undo(), true);                   // ONE step removes it
+  assert.equal(S.state.project.comments.length, 0);
+  assert.equal(S.redo(), true);
+  assert.equal(S.state.project.comments.length, 1);
+});
+
+test('addComment persists annotations, sorts by time and repairs junk', () => {
+  S.newProject();
+  const first = S.addComment({ time: 5, author: 'B', text: 'second' });
+  const c = S.addComment({ time: 1, author: 'A', text: 'first',
+    annotations: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }, { kind: 'wobble' }] });
+  assert.equal(S.state.project.comments[0].id, c.id);   // time-sorted
+  assert.equal(S.state.project.comments[1].id, first.id);
+  assert.equal(c.annotations.length, 1);                // junk op dropped
+  assert.deepEqual(Object.keys(c), ['id', 'time', 'author', 'label', 'text', 'annotations']);
+  // junk input repairs, never throws
+  const j = S.addComment({ time: 'abc', author: 42, label: null, text: 'hello' });
+  assert.ok(j && j.time === 0 && j.author === '42' && j.label === '' && j.text === 'hello');
+  const n = S.addComment(null);
+  assert.ok(n && n.time === 0 && n.text === '');
+  // cap: the 500th+1 comment is refused
+  S.newProject();
+  for (let i = 0; i < fb.FEEDBACK_LIMITS.pins; i++) assert.ok(S.addComment({ time: i, text: 't' + i }));
+  assert.equal(S.addComment({ time: 999, text: 'one too many' }), null);
+  assert.equal(S.state.project.comments.length, fb.FEEDBACK_LIMITS.pins);
+});
+
+test('removeComment removes by id, reports misses and undoes in one step', () => {
+  S.newProject();
+  const c = S.addComment({ time: 2, text: 'bye' });
+  assert.equal(S.removeComment('nope'), false);
+  assert.equal(S.removeComment(c.id), true);
+  assert.equal(S.state.project.comments.length, 0);
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.comments.length, 1);
+});
+
+test('getCommentsAt returns comments near a time, nearest first, and never seeds', () => {
+  S.newProject();
+  S.addComment({ time: 10, text: 'a' });
+  S.addComment({ time: 10.3, text: 'b' });
+  S.addComment({ time: 20, text: 'c' });
+  assert.deepEqual(S.getCommentsAt(10.1).map(c => c.text), ['a', 'b']); // 0.1s then 0.2s
+  assert.equal(S.getCommentsAt(10.1, 0.15).length, 1);
+  assert.equal(S.getCommentsAt(10.1, 5).length, 2);
+  assert.deepEqual(S.getCommentsAt('junk'), []);
+  assert.equal(S.getCommentsAt(10.1, -1).length, 2); // junk tolerance -> 0.5s default
+  // read paths never seed the legacy-absent array
+  S.deserialize(LEGACY_PROJECT);
+  assert.ok(!('comments' in S.state.project));
+  assert.deepEqual(S.getCommentsAt(5), []);
+  assert.equal(S.removeComment('x'), false);
+  assert.ok(!('comments' in S.state.project), 'a missed delete must not seed either');
+});
+
+test('importReviewComments imports, persists annotations, dedupes re-imports in one step', () => {
+  S.newProject();
+  const parsed = fb.parseReviewDocument(JSON.stringify({
+    format: 'novacut-review', version: 1,
+    comments: [
+      { time: 2, author: 'Alice', label: 'hook', text: 'punchier', id: 'r1' },
+      { time: 8, author: 'Bob', text: 'trim this' }
+    ],
+    annotations: [
+      { pinId: 'r1', time: 2, ops: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.3, h: 0.2 }] },
+      { time: 8.5, ops: [{ kind: 'text', x: 0.2, y: 0.2, text: 'here' }] }, // nearest -> Bob
+      { time: 99, ops: [] } // orphan
+    ]
+  }));
+  assert.deepEqual(parsed.errors, []);
+  const res = S.importReviewComments(parsed.doc);
+  assert.equal(res.imported, 2);
+  assert.equal(res.skipped, 0);
+  assert.equal(S.state.project.comments.length, 2);
+  const alice = S.state.project.comments.find(c => c.author === 'Alice');
+  const bob = S.state.project.comments.find(c => c.author === 'Bob');
+  assert.equal(alice.id, 'r1', 'the doc id survives when it does not collide');
+  assert.equal(alice.annotations.length, 1, 'pinId match');
+  assert.equal(bob.annotations.length, 1, 'nearest-time match');
+  assert.ok(res.warnings.some(w => /orphaned/.test(w)));
+  // ONE undo step removes the whole batch
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.comments.length, 0);
+  assert.equal(S.redo(), true);
+  // re-importing the same file is a no-op (r3 time + author + text dedupe)
+  const again = S.importReviewComments(parsed.doc);
+  assert.equal(again.imported, 0);
+  assert.equal(again.skipped, 2);
+  assert.equal(S.state.project.comments.length, 2);
+  // dedupe WITHIN one batch (hand-built doc - the parser drops time+author
+  // twins itself, the store must still cope)
+  const batch = S.importReviewComments({ comments: [
+    { time: 3, author: 'X', text: 'same' },
+    { time: 3.0001, author: 'X', text: 'same' }  // same r3 time -> duplicate
+  ] });
+  assert.equal(batch.imported, 1);
+  assert.equal(batch.skipped, 1);
+  // projectDuration clamps incoming times (mapReviewCommentsToPins convention)
+  const clamped = S.importReviewComments({ comments: [{ time: 99, author: 'Y', text: 'far' }] }, { projectDuration: 10 });
+  assert.equal(clamped.imported, 1);
+  assert.equal(S.state.project.comments.find(c => c.author === 'Y').time, 10);
+  // junk docs never throw
+  assert.equal(S.importReviewComments(null).imported, 0);
+  assert.equal(S.importReviewComments({}).imported, 0);
+  // an empty batch on a legacy project never seeds the array
+  S.deserialize(LEGACY_PROJECT);
+  const empty = S.importReviewComments({ comments: [] });
+  assert.equal(empty.imported, 0);
+  assert.ok(!('comments' in S.state.project));
+});
+
+// ---------- validate.js load path ----------
+
+test('validate.js keeps an absent comments key absent (byte-stable legacy round-trip)', () => {
+  // subtitleStyle is spelled out (lowercase hex) so the fixture isolates the
+  // comments-key behaviour: normalizeProject is only byte-idempotent once
+  // every defaulted section has been normalized once (a pre-existing quirk -
+  // the first-pass seeded bgColor keeps its literal case).
+  const legacy = {
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }],
+    media: [],
+    subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true,
+      bg: false, bgColor: '#ff8fc7', bgOpacity: 0.9, animation: 'fade', uppercase: false, style: 'classic' }
+  };
+  const p = V.normalizeProject(JSON.stringify(legacy));
+  assert.ok(!('comments' in p), 'legacy projects must not grow a comments key');
+  const p2 = V.normalizeProject(JSON.parse(JSON.stringify(p)));
+  assert.ok(!('comments' in p2), 'the round-trip must not grow one either');
+  assert.equal(JSON.stringify(p2), JSON.stringify(p), 'normalize twice must be byte-identical');
+  // explicit null == missing; non-array dropped with a warning
+  const nullish = V.normalizeProject({ tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }], media: [], comments: null });
+  assert.ok(!('comments' in nullish));
+  const junky = V.normalizeProject({ tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }], media: [], comments: 'nope' });
+  assert.ok(!('comments' in junky));
+  assert.ok(junky.warnings.some(w => /comments/.test(w)));
+});
+
+test('validate.js repairs present comments: caps, ids, annotations, order, trim', () => {
+  const p = V.normalizeProject({
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }],
+    media: [],
+    comments: [
+      { time: 9.9, author: 'A'.repeat(60), label: 'L'.repeat(40), text: 'T'.repeat(600) },
+      { time: 1, author: 'B', text: 'sorted', id: 'dup' },
+      { time: 1.0001, author: 'B', text: 'sorted', id: 'dup' }, // duplicate id -> regenerated
+      'junk', // dropped
+      { time: 5, author: 'C', text: 'ann', annotations: [
+        { kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 },
+        { kind: 'nonsense' },      // dropped
+        { kind: 'arrow', x1: 0 }   // half arrow dropped
+      ] }
+    ]
+  });
+  assert.equal(p.comments.length, 4);
+  // time-sorted (r3 makes 1.0001 == 1; tie-break keeps insertion order)
+  assert.equal(p.comments[0].author, 'B');
+  assert.equal(p.comments[1].author, 'B');
+  assert.equal(p.comments[2].author, 'C');
+  assert.equal(p.comments[3].time, 9.9);
+  // caps match feedback.js
+  const a = p.comments[3];
+  assert.equal(a.author.length, fb.FEEDBACK_LIMITS.author);
+  assert.equal(a.label.length, fb.FEEDBACK_LIMITS.label);
+  assert.equal([...a.text].length, fb.FEEDBACK_LIMITS.text);
+  // ids are unique; one 'dup' survived, the other was regenerated
+  const ids = p.comments.map(c => c.id);
+  assert.equal(new Set(ids).size, 4);
+  assert.ok(ids.includes('dup'));
+  assert.ok(ids.some(id => /^comment_/.test(id)));
+  // annotations repaired through the geometry builders
+  assert.equal(p.comments[2].annotations.length, 1);
+  assert.equal(p.comments[2].annotations[0].kind, 'rect');
+  // canonical key order, same as store.js writes
+  assert.deepEqual(Object.keys(a), ['id', 'time', 'author', 'label', 'text']);
+  assert.ok(p.warnings.some(w => /Review comment/.test(w)));
+  // over-cap trims with a warning (multicamGroups precedent)
+  const many = V.normalizeProject({
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [] }],
+    media: [],
+    comments: Array.from({ length: V.LIMITS.comments + 1 }, (_, i) => ({ time: i, text: 't' + i }))
+  });
+  assert.equal(many.comments.length, V.LIMITS.comments);
+  assert.ok(many.warnings.some(w => /Too many review comments/.test(w)));
+});

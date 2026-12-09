@@ -14,9 +14,14 @@ import { normalizeMulticamGroup, MULTICAM_MAX_GROUPS } from './multicam.js';
 // helpers with the rest of the caption pipeline. subtitles.js is
 // dependency-free, so this import cannot create a cycle.
 import { sanitizeWordTimings, MAX_WORDS_PER_CUE } from './subtitles.js';
+// Sprint 17B: review comments (project.comments) share the feedback.js pin +
+// annotation repair helpers, so a comment loaded from disk is exactly what the
+// 💬 dialog / review-file parser would have written. feedback.js imports
+// nothing (dependency-free by contract), so this import cannot create a cycle.
+import { normalizeFeedbackPin, normalizeCommentOps, FEEDBACK_LIMITS } from './feedback.js';
 
 export const MIN_TRANSITION = 0.1;
-export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500 };
+export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins };
 // Seconds. Guards absurd values (1e308) that would otherwise poison timeline math.
 export const MAX_TIME = 1e7;
 export const MEDIA_MAX_DURATION = 86400;
@@ -614,6 +619,66 @@ export function normalizeProject(input) {
   }
   if (keptMarkers.length !== project.markers.length) project.markers = keptMarkers;
   project.markers.sort((a, b) => a.time - b.time);
+
+  // ---- review comments (Sprint 17B Review & Feedback Lite) ----
+  // ABSENT STAYS ABSENT (the keyframes/color/multicamGroups precedent): legacy
+  // projects never carry the key, and seeding it here would break the
+  // byte-stable round-trip - newProject seeds [] for fresh ones and the store
+  // write APIs seed it on demand. An explicit null is treated as missing
+  // (deleted, like keyframes); a non-array is dropped with a warning.
+  // A present array is repaired through feedback.js: pin fields (time/author/
+  // label/text/id) via normalizeFeedbackPin - the SAME emoji-safe code-point
+  // caps and control-char stripping the review-file parser applies - ids via
+  // ensureId (regenerated when missing/duplicated, the marker precedent), and
+  // annotations via normalizeCommentOps (geometry builders; an explicit empty
+  // list is dropped, the cue.words precedent). Entries over the cap are
+  // trimmed with a warning (the multicamGroups precedent - review files are
+  // already capped at FEEDBACK_LIMITS.pins by the parser). Stored comments
+  // use the canonical key order {id, time, author, label, text, annotations?}
+  // - the same order store.js addComment/importReviewComments write - so
+  // load-then-save stays byte-stable for comment-carrying projects too.
+  if ('comments' in project) {
+    if (project.comments === null || project.comments === undefined) {
+      delete project.comments; // explicit null/undefined == missing
+    } else if (!Array.isArray(project.comments)) {
+      warn('Project comments is not an array; ignored.');
+      delete project.comments;
+    } else {
+      if (project.comments.length > LIMITS.comments) {
+        warn(`Too many review comments (${project.comments.length}); kept the first ${LIMITS.comments}.`);
+        project.comments = project.comments.slice(0, LIMITS.comments);
+      }
+      const usedCommentIds = new Set();
+      const keptComments = [];
+      for (const raw of project.comments) {
+        if (!isObj(raw)) { warn('Dropped a review comment that is not an object.'); continue; }
+        const input = { time: raw.time, author: raw.author, label: raw.label, text: raw.text };
+        if (typeof raw.id === 'string' && raw.id.trim()) input.id = raw.id;
+        const { pin, warnings: pw } = normalizeFeedbackPin(input);
+        for (const msg of pw) warn(`Review comment: ${msg}`);
+        pin.id = ensureId(pin.id, 'comment', usedCommentIds, warn);
+        const comment = {
+          id: pin.id, time: pin.time, author: pin.author, label: pin.label, text: pin.text
+        };
+        if ('annotations' in raw && raw.annotations !== undefined && raw.annotations !== null) {
+          if (!Array.isArray(raw.annotations)) {
+            warn(`Review comment ${pin.id}: annotations is not an array; ignored.`);
+          } else {
+            const { ops, warnings: ow } = normalizeCommentOps(raw.annotations);
+            for (const msg of ow) warn(`Review comment ${pin.id}: ${msg}`);
+            if (ops.length) comment.annotations = ops; // empty stays absent (cue.words precedent)
+          }
+        }
+        keptComments.push(comment);
+      }
+      project.comments = keptComments;
+      // deterministic order: time, then author, then text (normalizeFeedbackPins comparator)
+      project.comments.sort((a, b) =>
+        (a.time - b.time) ||
+        (a.author < b.author ? -1 : a.author > b.author ? 1 : 0) ||
+        (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+    }
+  }
 
   // ---- brand watermark (logo overlay) ----
   if (!isObj(project.brand)) {

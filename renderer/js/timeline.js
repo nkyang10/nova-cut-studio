@@ -7,7 +7,7 @@ import {
   setTrackProp, compatible, deleteSelection, removeTrack, mergeSelected,
   addClipToTrack, duplicateClip, clearTrack, addTrack, MIN_TRANSITION,
   setClipFit, setTrackRole, addMarker, removeMarker, rippleDelete, closeGap, updateMarker,
-  getProxyPath, getGroupForClip
+  getProxyPath, getGroupForClip, removeComment
 } from './store.js';
 import { clamp, snapValue, fmtTC, TRANSITION_LIST, TRANSITION_NAMES, FIT_MODES, FIT_IDS } from './util.js';
 import { getSceneData, allSceneData, planSceneMarkers } from './scenes.js';
@@ -107,6 +107,8 @@ const COLORS = {
   gridLine: '#FFE9F2',
   beat: '#CDB4FF',
   marker: '#6FB3F2',
+  comment: '#B06FE0',
+  commentInk: '#7C3FB8',
   kfDim: 'rgba(74,59,82,.5)',
   drop: '#FF5C93'
 };
@@ -980,6 +982,56 @@ function drawRuler(sl, st) {
     ctx.restore();
   }
 
+  // Review comment pins (Sprint 17B): a 💬 speech-bubble chip per comment on
+  // the ruler - the GUI home of project.comments (the CLI feedback-import's
+  // 💬 markers keep their own blue flags above; both are click-to-seek).
+  // LOD DECISION: comment pins are decoration and denser than markers (a
+  // review file may carry up to FEEDBACK_LIMITS.pins of them), so they follow
+  // the scene-tick gate - tier 0/1 keep the chip, tier 2 (flat view) drops it
+  // entirely - and the label chip is ONE TIER STRICTER than marker labels
+  // (tier 0 only): the chip alone still marks the position. No full-height
+  // guide line like markers: with dozens of comments the tracks would turn
+  // into a picket fence - the 💬 dialog list is the readable surface. The
+  // label chip also skips when the previous painted chip sits closer than
+  // 40px (overlapping chips are unreadable; the flags still show).
+  if (lodTierNow <= 1) {
+    let lastChipX = -Infinity;
+    for (const c of state.project.comments || []) {
+      if (!c || !Number.isFinite(Number(c.time))) continue;
+      const cx = timeToX(c.time);
+      if (cx < sl + HEADER_W - 40 || cx > sl + canvas.width) continue;
+      ctx.save();
+      const by = st + RULER_H - 16;
+      ctx.fillStyle = COLORS.comment;
+      roundRect(cx - 5.5, by, 11, 8.5, 3.5);
+      ctx.fill();
+      ctx.beginPath(); // tail
+      ctx.moveTo(cx - 2, by + 8);
+      ctx.lineTo(cx + 1.5, by + 8);
+      ctx.lineTo(cx - 2.5, by + 12.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,.9)';
+      ctx.lineWidth = 1;
+      roundRect(cx - 5.5, by, 11, 8.5, 3.5);
+      ctx.stroke();
+      if (lodTierNow === 0 && cx - lastChipX >= 40) {
+        const label = [c.author, c.label]
+          .filter(s => typeof s === 'string' && s.trim())
+          .join(' · ') || 'comment';
+        ctx.font = "700 9.5px Nunito, 'Segoe UI', sans-serif";
+        const tw = ctx.measureText(label).width;
+        ctx.fillStyle = 'rgba(176,111,224,.16)';
+        roundRect(cx + 8, st + 3, Math.min(150, tw + 12), 15, 7);
+        ctx.fill();
+        ctx.fillStyle = COLORS.commentInk;
+        ctx.fillText(label.slice(0, 24), cx + 14, st + 14);
+        lastChipX = cx;
+      }
+      ctx.restore();
+    }
+  }
+
   // scene-change ticks (S3): small purple marks under the ruler labels
   // (LOD: tier 2 skips sceneRulerTicks() entirely - it copies the scene cache
   // and strokes one mark per scene change; tier 0/1 keep them)
@@ -1173,6 +1225,20 @@ function hitTest(mx, my) {
   const t = xToTime(mx);
   // ruler (sticky at the viewport top: content y = st)
   if (my < st + RULER_H) {
+    // comment pins first (Sprint 17B): the 💬 chip is the more specific
+    // target; marker flags keep their own band hit below (same |dx| <= 7
+    // geometry - cheap loop, only ruler-band points pay for it). Gated by the
+    // same LOD tier as the paint (lodTierNow is this viewport's last tier):
+    // tier 2 drops the chips, so it must not keep invisible click targets.
+    if (lodTierNow <= 1) {
+      for (const c of p.comments || []) {
+        if (!c || !Number.isFinite(Number(c.time))) continue;
+        const cx = timeToX(c.time);
+        if (Math.abs(mx - cx) <= 7 && my >= st + RULER_H - 18) {
+          return { type: 'comment', id: c.id, comment: c };
+        }
+      }
+    }
     // marker flags
     for (const marker of p.markers || []) {
       const mxx = timeToX(marker.time);
@@ -1295,6 +1361,13 @@ canvas.addEventListener('pointerdown', (e) => {
     return;
   }
 
+  if (hit.type === 'comment') {
+    // click a 💬 pin: seek the playhead to the comment time (the
+    // keyframe-diamond precedent - the pin is a jump target)
+    setPlayhead(hit.comment.time);
+    return;
+  }
+
   if (hit.type === 'keyframe') {
     // click a keyframe diamond: seek the playhead to that key's time
     setPlayhead(hit.time);
@@ -1374,6 +1447,24 @@ canvas.addEventListener('pointermove', (e) => {
     if (hit) {
       if (hit.type === 'ruler') cursor = 'col-resize';
       else if (hit.type === 'marker') { cursor = 'pointer'; hover = { type: 'marker', id: hit.id }; }
+      else if (hit.type === 'comment') {
+        // 💬 review pin (Sprint 17B): tooltip via DOM nodes + textContent only
+        // (comment strings are untrusted data), same policy as the clip tip.
+        cursor = 'pointer'; hover = { type: 'comment', id: hit.id };
+        const c = hit.comment;
+        const frag = document.createDocumentFragment();
+        const b = document.createElement('b');
+        b.textContent = '💬 ' + ([c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ') || 'comment');
+        frag.appendChild(b);
+        tipLine(frag, `${fmtTC(c.time, state.project.fps)} · click to jump`);
+        if (typeof c.text === 'string' && c.text) {
+          tipLine(frag, c.text.length > 160 ? c.text.slice(0, 160) + '…' : c.text);
+        }
+        if (Array.isArray(c.annotations) && c.annotations.length) {
+          tipLine(frag, `${c.annotations.length} annotation${c.annotations.length === 1 ? '' : 's'} — export the annotated frame in the 💬 Review dialog`);
+        }
+        showTooltip(frag, e.clientX, e.clientY);
+      }
       else if (hit.type === 'keyframe') { cursor = 'pointer'; hover = { type: 'keyframe', id: hit.clipId }; }
       else if (hit.type === 'header') cursor = 'pointer';
       else if (hit.type === 'transition') {
@@ -1745,6 +1836,13 @@ function showTimelineContextMenu(x, y, hit) {
     sep();
   }
 
+  // 💬 review comment pin (Sprint 17B)
+  if (hit && hit.type === 'comment') {
+    push('Open 💬 Review dialog…', () => emit('review-open'));
+    push('Delete Comment', () => { if (removeComment(hit.id)) setStatus('Review comment removed'); }, { danger: true });
+    sep();
+  }
+
   if (hit && hit.type === 'empty') {
     push('Add Marker at Playhead', () => { addMarker(state.playhead, 'marker'); setStatus('Marker added'); });
     push('Close Gap on This Track', () => { if (closeGap(hit.track.id)) setStatus('Gap closed'); else setStatus('No gap to close'); });
@@ -1765,6 +1863,7 @@ function showTimelineContextMenu(x, y, hit) {
 
   if (hit && hit.type === 'ruler') {
     push('Add Marker at Playhead', () => { addMarker(state.playhead, 'marker'); setStatus('Marker added'); });
+    push('Add 💬 Comment at Playhead…', () => emit('review-open'));
     sep();
     push('Go to Start', () => setPlayhead(0), { accel: 'Home' });
     push('Go to End', () => setPlayhead(timelineDuration()), { accel: 'End' });

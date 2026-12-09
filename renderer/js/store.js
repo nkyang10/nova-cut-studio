@@ -8,6 +8,13 @@ import {
   MULTICAM_MAX_GROUPS, MULTICAM_MAX_ANGLES, MULTICAM_MAX_SWITCHES,
   MULTICAM_MAX_OFFSET_SEC, MULTICAM_NAME_MAX
 } from './multicam.js';
+// Sprint 17B: review comments share the feedback.js pin/annotation repair
+// helpers + dedupe key with the load path (validate.js) and the review-file
+// round-trip. feedback.js imports nothing, so this cannot create a cycle.
+import {
+  normalizeFeedbackPin, normalizeCommentOps, attachAnnotationsToComments,
+  commentDedupeKey, FEEDBACK_LIMITS
+} from './feedback.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -61,6 +68,12 @@ export function newProject(preset = null) {
     media: [],
     subtitles: [],
     markers: [],
+    // Sprint 17B: 💬 review comments ({id, time, author, label, text,
+    // annotations?}). Seeded like the other array fields; legacy projects
+    // keep the key ABSENT until first use (validate.js never seeds it, so
+    // their round-trips stay byte-stable) - the write APIs below seed it on
+    // demand (the multicamGroups precedent).
+    comments: [],
     // Sprint 13: multicam angle groups. Seeded like the other array fields;
     // legacy projects keep the key ABSENT until first use (validate.js never
     // seeds it, so their round-trips stay byte-stable) - the write APIs below
@@ -1102,6 +1115,178 @@ export function clearMarkers() {
   state.project.markers = [];
   emit('change');
   return true;
+}
+
+// ---------- review comments (Sprint 17B Review & Feedback Lite) ----------
+// project.comments = [{ id, time, author, label, text, annotations? }] - the
+// richer home for 💬 review feedback that the S17-A marker ride-along could
+// not be: marker labels truncate at 120 chars (reviewMarkerLabel), the comment
+// store holds the full 500-char text, persists annotations (geometry builders
+// from feedback.js) and dedupes review-file imports. Lifecycle rules:
+//   - fields + caps come from normalizeFeedbackPin (feedback.js): emoji-safe
+//     code-point caps, control chars stripped, times r3-rounded and clamped;
+//   - annotations ride the comment as a flat ops list (two annotations matched
+//     to one comment merge - ops are independent geometry, nothing is lost);
+//   - the legacy-absent array is seeded on first write, so projects that never
+//     touch review comments serialize byte-identically (validate.js keeps
+//     absent absent - the multicamGroups precedent);
+//   - every successful mutation is ONE history step and emits 'change';
+//   - stored comments use the canonical key order {id, time, author, label,
+//     text, annotations?} - the same order validate.js writes on load.
+// RELATIONSHIP TO 💬 MARKERS: the CLI feedback-import still writes 💬 markers
+// (labels via reviewMarkerLabel, click-to-seek) until the deferred CLI
+// comment-attachment upgrade - markers stay jump-compat, the comment store is
+// the full-fidelity surface. The GUI never writes markers for comments.
+function getComments() {
+  if (!Array.isArray(state.project.comments)) state.project.comments = [];
+  return state.project.comments;
+}
+
+// Same deterministic comparator as normalizeFeedbackPins / validate.js load.
+function sortComments(list) {
+  list.sort((a, b) =>
+    (a.time - b.time) ||
+    (a.author < b.author ? -1 : a.author > b.author ? 1 : 0) ||
+    (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+}
+
+export function addComment(input) {
+  const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const { pin } = normalizeFeedbackPin({
+    time: src.time, author: src.author, label: src.label, text: src.text
+  });
+  let annotations = null;
+  if (Array.isArray(src.annotations) && src.annotations.length) {
+    const { ops } = normalizeCommentOps(src.annotations);
+    if (ops.length) annotations = ops;
+  }
+  const comments = getComments(); // seeds the legacy-absent array only when we write
+  if (comments.length >= FEEDBACK_LIMITS.pins) return null; // cap, like multicam groups
+  pushHistory();
+  const comment = { id: uid(), time: pin.time, author: pin.author, label: pin.label, text: pin.text };
+  if (annotations) comment.annotations = annotations;
+  comments.push(comment);
+  sortComments(comments);
+  emit('change');
+  return comment;
+}
+
+export function removeComment(id) {
+  // no seeding on the read path: a legacy project stays byte-stable when the
+  // id simply is not there
+  const comments = Array.isArray(state.project.comments) ? state.project.comments : [];
+  const idx = comments.findIndex(c => c && c.id === id);
+  if (idx < 0) return false;
+  pushHistory();
+  comments.splice(idx, 1);
+  emit('change');
+  return true;
+}
+
+// Comments near `time` (|c.time - time| <= tolerance), nearest first. Default
+// tolerance 0.5s; junk tolerance falls back to the default. Read-only query -
+// never seeds, never emits, never pushes history. The 💬 dialog highlights the
+// pin nearest the playhead with it.
+export function getCommentsAt(time, toleranceSec = 0.5) {
+  const t = Number(time);
+  if (!Number.isFinite(t)) return [];
+  let tol = Number(toleranceSec);
+  if (!Number.isFinite(tol) || tol < 0) tol = 0.5;
+  const list = Array.isArray(state.project.comments) ? state.project.comments : [];
+  return list
+    .filter(c => c && Number.isFinite(Number(c.time)) && Math.abs(Number(c.time) - t) <= tol)
+    .sort((a, b) => Math.abs(Number(a.time) - t) - Math.abs(Number(b.time) - t));
+}
+
+// importReviewComments(doc, opts) -> { imported, skipped, warnings }
+// Appends a parseReviewDocument()-shaped doc to the comment store in ONE
+// history step. doc = { comments: [{time, author, label, text, id?}],
+// annotations: [{id?, pinId?, time, ops}] } (already hardened by the parser;
+// re-normalized here defensively). opts:
+//   - projectDuration: clamp incoming times into [0, duration] (the
+//     mapReviewCommentsToPins convention); invalid/absent = no upper bound;
+//   - annotationToleranceSec: nearest-comment matching window (default 2s).
+// DEDUPE (closes the S17-A re-import gap): an incoming comment whose
+// r3-time + author + text key (commentDedupeKey) already exists in the store
+// OR earlier in the same batch is skipped with a warning - re-importing the
+// same review file is a no-op, not a duplicate pile. Doc comment ids survive
+// when they do not collide (pinId annotation matching relies on them), else a
+// fresh uid is generated. Annotations are attached via
+// attachAnnotationsToComments and validated per comment. Nothing is written
+// (no history, no seeding) when every incoming comment was skipped.
+export function importReviewComments(doc, opts = {}) {
+  const warnings = [];
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.comments)) {
+    return { imported: 0, skipped: 0, warnings: ['review doc has no comments array; nothing imported'] };
+  }
+  const rawDur = opts && opts.projectDuration !== undefined ? Number(opts.projectDuration) : NaN;
+  const duration = Number.isFinite(rawDur) && rawDur >= 0 ? rawDur : null;
+
+  const existing = Array.isArray(state.project.comments) ? state.project.comments : [];
+  const seen = new Set(existing.map(commentDedupeKey));
+  const accepted = [];
+  for (let i = 0; i < doc.comments.length; i++) {
+    const { pin, warnings: w } = normalizeFeedbackPin(doc.comments[i]);
+    for (const msg of w) warnings.push(`comment ${i}: ${msg}`);
+    if (duration !== null && pin.time > duration) {
+      warnings.push(`comment ${i}: time ${pin.time} clamped to the project duration ${Math.round(duration * 1000) / 1000}`);
+      pin.time = Math.round(duration * 1000) / 1000;
+    }
+    const key = commentDedupeKey(pin);
+    if (seen.has(key)) {
+      warnings.push(`duplicate comment (time ${pin.time} + author "${pin.author}" + text); skipped`);
+      continue;
+    }
+    seen.add(key);
+    accepted.push(pin);
+  }
+
+  // ids: keep a doc id when it does not collide, else a fresh uid (pinId
+  // annotation matching below relies on the store ids being unique).
+  const usedIds = new Set();
+  for (const c of existing) if (c && typeof c.id === 'string' && c.id) usedIds.add(c.id);
+  for (const pin of accepted) {
+    if (typeof pin.id === 'string' && pin.id && !usedIds.has(pin.id)) usedIds.add(pin.id);
+    else { pin.id = uid(); usedIds.add(pin.id); }
+  }
+
+  // annotations -> per-comment ops (raw), validated below per comment
+  const { assignments, warnings: aw } = attachAnnotationsToComments(
+    accepted,
+    Array.isArray(doc.annotations) ? doc.annotations : [],
+    { annotationToleranceSec: opts && opts.annotationToleranceSec }
+  );
+  for (const msg of aw) warnings.push(msg);
+  for (let i = 0; i < accepted.length; i++) {
+    if (!assignments[i].length) continue;
+    const { ops, warnings: ow } = normalizeCommentOps(assignments[i]);
+    for (const msg of ow) warnings.push(`comment ${i}: ${msg}`);
+    if (ops.length) accepted[i].annotations = ops;
+  }
+
+  // cap: the store never exceeds FEEDBACK_LIMITS.pins comments in total
+  let batch = accepted;
+  const remaining = FEEDBACK_LIMITS.pins - existing.length;
+  if (batch.length > remaining) {
+    warnings.push(`too many comments (${existing.length + batch.length} > ${FEEDBACK_LIMITS.pins}); kept the first ${Math.max(0, remaining)}`);
+    batch = batch.slice(0, Math.max(0, remaining));
+  }
+
+  const skipped = doc.comments.length - batch.length;
+  if (!batch.length) return { imported: 0, skipped, warnings };
+
+  pushHistory(); // ONE history step for the whole batch
+  const target = getComments(); // the legacy-absent array is seeded only now
+  for (const pin of batch) {
+    const comment = {
+      id: pin.id, time: pin.time, author: pin.author, label: pin.label, text: pin.text
+    };
+    if (pin.annotations) comment.annotations = pin.annotations;
+    target.push(comment);
+  }
+  sortComments(target);
+  emit('change');
+  return { imported: batch.length, skipped, warnings };
 }
 
 // ---------- multicam groups (Sprint 13 Multicam & Sync) ----------

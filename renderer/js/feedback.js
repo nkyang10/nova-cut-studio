@@ -586,3 +586,178 @@ export function parseReviewDocument(input) {
   }
   return { doc, errors, warnings };
 }
+
+// ---------- S17-B: GUI comment-store helpers (appended, still pure) ----------
+// The project comment store (store.js project.comments) and the 💬 review
+// dialog share these helpers so the GUI write path, the validate.js load
+// path and the review-file round-trip all enforce ONE schema: same caps,
+// same emoji-safe code-point counting, same repair-with-warning contract as
+// everything above. No DOM, no runtime imports - the module stays
+// dependency-free like the S17-A engine.
+
+// Dedupe key for review imports: r3-rounded time + author + text. This is
+// the rule the S17-A CLI marker ride-along could not express (markers only
+// ever saw the 120-char label, so two distinct comments at one time merged
+// into one marker). Two comments sharing a key ARE the same feedback.
+export function commentDedupeKey(comment) {
+  const c = isObj(comment) ? comment : {};
+  let t = toNum(c.time);
+  if (!Number.isFinite(t)) t = 0;
+  t = Math.min(MAX_TIME, Math.max(0, t));
+  const author = typeof c.author === 'string' ? c.author : '';
+  const text = typeof c.text === 'string' ? c.text : '';
+  return `${r3(t)}\u0000${author}\u0000${text}`;
+}
+
+// normalizeCommentOps(opsIn) -> { ops, warnings }.
+// Validates a stored annotation op list through the SAME geometry builders
+// the review-file parser uses (parseOp): unknown kinds dropped, half-arrows
+// dropped, text ops without usable text dropped, zones clamped into the
+// frame. Caps at FEEDBACK_LIMITS.opsPerAnnotation like parseAnnotation does.
+export function normalizeCommentOps(opsIn) {
+  const warnings = [];
+  if (!Array.isArray(opsIn)) {
+    warnings.push('ops list is not an array; using none');
+    return { ops: [], warnings };
+  }
+  const ops = [];
+  const cap = FEEDBACK_LIMITS.opsPerAnnotation;
+  const shown = Math.min(opsIn.length, cap);
+  if (opsIn.length > cap) warnings.push(`ops beyond ${cap} were not validated`);
+  for (let i = 0; i < shown; i++) {
+    const op = parseOp(opsIn[i], `op ${i}`, warnings);
+    if (op) ops.push(op);
+  }
+  return { ops, warnings };
+}
+
+// attachAnnotationsToComments(comments, annotations, opts) ->
+//   { assignments, orphans, warnings }
+// assignments is an array PARALLEL to `comments`: assignments[i] collects the
+// raw ops of every annotation that belongs to comment i (may be empty).
+// Matching order per annotation:
+//   1. pinId equals a comment id (exact);
+//   2. else the annotation time equals a comment time (r3-rounded);
+//   3. else the NEAREST comment within annotationToleranceSec (default 2s,
+//      junk -> default with a warning).
+// Unmatched annotations are orphans: counted + warned, never fatal. Ops are
+// collected raw - the caller validates them through normalizeCommentOps.
+// Deterministic: same inputs, same assignments.
+export function attachAnnotationsToComments(comments, annotations, opts = {}) {
+  const warnings = [];
+  const list = Array.isArray(comments) ? comments : [];
+  const anns = Array.isArray(annotations) ? annotations : [];
+  const assignments = list.map(() => []);
+  let tol = 2;
+  if (opts && opts.annotationToleranceSec !== undefined) {
+    const n = toNum(opts.annotationToleranceSec);
+    if (!Number.isFinite(n) || n < 0) warnings.push(`annotationToleranceSec ${show(opts.annotationToleranceSec)} is invalid; using 2`);
+    else tol = n;
+  }
+  const byId = new Map();
+  const byTime = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!isObj(c)) continue;
+    if (typeof c.id === 'string' && c.id && !byId.has(c.id)) byId.set(c.id, i);
+    const ct = toNum(c.time);
+    if (Number.isFinite(ct)) {
+      const key = r3(Math.min(MAX_TIME, Math.max(0, ct)));
+      if (!byTime.has(key)) byTime.set(key, i); // first comment wins at a duplicate time
+    }
+  }
+  let orphans = 0;
+  for (let i = 0; i < anns.length; i++) {
+    const a = anns[i];
+    const label = `annotation ${i}`;
+    if (!isObj(a)) {
+      orphans++;
+      warnings.push(`${label}: not an object; orphaned`);
+      continue;
+    }
+    let target = -1;
+    if (typeof a.pinId === 'string' && a.pinId && byId.has(a.pinId)) {
+      target = byId.get(a.pinId);
+    }
+    if (target < 0) {
+      const at = toNum(a.time);
+      if (Number.isFinite(at)) {
+        const key = r3(Math.min(MAX_TIME, Math.max(0, at)));
+        if (byTime.has(key)) {
+          target = byTime.get(key);
+        } else {
+          let bestD = Infinity;
+          for (let ci = 0; ci < list.length; ci++) {
+            const c = list[ci];
+            if (!isObj(c)) continue;
+            const ct = toNum(c.time);
+            if (!Number.isFinite(ct)) continue;
+            const d = Math.abs(ct - at);
+            if (d <= tol && d < bestD) { bestD = d; target = ci; }
+          }
+        }
+      }
+    }
+    if (target < 0) {
+      orphans++;
+      warnings.push(`${label}: matches no comment (pinId / time); orphaned`);
+      continue;
+    }
+    const ops = Array.isArray(a.ops) ? a.ops : [];
+    for (const op of ops) assignments[target].push(op);
+  }
+  return { assignments, orphans, warnings };
+}
+
+// buildReviewDocument(comments, opts) -> { doc, warnings }.
+// The GUI export path: builds a novacut-review v1 doc from project comments
+// ({ id?, time, author, label, text, annotations? }). Every pin passes through
+// normalizeFeedbackPin (emoji-safe caps, control chars stripped, r3 times) and
+// every non-empty annotations list becomes ONE annotation entry
+// { pinId?, time, ops } whose ops pass normalizeCommentOps. opts.project
+// (non-empty string) becomes doc.project. Insertion order is preserved (the
+// caller sorts); junk repairs with warnings, never throws. Round-trips:
+// parseReviewDocument(buildReviewDocument(c).doc) yields the same pins.
+export function buildReviewDocument(comments, opts = {}) {
+  const warnings = [];
+  const doc = { format: REVIEW_FORMAT, version: REVIEW_VERSION };
+  if (opts && typeof opts.project === 'string' && opts.project.trim()) {
+    doc.project = opts.project.trim().slice(0, FEEDBACK_LIMITS.projectName);
+  }
+  const list = Array.isArray(comments) ? comments : [];
+  if (!Array.isArray(comments)) warnings.push('comments list is not an array; exporting none');
+  const outComments = [];
+  const annotations = [];
+  let overCap = 0;
+  for (let i = 0; i < list.length; i++) {
+    if (outComments.length >= FEEDBACK_LIMITS.pins) { overCap++; continue; }
+    const src = isObj(list[i]) ? list[i] : {};
+    const input = { time: src.time, author: src.author, label: src.label, text: src.text };
+    if (typeof src.id === 'string' && src.id.trim()) input.id = src.id;
+    const { pin, warnings: w } = normalizeFeedbackPin(input);
+    for (const msg of w) warnings.push(`comment ${i}: ${msg}`);
+    outComments.push(pin);
+    const opsIn = Array.isArray(src.annotations) ? src.annotations : [];
+    if (opsIn.length) {
+      const { ops, warnings: ow } = normalizeCommentOps(opsIn);
+      for (const msg of ow) warnings.push(`comment ${i}: ${msg}`);
+      if (ops.length) {
+        // schema key order: { pinId?, time, ops }
+        const entry = typeof pin.id === 'string' && pin.id
+          ? { pinId: pin.id, time: pin.time, ops }
+          : { time: pin.time, ops };
+        annotations.push(entry);
+      }
+    }
+  }
+  if (overCap) {
+    warnings.push(`too many comments (${list.length} > ${FEEDBACK_LIMITS.pins}); exported the first ${FEEDBACK_LIMITS.pins}`);
+  }
+  if (annotations.length > FEEDBACK_LIMITS.annotations) {
+    warnings.push(`too many annotations (${annotations.length} > ${FEEDBACK_LIMITS.annotations}); kept the first ${FEEDBACK_LIMITS.annotations}`);
+    annotations.length = FEEDBACK_LIMITS.annotations;
+  }
+  doc.comments = outComments;
+  doc.annotations = annotations;
+  return { doc, warnings };
+}

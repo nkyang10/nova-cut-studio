@@ -1528,3 +1528,60 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 }
 .cv-variant canvas { width: 112px; height: auto; border-radius: 7px; background: #fff; }
 .cv-variant-name { font-size: 10.5px; font-weight: 800; color: var(--ink); }
+
+/* ------------------------------------------- review & feedback lite (Sprint 17B) */
+.rv-body { display: grid; grid-template-columns: 1fr 1.15fr; gap: 22px; }
+.rv-left, .rv-right { min-width: 0; }
+.rv-left .fld { margin-bottom: 9px; }
+.rv-left textarea {
+  width: 100%; resize: vertical; min-height: 74px;
+  font-family: 'Nunito', 'Segoe UI', sans-serif; font-size: 12.5px; font-weight: 600;
+  color: var(--ink); background: #fff;
+  border: 1.5px solid var(--line); border-radius: var(--r-sm); padding: 7px 9px;
+}
+.rv-left textarea:focus { border-color: var(--blush-300); outline: none; }
+.rv-count {
+  align-self: flex-end;
+  font-size: 10px; font-weight: 800; color: var(--muted);
+}
+.rv-count.over { color: var(--pink); }
+.rv-count-pill {
+  font-size: 10.5px; font-weight: 800; color: #7C3FB8;
+  background: rgba(176, 111, 224, .14); border-radius: var(--r-pill);
+  padding: 2px 8px; margin-left: 6px;
+}
+.rv-list {
+  display: flex; flex-direction: column; gap: 9px;
+  max-height: 400px; overflow-y: auto; padding-right: 4px;
+}
+.rv-row {
+  background: var(--blush-50);
+  border: 1.5px solid var(--line);
+  border-left: 4px solid #B06FE0;
+  border-radius: var(--r-sm);
+  padding: 9px 11px;
+}
+.rv-row.active { border-color: #B06FE0; background: #fff; }
+.rv-row-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.rv-time {
+  font-size: 10.5px; font-weight: 800; color: #7C3FB8;
+  background: rgba(176, 111, 224, .14); border-radius: var(--r-pill);
+  padding: 2px 8px; white-space: nowrap;
+}
+.rv-who {
+  flex: 1; min-width: 0;
+  font-size: 12px; font-weight: 800; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rv-ann-chip {
+  font-size: 10px; font-weight: 800; color: #7C3FB8;
+  background: rgba(176, 111, 224, .14); border-radius: var(--r-pill);
+  padding: 2px 7px; white-space: nowrap; flex-shrink: 0;
+}
+.rv-text {
+  font-size: 12px; line-height: 1.45; color: var(--ink-soft);
+  overflow-wrap: anywhere; margin-bottom: 7px;
+}
+.rv-text:empty { display: none; }
+.rv-row-actions { display: flex; gap: 7px; align-items: center; }
+.rv-del { margin-left: auto; flex-shrink: 0; }
