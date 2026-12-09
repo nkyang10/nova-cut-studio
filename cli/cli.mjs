@@ -618,6 +618,7 @@ function cmdHelp() {
       'node cli/cli.mjs silence --project project.ncproj --media clip1.mp4',
       'node cli/cli.mjs scenes --project project.ncproj --media clip1.mp4',
       'node cli/cli.mjs autocut --project project.ncproj --dry-run',
+      'node cli/cli.mjs autocut --project project.ncproj --presets podcast --list',
       'node cli/cli.mjs shorts --project project.ncproj --count 3 --target-sec 50 --min-sec 15 --max-sec 90 --out shorts-plan.json',
       'node cli/cli.mjs shorts --project project.ncproj --materialize --export-queue --count 2',
       'node cli/cli.mjs marker --project project.ncproj --add 3.5 --label hook',
@@ -650,6 +651,7 @@ function cmdHelp() {
       'transcript-import snaps caption words onto a whisper-style word-timing JSON ([{word,start,end}], {words:[...]} or {alignment:{words:[...]}}); matching is greedy in timeline order (--match order, the only mode) and times are timeline seconds as-is. data { imported, cues, warnings }: imported counts cues that received timings, unmatched caption/file words become warnings.',
       'transcript-clean is the text-based editing core (Sprint 21A): builds the transcript model from the caption cues (cue.words when present, else tokenizeCue + even distribution), detects filler words and cuts them like autocut cuts silences. --fillers "en,zh" selects the built-in lists or pass a csv list of literal fillers (default: both built-in lists; en phrases match consecutive words case-insensitively, zh matches atoms exactly/substring). --min-pause S (default 0.4) also flags same-cue silence gaps >= S as confidence-0 "pause" candidates. Each cut region is padded by --pad S (default 0.05, clamped to neighbors); adjacent fillers closer than 0.15s merge; a cut that would leave a fragment < 0.35s merges into its neighbor and a fully consumed clip is removed (locked tracks are left untouched). data { words (model summary {wordCount,cueCount,clipCount,fillerCount}), cutCount, removedSec, fillers (detection results [{from,to,filler,start,end,confidence}]), warnings }. Exit 2 on a missing project, no transcript words or an unresolvable --fillers.',
       'feedback-import ingests a Review & Feedback Lite file ({format:"novacut-review",version:1,project?,comments:[{time,author,label?,text,id?}],annotations:[...]}): comments are clamped to [0, timeline duration] and attached twice - as project markers labelled "💬 author · label: text" (kept for click-to-seek jump-compat; the 120-char label cap can truncate long text) AND as full-fidelity project.comments entries ({id,time,author,label,text,annotations?}: full 500-char text, doc comment ids preserved when they do not collide, annotations matched pinId -> exact time -> nearest comment within 2s and persisted, orphans warned). Re-imports dedupe on r3 time + author + text against the existing comment store - skipped entries are counted in commentsSkipped, not silently dropped (markers still ride along for jump-compat). Legacy projects without a comments array are seeded only when a comment actually lands. data { imported, comments, warnings, markersAdded, commentsAdded, commentsSkipped }. --dry-run previews without writing (--no-save also works).',
+      'autocut removes silences (ffmpeg silencedetect) with a ripple trim. Sprint 29A (Auto Cut Review Flow): --presets talkinghead|vlog|podcast layers a sensitivity preset over the engine defaults (talkinghead -25dB/0.35s = aggressive; vlog -35dB/0.5s = moderate, the defaults; podcast -45dB/0.8s = conservative); explicit --threshold-db/--min-silence flags still override the preset (flag > preset > default). --list previews the review list - data { list:true, dryRun:true, items: one entry per planned cut {id, clipId, inPoint (source s), duration, start, end (timeline s), removedSec, accepted:true}, ... } - without applying or saving anything. Protected pauses (media.protectedPauses, GUI-marked never-cut regions, ± pad) are respected: silences overlapping them are skipped with a warning. The `silence` command honours --presets too (shared settings helper).',
       'sfx --list prints the built-in effect catalogue; sfx --generate --id <id> --out <file.wav> [--volume 0..1] renders one effect locally (no project needed).',
       'tts --text "..." --out W.wav [--voice "Name"] [--rate -10..10] [--pitch -10..10] synthesises narration with Windows SAPI (no project needed; Windows only - exit 2 elsewhere). --out is required and must be .wav; --rate/--pitch are integers in -10..10 (pitch rides a local FFmpeg pass). Text over 5000 characters truncates with a warning (the sfx-style strict flags make junk rate/pitch/voice values exit 2 instead). data { out, voice, usedVoice, fellBack, rate, pitch, warnings[] }: voice is the REQUESTED voice (null = default), usedVoice the one that actually spoke; a voice name that is not installed falls back to the default and reports a warning. Exit 3 on powershell/ffmpeg failure; a failed run leaves no partial wav.',
       'shorts scores the timeline for highlight moments (markers, scene density, beat alignment) and plans non-overlapping shorts; plain planning is read-only and never writes the project. Use --scenes true / --silences true to re-run ffmpeg scene/silence detection per clip media (default false = fast, ffmpeg-free, uses the project scene cache when present).',
@@ -2023,10 +2025,26 @@ function requireAutocut() {
 
 // Effective auto-cut settings: the engine's frozen defaults overlaid with
 // validated CLI flags (--threshold-db, --min-silence, --pad, --max-cut).
+// Sprint 29A: --presets <talkinghead|vlog|podcast> layers a sensitivity preset
+// (AUTOCUT_PRESETS in autocut.js) over the defaults; explicit flags still win
+// (precedence: flag > preset > default). The helper is shared by `silence` and
+// `autocut`, so both commands honour --presets.
 function autocutSettings(args) {
   const lib = requireAutocut();
   const defaults = lib.AUTO_CUT_DEFAULTS && typeof lib.AUTO_CUT_DEFAULTS === 'object' ? lib.AUTO_CUT_DEFAULTS : {};
   const opts = { ...defaults };
+  if (args['presets'] !== undefined) {
+    if (args['presets'] === true) {
+      throw new CliError('missing value for --presets (expected talkinghead|vlog|podcast)');
+    }
+    const id = String(args['presets']).trim().toLowerCase();
+    const preset = typeof lib.presetById === 'function' ? lib.presetById(id) : null;
+    if (!preset) {
+      throw new CliError(`unknown --presets "${args['presets']}" (expected talkinghead|vlog|podcast)`);
+    }
+    opts.thresholdDb = preset.thresholdDb;
+    opts.minSilenceSec = preset.minSilenceSec;
+  }
   const set = (key, flag, check) => {
     if (args[flag] === undefined) return;
     const v = num(args[flag], `--${flag}`);
@@ -2197,6 +2215,10 @@ function applyAutoCutPlan(plan, warnings) {
 async function cmdAutocut(args, command) {
   requireAutocut();
   const dryRun = bool(args['dry-run']);
+  // Sprint 29A (Auto Cut Review Flow): --list previews the review list (one
+  // item per planned cut region in data.items) - it never applies and never
+  // saves (the dry-run no-write path, extended).
+  const listMode = bool(args['list']);
   const opts = autocutSettings(args);
   const trackSpec = args.track !== undefined && args.track !== true ? String(args.track) : null;
 
@@ -2250,8 +2272,17 @@ async function cmdAutocut(args, command) {
       silencesByMedia[mediaId] = await runSilenceDetect(media, opts);
     }
 
+    // Sprint 29A: protected pauses (media.protectedPauses - GUI-marked never-cut
+    // regions) ride into the plan: silences overlapping them (± padSec) are
+    // skipped with a warning instead of cut.
+    const protectedByMedia = {};
+    for (const mediaId of new Set(clips.map(c => c.mediaId))) {
+      const pauses = store.protectedPausesFor(mediaId);
+      if (pauses.length) protectedByMedia[mediaId] = pauses;
+    }
+
     const durationBefore = store.timelineDuration();
-    const plan = autocutLib.planAutoCut({ clips, silencesByMedia }, opts);
+    const plan = autocutLib.planAutoCut({ clips, silencesByMedia }, { ...opts, protectedPauses: protectedByMedia });
     if (!plan || !Array.isArray(plan.ops)) {
       throw new CliError('auto-cut planning failed: planAutoCut returned no plan');
     }
@@ -2265,7 +2296,7 @@ async function cmdAutocut(args, command) {
     const round6 = (x) => Math.round(x * 1e6) / 1e6;
 
     const data = {
-      dryRun,
+      dryRun: dryRun || listMode,
       cuts,
       removedSec: round6(removedSec),
       durationBefore: round6(durationBefore),
@@ -2277,6 +2308,19 @@ async function cmdAutocut(args, command) {
         ...(store.state.lastWarnings || [])
       ]
     };
+    if (listMode) {
+      // Sprint 29A review list: the plan's cut regions become review items
+      // ({id, clipId, inPoint, duration, start, end, removedSec, accepted}).
+      // Nothing is applied and nothing is written - the dryRun flag above
+      // tells consumers no mutation happened. An engine without
+      // reviewAutoCutPlan (older install) degrades to an empty list.
+      const review = typeof autocutLib.reviewAutoCutPlan === 'function'
+        ? autocutLib.reviewAutoCutPlan(plan)
+        : { items: [] };
+      data.list = true;
+      data.items = Array.isArray(review.items) ? review.items : [];
+      return data;
+    }
     if (dryRun) return data;
 
     // Only errors the plan itself introduces block the save: a project that was
@@ -2291,7 +2335,8 @@ async function cmdAutocut(args, command) {
     return data;
   };
 
-  if (dryRun) {
+  if (dryRun || listMode) {
+    // --dry-run and --list share the no-write path: load, plan, return.
     loadProject(args, command);
     return planAndMaybeApply();
   }
@@ -3451,7 +3496,10 @@ async function runRecipeStep(op, args, projectPath) {
     case 'mix':
       return run('mix', { ...base, ...pick(args, ['ducking', 'loudnorm', 'music', 'voice', 'noise-remove', 'voice-preset']) });
     case 'autocut':
-      return run('autocut', { ...base, ...pick(args, ['track', 'threshold-db', 'min-silence', 'pad', 'max-cut']) });
+      // Sprint 29A: 'presets' joins the forwarded flags; '--list' deliberately
+      // does NOT (a recipe step is a mutating replay unit - the review list is
+      // a GUI/preview concern, and a read-only step would break the chain).
+      return run('autocut', { ...base, ...pick(args, ['track', 'threshold-db', 'min-silence', 'pad', 'max-cut', 'presets']) });
     // ---- Sprint 25 engine ops ----
     case 'filler-clean':
       // Transcript filler cleanup = the transcript-clean command (same plan +

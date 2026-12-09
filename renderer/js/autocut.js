@@ -131,11 +131,32 @@ function mergeSilences(list) {
 //            cuts get a single identity op, so ops describes the full new geometry.
 //   shifts   [{ clipId, start }] - new TIMELINE start for every clip that begins
 //            after a cut on its track (ripple left by removed timeline seconds).
+//   cuts     [{ clipId, inPoint, duration, start, end, removedSec, trailing }]
+//            (Sprint 29A) - one entry per planned CUT region, the review-list
+//            input for reviewAutoCutPlan. inPoint is the cut's SOURCE start;
+//            duration/removedSec are TIMELINE seconds (equal by construction);
+//            start/end are the cut's TIMELINE bounds on the CURRENT (pre-ripple)
+//            timeline (the clip's own start + the cut's source offset - where
+//            the cut sits today, independent of other cuts' accept/reject order).
+//            Sorted by clipId (stable: source order within a clip).
 //   removedSec  total TIMELINE seconds removed by all cuts
 //   cutCount    number of cut regions applied
-//   warnings    human-readable strings (e.g. silences exceeding maxCutSec)
+//   warnings    human-readable strings (e.g. silences exceeding maxCutSec or
+//               overlapping a protected pause)
 //   endBefore   (extra, informational) max(start + duration) over all clips -
 //               lets summarizePlan derive the new timeline end without opts
+//
+// opts.protectedPauses (Sprint 29A: Auto Cut Review Flow): a BY-MEDIA MAP
+// mirroring silencesByMedia - { [mediaId]: [{start, end}, ...] } in SOURCE
+// seconds (the shape store.protectedPausesFor returns). CONTRACT DECISION
+// (documented): a map rather than a flat [{mediaId, start, end}] array because
+// it mirrors silencesByMedia 1:1 - both are per-media source-second region
+// maps, and the planner looks up one media at a time. Each region is expanded
+// by padSec on BOTH sides; a silence overlapping the expanded region
+// (positive-length intersection) is NEVER cut - it is skipped with a warning
+// (the check runs before maxCutSec, so protection takes precedence). Junk
+// regions are filtered silently here; the store/validate write+load paths
+// normalize on the way in.
 export function planAutoCut({ clips, silencesByMedia }, opts = {}) {
   const padSec = Math.max(0, num(opts.padSec, AUTO_CUT_DEFAULTS.padSec));
   const minClipSec = Math.max(0, num(opts.minClipSec, AUTO_CUT_DEFAULTS.minClipSec));
@@ -144,8 +165,26 @@ export function planAutoCut({ clips, silencesByMedia }, opts = {}) {
   const warnings = [];
   const ops = [];
   const shifts = [];
+  const allCuts = []; // Sprint 29A: cut regions (review-list input)
   let cutCount = 0;
   let removedSec = 0; // timeline seconds
+
+  // Protected-pause lookup: normalized once per mediaId, each region expanded
+  // by padSec on both sides; `raw` keeps the unpadded region for the warning
+  // message. null when the media has no (usable) protected pauses.
+  const protRaw = opts.protectedPauses && typeof opts.protectedPauses === 'object'
+    && !Array.isArray(opts.protectedPauses) ? opts.protectedPauses : null;
+  const protCache = new Map();
+  const protListFor = (mediaId) => {
+    if (!protRaw) return null;
+    if (!protCache.has(mediaId)) {
+      const res = normalizeProtectedPauseList(protRaw[mediaId]);
+      protCache.set(mediaId, res.pauses.length
+        ? res.pauses.map(p => ({ start: p.start - padSec, end: p.end + padSec, raw: p }))
+        : null);
+    }
+    return protCache.get(mediaId);
+  };
 
   const byTrack = new Map();
   for (const clip of Array.isArray(clips) ? clips : []) {
@@ -178,6 +217,17 @@ export function planAutoCut({ clips, silencesByMedia }, opts = {}) {
         const cs = Math.max(s.start, usedStart);
         const ce = Math.min(s.end, usedEnd);
         if (!(ce > cs)) continue; // (e) outside the clip's used source range
+        // Sprint 29A: a silence overlapping a protected pause (expanded by
+        // padSec on both sides) is NEVER cut - skip with a warning. The check
+        // runs before maxCutSec so protection takes precedence.
+        const prot = protListFor(clip.mediaId);
+        if (prot) {
+          const hit = prot.find(p => ce > p.start && cs < p.end);
+          if (hit) {
+            warnings.push(`clip ${clip.id}: silence ${r6(s.start)}-${r6(s.end)}s overlaps protected pause ${r6(hit.raw.start)}-${r6(hit.raw.end)}s - skipped`);
+            continue;
+          }
+        }
         if (ce - cs > maxCutSec) {
           warnings.push(`clip ${clip.id}: silence ${r6(s.start)}-${r6(s.end)}s is longer than maxCutSec ${maxCutSec}s - skipped`);
           continue;
@@ -208,6 +258,24 @@ export function planAutoCut({ clips, silencesByMedia }, opts = {}) {
           if (rightBound - c.end < minClipSec - EPS) continue;
         }
         cuts.push(c);
+      }
+
+      // Sprint 29A: the cut regions themselves (review-list input). Timeline
+      // bounds are computed on the CURRENT (pre-ripple) timeline: the clip's
+      // own start plus the cut's source offset, so a review UI can point at
+      // where each cut sits today regardless of other cuts' verdicts.
+      for (const c of cuts) {
+        const durTl = (c.end - c.start) / speed;
+        const tlStart = start + (c.start - usedStart) / speed;
+        allCuts.push({
+          clipId: clip.id,
+          inPoint: r6(c.start),
+          duration: r6(durTl),
+          start: r6(tlStart),
+          end: r6(tlStart + durTl),
+          removedSec: r6(durTl),
+          trailing: !!c.trailing
+        });
       }
 
       // Kept fragments in SOURCE seconds; timeline values via /speed.
@@ -248,8 +316,9 @@ export function planAutoCut({ clips, silencesByMedia }, opts = {}) {
   // stable, readable ordering
   ops.sort((a, b) => String(a.clipId).localeCompare(String(b.clipId)));
   shifts.sort((a, b) => String(a.clipId).localeCompare(String(b.clipId)));
+  allCuts.sort((a, b) => String(a.clipId).localeCompare(String(b.clipId))); // stable: source order within a clip
 
-  return { ops, shifts, removedSec: r6(removedSec), cutCount, warnings, endBefore: r6(endBefore) };
+  return { ops, shifts, cuts: allCuts, removedSec: r6(removedSec), cutCount, warnings, endBefore: r6(endBefore) };
 }
 
 // ---------- summary ----------
@@ -271,4 +340,224 @@ export function summarizePlan(plan, opts = {}) {
   else if (Number.isFinite(Number(p.endBefore))) base = Number(p.endBefore);
   const newDurationSec = base === null ? null : r6(Math.max(0, base - removedSec));
   return { cuts, removedSec: r6(removedSec), keptSec, newDurationSec };
+}
+
+// ---------- protected pauses (Sprint 29A: Auto Cut Review Flow) ----------
+// A protected pause is a SOURCE-second region [{start, end}] of one media file
+// that Auto Cut must never cut through (expanded by padSec on both sides by
+// planAutoCut). Storage lives on the media entry (media.protectedPauses, see
+// store.js) - the regions are properties of one media file, mirroring the
+// silencesByMedia source-second contract. Caps + repair helpers live HERE
+// (the multicam.js/mediaorg.js precedent: validate.js and the store write APIs
+// share them, so a loaded entry and a freshly written one have the same shape).
+export const PROTECTED_PAUSE_MAX = 64; // cap per media entry
+
+// Region numbers accept finite numbers and non-empty numeric strings only
+// (the validate.js toNum policy: booleans/null/empty strings are junk).
+const regionNum = (v) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
+// Normalize ONE protected-pause region. Returns { start, end } (r6-rounded) or
+// null for junk: non-object, non-finite/empty start/end, end <= start, or a
+// region that vanishes under clamping. start is clamped to >= 0; when
+// opts.duration is finite and > 0, end (and start) are clamped to it. Pure:
+// the input object is never mutated.
+export function normalizeProtectedPause(region, opts = {}) {
+  if (!region || typeof region !== 'object' || Array.isArray(region)) return null;
+  const s = regionNum(region.start);
+  const e = regionNum(region.end);
+  if (s === null || e === null) return null;
+  let start = Math.max(0, s);
+  let end = e;
+  const dur = regionNum(opts.duration);
+  if (dur !== null && dur > 0) {
+    end = Math.min(end, dur);
+    start = Math.min(start, dur);
+  }
+  if (!(end > start + EPS)) return null; // empty or inverted after clamping
+  return { start: r6(start), end: r6(end) };
+}
+
+// Normalize a protected-pause LIST (the validate.js load path + defensive
+// callers). Returns { pauses, warnings }: pauses are { id, start, end }
+// SORTED by start (stable - equal starts keep input order); id is the raw
+// entry's non-empty string id passed through, else null (the caller assigns:
+// store addProtectedPause via uid(), validate.js via ensureId). Junk entries
+// are dropped with a warning; regions are clamped to opts.duration when finite
+// (warning on any change); the list is capped at PROTECTED_PAUSE_MAX - the
+// EARLIEST regions win (sort first, then slice, warning on a drop).
+// Already-normalized input round-trips unchanged (byte stability).
+export function normalizeProtectedPauseList(list, opts = {}) {
+  const warnings = [];
+  const dur = regionNum(opts.duration);
+  const clampDur = dur !== null && dur > 0 ? dur : null;
+  if (!Array.isArray(list)) {
+    if (list !== undefined && list !== null) warnings.push('protectedPauses is not an array; ignored.');
+    return { pauses: [], warnings };
+  }
+  const out = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      warnings.push('Dropped a protected pause that is not an object.');
+      continue;
+    }
+    const s = regionNum(raw.start);
+    const e = regionNum(raw.end);
+    if (s === null || e === null) {
+      warnings.push(`Dropped a protected pause with a non-finite or empty start/end (${String(raw.start)}-${String(raw.end)}).`);
+      continue;
+    }
+    if (!(e > s)) {
+      warnings.push(`Dropped a protected pause with end <= start (${s}-${s}s).`);
+      continue;
+    }
+    let start = Math.max(0, s);
+    let end = e;
+    if (clampDur !== null) {
+      end = Math.min(end, clampDur);
+      start = Math.min(start, clampDur);
+      if (start !== s || end !== e) {
+        warnings.push(`Protected pause ${r6(s)}-${r6(e)}s clamped to [0, ${r6(clampDur)}].`);
+      }
+      if (!(end > start + EPS)) {
+        warnings.push(`Dropped a protected pause (${r6(s)}-${r6(e)}s) fully outside [0, ${r6(clampDur)}].`);
+        continue;
+      }
+    }
+    const id = typeof raw.id === 'string' && raw.id ? raw.id : null;
+    out.push({ id, start: r6(start), end: r6(end) });
+  }
+  out.sort((a, b) => a.start - b.start); // stable
+  if (out.length > PROTECTED_PAUSE_MAX) {
+    warnings.push(`Too many protected pauses (${out.length}); kept the first ${PROTECTED_PAUSE_MAX}.`);
+    out.length = PROTECTED_PAUSE_MAX;
+  }
+  return { pauses: out, warnings };
+}
+
+// ---------- sensitivity presets (Sprint 29A: Auto Cut Review Flow) ----------
+// Calibration rationale (documented per the task; values sit inside the
+// store.setAutoCutOpts clamps: thresholdDb -60..-20, minSilenceSec 0.2..3):
+//  - talkinghead = AGGRESSIVE silence removal. Dry, close-mic'd speech at a
+//    consistent level: pauses between phrases are dead time. A -25 dB floor
+//    classifies room tone as silence, and the 0.35 s minimum catches quick
+//    breath gaps - the most and shortest cuts of the three.
+//  - vlog = MODERATE. B-roll and music beds carry intentional pauses; the
+//    engine defaults (-35 dB / 0.5 s) cut obvious dead air while musical
+//    beats and short breaths survive.
+//  - podcast = CONSERVATIVE. Conversation naturally holds thinking beats and
+//    breath pauses; a -45 dB floor flags only clear gaps and the 0.8 s minimum
+//    keeps short "um" pauses intact.
+export const AUTOCUT_PRESETS = {
+  talkinghead: { thresholdDb: -25, minSilenceSec: 0.35 },
+  vlog:        { thresholdDb: -35, minSilenceSec: 0.5 },
+  podcast:     { thresholdDb: -45, minSilenceSec: 0.8 }
+};
+
+// Exact-id lookup (trimmed, case-insensitive). null for anything else -
+// callers (e.g. the CLI --presets flag) turn a miss into a usage error.
+export function presetById(id) {
+  if (typeof id !== 'string') return null;
+  const key = id.trim().toLowerCase();
+  return Object.prototype.hasOwnProperty.call(AUTOCUT_PRESETS, key) ? AUTOCUT_PRESETS[key] : null;
+}
+
+// ---------- review list (Sprint 29A: Auto Cut Review Flow) ----------
+// reviewAutoCutPlan(plan) turns a planAutoCut result into a REVIEW STATE: one
+// item per planned cut region (plan.cuts), pre-accepted, plus a summary. Pure:
+// the plan is never mutated; items carry defensive number normalization so a
+// hand-built plan cannot poison the state. Item shape:
+//   { id, clipId, inPoint, duration, start, end, removedSec, accepted }
+//   id          deterministic `cut-<clipId>-<n>` (n = 0-based index of the cut
+//               within its clip, in source order - stable across runs)
+//   clipId      the source clip the cut belongs to
+//   inPoint     SOURCE seconds: the cut region's start in the media
+//   duration    TIMELINE seconds: the cut region's duration (= removedSec)
+//   start/end   TIMELINE seconds on the CURRENT (pre-ripple) timeline
+//   removedSec  TIMELINE seconds this cut removes
+//   accepted    review verdict; the initial state accepts everything
+// summary: { count, accepted, rejected, clips, removedSec, removedSecAccepted }
+const revNum = (v) => (Number.isFinite(Number(v)) ? r6(Number(v)) : 0);
+
+function summarizeReviewItems(items) {
+  let accepted = 0;
+  let removedSec = 0;
+  let removedSecAccepted = 0;
+  const clips = new Set();
+  for (const it of items) {
+    if (it.accepted) { accepted++; removedSecAccepted += it.removedSec; }
+    removedSec += it.removedSec;
+    clips.add(it.clipId);
+  }
+  return {
+    count: items.length,
+    accepted,
+    rejected: items.length - accepted,
+    clips: clips.size,
+    removedSec: r6(removedSec),
+    removedSecAccepted: r6(removedSecAccepted)
+  };
+}
+
+export function reviewAutoCutPlan(plan) {
+  const cuts = Array.isArray(plan && plan.cuts) ? plan.cuts : [];
+  const perClip = new Map();
+  const items = [];
+  for (const c of cuts) {
+    if (!c || c.clipId == null) continue;
+    const n = perClip.get(c.clipId) || 0;
+    perClip.set(c.clipId, n + 1);
+    items.push({
+      id: `cut-${c.clipId}-${n}`,
+      clipId: c.clipId,
+      inPoint: revNum(c.inPoint),
+      duration: revNum(c.duration),
+      start: revNum(c.start),
+      end: revNum(c.end),
+      removedSec: revNum(c.removedSec),
+      accepted: true
+    });
+  }
+  return { items, summary: summarizeReviewItems(items) };
+}
+
+// Batch review helpers: PURE functions over a review state (the shape
+// reviewAutoCutPlan returns). acceptAll/rejectAll always return a NEW state
+// (new items array, new item objects, recomputed summary); the input state is
+// never mutated. toggleItem(state, id) flips one item's verdict the same way;
+// an unknown/missing id is a documented no-op that returns the SAME state
+// reference (nothing changed, nothing to copy).
+function reviewStateFrom(items) {
+  return { items, summary: summarizeReviewItems(items) };
+}
+
+export function acceptAll(state) {
+  const items = Array.isArray(state && state.items) ? state.items : [];
+  return reviewStateFrom(items.map(it => ({ ...it, accepted: true })));
+}
+
+export function rejectAll(state) {
+  const items = Array.isArray(state && state.items) ? state.items : [];
+  return reviewStateFrom(items.map(it => ({ ...it, accepted: false })));
+}
+
+export function toggleItem(state, id) {
+  const items = Array.isArray(state && state.items) ? state.items : [];
+  const key = id == null ? null : String(id);
+  let idx = -1;
+  if (key !== null) {
+    for (let i = 0; i < items.length; i++) {
+      if (items[i] && items[i].id === key) { idx = i; break; }
+    }
+  }
+  if (idx < 0) return state; // unknown id: no-op, same reference
+  const next = items.slice();
+  next[idx] = { ...items[idx], accepted: !items[idx].accepted };
+  return reviewStateFrom(next);
 }

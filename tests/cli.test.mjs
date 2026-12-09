@@ -2903,3 +2903,167 @@ test('covers template-specific options (big-number numeral, split-compare labels
   assert.ok(texts.some(t => /before/i.test(t)), 'the before label must ride in a text block');
   assert.ok(texts.some(t => /after/i.test(t)), 'the after label must ride in a text block');
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 29A (Auto Cut Review Flow): autocut --presets / --list.
+// Fixtures are generated WAVs (hermetic generation, real bundled ffmpeg for
+// detection - exactly like the S1-B autocut tests above). A parameterized
+// tone/silence/tone writer lets the preset calibration be observed: a 0.6s
+// silence is above the talkinghead (0.35s) and vlog/default (0.5s) minimums
+// but BELOW the podcast minimum (0.8s).
+// ---------------------------------------------------------------------------
+
+const writeToneSilenceWavCustom = (path, silenceSec) => {
+  const sr = 44100, amp = 11000;
+  const samples = [];
+  const tone = (secs) => {
+    for (let i = 0; i < Math.round(secs * sr); i++) {
+      samples.push(Math.round(amp * Math.sin(2 * Math.PI * 440 * i / sr)));
+    }
+  };
+  const silence = (secs) => {
+    for (let i = 0; i < Math.round(secs * sr); i++) samples.push(0);
+  };
+  tone(1.0); silence(silenceSec); tone(1.0);
+  const data = Buffer.alloc(samples.length * 2);
+  samples.forEach((v, i) => data.writeInt16LE(v, i * 2));
+  const head = Buffer.alloc(44);
+  head.write('RIFF', 0);
+  head.writeUInt32LE(36 + data.length, 4);
+  head.write('WAVE', 8);
+  head.write('fmt ', 12);
+  head.writeUInt32LE(16, 16);
+  head.writeUInt16LE(1, 20);    // PCM
+  head.writeUInt16LE(1, 22);    // mono
+  head.writeUInt32LE(sr, 24);
+  head.writeUInt32LE(sr * 2, 28); // byte rate
+  head.writeUInt16LE(2, 32);    // block align
+  head.writeUInt16LE(16, 34);   // bits per sample
+  head.write('data', 36);
+  head.writeUInt32LE(data.length, 40);
+  fs.writeFileSync(path, Buffer.concat([head, data]));
+};
+
+// A project with one generated tone/silence/tone WAV added at 0.
+const autocutPresetFixture = (name, silenceSec) => {
+  const p = fresh(name);
+  const wav = nodePath.join(TMP, `${name}-fixture.wav`);
+  writeToneSilenceWavCustom(wav, silenceSec);
+  const imp = run(['import', '--project', p, '--files', wav]);
+  assert.equal(imp.code, 0, imp.json && imp.json.error);
+  const base = nodePath.basename(wav);
+  const add = run(['add', '--project', p, '--media', base, '--at', '0']);
+  assert.equal(add.code, 0, add.json && add.json.error);
+  return { p, base, clipId: add.json.data.clipId };
+};
+
+test('autocut --presets rejects unknown and valueless presets (exit 2)', () => {
+  const p = fresh('t-autocut-presets-bad.ncproj');
+  const unknown = run(['autocut', '--project', p, '--presets', 'nope', '--dry-run']);
+  assert.equal(unknown.code, 2, `unknown preset must exit 2, got ${unknown.code}`);
+  assert.match(unknown.json.error, /talkinghead\|vlog\|podcast/);
+  const valueless = run(['autocut', '--project', p, '--presets']);
+  assert.equal(valueless.code, 2, 'a valueless --presets must exit 2');
+  assert.match(valueless.json.error, /missing value for --presets/);
+});
+
+test('autocut --presets calibrates detection per video type', () => {
+  // 0.6s silence: >= talkinghead 0.35 and vlog/default 0.5, < podcast 0.8
+  const { p } = autocutPresetFixture('t-autocut-presets-cal.ncproj', 0.6);
+  const base = run(['autocut', '--project', p, '--dry-run']);
+  assert.equal(base.code, 0, base.json && base.json.error);
+  assert.ok(base.json.data.cuts >= 1, 'the default minimum (0.5s) must catch a 0.6s silence');
+  const vlog = run(['autocut', '--project', p, '--presets', 'vlog', '--dry-run']);
+  assert.equal(vlog.code, 0, vlog.json && vlog.json.error);
+  assert.ok(vlog.json.data.cuts >= 1, 'vlog = the engine defaults');
+  const th = run(['autocut', '--project', p, '--presets', 'talkinghead', '--dry-run']);
+  assert.equal(th.code, 0, th.json && th.json.error);
+  assert.ok(th.json.data.cuts >= 1, 'talkinghead (0.35s) must catch a 0.6s silence');
+  const pod = run(['autocut', '--project', p, '--presets', 'podcast', '--dry-run']);
+  assert.equal(pod.code, 0, pod.json && pod.json.error);
+  assert.equal(pod.json.data.cuts, 0, 'podcast (0.8s minimum) must NOT cut a 0.6s silence');
+  // case-insensitive id
+  const upper = run(['autocut', '--project', p, '--presets', 'PODCAST', '--dry-run']);
+  assert.equal(upper.code, 0, upper.json && upper.json.error);
+  assert.equal(upper.json.data.cuts, 0);
+});
+
+test('autocut --presets is overridden by explicit flags (flag > preset > default)', () => {
+  const { p } = autocutPresetFixture('t-autocut-presets-flag.ncproj', 0.6);
+  // podcast alone would not cut; --min-silence 0.3 wins over the preset's 0.8
+  const r = run(['autocut', '--project', p, '--presets', 'podcast', '--min-silence', '0.3', '--dry-run']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.ok(r.json.data.cuts >= 1, 'the explicit --min-silence must override the preset');
+});
+
+test('autocut --list previews the review list without applying or saving', () => {
+  const { p, clipId } = autocutPresetFixture('t-autocut-list.ncproj', 1.2);
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['autocut', '--project', p, '--list']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.list, true);
+  assert.equal(r.json.data.dryRun, true, '--list must report dryRun (nothing applied)');
+  assert.ok(Array.isArray(r.json.data.items), 'data.items must be an array');
+  assert.ok(r.json.data.items.length >= 1, 'the 1.2s silence should be a review item');
+  const item = r.json.data.items[0];
+  assert.equal(typeof item.id, 'string');
+  assert.match(item.id, /^cut-/);
+  assert.equal(item.clipId, clipId);
+  assert.ok(Number.isFinite(item.inPoint) && item.inPoint >= 1.0 && item.inPoint <= 1.2, `item.inPoint near the silence start, got ${item.inPoint}`);
+  assert.ok(Number.isFinite(item.duration) && item.duration > 0);
+  assert.ok(Number.isFinite(item.start) && Number.isFinite(item.end) && item.end > item.start);
+  assert.ok(Number.isFinite(item.removedSec) && item.removedSec > 0);
+  assert.equal(item.accepted, true, 'the initial review state accepts everything');
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--list must not write the project');
+  // nothing was applied: the clip is still whole
+  const status = run(['status', '--project', p]);
+  assert.equal(status.code, 0);
+  const track = status.json.data.tracks.find(t => t.clips.some(c => c.id === clipId));
+  assert.ok(track && track.clips.length === 1, '--list must not split the clip');
+  // determinism: two consecutive --list runs are byte-identical
+  const r2 = run(['autocut', '--project', p, '--list']);
+  assert.equal(r2.code, 0);
+  assert.equal(r2.stdout, r.stdout, '--list output must be deterministic');
+});
+
+test('autocut --list on an empty project is a usage error (exit 2)', () => {
+  const p = fresh('t-autocut-list-empty.ncproj');
+  const r = run(['autocut', '--project', p, '--list']);
+  assert.equal(r.code, 2, 'autocut --list with no clips must exit 2');
+});
+
+test('autocut respects protected pauses (CLI passes media.protectedPauses into the plan)', () => {
+  const { p, base } = autocutPresetFixture('t-autocut-protected.ncproj', 1.2);
+  // mark the silence region (≈[1.0, 2.2]) as protected on the media entry
+  const proj = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const media = proj.project.media.find(m => m.name === base);
+  assert.ok(media, 'the fixture media must exist');
+  media.protectedPauses = [{ id: 'pp1', start: 0.9, end: 2.3 }];
+  fs.writeFileSync(p, JSON.stringify(proj));
+  const before = fs.readFileSync(p, 'utf8');
+  const r = run(['autocut', '--project', p, '--dry-run']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.cuts, 0, 'the silence overlaps the protected pause and must be skipped');
+  assert.ok(
+    r.json.data.warnings.some(w => /protected pause/.test(w)),
+    'the skip must carry a warning naming the protected pause'
+  );
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--dry-run must not write');
+  // --list agrees: an empty review list, no save
+  const list = run(['autocut', '--project', p, '--list']);
+  assert.equal(list.code, 0, list.json && list.json.error);
+  assert.equal(list.json.data.items.length, 0);
+  assert.equal(fs.readFileSync(p, 'utf8'), before, '--list must not write');
+});
+
+test('help documents the Sprint 29A autocut flags', () => {
+  const r = run(['help']);
+  assert.equal(r.code, 0);
+  const notes = (r.json.data.notes || []).join('\n');
+  assert.match(notes, /--presets talkinghead\|vlog\|podcast/);
+  assert.match(notes, /--list/);
+  assert.ok(
+    (r.json.data.examples || []).some(e => /autocut.*--presets/.test(e)),
+    'an autocut --presets example must ride in help'
+  );
+});

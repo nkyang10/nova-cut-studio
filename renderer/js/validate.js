@@ -25,6 +25,12 @@ import { normalizeFeedbackPin, normalizeCommentOps, FEEDBACK_LIMITS } from './fe
 // mediaorg.js imports nothing (dependency-free by contract), so this import
 // cannot create a cycle.
 import { normalizeMediaTags, normalizeMediaKeywords, clampMediaRating } from './mediaorg.js';
+// Sprint 29A: protected pauses (media.protectedPauses, Auto Cut Review Flow)
+// share the pure region repair helpers + cap with the store write APIs, so a
+// media entry loaded from disk has exactly the shape addProtectedPause writes.
+// autocut.js imports nothing (dependency-free by contract), so this import
+// cannot create a cycle.
+import { normalizeProtectedPauseList } from './autocut.js';
 
 export const MIN_TRANSITION = 0.1;
 export const LIMITS = { tracks: 64, media: 5000, clips: 5000, subtitles: 5000, markers: 500, comments: FEEDBACK_LIMITS.pins };
@@ -373,6 +379,34 @@ export function normalizeProject(input) {
         const res = normalizeMediaKeywords(m.keywords);
         for (const msg of res.warnings) warn(`Media "${m.name}": ${msg}`);
         m.keywords = res.keywords;
+      }
+    }
+    // ---- protected pauses (Sprint 29A: Auto Cut Review Flow) ----
+    // ABSENT STAYS ABSENT (the tags/keywords/multicamGroups precedent): legacy
+    // media never carry the key and seeding it here would break the byte-stable
+    // round-trip - addMediaInfo does not seed it either, and the store write
+    // APIs seed on demand. An explicit null/undefined is treated as missing
+    // (deleted); a non-array is dropped with a warning. A present array is
+    // repaired through autocut.js normalizeProtectedPauseList - the SAME
+    // clamp (to the media duration) + sort + cap policy the write APIs apply -
+    // and ids are ensured unique per media via ensureId (a missing/duplicate id
+    // is regenerated with a warning). An explicit empty list is KEPT as []
+    // (the keyframes precedent).
+    if ('protectedPauses' in m) {
+      if (m.protectedPauses === null || m.protectedPauses === undefined) {
+        delete m.protectedPauses; // explicit null == missing
+      } else if (!Array.isArray(m.protectedPauses)) {
+        warn(`Media "${m.name}": protectedPauses is not an array; ignored.`);
+        delete m.protectedPauses;
+      } else {
+        const res = normalizeProtectedPauseList(m.protectedPauses, { duration: m.duration });
+        for (const msg of res.warnings) warn(`Media "${m.name}": ${msg}`);
+        const usedPauseIds = new Set();
+        m.protectedPauses = res.pauses.map(p => ({
+          id: ensureId(p.id, 'protectedPause', usedPauseIds, warn),
+          start: p.start,
+          end: p.end
+        }));
       }
     }
     keptMedia.push(m);

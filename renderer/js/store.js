@@ -23,6 +23,11 @@ import {
   normalizeMediaTags, normalizeMediaKeywords, clampMediaRating,
   MEDIA_KEYWORD_MAX
 } from './mediaorg.js';
+// Sprint 29A: protected pauses (Auto Cut Review Flow) share the pure region
+// repair helpers + cap with the load path (validate.js). autocut.js imports
+// nothing (dependency-free by contract, node: imports are lazy inside
+// detectSilences only), so this import cannot create a cycle.
+import { normalizeProtectedPause, PROTECTED_PAUSE_MAX } from './autocut.js';
 
 export { MIN_TRANSITION };
 export { normalizeProject, validateProject, VOICE_PRESETS } from './validate.js';
@@ -377,6 +382,70 @@ export function findMedia(query = {}) {
     }
     return true;
   });
+}
+
+// ---------- protected pauses (Sprint 29A: Auto Cut Review Flow) ----------
+// media.protectedPauses = [{id, start, end}] - SOURCE-second regions of the
+// media file that Auto Cut must NEVER cut through (planAutoCut expands each by
+// padSec on both sides and skips overlapping silences with a warning).
+//
+// STORAGE DECISION (documented): PER MEDIA, not a project-level map. The
+// regions are properties of one media file - they mirror the silencesByMedia
+// source-second contract in autocut.js - and media entries already carry
+// optional model keys under the S18A/S13 precedent (tags/rating/keywords,
+// multicamGroups): the key is NEVER seeded by addMediaInfo or validate.js
+// (legacy projects round-trip byte-stable), the write APIs below seed it on
+// demand, and an explicit null is treated as missing. Caps + repair helpers
+// live in autocut.js (normalizeProtectedPause / PROTECTED_PAUSE_MAX), shared
+// with the validate.js load path so a loaded entry and a written one match.
+//
+// Every successful mutation is ONE history step and emits 'change'; a no-op
+// (unknown mediaId, junk region, exact duplicate, cap reached) returns false
+// WITHOUT pushing history (the media-org "nothing to do" policy).
+export function protectedPausesFor(mediaId) {
+  const media = getMedia(mediaId);
+  const cur = media && Array.isArray(media.protectedPauses) ? media.protectedPauses : [];
+  return cur.map(p => ({ ...p })); // defensive copy: callers never mutate state
+}
+
+export function addProtectedPause(mediaId, region) {
+  const media = getMedia(mediaId);
+  if (!media) return false; // unknown id: no-op, no history step
+  const pause = normalizeProtectedPause(region, {
+    duration: Number.isFinite(media.duration) ? media.duration : undefined
+  });
+  if (!pause) return false; // junk / empty / fully-outside region
+  const cur = Array.isArray(media.protectedPauses) ? media.protectedPauses : [];
+  if (cur.length >= PROTECTED_PAUSE_MAX) return false; // cap per media
+  if (cur.some(p => p.start === pause.start && p.end === pause.end)) return false; // exact duplicate
+  pushHistory();
+  media.protectedPauses = [...cur, { id: uid(), start: pause.start, end: pause.end }];
+  emit('change');
+  return true;
+}
+
+// Remove one pause by id (string) or by index (integer, 0-based). The id form
+// is the stable contract (ids survive sorting/insertion); the index form is a
+// convenience for GUI list rows. READ path: a media that never had pauses
+// never grows the key (false, no history). Emptying the list keeps the key as
+// [] (the removeMediaKeyword precedent).
+export function removeProtectedPause(mediaId, pauseRef) {
+  const media = getMedia(mediaId);
+  if (!media) return false;
+  const cur = Array.isArray(media.protectedPauses) ? media.protectedPauses : [];
+  if (!cur.length) return false;
+  let idx = -1;
+  if (typeof pauseRef === 'number' && Number.isFinite(pauseRef) && Number.isInteger(pauseRef) && pauseRef >= 0) {
+    if (pauseRef < cur.length) idx = pauseRef;
+  } else if (pauseRef !== undefined && pauseRef !== null) {
+    const key = String(pauseRef);
+    idx = cur.findIndex(p => p && p.id === key);
+  }
+  if (idx < 0) return false;
+  pushHistory();
+  media.protectedPauses = cur.filter((_, i) => i !== idx);
+  emit('change');
+  return true;
 }
 
 // ---------- relink (Sprint 26C task-58: batch relink wizard) ----------
