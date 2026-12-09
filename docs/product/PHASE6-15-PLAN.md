@@ -37,6 +37,7 @@ Each phase's themes are a **sketch, not a commitment**: every phase opens with a
 ## Status
 - Phase 6 (S45–52 → v2.4.0): ✅ **SHIPPED v2.4.0** (tag 870d5eb, gate 1347/1347) — foundations & deferred debt.
 - Phase 7 (S53–60 → v2.5.0): ✅ **SHIPPED v2.5.0** (tag 7b426af, gate 1579/1579) — batch & automation.
-- Phase 8 (S61–68 → v2.6.0): ✅ **SHIPPED v2.6.0** (tag 2c9539f, gate 1733/1733) — deep audio: loudness targets, ducking editor, repair presets, mastering chains, metering, guided cleanup.
-- Phase 9 (S69–76 → v2.7.0): 🟡 research round starting — deep color (scopes, LUT management, color matching, grading workflow).
-- Phases 10–15: ⚪ not started (roadmaps written at phase start from fresh research).
+- Phase 8 (S61–68 → v2.6.0): ✅ **SHIPPED v2.6.0** (tag 2c9539f, gate 1733/1733) — deep audio.
+- Phase 9 (S69–76 → v2.7.0): ✅ **SHIPPED v2.7.0** (tag a054bd4, gate 1948/1948) — deep color: scopes, LUT management, color/shot matching, advanced grading, grading looks, group grading.
+- Phase 10 (S77–84 → v2.8.0): 🟡 research round starting — text & layout (rich text, text templates, layout/positioning, subtitle styling, kinetic text).
+- Phases 11–15: ⚪ not started (roadmaps written at phase start from fresh research).
