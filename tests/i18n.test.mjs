@@ -558,10 +558,14 @@ test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN',
   assert.equal(rx.missing.length, 3625);
 });
 
-test('S102: the en/zh catalogs are byte-identical to the S101 baseline (anti-regression)', async () => {
-  // sha256 over JSON.stringify of the catalogs in file order, pinned pre-S102
-  // (hashes.mjs output). Any drift in the two legacy catalogs is a
-  // regression, not an improvement. NOTE: the catalogs are read from a
+test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-regression)', async () => {
+  // sha256 over JSON.stringify of the catalogs in file order (hashes.mjs
+  // output). BASELINE NOTE: pinned at the S102 assembly, then re-baselined
+  // ONCE for the tour.locale copy pass (the "Two languages" -> "Five
+  // languages" major-5 wording update - 2 values per catalog; keys and key
+  // order untouched, the key-order hashes below are unchanged). Any drift
+  // in the two legacy catalogs beyond that documented pass is a regression,
+  // not an improvement. NOTE: the catalogs are read from a
   // FRESH module instance (cache-busting query) - earlier tests in this
   // file mutate catalog key ORDER in place (delete + restore moves a key
   // to the end), which would perturb JSON.stringify order without any
@@ -570,14 +574,14 @@ test('S102: the en/zh catalogs are byte-identical to the S101 baseline (anti-reg
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    'dfb93fc6fc49ed48b2d13348af080e00effa98a5a326e4e7ad56937785725306',
-    'the en catalog must be untouched by S102');
+    '8d7c8bcafe69bb20ca6d375055f10ab5c7f67f645e4b21a50e858dec32387c5c',
+    'the en catalog must match the S102 baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
     '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
     'the en key order must be untouched by S102');
   assert.equal(h(fresh.CATALOGS['zh-CN']),
-    'aa9da5accee063be8cee9f38a65d9f6af1713d8194aad7e3c642b3de38f44939',
-    'the zh-CN catalog must be untouched by S102');
+    '43c1277177198d2d63e284418db93ad5dcca72604a22481f5855e5a224d5e738',
+    'the zh-CN catalog must match the S102 baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
     '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
     'the zh-CN key order must be untouched by S102');
