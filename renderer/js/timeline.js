@@ -103,7 +103,14 @@ const COLORS = {
   laneAlt: '#FFF1F7',
   rulerBg: '#FFFFFF',
   rulerLine: '#FFD3E4',
-  rulerText: '#8A7B93',
+  // S115 (round 11, absorbs the S43 deferral #1 remainder): was #8A7B93 -
+  // the pre-S46 --muted value (3.94:1 on white, below the 4.5:1 text tier the
+  // ruler timecodes (10px) + the TRACKS header (9.5px) carry). Rides the S46
+  // house pair EXACTLY (#8A7B93 -> #74667C, hue-locked lightness-only, the
+  // canvas twin of --nc-text-muted): 5.34:1 on the white ruler band + 4.94:1
+  // on the #FFF3F8 zone-glyph buttons. Ratio pin: tests/ui-wiring.test.mjs
+  // (S115, the S43/S45/S46 recompute pattern).
+  rulerText: '#74667C',
   headerBg: '#FFFFFF',
   headerBorder: '#FFE1EF',
   clipVideo: ['#FFC2E0', '#FF9ACB'],

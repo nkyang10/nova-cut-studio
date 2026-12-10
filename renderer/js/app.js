@@ -23640,6 +23640,18 @@ function rvJumpToPin(id) {
   if (!c) return false; // the pin vanished mid-click: a silent no-op
   rvWalkId = c.id;
   setPlayhead(snapToFrame(c.time, state.project.fps).time);
+  // S115 (round 11): the dialog's playhead label rides EVERY jump - the
+  // walkthrough + the row's own Jump buttons route through here, and neither
+  // rebuilds the list (the 'change' subscriber only fires on store events),
+  // so without this the label + frame index would go stale between
+  // re-renders. The frame-anchoring promise (N62) is that the dialog ALWAYS
+  // shows the frame you landed on - the label updates in place (no list
+  // rebuild, so no focus hand-back needed on the jump path).
+  const ph = $('rv-playhead');
+  if (ph) ph.textContent = t('review.playhead.frame', {
+    tc: fmtTC(state.playhead, state.project.fps),
+    fi: frameIndexOf(state.playhead, state.project.fps).index
+  });
   return true;
 }
 

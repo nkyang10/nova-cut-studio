@@ -13395,3 +13395,158 @@ test('S114-B: the README feature stack leads with the archive-bundles bullet', (
   const rvwIdx = readme.indexOf('- **💬 Review walkthrough (S112-B)**');
   assert.ok(rvwIdx > 0 && idx < rvwIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 115 (task-175) - Phase-14 Polish + Audit (round 11): the
+// phase-14 surfaces (S112-B review walkthrough / S113-B delivery specs /
+// S114-B archive GUI) through the round-11 lenses - keyboard/SR/focus/
+// contrast/reduced-motion/error-identification + the es/pt-BR/hi
+// naturalness pass (the S102 glossary discipline). Pure tail appends, every
+// test two-arg (the four-arg VACUOUS trap). The round-11 fixes these pins
+// lock: the review dialog's playhead label riding every walkthrough/row
+// jump (the S91/S99 focus-hand-back precedent rides the status path), the
+// timeline ruler ink riding the S46 house muted pair (the S43 deferral #1
+// remainder - the canvas twin of --nc-text-muted), the phase-14 es/pt-BR/hi
+// value pass (the tier term, the você/tú imperative forms, the hi danda),
+// and the phase-14 chip/pill contrast pairs (the S46/S51 recompute pattern).
+// =====================================================================
+
+test('S115: the review walkthrough keeps the frame label fresh + the segmented controls ride aria-pressed + the focus hand-back', () => {
+  // the label sync rides EVERY jump (the walkthrough + the row's Jump both
+  // route through rvJumpToPin; the list does not rebuild on a jump, so the
+  // label would go stale between the store-driven re-renders without this)
+  assert.match(appJs, /setPlayhead\(snapToFrame\(c\.time, state\.project\.fps\)\.time\);[\s\S]{0,900}?ph\.textContent = t\('review\.playhead\.frame'/,
+    'the jump path must refresh the dialog playhead label in place (the S115 round-11 fix)');
+  // the segmented status buttons announce their pressed state + carry the name
+  assert.match(appJs, /sb\.setAttribute\('aria-pressed', String\(st === stId\)\);/);
+  assert.match(appJs, /sb\.setAttribute\('aria-label', segLabel\);/);
+  // the focus hand-back across the status re-render (the S91/S99 precedent):
+  // the capture rides BEFORE the store write (the 'change' subscriber
+  // rebuilds the list synchronously), the restore re-finds the same pin's
+  // same button by its data attributes after the rebuild
+  assert.match(appJs, /const hadFocus = list && list\.contains\(document\.activeElement\);/);
+  assert.match(appJs, /if \(again\) again\.focus\(\{ preventScroll: true \}\);/);
+  // the progress pill announces (role=status rides the polite live region)
+  assert.match(html, /id="rvw-progress"[^>]*role="status"/);
+});
+
+test('S115: the timeline ruler ink rides the S46 house pair and holds AA (the S43/S45/S46 recompute pattern)', () => {
+  // the palette literal the paints consume (the S45 pin's extraction pattern)
+  const cm = /const COLORS = \{([\s\S]*?)\n\};/.exec(timelineJs);
+  assert.ok(cm, 'timeline.js must define the COLORS palette');
+  const str = (key) => {
+    const r = new RegExp('(?:^|[\\s{])' + key + ":\\s*'([^']+)'").exec(cm[1]);
+    assert.ok(r, `COLORS.${key} must be defined`);
+    return r[1];
+  };
+  assert.equal(str('rulerText').toLowerCase(), '#74667c',
+    'the ruler ink must ride the S46 house muted pair (the canvas twin of --nc-text-muted)');
+  // the ratios recomputed against the REAL painted surfaces: the white ruler
+  // band (the timecodes 10px + the TRACKS header 9.5px - the text tier) and
+  // the #FFF3F8 zone-glyph buttons (off state)
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const ink = hex(str('rulerText'));
+  const rWhite = ratio(ink, hex(str('rulerBg')));
+  assert.ok(rWhite >= 4.5, `COLORS.rulerText vs rulerBg = ${rWhite.toFixed(2)} < 4.5 (WCAG AA text)`);
+  const rZone = ratio(ink, hex('#FFF3F8'));
+  assert.ok(rZone >= 4.5, `COLORS.rulerText vs the zone-glyph ground = ${rZone.toFixed(2)} < 4.5 (WCAG AA text)`);
+});
+
+test('S115: the phase-14 es/pt-BR/hi families ride the S102 glossary discipline (the round-11 value pass)', () => {
+  const es = I18N.CATALOGS.es;
+  const pt = I18N.CATALOGS['pt-BR'];
+  const hi = I18N.CATALOGS.hi;
+  // es/pt: the delivery family rides the house tier term (nivel/nível - the
+  // S86-B scale rows' precedent), never the raw EN loanword
+  const tierRe = /\btiers?\b/i;
+  const esOffenders = Object.keys(es).filter(k => /^(delivery|publishpack)\./.test(k) && tierRe.test(es[k]));
+  const ptOffenders = Object.keys(pt).filter(k => /^(delivery|publishpack)\./.test(k) && tierRe.test(pt[k]));
+  assert.deepEqual(esOffenders, [], 'es: the delivery family must ride nivel, not the EN tier loanword');
+  assert.deepEqual(ptOffenders, [], 'pt-BR: the delivery family must ride nível, not the EN tier loanword');
+  // pt-BR: the phase-14 families ride the você imperative (never the tu form)
+  assert.ok(pt['archive.create.title'].startsWith('Crie '), 'pt-BR: the você imperative (the family list.empty rides crie)');
+  assert.ok(pt['delivery.apply.title'].startsWith('Ajuste '), 'pt-BR: the você imperative');
+  assert.ok(pt['review.sheet.chips.title'].startsWith('Coloque '), 'pt-BR: the você imperative');
+  assert.ok(pt['archive.restore.title'].startsWith('Extraia '), 'pt-BR: the você imperative + the object rides');
+  // es: the tú imperative pair + no voseo blend (the glossary's tú-form voice)
+  assert.ok(es['archive.restore.title'].includes('Extrae "{name}" y validalo '), 'es: the tú imperative pair');
+  assert.ok(!es['archive.report.relink.title'].includes('Pásale'), 'es: no voseo blend in the tú-form catalog');
+  // hi: the danda mirrors en's terminal period (the house disk/versions
+  // precedent) + the family rides मैनिफ़ेस्ट से जाँच (book-Hindi विरुद्ध out)
+  assert.ok(hi['archive.unsaved.hint'].includes('(Ctrl+S)।'), 'hi: the danda after (Ctrl+S) rides the house precedent');
+  assert.ok(!hi['archive.intro'].includes('विरुद्ध'), 'hi: the family rides मैनिफ़ेस्ट से जाँच');
+  // coverage holds at 100% x5 (the round-11 pass moved VALUES only - no keys)
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    assert.equal(I18N.coverageReport(loc).pct, 100, `${loc}: coverage must hold at 100%`);
+  }
+  assert.equal(I18N.coverageReport().total, 3756, 'the catalog stands at 3756 keys (the round-11 pass moved VALUES only)');
+});
+
+test('S115: contrast - the phase-14 chip/pill inks hold WCAG AA on their real grounds (recomputed from the shipped CSS)', () => {
+  // the S46 pin's pattern: resolve the var() chain through :root (first
+  // definition in file order wins = the default theme) + recompute the
+  // ratios, so the round-11 audit table is machine-checkable
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex6 = (h) => {
+    const s = h.trim();
+    const x = s.length === 4 ? '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3] : s;
+    return [parseInt(x.slice(1, 3), 16), parseInt(x.slice(3, 5), 16), parseInt(x.slice(5, 7), 16)];
+  };
+  const resolve = (v) => {
+    const varM = v.match(/^var\((--[\w-]+)\)$/);
+    if (!varM) return v.trim();
+    const m = css.match(new RegExp('--' + varM[1].slice(2) + ':\\s*([^;]+);'));
+    assert.ok(m, `token ${varM[1]} must be defined in :root`);
+    return resolve(m[1]);
+  };
+  const ruleOf = (sel) => {
+    const rule = css.match(new RegExp(sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\{([^}]*)\\}'));
+    assert.ok(rule, `${sel} rule missing from style.css`);
+    return rule[1];
+  };
+  const WHITE = hex6(resolve('var(--nc-surface)'));
+  const BLUSH50 = hex6(resolve('var(--blush-50)'));
+  const BLUSH100 = hex6(resolve('var(--blush-100)'));
+  const MINT100 = hex6(resolve('var(--mint-100)'));
+  const INK = hex6(resolve('var(--nc-text)'));
+  const SOFT = hex6(resolve('var(--nc-text-soft)'));
+  const MUTED = hex6(resolve('var(--nc-text-muted)'));
+  const OK = hex6(resolve('var(--nc-status-ok)'));
+  const FAIL = hex6(resolve('var(--nc-status-fail)'));
+  // the phase-14 pairs the round-11 audit measured (text tier >= 4.5)
+  const pairs = [
+    ['.rvw-progress text on blush-100', SOFT, BLUSH100],
+    ['.rvw-progress-done ok on mint-100', OK, MINT100],
+    ['.rvw-frame / .rvw-status-open muted on blush-50 (rv-row)', MUTED, BLUSH50],
+    ['.rvw-status-open muted on white (the chip surface)', MUTED, WHITE],
+    ['.rvw-segbtn-open pressed text on white', INK, WHITE],
+    ['.arc-head / .arc-warn muted on white (modal body)', MUTED, WHITE],
+    ['.arc-ok banner ok on white', OK, WHITE],
+    ['.arc-bad banner fail on white', FAIL, WHITE]
+  ];
+  for (const [label, fg, bg] of pairs) {
+    const r = ratio(fg, bg);
+    assert.ok(r >= 4.5, `${label} = ${r.toFixed(2)} < 4.5 (WCAG AA)`);
+  }
+  // the CSS the pairs ride declares them (the shipped values, not a copy)
+  assert.match(ruleOf('.rvw-status-done'), /color:\s*var\(--nc-status-ok\)/);
+  assert.match(ruleOf('.rvw-status-done'), /background:\s*var\(--mint-100\)/);
+  assert.match(ruleOf('.rvw-progress'), /color:\s*var\(--nc-text-soft\)/);
+  assert.match(ruleOf('.arc-ok'), /color:\s*var\(--nc-status-ok\)/);
+  assert.match(ruleOf('.arc-bad'), /color:\s*var\(--nc-status-fail\)/);
+});
