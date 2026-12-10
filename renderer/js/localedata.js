@@ -10,10 +10,11 @@
 // engine has none).
 //
 // ---------- what this engine owns ----------
-//   1. LOCALE REGISTRY (LOCALES): the shipped locales (en, zh-CN - the EXACT
-//      ids i18n.js keys its catalogs with, see the composition stance below)
-//      plus the N58 research candidates (es, pt-BR, hi, id, ar) registered as
-//      status:'candidate' entries, rule-ready. Every entry carries
+//   1. LOCALE REGISTRY (LOCALES): the shipped locales (en, zh-CN + the S102
+//      major-5 promotion: es, pt-BR, hi - the EXACT ids i18n.js keys its
+//      catalogs with, see the composition stance below) plus the remaining
+//      N58 research candidates (id, ar) registered as status:'candidate'
+//      entries, rule-ready. Every entry carries
 //      { id, label (native name), pluralRules, dir, fallback, status }:
 //      S102 picks/promotes locales purely as DATA - validateLocaleEntry() is
 //      the shape gate - and no engine logic ever changes for a new locale.
@@ -59,9 +60,12 @@
 //   CATALOGS key sets through validateCatalogShape.
 //   Findings from the 2026-12-10 reading of i18n.js (the pins above are the
 //   drift protection for them):
-//     * locale ids: SUPPORTED_LOCALES = ['en', 'zh-CN'], DEFAULT_LOCALE =
-//       'en', LOCALE_LABELS = { en: 'EN', 'zh-CN': '中文' } - the registry's
-//       shipped entries + the '中文' label mirror these exactly.
+//     * locale ids: SUPPORTED_LOCALES = ['en', 'zh-CN', 'es', 'pt-BR', 'hi']
+//       (the S102 major-5 promotion, owner decision 2026-12-10), DEFAULT_LOCALE =
+//       'en', LOCALE_LABELS = { en: 'EN', 'zh-CN': '中文', es: 'ES', 'pt-BR': 'PT',
+//       hi: 'हिं' } - the registry's shipped entries mirror these ids exactly
+//       (statuses flipped candidate -> shipped, DATA-only); the labels are the
+//       app's SHORT switcher forms (the registry keeps the native names).
 //     * zh stance: environment detection maps /^zh/i navigator.language to
 //       'zh-CN' (ANY zh* normalizes to the exact id 'zh-CN'; bare 'zh' is
 //       never a locale of the app), and t() falls back active locale -> en ->
@@ -363,9 +367,9 @@ function evalWhen(node, ops) {
 const LOCALES = deepFreeze([
   { id: 'en', label: 'English', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.en },
   { id: 'zh-CN', label: '中文', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['zh-CN'] },
-  { id: 'es', label: 'español', dir: 'ltr', fallback: 'en', status: 'candidate', pluralRules: PLURAL_RULES.es },
-  { id: 'pt-BR', label: 'português (Brasil)', dir: 'ltr', fallback: 'en', status: 'candidate', pluralRules: PLURAL_RULES['pt-BR'] },
-  { id: 'hi', label: 'हिन्दी', dir: 'ltr', fallback: 'en', status: 'candidate', pluralRules: PLURAL_RULES.hi },
+  { id: 'es', label: 'español', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.es },
+  { id: 'pt-BR', label: 'português (Brasil)', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['pt-BR'] },
+  { id: 'hi', label: 'हिन्दी', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.hi },
   { id: 'id', label: 'Indonesia', dir: 'ltr', fallback: 'en', status: 'candidate', pluralRules: PLURAL_RULES.id },
   { id: 'ar', label: 'العربية', dir: 'rtl', fallback: 'en', status: 'candidate', pluralRules: PLURAL_RULES.ar }
 ]);

@@ -62,21 +62,26 @@ test('LOCALES is a frozen 7-entry registry with the full entry contract', () => 
 test('shipped locales mirror i18n.js SUPPORTED_LOCALES exactly', () => {
   const shipped = L.shippedLocales();
   assert.ok(Object.isFrozen(shipped));
-  assert.deepEqual(shipped, ['en', 'zh-CN']);
+  assert.deepEqual(shipped, ['en', 'zh-CN', 'es', 'pt-BR', 'hi']);
+  // S102 owner decision (lead, 2026-12-10, task-166): the major-5 promotion
+  // flipped the registry statuses es/pt-BR/hi -> 'shipped' (DATA-only, the
+  // engine's documented promotion path) together with i18n.js's SUPPORTED_LOCALES
+  // landing - the exact-equality drift pin STANDS, both sides carry the five.
   assert.deepEqual([...shipped], [...I.SUPPORTED_LOCALES], 'registry/i18n.js drift');
   assert.equal(L.DEFAULT_LOCALE, I.DEFAULT_LOCALE);
   // the zh-CN native label mirrors the app's switcher label
   assert.equal(L.localeById('zh-CN').label, I.LOCALE_LABELS['zh-CN']);
 });
 
-test('the N58 candidates are registered as candidate entries with native labels', () => {
-  const expect = {
+test('the N58 candidate set carries native labels (S102: es/pt-BR/hi promoted; id/ar remain candidates)', () => {
+  const labels = {
     es: 'español', 'pt-BR': 'português (Brasil)', hi: 'हिन्दी', id: 'Indonesia', ar: 'العربية'
   };
-  for (const [id, label] of Object.entries(expect)) {
+  const promoted = { es: true, 'pt-BR': true, hi: true };
+  for (const [id, label] of Object.entries(labels)) {
     const e = L.localeById(id);
     assert.ok(e, `${id} must be registered`);
-    assert.equal(e.status, 'candidate');
+    assert.equal(e.status, promoted[id] ? 'shipped' : 'candidate');
     assert.equal(e.label, label);
     assert.ok(e.pluralRules.rules.length > 0 || e.pluralRules.categories.length === 1,
       `${id} must carry rule-ready data`);

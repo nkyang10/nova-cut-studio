@@ -416,3 +416,169 @@ test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-mac
   assert.equal(rep.translated + rep.missing.length, rep.total);
   assert.ok(rep.total >= 2878, `the phase-9 catalog stands at ${rep.total} keys`);
 });
+// =====================================================================
+// Sprint 102 (task-166) - Phase 13 locale content: the N58 trio ships
+// (es / pt-BR / hi). The trio are promoted in SUPPORTED_LOCALES (order
+// en, zh-CN, es, pt-BR, hi), LOCALE_LABELS gains the compact switcher
+// labels (es 'ES', pt-BR 'PT', hi the short Devanagari 'हिं'), env
+// detection is extended (es* / pt* / hi*), and coverageReport() takes an
+// optional locale argument defaulting to 'zh-CN'. The catalogs are flat:
+// S102 ships no plural keys (the engine's plural tables are the
+// future-proof shape). Same hermetic static-assert pattern as the
+// S26-B / S59 / S75 blocks above.
+// =====================================================================
+
+const S102_NEW = ['es', 'pt-BR', 'hi'];
+
+test('S102: SUPPORTED_LOCALES ships the N58 trio in the documented order', () => {
+  assert.deepEqual([...I.SUPPORTED_LOCALES], ['en', 'zh-CN', 'es', 'pt-BR', 'hi']);
+});
+
+test("S102: LOCALE_LABELS carries the compact switcher labels (hi rides short Devanagari)", () => {
+  // S102 documented choice: the switcher shows SHORT labels, not the engine
+  // registry's native names (español / português (Brasil) / हिन्दी). hi uses
+  // the short Devanagari 'हिं' so all five buttons stay compact.
+  assert.deepEqual({ ...I.LOCALE_LABELS },
+    { en: 'EN', 'zh-CN': '中文', es: 'ES', 'pt-BR': 'PT', hi: 'हिं' });
+  for (const loc of S102_NEW) {
+    assert.ok(I.LOCALE_LABELS[loc].length <= 3,
+      `${loc}: the switcher label must stay button-short`);
+  }
+});
+
+test('S102: each new catalog validates at 100% against en (0 missing, 0 extra, same order)', async () => {
+  const L = await import('../renderer/js/localedata.js');
+  const en = I.CATALOGS.en;
+  const enKeys = Object.keys(en);
+  assert.equal(enKeys.length, 3625, 'the en reference catalog stands at 3625 keys');
+  for (const loc of S102_NEW) {
+    const cat = I.CATALOGS[loc];
+    assert.ok(cat, `${loc} catalog must exist`);
+    const v = L.validateCatalogShape(en, cat);
+    assert.deepEqual([...v.missing], [], `${loc}: 0 missing vs the en reference`);
+    assert.deepEqual([...v.extra], [], `${loc}: 0 extra vs the en reference`);
+    assert.equal(v.ok, true, `${loc}: catalog shape must validate`);
+    assert.deepEqual(Object.keys(cat), enKeys,
+      `${loc}: keys must ride the en catalog order exactly`);
+  }
+});
+
+test("S102: placeholder integrity - every param'd key keeps en's param set", () => {
+  const en = I.CATALOGS.en;
+  const re = /\{(\w+)\}/g;
+  for (const loc of S102_NEW) {
+    const cat = I.CATALOGS[loc];
+    const bad = [];
+    let paramd = 0;
+    for (const k of Object.keys(en)) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(cat[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a) paramd++;
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `${loc}: placeholder-set drift`);
+    assert.ok(paramd > 700, `${loc}: expected the param'd family to be substantial, got ${paramd}`);
+  }
+});
+
+test('S102: env detection maps es* / pt* / hi* to the shipped trio', () => {
+  const map = [
+    ['es', 'es'], ['es-ES', 'es'], ['es-419', 'es'], ['es-MX', 'es'],
+    ['pt', 'pt-BR'], ['pt-BR', 'pt-BR'], ['pt-PT', 'pt-BR'],
+    ['hi', 'hi'], ['hi-IN', 'hi'],
+    ['zh-CN', 'zh-CN'], ['zh-TW', 'zh-CN'],
+    ['en-US', 'en'], ['fr-FR', 'en']
+  ];
+  for (const [tag, want] of map) {
+    assert.equal(
+      withNavigator({ language: tag }, () => { I.resetLocale(); return I.getLocale(); }),
+      want,
+      `navigator.language ${tag} must resolve to ${want}`
+    );
+  }
+});
+
+test('S102: the engine registry agrees - the trio are registered ltr entries with en fallbacks', async () => {
+  const L = await import('../renderer/js/localedata.js');
+  for (const loc of S102_NEW) {
+    const e = L.localeById(loc);
+    assert.ok(e, `${loc} must be registered in localedata.js`);
+    assert.equal(e.id, loc);
+    assert.equal(e.dir, 'ltr', `${loc} must be ltr`);
+    assert.equal(e.fallback, 'en', `${loc} fallback chain must ride en`);
+    assert.ok(I.SUPPORTED_LOCALES.includes(loc), `${loc} must be promoted in SUPPORTED_LOCALES`);
+    // the switcher label is the SHORT form (documented above), deliberately
+    // not the registry's native label (S102 flipped the entry's status to
+    // 'shipped' - DATA-only; the label comparison is the point of this pin).
+    assert.notEqual(I.LOCALE_LABELS[loc], e.label,
+      `${loc}: the switcher label must stay the short form, not the native name`);
+  }
+});
+
+test('S102: t() serves the trio, interpolates params, and setLocale accepts the promotion', () => {
+  for (const loc of S102_NEW) {
+    assert.equal(I.setLocale(loc), loc, `setLocale must accept ${loc}`);
+    assert.equal(I.getLocale(), loc);
+    const v = I.t('toolbar.new');
+    assert.equal(typeof v, 'string');
+    assert.ok(v.length > 0, `${loc}: toolbar.new must carry a value`);
+    const c = I.t('bulk.count', { n: 3 });
+    assert.ok(c.includes('3'), `${loc}: bulk.count must interpolate {n}`);
+    assert.ok(!c.includes('{n}'), `${loc}: bulk.count must not leak the placeholder`);
+  }
+  // the fallback chain rides the house stance: a missing key falls to en
+  const es = I.CATALOGS['es'];
+  const had = Object.prototype.hasOwnProperty.call(es, 'toolbar.new');
+  const saved = es['toolbar.new'];
+  try {
+    delete es['toolbar.new'];
+    I.setLocale('es');
+    assert.equal(I.t('toolbar.new'), 'New', 'es must fall through to en');
+  } finally {
+    if (had) es['toolbar.new'] = saved;
+    I.resetLocale();
+  }
+});
+
+test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN', () => {
+  for (const loc of ['en', 'zh-CN', ...S102_NEW]) {
+    const r = I.coverageReport(loc);
+    assert.equal(r.total, 3625, `${loc}: total must count the en catalog`);
+    assert.equal(r.translated, 3625, `${loc}: every en key must carry a non-empty ${loc} value`);
+    assert.equal(r.pct, 100, `${loc}: coverage must be 100%`);
+    assert.deepEqual([...r.missing], [], `${loc}: 0 missing`);
+  }
+  // no-arg calls keep the historical zh-CN audit (the ui-wiring pins ride it)
+  const r0 = I.coverageReport();
+  assert.equal(r0.pct, 100);
+  assert.deepEqual([...r0.missing], []);
+  // an unknown locale audits as an empty catalog - never a crash
+  const rx = I.coverageReport('klingon');
+  assert.equal(rx.translated, 0);
+  assert.equal(rx.missing.length, 3625);
+});
+
+test('S102: the en/zh catalogs are byte-identical to the S101 baseline (anti-regression)', async () => {
+  // sha256 over JSON.stringify of the catalogs in file order, pinned pre-S102
+  // (hashes.mjs output). Any drift in the two legacy catalogs is a
+  // regression, not an improvement. NOTE: the catalogs are read from a
+  // FRESH module instance (cache-busting query) - earlier tests in this
+  // file mutate catalog key ORDER in place (delete + restore moves a key
+  // to the end), which would perturb JSON.stringify order without any
+  // real content drift.
+  const { default: crypto } = await import('node:crypto');
+  const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
+  const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
+  assert.equal(h(fresh.CATALOGS.en),
+    'dfb93fc6fc49ed48b2d13348af080e00effa98a5a326e4e7ad56937785725306',
+    'the en catalog must be untouched by S102');
+  assert.equal(h(Object.keys(fresh.CATALOGS.en)),
+    '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
+    'the en key order must be untouched by S102');
+  assert.equal(h(fresh.CATALOGS['zh-CN']),
+    'aa9da5accee063be8cee9f38a65d9f6af1713d8194aad7e3c642b3de38f44939',
+    'the zh-CN catalog must be untouched by S102');
+  assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
+    '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
+    'the zh-CN key order must be untouched by S102');
+});
