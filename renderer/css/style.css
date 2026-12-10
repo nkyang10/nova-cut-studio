@@ -4760,3 +4760,19 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .rvw-segbtn-open[aria-pressed="true"] { color: var(--nc-text); }
 .rvw-segbtn-done[aria-pressed="true"] { color: var(--nc-status-ok); }
 .rvw-sheet-chk { align-self: center; margin: 0 2px; }
+
+/* ---------- Sprint 114B (task-174): Archive GUI (preview + report lines) ----------
+   The dialogs ride the house modal chrome (.modal/.modal-box/.modal-title/
+   .modal-actions + the export-hint/export-summary/export-targets-head text
+   styles) and the bundle list reuses the versions dialog's .vs-list/.vs-row
+   geometry (the exact structural match - the versions precedent). This block
+   is the preview/report line geometry ONLY. Token-only colors (the S51
+   stance - ZERO new colors), motion-free (the reduced-motion roster stands;
+   the S93-B/S95-B/S97-B/S112-B/S113-B block conventions). */
+.arc-line { margin: 2px 0; }
+.arc-line .mini { margin-left: 8px; }
+.arc-head { margin: 10px 0 2px; font-size: 11px; font-weight: 800; color: var(--nc-text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.arc-warn { margin: 2px 0; font-size: 11px; color: var(--nc-text-muted); line-height: 1.5; }
+.arc-banner { margin: 2px 0 8px; }
+.arc-ok { color: var(--nc-status-ok); }
+.arc-bad { color: var(--nc-status-fail); }

@@ -456,8 +456,11 @@ test('S102: each new catalog validates at 100% against en (0 missing, 0 extra, s
   // documented content expansion: the 19-key review-walkthrough family
   // (review.status.* + review.walk.* + the frame anchor + the progress pill +
   // the sheet-chips pair + the help pair) appended to all five catalogs in
-  // one identical key order - 3680 -> 3699. Coverage stays 100% x5.
-  assert.equal(enKeys.length, 3699, 'the en reference catalog stands at 3699 keys');
+  // one identical key order - 3680 -> 3699. S114-B (task-174) documented
+  // content expansion: the 57-key archive family (archive.* preview/create/
+  // list/restore/report keys + the help pair) appended to all five catalogs
+  // in one identical key order - 3699 -> 3756. Coverage stays 100% x5.
+  assert.equal(enKeys.length, 3756, 'the en reference catalog stands at 3756 keys');
   for (const loc of S102_NEW) {
     const cat = I.CATALOGS[loc];
     assert.ok(cat, `${loc} catalog must exist`);
@@ -551,9 +554,10 @@ test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN',
   for (const loc of ['en', 'zh-CN', ...S102_NEW]) {
     const r = I.coverageReport(loc);
     // S113-B refresh: 3625 -> 3680 (the documented 55-key delivery family);
-    // S112-B refresh: 3680 -> 3699 (the documented 19-key review-walkthrough family)
-    assert.equal(r.total, 3699, `${loc}: total must count the en catalog`);
-    assert.equal(r.translated, 3699, `${loc}: every en key must carry a non-empty ${loc} value`);
+    // S112-B refresh: 3680 -> 3699 (the documented 19-key review-walkthrough family);
+    // S114-B refresh: 3699 -> 3756 (the documented 57-key archive family)
+    assert.equal(r.total, 3756, `${loc}: total must count the en catalog`);
+    assert.equal(r.translated, 3756, `${loc}: every en key must carry a non-empty ${loc} value`);
     assert.equal(r.pct, 100, `${loc}: coverage must be 100%`);
     assert.deepEqual([...r.missing], [], `${loc}: 0 missing`);
   }
@@ -564,7 +568,7 @@ test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN',
   // an unknown locale audits as an empty catalog - never a crash
   const rx = I.coverageReport('klingon');
   assert.equal(rx.translated, 0);
-  assert.equal(rx.missing.length, 3699); // S112-B refresh: the 19-key review-walkthrough family
+  assert.equal(rx.missing.length, 3756); // S114-B refresh: the 57-key archive family
 });
 
 test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-regression)', async () => {
@@ -583,7 +587,12 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   // + the frame anchor + the progress pill + the sheet-chips pair + the help
   // pair) appended to ALL FIVE catalogs in one identical key order
   // (3680 -> 3699 keys; coverage stays 100% x5 - the S102 contract tools
-  // validate it in the tests above). The appended family moves BOTH content
+  // validate it in the tests above), and RE-BASELINED AGAIN for the S114-B
+  // (task-174) documented content expansion - the 57-key archive family
+  // (archive.* preview/create/list/restore/report keys + the help pair)
+  // appended to ALL FIVE catalogs in one identical key order (3699 -> 3756
+  // keys; coverage stays 100% x5 - the S102 contract tools validate it in
+  // the tests above). The appended family moves BOTH content
   // hashes AND the key-order hashes (new keys ride at the end of every
   // catalog); the anti-regression stance is unchanged - any drift in the two
   // legacy catalogs beyond the documented passes is a regression, not an
@@ -595,15 +604,15 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    'ff2729e9c86ef0ed4d411df9a604c99c193d6bb84664ac0694d25a91dff8862a',
-    'the en catalog must match the S112-B re-baseline');
+    '0a64db5d50aa17982e45638b31899781b057dcc725787952bc3a9ac7dec03ead',
+    'the en catalog must match the S114-B re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
-    '8490c9fb7919d415969386440f8878021c0a9b2ce40430db5d57680ebab467ad',
-    'the en key order must match the S112-B re-baseline (the appended family rides at the end)');
+    'd22dd357610beb15a5f55d5704befb5b21edfc165043b541a616b78eae1d22cf',
+    'the en key order must match the S114-B re-baseline (the appended family rides at the end)');
   assert.equal(h(fresh.CATALOGS['zh-CN']),
-    'c148218151f50af128b2a2f90adc7467eca782728db18dd46f00841ed251f542',
-    'the zh-CN catalog must match the S112-B re-baseline');
+    'd78f55a7c2695e65dd45ee7fd806f77419b4b3ac64d4faa25f16b2aa67de7782',
+    'the zh-CN catalog must match the S114-B re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
-    '8490c9fb7919d415969386440f8878021c0a9b2ce40430db5d57680ebab467ad',
-    'the zh-CN key order must match the S112-B re-baseline (the appended family rides at the end)');
+    'd22dd357610beb15a5f55d5704befb5b21edfc165043b541a616b78eae1d22cf',
+    'the zh-CN key order must match the S114-B re-baseline (the appended family rides at the end)');
 });

@@ -627,6 +627,14 @@ import {
   // palette colors ride the groups themselves)
   groupMedia, MEDIA_GROUP_MODES
 } from './mediaorg.js';
+
+// Sprint 114B (task-174): the shipped S111-A archive-bundle engine
+// (renderer/js/archivebundle.js, commit 7d5b631, READ-ONLY this sprint) - the
+// pure manifest + pack-plan + restore-validation engine. The GUI rides
+// planArchiveBundle DIRECTLY for the contents preview (the disk rows ride the
+// S18-B disk-report machinery); the engine carries no user-facing text (the
+// relink vocabulary rides the GUI's t()).
+import { planArchiveBundle } from './archivebundle.js';
 // Sprint 85B (task-148): the S85-A scale model engine (renderer/js/scalemodel.js,
 // commit aae0837, READ-ONLY) - operation-cost estimates, the LOD tier prediction,
 // the budget predicates, tier-boundary warnings and the deterministic
@@ -17727,6 +17735,8 @@ function openHelp() {
       [t('help.row.delivery'), t('help.row.delivery.keys')],
       // Sprint 112B (task-172): Review Walkthrough GUI (per-pin status flow + the ordered walkthrough + frame-accurate anchoring in the review dialog)
       [t('help.row.reviewwalk'), t('help.row.reviewwalk.keys')],
+      // Sprint 114B (task-174): Archive GUI (bundle create/list/restore + the validation report with the relink hand-off)
+      [t('help.row.archive'), t('help.row.archive.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20627,6 +20637,8 @@ function wireKeys() {
       $('albums-modal').classList.add('hidden');
       $('disk-modal').classList.add('hidden');
       $('versions-modal').classList.add('hidden');
+      $('archive-modal').classList.add('hidden'); // Sprint 114B: 📦 archive bundles (the dialogs sweep like every .modal root)
+      $('archive-report-modal').classList.add('hidden'); // Sprint 114B: the report is a focused session - a sweep close discards nothing (the bundle stays on disk)
       $('bulk-modal').classList.add('hidden');
       $('shorts-modal').classList.add('hidden');
       $('publishpack-modal').classList.add('hidden'); // Sprint 31B
@@ -23052,6 +23064,507 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 114B (task-174): Archive GUI (bundle create/list/restore + validation report) ----------
+// The GUI half of Sprint 111 (phase 14 "Review & Delivery", research N64: the
+// project + its media IS the deliverable unit - backup/relocation needs ONE
+// local file) on the S111-A archive-bundle engine (renderer/js/archivebundle.js,
+// commit 7d5b631, READ-ONLY this sprint - the engine owns the manifest shape,
+// the pack plan, the restore-validation report and the relink vocabulary; the
+// GUI composes with the engine, never duplicates it). This rides ABOVE the
+// S112B section (newest on top).
+//
+// PLACEMENT DECISION (documented): the trigger button rides the media panel's
+// mini-toolbar directly beside 📦 Disk (the S18-B media-org neighborhood -
+// the albums/disk/versions trio lives there, and the archive IS that family's
+// natural sibling: it packs exactly what the disk report measures). The two
+// dialogs are static .modal roots in index.html (the disk/versions pattern):
+// the S19-B focus manager adopts them via the boot-time MutationObserver, and
+// the wireKeys Esc sweep closes them.
+//
+// THE SECTION'S JOB (deliverables 1-5 of the task)
+//   1. CONTENTS PREVIEW: planArchiveBundle rides the renderer DIRECTLY (the
+//      engine is a pure ESM import - state.project + the media list + the
+//      disk rows from the EXISTING disk-report machinery (runDiskScan's
+//      diskReport.rows - the SAME mediaorg diskReportRows math the 📦 Disk
+//      report renders; NO duplicated engine math) + opts.projectPath). The
+//      preview shows the project name, the referenced-media count, the totals
+//      (fileCount + formatBytes - the disk report's humanizer), the excluded-
+//      orphan count and the engine's warnings VERBATIM (the engine's
+//      diagnostics are its own words - the S89-B verbatim-warning precedent;
+//      translating them would duplicate the engine's vocabulary).
+//   2. CREATE ARCHIVE: the DEFAULT home (userData/archives) - NO directory-
+//      dialog channel exists in preload (the IPC contract is frozen for this
+//      sprint; main.js is out of scope), so the bundle lands in the app
+//      archives folder and the tooltip says so. window.api.userData()
+//      supplies the root; createdAt is the CALLER-SUPPLIED ISO string (the
+//      engine never reads clocks - the GUI supplies it). The call rides the
+//      throw-channel pattern (the diskUsage/snapshots precedent: try/catch,
+//      thrown Errors -> bad toast + status line - there is NO {ok} shape in
+//      main.js); progress rides the status line + a started toast (the
+//      export-queue toast precedent); success re-fetches the list.
+//   3. BUNDLE LIST: window.api.archiveList -> the BARE array
+//      [{name, path, bytes, mtime}] (mtime-desc, main-side) rendered with
+//      formatBytes + the versions dialog's locale toLocaleString mtime shape.
+//      DELETE IS DEFERRED (documented): no main-side delete handler exists
+//      and main.js is out of this sprint's scope - no fake button rides the
+//      row.
+//   4. RESTORE + VALIDATION REPORT: window.api.archiveExtract (the DEFAULT
+//      dest - a fresh userData/archives/extracted/<stem> dir with the -2/-3
+//      collision suffixes, main-side; no directory picker exists) ->
+//      { destDir, report }. The report modal rides the engine's report shape:
+//      the ok/not-ok banner, the missing/extra/sizeMismatch rows + the
+//      versionWarn banner (t()-driven counts + names), and the missing MEDIA
+//      rows carry the engine's relink hint (relinkKey 'relink.button' +
+//      relinkParams { name } - the S18-B vocabulary rides t()). The per-row
+//      relink button reuses relinkMedia (the S18-B disk-report entry point)
+//      when the entry's id maps to the current library; the modal-level
+//      hand-off reuses openRelinkBatch (the existing wizard the disk report's
+//      action row exposes).
+//   5. S19-B conventions + the keyboard flow (native buttons - no mouse-only
+//      gaps) + the help row + the ?dev=1 hooks (the session read + the
+//      explicit entry points - automation rides the click's function, never
+//      a silent path).
+//
+// CENSUS DISCIPLINE: this section writes NO clips - ZERO setClipProp and
+// zero pushHistory call sites (the relink hand-off CALLS the existing flows,
+// which own their own history steps). The ?dev=1 hooks getArchiveSession /
+// archiveOpenNow / archiveCreateNow / archiveRestoreNow ride ABOVE the S112B
+// hook block; their slot is the MEASURED span-budget judgment (the S93-B/
+// S95-B/S97-B/S112-B/S113-B precedent - every tly->X pin starts below
+// tlySetLayoutNow, so the slot keeps every older span byte-identical).
+
+// ---------- session state ----------
+let archiveLastPlan = null;   // the last planArchiveBundle result (null = not planned)
+let archiveLastRows = [];     // the last archiveList rows (the dev hook resolves names against them)
+let archiveLastReport = null; // the last archiveExtract result ({ destDir, report, bundleName })
+let archiveCreating = false;  // the create call is in flight (the double-click guard)
+
+const ARCHIVE_BUNDLE_EXT = '.zip'; // the main.js zip output (the bsdtar -a -cf shape)
+
+// The GUI owns the bundle FILE NAME (main.js only confines the path): a
+// sanitized project name + a compact local-time stamp (the clock reading is
+// the GUI's - the engine never reads one).
+function archiveBundleName() {
+  const now = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}-${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
+  const base = String((state.project && state.project.name) || 'project')
+    .replace(/[\\/:*?"<>|\s]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60) || 'project';
+  return `${base}-${stamp}${ARCHIVE_BUNDLE_EXT}`;
+}
+
+// ---------- contents preview ----------
+// The preview rides the engine DIRECTLY (deliverable 1): the disk rows come
+// from the EXISTING disk-report machinery (runDiskScan's diskReport - the
+// same mediaorg diskReportRows math the 📦 Disk report renders; a fresh scan
+// when the report is null). NO second size path (the engine's SIZE PRECEDENCE
+// falls through to the media 'bytes' hints when the scan failed).
+async function archiveScan() {
+  if (!state.project) return { ok: false };
+  const status = $('ab-status');
+  const hint = $('ab-hint');
+  if (!state.currentFile) {
+    // main.js stages the SAVED project file - an unsaved project has nothing
+    // to archive yet (the disk report's unsaved stance, mirrored).
+    archiveLastPlan = null;
+    $('ab-preview').classList.add('hidden');
+    if (hint) { hint.classList.remove('hidden'); hint.textContent = t('archive.unsaved.hint'); }
+    if (status) status.textContent = '';
+    return { ok: false, unsaved: true };
+  }
+  if (hint) hint.classList.add('hidden');
+  if (!diskReport) await runDiskScan(); // the disk-report machinery supplies the rows
+  try {
+    archiveLastPlan = planArchiveBundle({
+      project: state.project,
+      mediaList: state.project.media,
+      diskRows: diskReport ? diskReport.rows : [],
+      opts: { projectPath: state.currentFile }
+    });
+  } catch (e) {
+    // the engine is junk-tolerant by contract; a throw here is a GUI defect -
+    // surface it honestly (the diskUsage precedent) instead of swallowing.
+    archiveLastPlan = null;
+    $('ab-preview').classList.add('hidden');
+    const message = String((e && e.message) || e).slice(0, 200);
+    if (status) status.textContent = t('archive.preview.failed', { message });
+    return { ok: false, error: message };
+  }
+  if (status) status.textContent = '';
+  renderArchivePreview();
+  return { ok: true };
+}
+
+function renderArchivePreview() {
+  const box = $('ab-preview');
+  if (!box) return;
+  const plan = archiveLastPlan;
+  if (!plan) { box.classList.add('hidden'); return; }
+  box.classList.remove('hidden');
+  box.textContent = '';
+  const line = (cls, text) => {
+    const el = document.createElement('div');
+    el.className = cls;
+    el.textContent = text;
+    return el;
+  };
+  box.appendChild(line('arc-line', t('archive.preview.project', { name: plan.plan.projectEntry.name || '' })));
+  const n = plan.plan.mediaEntries.length;
+  box.appendChild(line('arc-line', n === 1 ? t('archive.preview.media.one') : t('archive.preview.media.many', { n })));
+  const fileCount = plan.plan.totals.fileCount;
+  box.appendChild(line('arc-line', t('archive.preview.totals', {
+    count: fileCount === 1 ? t('disk.filecount.one') : t('disk.filecount.many', { n: fileCount }),
+    size: formatBytes(plan.plan.totals.bytes)
+  })));
+  if (plan.excludedOrphans > 0) {
+    box.appendChild(line('arc-line arc-warn', plan.excludedOrphans === 1
+      ? t('archive.preview.orphans.one')
+      : t('archive.preview.orphans.many', { n: plan.excludedOrphans })));
+  }
+  // The engine's warnings ride VERBATIM under a Diagnostics head (the
+  // S89-B verbatim-warning precedent - the engine's diagnostics are its own
+  // words; the GUI never re-translates engine data).
+  if (plan.warnings.length) {
+    const head = document.createElement('div');
+    head.className = 'arc-head';
+    head.textContent = t('archive.diagnostics');
+    box.appendChild(head);
+    for (const w of plan.warnings) box.appendChild(line('arc-warn', String(w)));
+  }
+}
+
+// ---------- create archive ----------
+// The throw-channel pattern (deliverable 2): main.js THROWS channel-prefixed
+// Errors (there is NO {ok} shape) - consume with try/catch exactly like the
+// diskUsage/snapshots call sites. The DEFAULT home: userData/archives (no
+// directory-dialog channel exists in preload - the IPC contract is frozen
+// this sprint; documented). createdAt is the CALLER-SUPPLIED ISO string.
+async function archiveCreateNow() {
+  if (archiveCreating) return { ok: false, error: 'already creating' };
+  if (!state.project || !state.currentFile) {
+    toast(t('archive.unsaved.hint'), 'warn');
+    return { ok: false, error: 'unsaved' };
+  }
+  if (!archiveLastPlan) await archiveScan();
+  if (!archiveLastPlan) return { ok: false, error: 'no plan' };
+  archiveCreating = true;
+  const status = $('ab-status');
+  const createBtn = $('ab-create');
+  if (createBtn) createBtn.disabled = true;
+  if (status) status.textContent = t('archive.create.status');
+  toast(t('archive.create.started'), 'info', 2600); // the export-queue toast precedent
+  let name = '';
+  let res = null;
+  try {
+    const ud = await window.api.userData(); // the root for the default home
+    name = archiveBundleName();
+    const outPath = `${String(ud).replace(/[\\/]+$/, '')}/archives/${name}`;
+    res = await window.api.archiveCreate({
+      projectPath: state.currentFile,
+      plan: archiveLastPlan.plan,
+      outPath,
+      createdAt: new Date().toISOString()
+    });
+  } catch (e) {
+    const message = String((e && e.message) || e).slice(0, 200);
+    toast(t('archive.create.failed', { message }), 'bad', 6000);
+    if (status) status.textContent = t('archive.create.failed', { message });
+    archiveCreating = false;
+    if (createBtn) createBtn.disabled = false;
+    return { ok: false, error: message };
+  }
+  archiveCreating = false;
+  if (createBtn) createBtn.disabled = false;
+  if (status) status.textContent = '';
+  toast(t('archive.create.done', { name, size: formatBytes(res.bytes), files: res.fileCount }), 'good', 5200);
+  setStatus(t('archive.create.done.status', { name }));
+  await refreshArchiveList(); // the created bundle appears in the list (re-fetch)
+  return { ok: true, name, fileCount: res.fileCount, bytes: res.bytes };
+}
+
+// ---------- bundle list ----------
+// window.api.archiveList returns the BARE array [{name, path, bytes, mtime}]
+// (mtime-desc, main-side). The rows ride the versions dialog's geometry
+// (.vs-row family) + its locale toLocaleString mtime shape. DELETE IS
+// DEFERRED (documented): no main-side delete handler exists and main.js is
+// out of this sprint's scope - no fake button.
+async function refreshArchiveList() {
+  const status = $('ab-list-status');
+  const list = $('ab-list');
+  if (!list) return { ok: false };
+  if (status) status.textContent = t('archive.list.loading');
+  try {
+    const rows = await window.api.archiveList();
+    archiveLastRows = Array.isArray(rows) ? rows : [];
+    renderArchiveList(archiveLastRows);
+    if (status) status.textContent = '';
+    return { ok: true, rows: archiveLastRows };
+  } catch (e) {
+    const message = String((e && e.message) || e).slice(0, 200);
+    if (status) status.textContent = t('archive.list.failed', { message });
+    return { ok: false, error: message };
+  }
+}
+
+function renderArchiveList(rows) {
+  const list = $('ab-list');
+  if (!list) return;
+  list.textContent = '';
+  if (!rows.length) {
+    const empty = document.createElement('div');
+    empty.className = 'export-hint';
+    empty.textContent = t('archive.list.empty');
+    list.appendChild(empty);
+    return;
+  }
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'vs-row';
+    row.setAttribute('role', 'listitem'); // S19-B: #ab-list is role="list"
+    const when = new Date(r.mtime).toLocaleString(undefined, { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    row.setAttribute('aria-label', t('archive.list.row.aria', { name: r.name, size: formatBytes(r.bytes), when }));
+    const info = document.createElement('div');
+    info.className = 'vs-row-info';
+    const line1 = document.createElement('span');
+    line1.textContent = `📦 ${r.name}`;
+    const line2 = document.createElement('span');
+    line2.className = 'vs-row-sub';
+    line2.textContent = `${formatBytes(r.bytes)} · ${when}`;
+    info.append(line1, line2);
+    row.appendChild(info);
+    const restore = document.createElement('button');
+    restore.className = 'mini pill';
+    restore.type = 'button';
+    restore.textContent = t('archive.restore');
+    restore.title = t('archive.restore.title', { name: r.name });
+    restore.addEventListener('click', () => { void archiveRestoreNow(r.name); });
+    row.appendChild(restore);
+    list.appendChild(row);
+  }
+}
+
+// ---------- restore + validation report ----------
+// window.api.archiveExtract rides the DEFAULT dest (a fresh
+// userData/archives/extracted/<stem> dir, the -2/-3 collision suffixes
+// main-side - no directory-dialog channel exists in preload). The report
+// modal rides the engine's report shape verbatim (deliverable 4); the relink
+// vocabulary rides the engine's relinkKey/relinkParams through t().
+async function archiveRestoreNow(name) {
+  const row = archiveLastRows.find(r => r && r.name === name);
+  if (!row || typeof row.path !== 'string' || !row.path) return { ok: false, error: 'bundle not in the list' };
+  const status = $('ab-status');
+  if (status) status.textContent = t('archive.restore.status', { name });
+  let res;
+  try {
+    res = await window.api.archiveExtract({ bundlePath: row.path });
+  } catch (e) {
+    const message = String((e && e.message) || e).slice(0, 200);
+    toast(t('archive.restore.failed', { message }), 'bad', 6000);
+    if (status) status.textContent = t('archive.restore.failed', { message });
+    return { ok: false, error: message };
+  }
+  if (status) status.textContent = '';
+  archiveLastReport = { destDir: res.destDir, report: res.report, bundleName: name };
+  toast(t('archive.restore.done', { name }), 'good', 4200);
+  setStatus(t('archive.restore.done.status', { name, dir: res.destDir }));
+  openArchiveReport();
+  return { ok: true, destDir: res.destDir, report: res.report };
+}
+
+function openArchive() {
+  if (!state.project) return;
+  $('archive-modal').classList.remove('hidden');
+  void archiveScan();
+  void refreshArchiveList();
+}
+
+function closeArchive() {
+  $('archive-modal').classList.add('hidden');
+}
+
+function closeArchiveReport() {
+  $('archive-report-modal').classList.add('hidden');
+}
+
+function openArchiveReport() {
+  if (!archiveLastReport) return;
+  $('archive-report-modal').classList.remove('hidden');
+  renderArchiveReport();
+}
+
+function renderArchiveReport() {
+  const box = $('ar-body');
+  const d = archiveLastReport;
+  if (!box || !d) return;
+  box.textContent = '';
+  const rep = d.report;
+  // the ok/not-ok banner (the honest verdict first)
+  const banner = document.createElement('div');
+  banner.className = 'export-summary arc-banner ' + (rep.ok ? 'arc-ok' : 'arc-bad');
+  banner.textContent = rep.ok ? t('archive.report.ok') : t('archive.report.bad');
+  box.appendChild(banner);
+  // the dest line (where the bundle landed)
+  const dest = document.createElement('div');
+  dest.className = 'arc-line';
+  dest.textContent = t('archive.report.dest', { dir: d.destDir });
+  box.appendChild(dest);
+  // the version stance (a warn, NOT a fail - the engine's additive stance)
+  if (rep.versionWarn) {
+    const vw = document.createElement('div');
+    vw.className = 'arc-line arc-warn';
+    vw.textContent = t('archive.report.versionwarn');
+    box.appendChild(vw);
+  }
+  const head = (text) => {
+    const el = document.createElement('div');
+    el.className = 'arc-head';
+    el.textContent = text;
+    return el;
+  };
+  // missing rows: the relink vocabulary rides the engine's relinkKey/
+  // relinkParams through t() (the S18-B hint shape)
+  if (rep.missing.length) {
+    box.appendChild(head(t('archive.report.section.missing', { n: rep.missing.length })));
+    for (const row of rep.missing) {
+      const el = document.createElement('div');
+      el.className = 'arc-line';
+      const label = row.name || row.file;
+      const hasSize = Number.isFinite(row.bytes) && row.bytes > 0;
+      el.textContent = hasSize
+        ? t('archive.report.row.withsize', { label, size: formatBytes(row.bytes) })
+        : t('archive.report.row.label', { label });
+      if (row.kind === 'media' && typeof row.relinkKey === 'string') {
+        const btn = document.createElement('button');
+        btn.className = 'mini pill';
+        btn.type = 'button';
+        btn.textContent = t(row.relinkKey, row.relinkParams || {}); // the S18-B vocabulary rides t()
+        btn.title = t('relink.title', { name: row.name });
+        btn.addEventListener('click', () => archiveRelinkRow(row));
+        el.appendChild(btn);
+      }
+      box.appendChild(el);
+    }
+  }
+  if (rep.extra.length) {
+    box.appendChild(head(t('archive.report.section.extra', { n: rep.extra.length })));
+    for (const row of rep.extra) {
+      const el = document.createElement('div');
+      el.className = 'arc-line';
+      el.textContent = t('archive.report.row.label', { label: row.file });
+      box.appendChild(el);
+    }
+  }
+  if (rep.sizeMismatch.length) {
+    box.appendChild(head(t('archive.report.section.mismatch', { n: rep.sizeMismatch.length })));
+    for (const row of rep.sizeMismatch) {
+      const el = document.createElement('div');
+      el.className = 'arc-line';
+      el.textContent = t('archive.report.mismatch.row', {
+        label: row.name || row.file,
+        want: formatBytes(row.manifestBytes),
+        got: formatBytes(row.presentBytes)
+      });
+      box.appendChild(el);
+    }
+  }
+  // the engine's warnings ride VERBATIM (the S89-B precedent)
+  if (rep.warnings.length) {
+    box.appendChild(head(t('archive.diagnostics')));
+    for (const w of rep.warnings) {
+      const el = document.createElement('div');
+      el.className = 'arc-warn';
+      el.textContent = String(w);
+      box.appendChild(el);
+    }
+  }
+  // the hand-off button rides ONLY when media entries are missing (the
+  // relink flow acts on media - never fabricate an action for none)
+  const relinkBtn = $('ar-relink');
+  if (relinkBtn) relinkBtn.classList.toggle('hidden', !rep.missing.some(r => r.kind === 'media'));
+}
+
+// The per-row relink reuses relinkMedia (the S18-B disk-report entry point -
+// the SAME function the disk report's missing rows call). An entry with no
+// match in the CURRENT library says so instead of faking a relink (the
+// relink flow works on the project library).
+function archiveRelinkRow(row) {
+  const m = row && row.id ? getMedia(row.id) : null;
+  if (!m) {
+    toast(t('archive.report.relink.nolink'), 'warn', 5200);
+    return;
+  }
+  void relinkMedia(m);
+}
+
+// The modal-level hand-off reuses openRelinkBatch (the existing wizard the
+// disk report's action row exposes - the S18-B relink flow's batch form).
+// Documented semantics: the wizard scans the CURRENT project's library.
+function archiveRelinkHandoff() {
+  closeArchiveReport();
+  void openRelinkBatch();
+}
+
+function wireArchive() {
+  $('btn-archive').addEventListener('click', openArchive);
+  $('ab-close').addEventListener('click', closeArchive);
+  $('ab-done').addEventListener('click', closeArchive);
+  $('ab-create').addEventListener('click', () => { void archiveCreateNow(); });
+  $('ab-refresh').addEventListener('click', () => { void archiveScan(); void refreshArchiveList(); });
+  $('ar-close').addEventListener('click', closeArchiveReport);
+  $('ar-done').addEventListener('click', closeArchiveReport);
+  $('ar-relink').addEventListener('click', archiveRelinkHandoff);
+  // Sprint 114B: the dialog's JS-built rows (preview + bundle list) and the
+  // restore report are t()-driven - re-render them when the locale switches
+  // with a dialog open (the S26-C relink-dialog precedent; the sections' OWN
+  // onLocaleChange subscriber pattern - the S40-B/S62-B sections register
+  // theirs the same way, so wireLocale's chain keeps its pinned adjacency).
+  onLocaleChange(() => {
+    const arcModal = $('archive-modal');
+    if (arcModal && !arcModal.classList.contains('hidden')) {
+      renderArchivePreview();
+      renderArchiveList(archiveLastRows);
+    }
+    const arcReport = $('archive-report-modal');
+    if (arcReport && !arcReport.classList.contains('hidden')) renderArchiveReport();
+  });
+}
+
+// ---------- ?dev=1 hook entry points ----------
+// The session read + the explicit entry points (the buttons' own functions -
+// automation rides the click's function, never a silent path; the S112-B/
+// S113-B precedent). The session payload is JSON-serializable.
+function archiveSessionData() {
+  const modal = $('archive-modal');
+  const report = $('archive-report-modal');
+  return {
+    hasProject: !!state.project,
+    saved: !!state.currentFile,
+    creating: archiveCreating,
+    plan: archiveLastPlan ? {
+      fileCount: archiveLastPlan.plan.totals.fileCount,
+      bytes: archiveLastPlan.plan.totals.bytes,
+      media: archiveLastPlan.plan.mediaEntries.length,
+      excludedOrphans: archiveLastPlan.excludedOrphans,
+      warnings: archiveLastPlan.warnings.slice()
+    } : null,
+    rows: archiveLastRows.map(r => ({ name: r.name, bytes: r.bytes, mtime: r.mtime })),
+    report: archiveLastReport ? {
+      bundleName: archiveLastReport.bundleName,
+      destDir: archiveLastReport.destDir,
+      ok: archiveLastReport.report.ok,
+      missing: archiveLastReport.report.missing.length,
+      extra: archiveLastReport.report.extra.length,
+      sizeMismatch: archiveLastReport.report.sizeMismatch.length,
+      versionWarn: archiveLastReport.report.versionWarn,
+      warnings: archiveLastReport.report.warnings.slice()
+    } : null,
+    modalOpen: !!(modal && !modal.classList.contains('hidden')),
+    reportOpen: !!(report && !report.classList.contains('hidden'))
+  };
 }
 
 // ---------- Sprint 112B (task-172): Review Walkthrough GUI (status flow + frame-accurate anchoring in the review dialog) ----------
@@ -26952,6 +27465,7 @@ async function stDeferredBoot() {
   wireAlbums();     // Sprint 18B: smart albums
   wireDiskReport(); // Sprint 18B: 📦 disk report
   wireVersions();   // Sprint 18B: 🕘 project versions
+  wireArchive();    // Sprint 114B: 📦 archive bundles (media-org toolbar trigger + the two dialogs)
   wireShorts();
   wirePublishPack(); // Sprint 31B (task-69): publish pack dialog
   wireFindMoment();  // Sprint 37B (task-76): find-moment dialog (spoken-word search)
@@ -35181,6 +35695,20 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 114B (task-174): archive session - the last plan + the bundle
+      // rows + the last validation report + the modal stance for automation
+      // parity. Rides ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its
+      // pin stands) and ABOVE the S112B hook block: the newest-on-top slot
+      // (the MEASURED span-budget judgment - every tly->X pin starts below
+      // tlySetLayoutNow, so the slot keeps every older span byte-identical;
+      // the S93-B/S95-B/S97-B/S112-B/S113-B precedent). archiveCreateNow /
+      // archiveRestoreNow are the buttons' own entry points (automation rides
+      // the click's function, never a silent path); the hook lines carry no
+      // setClipProp.
+      getArchiveSession: () => archiveSessionData(),
+      archiveOpenNow: () => { void openArchive(); return { ok: !!state.project }; },
+      archiveCreateNow: () => archiveCreateNow(),
+      archiveRestoreNow: (name) => archiveRestoreNow(name),
       // Sprint 112B (task-172): review walkthrough session - the current
       // walk pin + the ordered pass + the summary counts + the status
       // vocabulary + the sheet-chips stance for automation parity. Rides

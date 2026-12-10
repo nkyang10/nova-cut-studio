@@ -13152,3 +13152,246 @@ test('S112-B: the README feature stack carries the review-walkthrough bullet abo
   const dsvIdx = readme.indexOf('- **🎯 Delivery specs (S113-B)**');
   assert.ok(dsvIdx > 0 && idx < dsvIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 114B (task-174) - Archive GUI: the S111 engine's bundle
+// create/list/restore surface + the validation report on the S111 IPC.
+// Static contract checks in this file's established source-regex/DOM
+// patterns (the S112-B block is the template); every test is two-arg
+// (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s114Marker = '// ---------- Sprint 114B (task-174): Archive GUI (bundle create/list/restore + validation report) ----------';
+
+test('S114-B: the surface exists + the placement rides the media-org trio + the throw-channel pattern', () => {
+  // the trigger button rides the mini-toolbar directly beside 📦 Disk (the
+  // documented media-org neighborhood placement - the S18-B trio)
+  assert.match(html, /id="btn-archive"/);
+  const diskAt = html.indexOf('id="btn-disk"');
+  const arcAt = html.indexOf('id="btn-archive"');
+  const verAt = html.indexOf('id="btn-versions"');
+  assert.ok(diskAt > 0 && verAt > 0 && arcAt > diskAt && arcAt < verAt, 'the archive button sits between Disk and Versions (the 📦 family adjacency)');
+  // the marker exists once + rides above the S112B section (newest on top)
+  assert.equal(appJs.split(s114Marker).length - 1, 1, 'the S114B marker must occur exactly once');
+  const s114Start = appJs.indexOf(s114Marker);
+  const s112Start = appJs.indexOf(s112Marker);
+  assert.ok(s114Start > 0 && s112Start > s114Start, 'the S114B section rides above the S112B section');
+  // the section carries ZERO setClipProp / pushHistory / confirm / prompt
+  // sites (the census bands do not move; no native dialogs - the house rule)
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const secCode = strip(appJs.slice(s114Start, s112Start));
+  assert.equal((secCode.match(/setClipProp\(/g) || []).length, 0, 'the S114B section carries ZERO setClipProp call sites');
+  assert.equal((secCode.match(/pushHistory\(/g) || []).length, 0, 'the S114B section carries ZERO pushHistory call sites');
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the S114B section carries no confirm() call');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the S114B section carries no prompt() call');
+  // the create/extract calls ride the throw-channel pattern (try/catch; the
+  // diskUsage/snapshots precedent) - NO {ok} assumptions on the IPC results
+  // (main.js THROWS channel-prefixed Errors; there is no {ok} shape)
+  assert.match(appJs, /res = await window\.api\.archiveCreate\(\{/);
+  assert.match(appJs, /res = await window\.api\.archiveExtract\(\{ bundlePath: row\.path \}\);/);
+  assert.ok(!/res\.ok|result\.ok/.test(secCode), 'the section never reads an {ok} flag off the archive IPC (the throw-channel shape)');
+  // the list renders the BARE array (no wrapper assumptions)
+  assert.match(appJs, /const rows = await window\.api\.archiveList\(\);/);
+  assert.match(appJs, /archiveLastRows = Array\.isArray\(rows\) \? rows : \[\];/);
+  // DELETE IS DEFERRED (documented): no fake delete path rides the section
+  assert.ok(!/archiveDelete|deleteArchive/.test(appJs), 'no fake delete path (the deferral is documented, not faked)');
+  assert.match(appJs, /DELETE IS DEFERRED \(documented\)/, 'the delete deferral is documented');
+});
+
+test('S114-B: the preview rides planArchiveBundle over the disk-report rows (no duplicated engine math)', () => {
+  // the engine import rides the shipped module (READ-ONLY)
+  assert.match(appJs, /import \{ planArchiveBundle \} from '\.\/archivebundle\.js';/);
+  // the plan call rides the engine DIRECTLY over the disk-report rows
+  assert.match(appJs, /archiveLastPlan = planArchiveBundle\(\{/);
+  assert.match(appJs, /diskRows: diskReport \? diskReport\.rows : \[\],/);
+  assert.match(appJs, /mediaList: state\.project\.media,/);
+  assert.match(appJs, /opts: \{ projectPath: state\.currentFile \}/);
+  // the totals ride the engine's plan (fileCount + bytes) + the disk report's
+  // humanizer - NO re-computation in the GUI (the engine owns the math)
+  assert.match(appJs, /plan\.plan\.totals\.fileCount/);
+  assert.match(appJs, /formatBytes\(plan\.plan\.totals\.bytes\)/);
+  // the orphan count + the warnings ride the engine's output verbatim
+  assert.match(appJs, /plan\.excludedOrphans/);
+  assert.match(appJs, /for \(const w of plan\.warnings\) box\.appendChild\(line\('arc-warn', String\(w\)\)\);/);
+  // the createdAt is CALLER-SUPPLIED (the engine never reads clocks)
+  assert.match(appJs, /createdAt: new Date\(\)\.toISOString\(\)/);
+  // the DEFAULT home: userData/archives (no directory-dialog channel exists
+  // in preload - the IPC contract is frozen this sprint; documented)
+  assert.match(appJs, /const ud = await window\.api\.userData\(\);/);
+  assert.match(appJs, /\/archives\/\$\{name\}/);
+});
+
+test('S114-B: the report modal rides the relink vocabulary + the hand-off reuses the S18-B entry point', () => {
+  // the report modal rides the engine's report shape (the main-side
+  // validateArchiveManifest output) - ok banner + the three row families
+  assert.match(appJs, /banner\.textContent = rep\.ok \? t\('archive\.report\.ok'\) : t\('archive\.report\.bad'\);/);
+  assert.match(appJs, /t\('archive\.report\.section\.missing', \{ n: rep\.missing\.length \}\)/);
+  assert.match(appJs, /t\('archive\.report\.section\.extra', \{ n: rep\.extra\.length \}\)/);
+  assert.match(appJs, /t\('archive\.report\.section\.mismatch', \{ n: rep\.sizeMismatch\.length \}\)/);
+  assert.match(appJs, /if \(rep\.versionWarn\) \{/);
+  // the relink vocabulary rides the engine's relinkKey/relinkParams through
+  // t() (the S18-B hint shape - 'relink.button' + { name })
+  assert.match(appJs, /btn\.textContent = t\(row\.relinkKey, row\.relinkParams \|\| \{\}\);/);
+  // the per-row relink reuses relinkMedia (the S18-B disk-report entry point)
+  assert.match(appJs, /void relinkMedia\(m\);/);
+  // the modal-level hand-off reuses openRelinkBatch (the existing wizard the
+  // disk report's action row exposes)
+  assert.match(appJs, /function archiveRelinkHandoff\(\) \{/);
+  assert.match(appJs, /closeArchiveReport\(\);\r?\n\s*void openRelinkBatch\(\);/);
+});
+
+test('S114-B: the S114B section + dev hooks ride above S112B + every older pin stands', () => {
+  // the hook keys ride exactly once + ride directly above the S112B hook
+  // comment (the newest-on-top slot - the MEASURED span-budget judgment:
+  // every tly->X pin starts below tlySetLayoutNow, so the slot keeps every
+  // older span byte-identical; the S93-B/S95-B/S97-B/S112-B/S113-B precedent)
+  for (const key of [
+    'getArchiveSession: () => archiveSessionData(),',
+    'archiveOpenNow: () => { void openArchive(); return { ok: !!state.project }; },',
+    'archiveCreateNow: () => archiveCreateNow(),',
+    'archiveRestoreNow: (name) => archiveRestoreNow(name),',
+  ]) {
+    assert.equal(appJs.split(key).length - 1, 1, `the hook key must be unique: ${key}`);
+  }
+  assert.match(appJs, /archiveRestoreNow: \(name\) => archiveRestoreNow\(name\),\r?\n\s*\/\/ Sprint 112B \(task-172\): review walkthrough session/, 'the S114B hooks ride directly above the S112B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 114B (task-174): archive session');
+  const hookEnd = appJs.indexOf('// Sprint 112B (task-172): review walkthrough session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the archive hooks carry no setClipProp');
+  // every older span budget stands UNCHANGED (my block rides ABOVE
+  // tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /getDeliverySession: \(\) => dsvSessionData\(\),[\s\S]{0,1500}?ppSetSpecNow: \(targetId, specId\) => ppSetSpecNow\(targetId, specId\),/, 'the S113B hook block keeps its span budget');
+  assert.match(appJs, /getScriptSession: \(\) => scrSessionData\(\),[\s\S]{0,1500}?getMcpCatalogSession: \(\) => mcpCatalogSession\(\),/, 'the S95B hook block keeps its span budget');
+  assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'the S97B hook block keeps its span budget');
+  assert.match(appJs, /rvSheetChipsNow: \(on\) => rvSheetChipsNow\(on\),\r?\n\s*\/\/ Sprint 113B \(task-173\): delivery-spec session/, 'the S112B hooks ride directly above the S113B hook block');
+  assert.match(appJs, /scriptSaveNow: \(name\) => scrSaveNow\(name\),\r?\n\s*\/\/ Sprint 93B \(task-159\): MCP catalogue session/, 'the S95-B adjacency stands');
+  assert.match(appJs, /getMcpCatalogSession: \(\) => mcpCatalogSession\(\),\r?\n\s*\/\/ Sprint 80B \(task-138\)/, 'the S93-B adjacency stands');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+  // the help row rides directly under the review-walkthrough row (the S112B precedent)
+  assert.match(appJs, /\[t\('help\.row\.reviewwalk'\), t\('help\.row\.reviewwalk\.keys'\)\],\r?\n\s*\/\/ Sprint 114B[\s\S]{0,400}?\[t\('help\.row\.archive'\), t\('help\.row\.archive\.keys'\)\],/, 'the archive help row rides the phase-14 rows');
+});
+
+test('S114-B: the Esc/focus conventions ride the dialogs + the keyboard flow has no mouse-only gaps', () => {
+  // the modals ride the house roots: .modal (the S19-B focus manager watches
+  // them - focus in / Tab trap / restore) + the wireKeys Esc sweep lines
+  assert.match(html, /id="archive-modal" class="modal hidden"/);
+  assert.match(html, /id="archive-report-modal" class="modal hidden"/);
+  assert.match(appJs, /\$\('archive-modal'\)\.classList\.add\('hidden'\);/);
+  assert.match(appJs, /\$\('archive-report-modal'\)\.classList\.add\('hidden'\);/);
+  // the trigger + the dialog actions are native buttons (Tab-reachable by
+  // construction; the bundle rows' Restore buttons are native too - nothing
+  // is mouse-only)
+  assert.match(html, /id="btn-archive" class="mini pill"/);
+  assert.match(appJs, /restore\.type = 'button';/);
+  // the dialogs announce (aria-modal + the composed row aria-labels)
+  assert.match(html, /id="archive-modal"[^>]*aria-modal="true"/);
+  assert.match(appJs, /row\.setAttribute\('aria-label', t\('archive\.list\.row\.aria'/);
+  // the boot wiring rides the card-wiring batch beside the S18-B trio
+  assert.match(appJs, /wireVersions\(\);[^\n]*\r?\n\s*wireArchive\(\);/);
+});
+
+test('S114-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  const keys = [
+    'archive.button', 'archive.button.title', 'archive.aria', 'archive.title',
+    'archive.close.aria', 'archive.close.title', 'archive.intro', 'archive.unsaved.hint',
+    'archive.preview.title', 'archive.preview.failed', 'archive.preview.project',
+    'archive.preview.media.one', 'archive.preview.media.many', 'archive.preview.totals',
+    'archive.preview.orphans.one', 'archive.preview.orphans.many', 'archive.diagnostics',
+    'archive.create', 'archive.create.title', 'archive.create.status', 'archive.create.started',
+    'archive.create.done', 'archive.create.done.status', 'archive.create.failed',
+    'archive.refresh', 'archive.done', 'archive.list.title', 'archive.list.loading',
+    'archive.list.empty', 'archive.list.failed', 'archive.list.row.aria',
+    'archive.restore', 'archive.restore.title', 'archive.restore.status',
+    'archive.restore.done', 'archive.restore.done.status', 'archive.restore.failed',
+    'archive.report.aria', 'archive.report.title', 'archive.report.close.aria',
+    'archive.report.close.title', 'archive.report.ok', 'archive.report.bad',
+    'archive.report.dest', 'archive.report.section.missing', 'archive.report.section.extra',
+    'archive.report.section.mismatch', 'archive.report.row.withsize', 'archive.report.row.label',
+    'archive.report.mismatch.row', 'archive.report.versionwarn', 'archive.report.relink',
+    'archive.report.relink.title', 'archive.report.relink.nolink', 'archive.report.done',
+    'help.row.archive', 'help.row.archive.keys'
+  ];
+  assert.equal(keys.length, 57, 'the S114-B family stands at exactly 57 keys');
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    const missing = keys.filter(k => typeof cat[k] !== 'string' || cat[k] === '');
+    assert.deepEqual(missing, [], `S114-B keys missing from ${loc}`);
+  }
+  // identical key order: the appended family rides the END of every catalog
+  // in one order (the S102 contract)
+  const enTail = Object.keys(en).slice(-57);
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-57), enTail, `${loc}: the appended family rides the same order`);
+  }
+  // the placeholder sets ride en exactly (the S102 discipline)
+  const re = /\{(\w+)\}/g;
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const bad = [];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(I18N.CATALOGS[loc][k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `S114-B placeholder drift (${loc})`);
+  }
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint tokens (the S112-B scan pattern - en rides the token check too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const offenders = [];
+  for (const k of keys) {
+    if (/["“”]/.test(zh[k])) offenders.push('zh:' + k);
+    if (tokenRe.test(zh[k])) offenders.push('zh-token:' + k);
+    if (tokenRe.test(en[k])) offenders.push('en-token:' + k);
+  }
+  assert.deepEqual(offenders, [], 'S114-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands with the new family (3699 -> 3756)
+  const rep = I18N.coverageReport();
+  assert.ok(rep.total >= 3756, `the catalog stands at ${rep.total} keys (the S114-B family included)`);
+  assert.equal(rep.pct, 100);
+});
+
+test('S114-B: the .arc-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 114B');
+  assert.ok(start > 0, 'the S114B CSS block must be appended');
+  // the collision census (the S47+ convention): .arc-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.arc-'), 'the .arc-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.arc-line \{/);
+  assert.match(stripped, /\.arc-head \{/);
+  assert.match(stripped, /\.arc-warn \{/);
+  assert.match(stripped, /\.arc-banner \{/);
+  // token-only: no hardcoded hex (the house CSS stance - the banner inks ride
+  // the S51 status tokens, ZERO new colors)
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S114-B color declarations must ride tokens');
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S114-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S114-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S114-B block adds no keyframes');
+});
+
+test('S114-B: the README feature stack leads with the archive-bundles bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **📦 Archive bundles (S114-B)**');
+  assert.ok(idx > 0, 'the README must carry the S114-B feature bullet');
+  const rvwIdx = readme.indexOf('- **💬 Review walkthrough (S112-B)**');
+  assert.ok(rvwIdx > 0 && idx < rvwIdx, 'the newest bullet rides on top of the feature stack');
+});

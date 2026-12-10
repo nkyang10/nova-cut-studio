@@ -105,6 +105,7 @@
           <button id="btn-montage2" class="mini pill" data-i18n="media.montage" data-i18n-title="media.montage.title" title="Auto montage">🎬 Montage</button>
           <button id="btn-albums" class="mini pill" data-i18n="media.albums" data-i18n-title="media.albums.title" title="Smart albums — saved tag / rating / name filters over your library">🗂 Albums</button>
           <button id="btn-disk" class="mini pill" data-i18n="media.disk" data-i18n-title="media.disk.title" title="Disk report — what your media costs, orphans &amp; missing files">📦 Disk</button>
+          <button id="btn-archive" class="mini pill" data-i18n="archive.button" data-i18n-title="archive.button.title" title="Archive bundles — the project + its referenced media as ONE local file (backup, machine move, hand-off)">📦 Archive</button>
           <button id="btn-versions" class="mini pill" data-i18n="media.versions" data-i18n-title="media.versions.title" title="Project versions — timestamped snapshots of the project file">🕘 Versions</button>
         </div>
         <!-- Sprint 50 (task-88): media-bin grouping — the Group picker folds the
@@ -2811,6 +2812,42 @@
       <button id="dk-select-orphans" class="tbtn" data-i18n="disk.selectorphans" data-i18n-title="disk.selectorphans.title" title="Select every orphaned media in the media panel — bulk-tag, rate or remove them">🎯 Select orphaned media</button>
       <button id="dk-refresh" class="tbtn" data-i18n="disk.rescan">🔄 Re-scan</button>
       <button id="dk-done" class="tbtn accent" data-i18n="disk.done">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- archive bundles (Sprint 114B): the project + its media as ONE local file -->
+<div id="archive-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="archive.aria" aria-label="Archive bundles">
+  <div class="modal-box wide">
+    <div class="modal-title"><span data-i18n="archive.title">📦 Archive bundles</span> <button id="ab-close" class="mini close" data-i18n-aria="archive.close.aria" data-i18n-title="archive.close.title" aria-label="Close archive dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <div class="export-hint" data-i18n="archive.intro">One deterministic local file: the project, every media file it references, and a manifest. Restore unpacks the bundle and validates every entry against its manifest.</div>
+      <div id="ab-status" class="export-summary" aria-live="polite"></div>
+      <div class="export-targets-head" data-i18n="archive.preview.title">Contents preview</div>
+      <div id="ab-preview" class="hidden"></div>
+      <div id="ab-hint" class="export-hint hidden"></div>
+      <div class="export-targets-head" data-i18n="archive.list.title">Bundles</div>
+      <div id="ab-list-status" class="export-summary" aria-live="polite"></div>
+      <div id="ab-list" class="vs-list" role="list"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="ab-create" class="tbtn accent" data-i18n="archive.create" data-i18n-title="archive.create.title" title="Create the bundle in the app archives folder — no directory picker ships yet, so the default home is the destination">📦 Create archive</button>
+      <button id="ab-refresh" class="tbtn" data-i18n="archive.refresh">🔄 Refresh</button>
+      <button id="ab-done" class="tbtn" data-i18n="archive.done">Done</button>
+    </div>
+  </div>
+</div>
+
+<!-- archive restore report (Sprint 114B): the validation report after an extract -->
+<div id="archive-report-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="archive.report.aria" aria-label="Restore report">
+  <div class="modal-box">
+    <div class="modal-title"><span data-i18n="archive.report.title">📋 Restore report</span> <button id="ar-close" class="mini close" data-i18n-aria="archive.report.close.aria" data-i18n-title="archive.report.close.title" aria-label="Close restore report" title="Close (Esc)">✕</button></div>
+    <div class="modal-body">
+      <div id="ar-body"></div>
+    </div>
+    <div class="modal-actions">
+      <button id="ar-relink" class="tbtn hidden" data-i18n="archive.report.relink" data-i18n-title="archive.report.relink.title" title="Hand off to the relink flow (the disk-report wizard) to point library media at replacement files">🔗 Relink missing media…</button>
+      <button id="ar-done" class="tbtn accent" data-i18n="archive.report.done">Done</button>
     </div>
   </div>
 </div>
