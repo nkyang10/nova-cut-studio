@@ -145,8 +145,9 @@ test('app.js boot() anchors still exist where the registry says (source pin)', (
 // (the tool refreshes it on every probe run; the series on this host:
 // 576 (S88-A baseline) -> 597/910 (S88-B AFTER 22:13Z) -> 604/? (v2.9.0
 // gate) -> 601/911 (v2.9.0 gate refresh) -> 600 ms real path / 918 ms
-// dev harness (v2.10.0 gate run) -> **561 ms** real path / 882 ms
-// dev harness (v2.11.0 gate run) - all inside the 553-696 single-run
+// dev harness (v2.10.0 gate run) -> 561 ms real path / 882 ms
+// dev harness (v2.11.0 gate run) -> **553 ms** real path / 860 ms
+// dev harness (v2.12.0 gate run) - all inside the 553-696 single-run
 // variance band, none near the 2500 budget). REFRESH RULE: when a probe run
 // moves these literals, update the pin + the series comment here
 // (measured-data refresh, never pin-weakening); the engine's frozen
@@ -154,8 +155,8 @@ test('app.js boot() anchors still exist where the registry says (source pin)', (
 // deepEqual below still pins it.
 test('budget + anchor pins against the read-only sources', () => {
   assert.ok(/BUDGET_STARTUP_MS = 2500/.test(probeSrc), 'perf-probe budget pin');
-  assert.ok(perfSrc.includes('**561 ms**'), 'PERF.md real-path anchor pin (v2.11.0 gate-run refreshed: was **600 ms**, **601 ms**, **597 ms** S88-B, **576 ms** S88-A - see the refresh rule above)');
-  assert.ok(perfSrc.includes('882 ms'), 'PERF.md dev-harness anchor pin (v2.11.0 gate-run refreshed: was 918 ms, 911 ms, 910 ms S88-B, 895 ms S88-A - see the refresh rule above)');
+  assert.ok(perfSrc.includes('**553 ms**'), 'PERF.md real-path anchor pin (v2.12.0 gate-run refreshed: was **561 ms**, **600 ms**, **601 ms**, **597 ms** S88-B, **576 ms** S88-A - see the refresh rule above)');
+  assert.ok(perfSrc.includes('860 ms'), 'PERF.md dev-harness anchor pin (v2.12.0 gate-run refreshed: was 882 ms, 918 ms, 911 ms, 910 ms S88-B, 895 ms S88-A - see the refresh rule above)');
   assert.deepEqual(ST.CALIBRATION.anchors, {
     startupBudgetMs: 2500, realPathMs: 576, devHarnessMs: 895, headroomMs: 1924
   });

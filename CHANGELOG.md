@@ -1,5 +1,42 @@
 # Changelog
 
+## v2.12.0 — the review & delivery release (sprints 109–116, phase 14)
+
+NovaCut Studio v2.12.0 closes the loop between "the edit is done" and "the video is shipped": a frame-accurate local review flow walks the piece pin-by-pin with resolution states, per-platform delivery specs check the project against the platform BEFORE render time burns, and archive bundles pack the project + its referenced media into one deterministic local file for backup, machine moves, and hand-offs. The five-catalog i18n base grew from 3625 to **3756 keys × 5 languages** through the phase, staying at 100% coverage throughout.
+
+### 🎯 Sprint 109 — Delivery-Spec Engine
+- `renderer/js/deliveryspecs.js` (pure, ZERO dependencies — the strictest house precedent): the frozen 8-platform registry (youtube, youtube_shorts, instagram_reels, instagram_stories, instagram_feed, tiktok, twitter_x, facebook_feed) grounded in the fetched 2026 research refs, the 6-dimension conformance checker (resolution/aspect/fps/quality/container/audio — worst-dimension verdict, every detail an i18n key + params, never English UI text), the export-vocabulary-mapped suggestion bridge (quality high/medium/low = CRF 18/21/26; fps clamped into range), and the additive publish-pack bridge (ambiguous/legacy targets map to null — honesty over guessing). The legacy 7-target pack plan stays pinned byte-stable. 33 tests.
+
+### 🔍 Sprint 110 — Review-Flow Engine (+ the persistence follow-up)
+- `feedback.js` append (the v1 external contract stands): COMMENT_STATUSES open/resolved/approved with the default omitted from serializations (v1 exports byte-identical to pre-append goldens), the frame grid (snapToFrame/frameIndexOf/framesBetween — nearest grid, half-up, UNROUNDED snap so 29.97 fps survives), the cyclic walkthrough model, reviewSummary, and the opt-in contact-sheet status-chip mode (legacy geometry pinned). 47 tests.
+- **S110-F (lead-dispatched follow-up):** the engine finding turned fix — validate.js/store.js/cli.mjs rebuilt comments from a fixed field list and silently STRIPPED status; pass-through wired in all three (status LAST, absent for default; a status-less project's serialization stays byte-identical; the CLI data shape pinned unchanged). validate 34, store 83, cli 175.
+
+### 📦 Sprint 111 — Archive-Bundle Engine + IPC
+- `renderer/js/archivebundle.js` (pure): the manifest shape, the pack plan (referenced media + optional assets, orphans excluded with the count, disk-row size precedence), the restore-validation report (missing/extra/size-mismatch + the newer-appVersion warn stance + the relink vocabulary), hardened parsing.
+- main.js handlers on the host-proven bsdtar facts (this host's bsdtar corrupts non-ASCII argv and crashes on non-ASCII traversal — tar args + staged entry names stay ASCII, wide paths route through Node fs + spawn cwd, the zip lands outside the traversed tree): create (M-22 confinement, atomic .part+rename, userData staging), list, extract (collision-suffixed dest dirs). preload APIs in the established shape. 36 tests incl. the main.js mirror pin.
+
+### 🚶 Sprint 112 — Review Walkthrough GUI
+- The review modal becomes a pass: per-pin segmented status controls (aria-pressed; walking NEVER auto-marks), cyclic prev/next with a restart toast instead of silent guessing, the live progress pill (mint at 100%), frame-accurate anchoring everywhere (frame index beside the timecode, every seek snapped, pins added at birth snapped), and the opt-in status-chip sheet mode (default = the classic sheet). The new store `setCommentStatus` rides the one-history-step discipline. S51-token chip inks — zero new colors.
+
+### 🎯 Sprint 113 — Delivery-Spec GUI
+- Export modal: the platform picker (options iterate the LIVE registry) + the conformance badge strip (S93-B chip language) + an EXPLICIT "Apply suggestion" button (nothing changes until you click). Publish-pack card: per-target spec selects where the bridge maps one (null-mapped targets show no affordance) + the pack-wide "N conform · M warn · K fail" report line. The legacy queue path stays pinned byte-stable.
+
+### 📦 Sprint 114 — Archive GUI
+- The 📦 media-org action (between Disk and Versions — the archive packs exactly what the disk report measures): contents preview riding `planArchiveBundle` directly over the disk-report rows, create (userData/archives default — no directory picker ships, documented), the bundle list, and restore → the validation-report modal with per-row relink buttons riding the engine's relinkKey vocabulary + the batch-wizard hand-off. Delete is documented-deferred (no main-side handler — no fake button).
+
+### ✨ Sprint 115 — Polish + Audit (round 11)
+- `docs/product/AUDIT-S115.md`: 22 fixed / 17 already-ok / 8 deferred-with-evidence. The one real defect: the review playhead label went stale on walkthrough/jump (neither path rebuilds the list) — fixed with an in-place refresh. 20 i18n VALUE rewrites across es/pt-BR/hi (tú/você imperative pairs, house tier terms, danda mirror) — coverage re-verified 3756/3756 ×5, zero key changes. Backlog pool, evidence-based: the canvas-ink candidate PARTIALLY absorbed (rulerText → the exact S46 house pair #74667C, 3.94→5.34/4.94) after the named S43 items proved ALREADY SHIPPED in S45; the --nc-text-muted sprint proved ALREADY SHIPPED in S46 (a re-sprint would have been a regression).
+
+### 🔧 Gate fixes (found by the live smoke, fixed at the gate)
+- `media:thumb` returned the bare ffmpeg exit code — ffmpeg EXITS 0 WITHOUT WRITING when a still image is seeked past its only frame, so image media got a thumbUrl for a file that never existed (media-bin 404s for every image import). Now: retry once from frame 0, then require the written file.
+- Archive extract's dest-dir sanitize emptied CJK bundle stems ("示例项目-<stamp>.zip" → "-<stamp>"); the Node-fs dest dir doesn't need the tar-argv ASCII discipline — unicode stems ride now.
+
+### Quality gate
+- `npm test`: **2885/2885** across **73 suites** (deliveryspecs + archivebundle registered at the gate).
+- `tools/export-smoke.mjs`: all scenarios rendered (zero warnings).
+- `tools/perf-probe.mjs`: startup **553 ms** real path vs the 2500 ms budget (anchor pins refreshed per the documented rule — series 561→553 / 882→860). The paint tail's p95 divergence from the v2.10.0-era series is the SAME host-state pattern proven environmental at the v2.11.0 gate (that gate's same-host comparison run: tagged code measured worse); hermetic LOD 12/12, guard sim penalty 0. Recorded as data, not failure.
+- Live-app staged CDP smoke over the phase-14 surfaces: **8/8 stages** — sample load + save, the review walkthrough drive (2 pins at different times, frame anchors, cyclic walk, status resolve, progress pill), the delivery conformance strip (8-platform picker, 6 chips, explicit apply snapping tiktok to 1080×1920), a REAL archive round-trip (create → list → extract → "一切正常" validation report), **zero native dialogs, zero page errors** (after the two gate fixes above).
+
 ## v2.11.0 — the global release (sprints 101–108, phase 13)
 
 NovaCut Studio v2.11.0 goes global: the UI now ships in **five languages** — English, 简体中文, Español, Português (BR) and हिन्दी — each a 3625-key catalog at 100% coverage, riding the new locale-foundation engine (CLDR-48 plural rules, direction model, fallback chains) and the new accessibility engines (WCAG contrast math + a high-contrast token palette). An owner-scoped release: *"no need extra theme and only 5 major translate is good enough"* — the theme-picker GUI was cancelled and the RTL-readiness / full-WCAG-audit passes deferred; the engines ship as pinned infrastructure for the phases ahead.
