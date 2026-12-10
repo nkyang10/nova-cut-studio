@@ -57,9 +57,9 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 109 | Delivery-spec engine | ⚪ planned (wave 1) |
-| 110 | Review-flow engine | ⚪ planned (wave 1) |
-| 111 | Archive-bundle engine + IPC | ⚪ planned (wave 1) |
+| 109 | Delivery-spec engine | ✅ done (ea2daee: deliveryspecs.js — 8-platform registry grounded in the fetched N63 refs, 6-dimension key'd conformance checker, export-vocabulary-mapped suggestion, additive pack bridge with the legacy plan pinned byte-stable; 33/33; lead re-verified) |
+| 110 | Review-flow engine | ✅ done (3760133: feedback.js append — statuses + frame grid (half-up, unrounded snap, 29.97-safe) + cyclic walkthrough + reviewSummary + opt-in sheet chips; v1 exports byte-identical to pre-append goldens; 47/47 + mcp 26/26 + cli 173/173. FINDING → task-177 (S110-F): validate/store/CLI strip status on persistence — pass-through wiring in flight, gates S112-B) |
+| 111 | Archive-bundle engine + IPC | ✅ done (7d5b631: archivebundle.js pure engine + main.js mirror/handlers + preload APIs; host-proven bsdtar constraints (non-ASCII argv corruption, stdin-extract broken) shaped ASCII staging + cwd routing; confinement/atomicity per M-22 + S8-A precedents; 36/36 + proxy/sfx/mediaorg 67/67; full-pipeline dry-run + tamper probe proven by the agent; live round-trip deferred to the S116 gate) |
 | 112 | Review walkthrough GUI | ⚪ planned (wave 2) |
 | 113 | Delivery-spec GUI | ⚪ planned (wave 2) |
 | 114 | Archive GUI | ⚪ planned (wave 2) |
