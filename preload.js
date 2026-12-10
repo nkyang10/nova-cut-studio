@@ -106,6 +106,19 @@ contextBridge.exposeInMainWorld('api', {
   snapshots: (projectPath) => ipcRenderer.invoke('project:snapshots', { projectPath }),
   snapshot: (projectPath) => ipcRenderer.invoke('project:snapshot', { projectPath }),
   restoreSnapshot: (projectPath, snapshotName) => ipcRenderer.invoke('project:restoreSnapshot', { projectPath, snapshotName }),
+  // Sprint 111 (task-171): archive bundles - the project + its media as ONE
+  // local file (backup / machine move / hand-off; ROADMAP N64). Built on the
+  // host bsdtar (no new dependency). Contracts (main.js): archiveCreate({
+  // projectPath, plan, outPath, createdAt, allowedRoot? }) -> { outPath,
+  // fileCount, bytes }; archiveList() -> [{ name, path, bytes, mtime }]
+  // newest-first; archiveExtract({ bundlePath, destDir?, allowedRoot? }) ->
+  // { destDir, report }, where report is the archivebundle.js
+  // validateArchiveManifest output (missing media entries carry relinkKey /
+  // relinkParams riding the S18-B relink vocabulary). All three THROW on
+  // failure (house error shape - consume with try/catch like every surface).
+  archiveCreate: (payload) => ipcRenderer.invoke('archive:create', payload),
+  archiveList: () => ipcRenderer.invoke('archive:list'),
+  archiveExtract: (payload) => ipcRenderer.invoke('archive:extract', payload),
   onExportProgress: (cb) => {
     if (typeof cb !== 'function') return () => {};
     exportProgressListeners.add(cb);

@@ -2356,6 +2356,678 @@ function runProcess(bin, args) {
   });
 }
 
+// ---------- archive bundles (Sprint 111, task-171): the project + its media as ONE local file ----------
+// Research signal N64 (ROADMAP-S109-116.md): backup/relocation/hand-off needs
+// ONE local file - the project (.ncproj) + every REFERENCED media + optional
+// generated assets (cards/thumbs/proxies) + a manifest, zipped by the HOST
+// bsdtar (`tar` on PATH - probed: bsdtar 3.8.9/libarchive/zlib; NO new npm
+// dependency). The pure plan/manifest/validation brain lives in
+// renderer/js/archivebundle.js; main.js is CommonJS and never loads renderer
+// ESM modules (the SFX/silencedetect/proxyCacheName duplication policy), so
+// the two functions the handlers need are mirrored here below and pinned
+// BEHAVIOURALLY by tests/archivebundle.test.mjs (the tests/proxy.test.mjs
+// marked-block precedent: extract, execute, compare against the ESM module).
+//
+// TAR CONFINEMENT (probed on this host - load-bearing): this host's bsdtar
+// CORRUPTS non-ASCII argv and CRASHES (0xC0000005) while traversing
+// non-ASCII directory entries, and its stdin extraction is broken. The
+// handlers therefore keep tar's argv and every staged ENTRY NAME pure ASCII
+// (the engine assigns the ASCII staged names; the manifest carries the
+// original display names) and pass wide paths only through Node fs and the
+// spawn `cwd` option (CreateProcessW lpCurrentDirectory - proven unicode-safe
+// on this host). Commands proven on this host:
+//   create:  spawn('tar', ['-a', '-cf', '../bundle.zip', '.'], { cwd: staged })
+//            (the zip lands OUTSIDE the traversed tree - a zip written inside
+//            the tree it packs includes ITSELF and breaks extraction)
+//   extract: copy the bundle into destDir under a unique ASCII name, then
+//            spawn('tar', ['-xf', <asciiName>], { cwd: destDir }), unlink after.
+// Determinism limit (documented, accepted per the sprint spec): zip stores
+// per-entry mtimes, so two creates of the same tree are not byte-identical;
+// the ENTRY LIST is deterministic (same tree -> same entries, probed).
+//
+// ERROR SHAPE: the house convention - these handlers THROW Error (channel-
+// prefixed message) on failure; ipcMain.handle rejects and the renderer
+// consumes with try/catch like every other surface (app.js diskUsage/snapshots
+// precedent). Success payloads: create -> { outPath, fileCount, bytes };
+// list -> [{ name, path, bytes, mtime }] newest-first (dialog:openMedia
+// returns a bare array - same shape policy); extract -> { destDir, report }.
+// >>> archiveBundle mirror (renderer/js/archivebundle.js) >>>
+const ARCHIVE_FORMAT = 'novacut-archive';
+const ARCHIVE_VERSION = 1;
+const ARCHIVE_LIMITS = {
+  projectName: 120,
+  mediaName: 200,
+  assetName: 200,
+  id: 64,
+  file: 260,
+  stagedBase: 96,
+  role: 32,
+  sha: 128,
+  appVersion: 40,
+  createdAt: 64,
+  media: 5000,
+  assetsPerKind: 5000,
+  warnings: 100
+};
+const ASSET_KINDS = ['cards', 'thumbs', 'proxies'];
+const MAX_WARNINGS = ARCHIVE_LIMITS.warnings;
+
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const toNum = (v) => {
+  if (typeof v === 'number') return v;
+  if (typeof v === 'string' && v.trim() !== '') return Number(v);
+  return NaN;
+};
+
+const show = (v) => {
+  try {
+    const s = JSON.stringify(v);
+    return s === undefined ? String(v) : s.slice(0, 60);
+  } catch {
+    return String(v);
+  }
+};
+
+const stripControl = (s) => s.replace(/[\u0000-\u001f\u007f]/g, '');
+
+function clipCodePoints(s, max) {
+  const cps = Array.from(s);
+  if (cps.length <= max) return { text: s, truncated: false };
+  return { text: cps.slice(0, max).join(''), truncated: true };
+}
+
+function deepFreeze(v) {
+  if (v === null || typeof v !== 'object') return v;
+  Object.freeze(v);
+  for (const key of Object.keys(v)) deepFreeze(v[key]);
+  return v;
+}
+
+function repairString(value, max, what, warnings) {
+  if (value == null) return '';
+  let s;
+  if (typeof value === 'string') s = value;
+  else { s = String(value); warnings.push(`${what} is not a string; coerced`); }
+  s = stripControl(s).trim();
+  const clipped = clipCodePoints(s, max);
+  if (clipped.truncated) warnings.push(`${what} truncated to ${max} characters`);
+  return clipped.text;
+}
+
+function repairBytes(value, what, warnings) {
+  const n = toNum(value);
+  if (Number.isFinite(n) && n >= 0) return n;
+  warnings.push(`${what} is not a finite byte count (${show(value)}); using 0`);
+  return 0;
+}
+
+function pushWarning(warnings, msg) {
+  if (warnings.length < MAX_WARNINGS) warnings.push(msg);
+}
+
+function normalizePresentEntries(presentEntries, warnings) {
+  const present = new Map();
+  const list = Array.isArray(presentEntries) ? presentEntries : [];
+  if (!Array.isArray(presentEntries)) {
+    pushWarning(warnings, 'presentEntries is not an array; nothing to validate against');
+    return present;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const e = list[i];
+    let file = '';
+    let bytes = null;
+    if (typeof e === 'string') file = e;
+    else if (isObj(e)) {
+      const raw = e.file !== undefined ? e.file : (e.path !== undefined ? e.path : e.name);
+      file = typeof raw === 'string' ? raw : '';
+      if (e.bytes !== undefined && e.bytes !== null) {
+        const n = toNum(e.bytes);
+        if (Number.isFinite(n) && n >= 0) bytes = n;
+      }
+    } else {
+      pushWarning(warnings, `presentEntries ${i}: not a string/object; skipped`);
+      continue;
+    }
+    file = stripControl(file).replace(/\\/g, '/').trim();
+    if (!file) { pushWarning(warnings, `presentEntries ${i}: empty entry name; skipped`); continue; }
+    if (!present.has(file)) present.set(file, bytes);
+  }
+  return present;
+}
+
+function compareAppVersions(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return null;
+  const pa = a.trim().split('.');
+  const pb = b.trim().split('.');
+  if (!pa.length || !pb.length) return null;
+  const len = Math.max(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    // a missing part counts as 0 ('2.11' vs '2.11.0' are equal); a NON-numeric
+    // part means no verdict at all (junk must never produce a fake ordering).
+    const sa = i < pa.length ? pa[i] : '0';
+    const sb = i < pb.length ? pb[i] : '0';
+    if (!/^\d+$/.test(sa) || !/^\d+$/.test(sb)) return null;
+    const va = parseInt(sa, 10);
+    const vb = parseInt(sb, 10);
+    if (va !== vb) return va < vb ? -1 : 1;
+  }
+  return 0;
+}
+
+function buildArchiveManifest(input) {
+  if (!isObj(input)) return null;
+  const { plan, createdAt, appVersion } = input;
+  if (!isObj(plan) || !isObj(plan.projectEntry) || !Array.isArray(plan.mediaEntries) || !Array.isArray(plan.assetEntries)) return null;
+  if (typeof createdAt !== 'string' || !stripControl(createdAt).trim()) return null;
+  if (typeof appVersion !== 'string' || !stripControl(appVersion).trim()) return null;
+
+  const warnings = [];
+  const pe = plan.projectEntry;
+  const project = {
+    name: repairString(pe.name, ARCHIVE_LIMITS.projectName, 'project.name', warnings),
+    file: repairString(pe.file, ARCHIVE_LIMITS.file, 'project.file', warnings),
+    bytes: repairBytes(pe.bytes, 'project.bytes', warnings)
+  };
+  if (!project.file) return null; // a manifest cannot name no project file
+
+  const media = [];
+  for (const m of plan.mediaEntries) {
+    if (!isObj(m)) continue;
+    const entry = {
+      id: repairString(m.id, ARCHIVE_LIMITS.id, 'media id', warnings),
+      name: repairString(m.name, ARCHIVE_LIMITS.mediaName, 'media name', warnings),
+      role: repairString(m.role, ARCHIVE_LIMITS.role, 'media role', warnings),
+      bytes: repairBytes(m.bytes, `media "${m.name || m.id}" bytes`, warnings),
+      file: repairString(m.file, ARCHIVE_LIMITS.file, 'media file', warnings)
+    };
+    if (!entry.file) continue; // unstageable entry: dropped (the plan warned already)
+    if (typeof m.sha === 'string' && m.sha.trim()) {
+      const sha = stripControl(m.sha).trim();
+      entry.sha = sha.length > ARCHIVE_LIMITS.sha ? sha.slice(0, ARCHIVE_LIMITS.sha) : sha;
+    }
+    media.push(entry);
+  }
+
+  const assets = {};
+  for (const kind of ASSET_KINDS) {
+    const rows = plan.assetEntries.filter((a) => isObj(a) && a.kind === kind);
+    if (!rows.length) continue; // optional kinds stay ABSENT (byte-stable manifests)
+    assets[kind] = rows.map((a) => ({
+      file: repairString(a.file, ARCHIVE_LIMITS.file, `asset ${kind} file`, warnings),
+      name: repairString(a.name, ARCHIVE_LIMITS.assetName, `asset ${kind} name`, warnings),
+      bytes: repairBytes(a.bytes, `asset ${kind} bytes`, warnings)
+    })).filter((a) => a.file);
+    if (!assets[kind].length) delete assets[kind];
+  }
+
+  const ca = stripControl(createdAt).trim();
+  const av = stripControl(appVersion).trim();
+  const manifest = {
+    format: ARCHIVE_FORMAT,
+    version: ARCHIVE_VERSION,
+    createdAt: ca.length > ARCHIVE_LIMITS.createdAt ? ca.slice(0, ARCHIVE_LIMITS.createdAt) : ca,
+    project,
+    media,
+    assets,
+    appVersion: av.length > ARCHIVE_LIMITS.appVersion ? av.slice(0, ARCHIVE_LIMITS.appVersion) : av
+  };
+  return deepFreeze(manifest);
+}
+
+function validateArchiveManifest(manifest, opts) {
+  const warnings = [];
+  const o = isObj(opts) ? opts : {};
+  const empty = { missing: [], extra: [], sizeMismatch: [] };
+
+  if (!isObj(manifest)) {
+    pushWarning(warnings, `manifest is not an object (${show(manifest)}); nothing to validate`);
+    return deepFreeze({ ok: false, ...empty, versionWarn: false, warnings });
+  }
+  if (manifest.format !== ARCHIVE_FORMAT) {
+    pushWarning(warnings, `unknown format "${show(manifest.format)}"; expected "${ARCHIVE_FORMAT}"`);
+    return deepFreeze({ ok: false, ...empty, versionWarn: false, warnings });
+  }
+  const version = toNum(manifest.version);
+  if (!Number.isInteger(version) || version < 1) {
+    pushWarning(warnings, `invalid manifest version ${show(manifest.version)}; expected >= 1`);
+    return deepFreeze({ ok: false, ...empty, versionWarn: false, warnings });
+  }
+  let versionWarn = false;
+  if (version > ARCHIVE_VERSION) {
+    versionWarn = true; // additive stance (N65): read what we can, warn loudly
+    pushWarning(warnings, `manifest version ${version} is newer than supported ${ARCHIVE_VERSION}; unknown fields are ignored`);
+  }
+  // NEWER appVersion = warn, not fail (the spec's stance, pinned by tests).
+  const cmp = compareAppVersions(manifest.appVersion, o.appVersion);
+  if (cmp === null) {
+    if (o.appVersion !== undefined || manifest.appVersion !== undefined) {
+      pushWarning(warnings, 'appVersion comparison unavailable (junk on one side); no version verdict');
+    }
+  } else if (cmp > 0) {
+    versionWarn = true;
+    pushWarning(warnings, `bundle was created with appVersion ${show(manifest.appVersion)}, newer than this app (${show(o.appVersion)}); restoring anyway`);
+  }
+
+  const present = normalizePresentEntries(o.presentEntries, warnings);
+
+  // expected entries: project + media + assets (in manifest order)
+  const expected = [];
+  const pe = isObj(manifest.project) ? manifest.project : null;
+  if (pe && typeof pe.file === 'string' && pe.file) {
+    expected.push({ kind: 'project', file: pe.file, name: typeof pe.name === 'string' ? pe.name : '', bytes: toNum(pe.bytes) });
+  } else {
+    pushWarning(warnings, 'manifest.project.file missing; the project entry cannot be validated');
+  }
+  const mediaList = Array.isArray(manifest.media) ? manifest.media : [];
+  for (const m of mediaList) {
+    if (!isObj(m) || typeof m.file !== 'string' || !m.file) {
+      pushWarning(warnings, 'manifest media entry without a usable file name; skipped');
+      continue;
+    }
+    expected.push({ kind: 'media', file: m.file, id: typeof m.id === 'string' ? m.id : '', name: typeof m.name === 'string' ? m.name : '', role: typeof m.role === 'string' ? m.role : '', bytes: toNum(m.bytes) });
+  }
+  const assets = isObj(manifest.assets) ? manifest.assets : {};
+  for (const kind of ASSET_KINDS) {
+    const rows = Array.isArray(assets[kind]) ? assets[kind] : [];
+    for (const a of rows) {
+      if (!isObj(a) || typeof a.file !== 'string' || !a.file) {
+        pushWarning(warnings, `manifest asset ${kind} entry without a usable file name; skipped`);
+        continue;
+      }
+      expected.push({ kind, file: a.file, name: typeof a.name === 'string' ? a.name : '', bytes: toNum(a.bytes) });
+    }
+  }
+
+  const expectedFiles = new Set();
+  const missing = [];
+  const sizeMismatch = [];
+  for (const e of expected) {
+    expectedFiles.add(e.file);
+    if (!present.has(e.file)) {
+      const row = { kind: e.kind, file: e.file };
+      if (e.kind === 'media') {
+        // THE RELINK HINT (S18-B vocabulary - app.js relinkMedia: the button
+        // label is t('relink.button'), the tooltip t('relink.title', { name })).
+        row.id = e.id;
+        row.name = e.name;
+        row.role = e.role;
+        row.bytes = Number.isFinite(e.bytes) && e.bytes >= 0 ? e.bytes : 0;
+        row.relinkKey = 'relink.button';
+        row.relinkParams = { name: e.name };
+      } else {
+        if (e.name !== undefined) row.name = e.name;
+        if (Number.isFinite(e.bytes) && e.bytes >= 0) row.bytes = e.bytes;
+      }
+      missing.push(row);
+      continue;
+    }
+    const presentBytes = present.get(e.file);
+    if (Number.isFinite(e.bytes) && e.bytes > 0 && Number.isFinite(presentBytes) && presentBytes !== e.bytes) {
+      sizeMismatch.push({ kind: e.kind, file: e.file, name: e.name !== undefined ? e.name : '', manifestBytes: e.bytes, presentBytes });
+    }
+  }
+
+  const extra = [];
+  for (const file of present.keys()) {
+    if (file === 'manifest.json') continue; // the bundle's own descriptor (documented)
+    if (!expectedFiles.has(file)) extra.push({ file });
+  }
+
+  const ok = missing.length === 0 && sizeMismatch.length === 0;
+  if (missing.length) pushWarning(warnings, `${missing.length} expected entr(y/ies) missing from the extracted tree`);
+  if (extra.length) pushWarning(warnings, `${extra.length} unexpected entr(y/ies) found (not in the manifest)`);
+  if (sizeMismatch.length) pushWarning(warnings, `${sizeMismatch.length} entr(y/ies) with a size mismatch`);
+  return deepFreeze({ ok, missing, extra, sizeMismatch, versionWarn, warnings });
+}
+// <<< archiveBundle mirror <<<
+
+// Archive helpers (main.js-local; the engine stays pure).
+const ARCHIVE_WALK_CAP = 50000; // a pathological tree must not hang a handler
+
+// Spawn the host bsdtar with cwd=dir and ALL-ASCII argv (see the TAR
+// CONFINEMENT note above): wide paths travel through `cwd` only. stdout is
+// ignored (binary zip data never crosses a string pipe); stderr is captured
+// for the error tail (media:proxy precedent).
+function runTarInDir(dir, args) {
+  return new Promise((resolve) => {
+    let p;
+    try {
+      p = spawn('tar', args, { cwd: dir, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+    } catch (err) {
+      resolve({ code: -1, stderr: String(err) });
+      return;
+    }
+    let stderr = '';
+    p.stderr.on('data', (d) => { stderr += d; });
+    p.on('close', (code) => resolve({ code: normalizeExitCode(code), stderr }));
+    p.on('error', (err) => resolve({ code: -1, stderr: String(err) }));
+  });
+}
+
+// Walk a directory tree -> [{ file: <posix relative path>, bytes }], sorted
+// deterministically (name asc, directories recursed in place), capped at
+// ARCHIVE_WALK_CAP entries. Unreadable directories contribute nothing.
+function walkFiles(dir) {
+  const out = [];
+  (function rec(current, prefix) {
+    if (out.length >= ARCHIVE_WALK_CAP) return;
+    let entries;
+    try { entries = fs.readdirSync(current, { withFileTypes: true }); } catch (e) { return; }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const e of entries) {
+      if (out.length >= ARCHIVE_WALK_CAP) return;
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      const full = path.join(current, e.name);
+      if (e.isDirectory()) rec(full, rel);
+      else if (e.isFile()) {
+        let bytes = null;
+        try { bytes = fs.statSync(full).size; } catch (err) { /* vanished: null */ }
+        out.push({ file: rel, bytes });
+      }
+    }
+  })(dir, '');
+  return out;
+}
+
+// The M-22 rule applied to staging destinations: a plan entry 'file' may only
+// resolve INSIDE the staging dir (no absolute paths, no '..' segments).
+function stagedDestPath(staged, file, channel) {
+  const rel = typeof file === 'string' ? file : '';
+  if (!rel || path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..')) {
+    throw new Error(`${channel}: plan entry file name is not safe: ${String(file).slice(0, 120)}`);
+  }
+  const dest = path.resolve(staged, rel);
+  if (!isInsideDir(staged, dest)) {
+    throw new Error(`${channel}: plan entry escapes the staging dir: ${String(file).slice(0, 120)}`);
+  }
+  return dest;
+}
+
+// The userData roots the archive handlers work with (single source):
+// tempRoot = the export:prepareTexts staging convention; archives = the
+// bundle home; extracted = the default restore target root.
+function archiveRoots() {
+  const userData = path.resolve(app.getPath('userData'));
+  const archivesDir = path.join(userData, 'archives');
+  return {
+    userData,
+    tempRoot: path.join(userData, 'temp'),
+    archivesDir,
+    extractedDir: path.join(archivesDir, 'extracted')
+  };
+}
+
+// CONTRACT (documented): stages the plan's files and writes ONE zip bundle.
+// Input { projectPath, plan, outPath, createdAt, allowedRoot? }:
+//  - projectPath: the ABSOLUTE project file (house requireAbsoluteProjectPath);
+//    copied by absolute path (missing -> error, never a crash);
+//  - plan: the renderer's planArchiveBundle output (re-validated here: entry
+//    file names must be safe + resolve inside the staging dir);
+//  - outPath: ABSOLUTE. CONFINEMENT: inside payload.allowedRoot when the
+//    caller provides one (the S114 dialog-chosen folder), else inside
+//    userData/archives (the default home). The final write is the S8-A
+//    atomic <out>.part + rename; a cross-volume rename falls back to a
+//    streaming copy of the part (documented).
+//  - createdAt: the CALLER-SUPPLIED ISO string (the engine never reads
+//    clocks; this handler only type-checks it - the staging dir NAME may use
+//    the clock, the manifest timestamp never does).
+// Every media source must be an absolute existing file (missing -> ONE error
+// listing up to 5); every asset must be absolute AND inside userData
+// (the M-22 isInsideDir rule - a violation is a hard error).
+// Result: { outPath, fileCount, bytes } - fileCount counts the staged files
+// INCLUDING manifest.json; bytes is the final zip size. THROWS on failure
+// (house error shape). Staging cleanup is best-effort (documented).
+handle('archive:create', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const projectPath = requireAbsoluteProjectPath(p, 'archive:create');
+  const outPath = typeof p.outPath === 'string' ? p.outPath.trim() : '';
+  if (!outPath || !path.isAbsolute(outPath)) {
+    throw new Error('archive:create requires an absolute outPath');
+  }
+  const createdAt = typeof p.createdAt === 'string' ? p.createdAt.trim() : '';
+  if (!createdAt || !Number.isFinite(Date.parse(createdAt))) {
+    throw new Error('archive:create requires a caller-supplied ISO createdAt string');
+  }
+  const plan = p.plan;
+  if (!isObj(plan) || !isObj(plan.projectEntry) || !Array.isArray(plan.mediaEntries) || !Array.isArray(plan.assetEntries)) {
+    throw new Error('archive:create requires a plan built by planArchiveBundle');
+  }
+  if (typeof plan.projectEntry.file !== 'string' || !plan.projectEntry.file) {
+    throw new Error('archive:create: plan.projectEntry.file is malformed');
+  }
+  for (const m of plan.mediaEntries) {
+    // shape first (a non-object entry or an unsafe staged name is a contract
+    // violation); the SOURCE path is handled in the copy pass below - a
+    // pathless/relative media row is a missing-file error ENTRY, not a crash.
+    if (!isObj(m) || typeof m.file !== 'string' || !m.file) {
+      throw new Error('archive:create: plan.mediaEntries carry a malformed entry (file required)');
+    }
+  }
+  for (const a of plan.assetEntries) {
+    if (!isObj(a) || !ASSET_KINDS.includes(a.kind) || typeof a.file !== 'string' || !a.file || typeof a.path !== 'string' || !a.path) {
+      throw new Error('archive:create: plan.assetEntries carry a malformed entry (kind/file/path required)');
+    }
+  }
+
+  const { userData, tempRoot, archivesDir } = archiveRoots();
+  const allowedRoot = typeof p.allowedRoot === 'string' && p.allowedRoot && path.isAbsolute(p.allowedRoot)
+    ? path.resolve(p.allowedRoot)
+    : archivesDir;
+  const outResolved = path.resolve(outPath);
+  if (!isInsideDir(allowedRoot, outResolved)) {
+    throw new Error(`archive:create: outPath escapes the allowed root (${allowedRoot.slice(0, 200)})`);
+  }
+
+  // Staging: ONE temp dir under the house tempRoot convention (the
+  // export:prepareTexts shape), holding staged/ (the traversed tree) + the
+  // zip written OUTSIDE staged/ (see TAR CONFINEMENT).
+  const stagingRoot = path.join(tempRoot, `archive-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
+  const staged = path.join(stagingRoot, 'staged');
+  fs.mkdirSync(staged, { recursive: true });
+  try {
+    // project file: absolute source, copied by path; missing -> error entry.
+    let projSt = null;
+    try { projSt = fs.statSync(projectPath); } catch (e) { /* missing below */ }
+    if (!projSt || !projSt.isFile()) {
+      throw new Error(`archive:create: project file missing: ${projectPath.slice(0, 200)}`);
+    }
+    const projDest = stagedDestPath(staged, plan.projectEntry.file, 'archive:create');
+    fs.copyFileSync(projectPath, projDest);
+
+    // media: absolute sources; missing files are COLLECTED (error entry, not
+    // a crash) and reported as ONE error after the pass.
+    const missing = [];
+    for (const m of plan.mediaEntries) {
+      const dest = stagedDestPath(staged, m.file, 'archive:create');
+      if (typeof m.path !== 'string' || !m.path) {
+        missing.push(`(no path) ${String(m.name || m.id || '?').slice(0, 120)}`);
+        continue;
+      }
+      if (!path.isAbsolute(m.path)) {
+        missing.push(`(relative) ${m.path.slice(0, 200)}`);
+        continue;
+      }
+      let st = null;
+      try { st = fs.statSync(m.path); } catch (e) { /* missing below */ }
+      if (!st || !st.isFile()) { missing.push(m.path.slice(0, 200)); continue; }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(m.path, dest);
+    }
+    if (missing.length) {
+      throw new Error(`archive:create: ${missing.length} media file(s) missing: ${missing.slice(0, 5).join(', ')}${missing.length > 5 ? ', ...' : ''}`);
+    }
+
+    // assets: the M-22 confinement - absolute AND inside userData, else hard error.
+    for (const a of plan.assetEntries) {
+      const dest = stagedDestPath(staged, a.file, 'archive:create');
+      const aResolved = path.resolve(a.path);
+      if (!path.isAbsolute(a.path) || !isInsideDir(userData, aResolved)) {
+        throw new Error(`archive:create: asset path must be absolute and inside userData (M-22): ${a.path.slice(0, 200)}`);
+      }
+      let st = null;
+      try { st = fs.statSync(aResolved); } catch (e) { /* missing below */ }
+      if (!st || !st.isFile()) {
+        throw new Error(`archive:create: asset file missing: ${a.path.slice(0, 200)}`);
+      }
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.copyFileSync(aResolved, dest);
+    }
+
+    // manifest.json into the staging root (via the mirrored builder; the REAL
+    // project size is injected - the plan's prediction may be 0 "unknown").
+    const manifestPlan = {
+      ...plan,
+      projectEntry: { ...plan.projectEntry, bytes: projSt.size }
+    };
+    const manifest = buildArchiveManifest({ plan: manifestPlan, createdAt, appVersion: app.getVersion() });
+    if (!manifest) throw new Error('archive:create: the manifest could not be built from the plan');
+    fs.writeFileSync(path.join(staged, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+
+    const fileCount = walkFiles(staged).length; // content + manifest.json
+
+    // zip via the host bsdtar (proven command shape - see TAR CONFINEMENT).
+    const { code, stderr } = await runTarInDir(staged, ['-a', '-cf', '../bundle.zip', '.']);
+    if (code !== 0) {
+      throw new Error('archive:create: bsdtar failed: ' + String(stderr).slice(-400));
+    }
+
+    // atomic finalize (the S8-A <out>.part + rename pattern): the zip is
+    // moved next to the destination, then renamed over it. A cross-volume
+    // rename (EXDEV) falls back to a copy of the part (documented).
+    const zipStaged = path.join(stagingRoot, 'bundle.zip');
+    const partPath = outResolved + '.part';
+    fs.mkdirSync(path.dirname(partPath), { recursive: true });
+    try {
+      fs.renameSync(zipStaged, partPath);
+    } catch (e) {
+      if (e && e.code === 'EXDEV') fs.copyFileSync(zipStaged, partPath);
+      else throw new Error('archive:create: failed to stage the archive part: ' + String((e && e.message) || e).slice(-200));
+    }
+    try {
+      fs.renameSync(partPath, outResolved); // atomic: no half-written bundle ever names the outPath
+    } catch (e) {
+      try { fs.unlinkSync(partPath); } catch (e2) {}
+      throw new Error('archive:create: failed to finalize the archive: ' + String((e && e.message) || e).slice(-200));
+    }
+    const st = fs.statSync(outResolved);
+    return { outPath: outResolved, fileCount, bytes: st.size };
+  } finally {
+    // best-effort staging cleanup (documented): a failed create may leave the
+    // temp dir behind until the next OS temp sweep - never user-visible data.
+    try { fs.rmSync(stagingRoot, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+  }
+});
+
+// CONTRACT (documented): the userData/archives bundle listing ->
+// [{ name, path, bytes, mtime }] sorted newest-first (mtime desc, then name
+// desc - the snapshotStatsInDir order policy; 'mtime' is the epoch-ms value).
+// A missing archives dir yields [] (the dir is created on first create).
+handle('archive:list', async () => {
+  const { archivesDir } = archiveRoots();
+  fs.mkdirSync(archivesDir, { recursive: true });
+  let entries;
+  try { entries = fs.readdirSync(archivesDir); }
+  catch (e) { throw new Error('archive:list could not read the archives directory'); }
+  const out = [];
+  for (const name of entries) {
+    try {
+      const st = fs.statSync(path.join(archivesDir, name));
+      if (st.isFile()) out.push({ name, path: path.join(archivesDir, name), bytes: st.size, mtime: st.mtimeMs });
+    } catch (e) { /* vanished between readdir and stat: skip (snapshot precedent) */ }
+  }
+  out.sort((a, b) => (b.mtime - a.mtime) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return out;
+});
+
+// CONTRACT (documented): unzip a bundle + validate its manifest.
+// Input { bundlePath, destDir?, allowedRoot? }:
+//  - bundlePath: ABSOLUTE existing file (read anywhere - the renderer picks
+//    it via a dialog, like opening a project file).
+//  - destDir CONFINEMENT (chosen + documented): DEFAULT = a fresh dir under
+//    userData/archives/extracted/<bundle-stem> (-2, -3... on collision - the
+//    snapshot same-second collision policy). A caller-supplied destDir must
+//    be ABSOLUTE and inside payload.allowedRoot when the caller provides
+//    one, else inside userData/archives/extracted (same rule as
+//    archive:create's outPath).
+// Mechanics (proven - see TAR CONFINEMENT): the bundle is copied into
+// destDir under a unique ASCII name, unzipped with tar -xf via cwd, unlinked.
+// Then manifest.json is parsed (hard failure when missing/unparseable - a
+// bundle without a readable manifest is not a bundle) and the mirrored
+// validateArchiveManifest runs against the walked tree (manifest.json is
+// excluded from the extra check by the validator).
+// Result: { destDir, report }. THROWS on failure (house error shape).
+handle('archive:extract', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const bundlePath = typeof p.bundlePath === 'string' ? p.bundlePath.trim() : '';
+  if (!bundlePath || !path.isAbsolute(bundlePath)) {
+    throw new Error('archive:extract requires an absolute bundle path');
+  }
+  let bst = null;
+  try { bst = fs.statSync(bundlePath); } catch (e) { /* missing below */ }
+  if (!bst || !bst.isFile()) {
+    throw new Error(`archive:extract: bundle file does not exist: ${bundlePath.slice(0, 200)}`);
+  }
+
+  const { extractedDir } = archiveRoots();
+  let destDir;
+  if (typeof p.destDir === 'string' && p.destDir.trim()) {
+    const d = p.destDir.trim();
+    if (!path.isAbsolute(d)) throw new Error('archive:extract: destDir must be absolute when provided');
+    const allowedRoot = typeof p.allowedRoot === 'string' && p.allowedRoot && path.isAbsolute(p.allowedRoot)
+      ? path.resolve(p.allowedRoot)
+      : extractedDir;
+    const dResolved = path.resolve(d);
+    if (!isInsideDir(allowedRoot, dResolved)) {
+      throw new Error(`archive:extract: destDir escapes the allowed root (${allowedRoot.slice(0, 200)})`);
+    }
+    destDir = dResolved;
+  } else {
+    // default: userData/archives/extracted/<bundle-stem> (-2, -3 on collision)
+    let stem = path.basename(bundlePath).replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 64);
+    if (!stem) stem = 'bundle';
+    destDir = path.join(extractedDir, stem);
+    let n = 2;
+    while (fs.existsSync(destDir)) {
+      destDir = path.join(extractedDir, `${stem}-${n++}`);
+    }
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+
+  // unzip (copy-form; proven): unique ASCII copy name inside destDir, tar -xf
+  // via cwd, unlink in a finally (a crash mid-extract may leave the copy -
+  // documented; it is inside the extraction dir, never user data).
+  const copyName = `nc-extract-${crypto.randomBytes(4).toString('hex')}.zip`;
+  const copyPath = path.join(destDir, copyName);
+  try {
+    fs.copyFileSync(bundlePath, copyPath);
+  } catch (e) {
+    throw new Error('archive:extract: failed to stage the bundle for unzip: ' + String((e && e.message) || e).slice(-200));
+  }
+  let tarRes;
+  try {
+    tarRes = await runTarInDir(destDir, ['-xf', copyName]);
+  } finally {
+    try { fs.unlinkSync(copyPath); } catch (e) { /* best effort */ }
+  }
+  if (tarRes.code !== 0) {
+    throw new Error('archive:extract: bsdtar failed: ' + String(tarRes.stderr).slice(-400));
+  }
+
+  // manifest + validation report (the mirrored validator's output rides).
+  const manifestPath = path.join(destDir, 'manifest.json');
+  let manifestText;
+  try { manifestText = fs.readFileSync(manifestPath, 'utf8'); }
+  catch (e) { throw new Error('archive:extract: the bundle has no readable manifest.json'); }
+  let manifest;
+  try { manifest = JSON.parse(manifestText); }
+  catch (e) { throw new Error('archive:extract: manifest.json is not valid JSON'); }
+  const report = validateArchiveManifest(manifest, {
+    presentEntries: walkFiles(destDir),
+    appVersion: app.getVersion()
+  });
+  return { destDir, report };
+});
+
 if (!cliMode) {
   // Sprint 20A (task-46): process-level crash capture. Both handlers only LOG
   // (opt-in toggle, default OFF - captureCrash no-ops while it is off) and
