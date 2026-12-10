@@ -694,6 +694,10 @@ import {
   t, dataLabel, getLocale, setLocale, initLocale, setLocaleStore, onLocaleChange,
   LOCALE_LABELS, SUPPORTED_LOCALES
 } from './i18n.js';
+// Sprint 101-B-lite (task-168): the localedata engine's switch-state contract
+// (pure data: dir/label/chain per locale). The GUI stays the owner of the
+// actual switching - i18n.js setLocale/onLocaleChange remain the machinery.
+import { localeSwitchState } from './localedata.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3814,30 +3818,38 @@ function applyLocaleDom() {
   for (const el of document.querySelectorAll('[data-i18n-ph]')) {
     el.setAttribute('placeholder', t(el.getAttribute('data-i18n-ph')));
   }
-  // screen readers + spellcheck follow the UI language (a11y).
-  document.documentElement.lang = getLocale() === 'zh-CN' ? 'zh-CN' : 'en';
+  // screen readers + spellcheck follow the UI language (a11y). Sprint
+  // 101-B-lite (task-168): the REAL locale id rides html lang (the S19-A
+  // binary en/zh-CN mapping is obsolete under the major-5 registry), and the
+  // document direction rides the localedata contract - all major-5 locales
+  // are 'ltr' today; the plumbing is what a future RTL candidate would flip.
+  document.documentElement.lang = getLocale();
+  document.documentElement.dir = localeSwitchState(getLocale()).dir;
   updateLocaleButton();
 }
 
-// The switcher button shows the locale you would SWITCH TO (house toolbar
-// convention: compact icon-style button with title + aria-label).
+// Sprint 101-B-lite (task-168): the toolbar button opens the locale MENU and
+// shows the CURRENT locale's label - under the major-5 registry (en, zh-CN,
+// es, pt-BR, hi) the S19-A "shows the locale you would SWITCH TO" binary
+// stance no longer holds (five locales have no single "other").
 function updateLocaleButton() {
   const btn = $('btn-locale');
   if (!btn) return;
   const cur = getLocale();
-  const other = SUPPORTED_LOCALES.find(l => l !== cur) || SUPPORTED_LOCALES[0];
-  btn.textContent = LOCALE_LABELS[other] || other;
+  btn.textContent = LOCALE_LABELS[cur] || cur;
 }
 
 function wireLocale() {
   const btn = $('btn-locale');
-  if (btn) {
-    btn.addEventListener('click', () => {
-      const cur = getLocale();
-      const other = SUPPORTED_LOCALES.find(l => l !== cur) || SUPPORTED_LOCALES[0];
-      setLocale(other); // persists via ui-prefs + notifies; the subscriber re-renders
-    });
-  }
+  if (btn) btn.addEventListener('click', toggleLocaleMenu);
+  // outside-click closes (the recentSwitcher precedent); the button itself is
+  // excluded so its own toggle click never double-fires
+  document.addEventListener('click', (e) => {
+    if (!localeMenu) return;
+    if (localeMenu.contains(e.target)) return;
+    if (btn && btn.contains(e.target)) return;
+    closeLocaleMenu();
+  });
   onLocaleChange(() => {
     applyLocaleDom();
     // Re-render the JS-built/open surfaces that carry extracted strings.
@@ -3909,6 +3921,74 @@ function wireLocale() {
     renderMacroList();
   });
   applyLocaleDom();
+}
+
+// ---------- locale menu (Sprint 101-B-lite, task-168) ----------
+// The S19-A binary EN/中文 toggle becomes a major-5 picker (en, zh-CN, es,
+// pt-BR, hi). The popover mirrors the recentSwitcher precedent:
+// runtime-built, module ref not $(), fixed position clamped into the
+// viewport, outside-click + Esc (the wireKeys sweep) close, focus lands on
+// the first item. Item labels ride the registry's own LOCALE_LABELS; the
+// locale id shows beside as the locale-neutral secondary label; the current
+// locale is marked with .active + aria-current. Selecting calls i18n.js
+// setLocale() (persists via ui-prefs + notifies; the subscriber re-renders
+// every extracted surface - no new render path here). Direction/chain data
+// rides the localedata engine contract (localeSwitchState) - the engine
+// never holds locale state, the GUI owns the switching.
+let localeMenu = null; // runtime-built popover (module ref, not $())
+
+function toggleLocaleMenu() {
+  if (localeMenu) closeLocaleMenu();
+  else openLocaleMenu();
+}
+
+function openLocaleMenu() {
+  const btn = $('btn-locale');
+  if (!btn || localeMenu) return;
+  const root = document.createElement('div');
+  root.className = 'locale-menu';
+  root.setAttribute('role', 'menu');
+  root.setAttribute('aria-label', t('toolbar.locale.aria'));
+  const cur = getLocale();
+  for (const loc of SUPPORTED_LOCALES) {
+    const b = document.createElement('button');
+    b.className = 'locale-menu-item' + (loc === cur ? ' active' : '');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', loc === cur ? 'true' : 'false');
+    if (loc === cur) b.setAttribute('aria-current', 'true');
+    const label = document.createElement('span');
+    label.className = 'locale-menu-label';
+    label.textContent = LOCALE_LABELS[loc] || loc;
+    const name = document.createElement('span');
+    name.className = 'locale-menu-name';
+    name.textContent = loc; // locale id - the locale-neutral secondary label
+    b.append(label, name);
+    b.addEventListener('click', () => {
+      closeLocaleMenu();
+      if (loc !== getLocale()) setLocale(loc); // persists via ui-prefs + notifies
+      try { btn.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
+    });
+    root.appendChild(b);
+  }
+  document.body.appendChild(root);
+  // placement: below the toolbar button, right-aligned to it, clamped into
+  // the viewport (the recentSwitcher / tl-tooltip convention)
+  const r = btn.getBoundingClientRect();
+  const w = root.offsetWidth;
+  root.style.top = (r.bottom + 6) + 'px';
+  root.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+  localeMenu = root;
+  // keyboard flow (the recentSwitcher precedent): land on the first item so
+  // Tab starts INSIDE the menu and Esc (the wireKeys sweep) closes it.
+  try {
+    const first = root.querySelector('.locale-menu-item');
+    if (first) first.focus({ preventScroll: true });
+  } catch (e) { /* never block on focus */ }
+}
+
+function closeLocaleMenu() {
+  if (localeMenu) { localeMenu.remove(); localeMenu = null; }
 }
 
 async function maybeStartTour() {
@@ -20400,6 +20480,9 @@ function wireKeys() {
       if (templateSaveDlg && !templateSaveDlg.root.classList.contains('hidden')) closeTemplateSaveDialog();
       // Sprint 39B: same for the runtime-built pacing suggestion popover.
       if (pacingPopover) closePacingPopover();
+      // Sprint 101-B-lite (task-168): same for the locale menu popover (the
+      // S49 precedent; a sweep close is the safe default, outside-click too).
+      if (localeMenu) closeLocaleMenu();
       return;
     }
     if (isTyping(e)) return;

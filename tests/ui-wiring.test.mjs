@@ -12543,3 +12543,38 @@ test('S99: the census bands + the hook-adjacency chain re-assert after the round
   assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'the S97B hook block keeps its span budget');
   assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
 });
+
+// ---------- Sprint 101-B-lite (task-168): locale menu picker ----------
+// The S19-A binary EN/中文 toggle becomes a major-5 picker: the toolbar
+// button opens a runtime-built menu (the recentSwitcher precedent), every
+// SUPPORTED_LOCALES entry is an item, selecting calls i18n.js setLocale,
+// html lang/dir follow the active locale (dir via the localedata contract),
+// and the wireKeys Esc sweep closes the popover.
+test('S101-B-lite: the locale button opens a major-5 menu (registry-driven items, setLocale on select)', () => {
+  // the menu iterates the LIVE registry - no hard-coded locale list in the GUI
+  assert.match(appJs, /for \(const loc of SUPPORTED_LOCALES\) \{/, 'menu items iterate SUPPORTED_LOCALES');
+  assert.match(appJs, /function openLocaleMenu\(\)/);
+  assert.match(appJs, /function closeLocaleMenu\(\)/);
+  assert.match(appJs, /function toggleLocaleMenu\(\)/);
+  // the button is wired to the menu toggle (the binary "switch to the other" handler is gone)
+  assert.match(appJs, /btn\.addEventListener\('click', toggleLocaleMenu\);/);
+  assert.doesNotMatch(appJs, /SUPPORTED_LOCALES\.find\(l => l !== cur\)/, 'the binary toggle logic is gone');
+  // selecting a locale rides i18n.js setLocale (persists via ui-prefs + notifies)
+  assert.match(appJs, /if \(loc !== getLocale\(\)\) setLocale\(loc\);/, 'selection calls setLocale');
+  // a11y semantics: menu/menuitemradio + aria-checked + the current marker
+  assert.match(appJs, /root\.setAttribute\('role', 'menu'\);/);
+  assert.match(appJs, /b\.setAttribute\('role', 'menuitemradio'\);/);
+  assert.match(appJs, /b\.setAttribute\('aria-checked', loc === cur \? 'true' : 'false'\);/);
+  // popover conventions: runtime-built module ref, viewport clamp, outside-click close
+  assert.match(appJs, /let localeMenu = null; \/\/ runtime-built popover \(module ref, not \$\(\)\)/);
+  assert.match(appJs, /root\.style\.left = Math\.max\(8, Math\.min\(r\.right - w, window\.innerWidth - w - 8\)\) \+ 'px';\r?\n\s*localeMenu = root;/);
+  assert.match(appJs, /if \(localeMenu\.contains\(e\.target\)\) return;/);
+  // the Esc sweep closes it (the S49 precedent)
+  assert.match(appJs, /if \(localeMenu\) closeLocaleMenu\(\);/, 'the wireKeys sweep closes the locale menu');
+  // html lang + dir follow the active locale (dir rides the localedata contract)
+  assert.match(appJs, /document\.documentElement\.lang = getLocale\(\);/);
+  assert.match(appJs, /document\.documentElement\.dir = localeSwitchState\(getLocale\(\)\)\.dir;/);
+  assert.match(appJs, /import \{ localeSwitchState \} from '\.\/localedata\.js';/);
+  // the button shows the CURRENT locale's label (menu semantics, not "the other")
+  assert.match(appJs, /btn\.textContent = LOCALE_LABELS\[cur\] \|\| cur;/);
+});
