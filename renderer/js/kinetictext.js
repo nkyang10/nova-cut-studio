@@ -236,6 +236,7 @@ export function animationSpecToDrawtext(spec, opts = {}) {
   const W = numOpt(opts.width, KINETIC_DEFAULTS.width);
   const H = numOpt(opts.height, KINETIC_DEFAULTS.height);
   const S = numOpt(opts.fontSize, KINETIC_DEFAULTS.fontSize);
+  const P = numOpt(opts.pixelScale, 1);
   const { e, d, fadeOut, alphaIn, alphaOut, alphaAll } = envelopes(norm.entrance, norm.duration);
   const entry = KINETIC_BY_ID.get(norm.id);
   const base = { id: norm.id, kind: entry ? entry.kind : 'single', steps: null };
@@ -254,15 +255,15 @@ export function animationSpecToDrawtext(spec, opts = {}) {
       return out;
     case 'pop':
       out.alpha = ramp;
-      out.y = `CENTER_Y+46*pow(${q},2)`;
+      out.y = `CENTER_Y+${r3(46 * P)}*pow(${q},2)`;
       return out;
     case 'slideup':
       out.alpha = ramp;
-      out.y = `CENTER_Y+70*${q}`;
+      out.y = `CENTER_Y+${r3(70 * P)}*${q}`;
       return out;
     case 'slidown':
       out.alpha = ramp;
-      out.y = `CENTER_Y-70*${q}`;
+      out.y = `CENTER_Y-${r3(70 * P)}*${q}`;
       return out;
     case 'slideleft': // enters from the right edge, moves left
       out.alpha = ramp;
@@ -286,7 +287,7 @@ export function animationSpecToDrawtext(spec, opts = {}) {
       return out;
     case 'bounce': // starts 46px low, damped oscillation settles at center
       out.alpha = ramp;
-      out.y = `CENTER_Y+46*${q}*cos(12*t)`;
+      out.y = `CENTER_Y+${r3(46 * P)}*${q}*cos(12*t)`;
       return out;
     case 'scalebounce': // easeOutBack on fontsize (overshoot ~1.1x, probed)
       out.alpha = ramp;

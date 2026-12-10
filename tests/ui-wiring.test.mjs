@@ -7711,7 +7711,7 @@ test('S77-B: the exporter ships the additive kinetic title cases (legacy path un
   assert.match(expJs, /const kin = kineticTitleId\(title\.kinetic\);\s*\n\s*if \(kin\) \{\s*\n\s*const kinFilter = kineticTitleFilter\(clip, title, kin, W, H, textFiles, warnings, opts\);\s*\n\s*if \(kinFilter\) return kinFilter;\s*\n\s*\}/);
   // animationExprs() stays legacy-only (the golden envelope generator - the
   // S77-A engine test mirrors it locally, so it must not move)
-  const exprStart = expJs.indexOf('function animationExprs(anim, entrance, dur) {');
+  const exprStart = expJs.indexOf('function animationExprs(');
   const exprEnd = expJs.indexOf('// ---------- S77-B (task-132): additive kinetic-typography title path ----------', exprStart);
   assert.ok(exprStart > 0 && exprEnd > exprStart, 'animationExprs must ride above the additive kinetic block');
   assert.ok(!/kinetic/i.test(expJs.slice(exprStart, exprEnd)), 'animationExprs must stay legacy-only');

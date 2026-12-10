@@ -241,6 +241,21 @@ test('montage rejects bad --shot / --transition', () => {
   assert.equal(run(['montage', '--project', p, '--transition', 'bogus']).code, 2);
 });
 
+test('montage reuses an existing music bed instead of duplicating it (D3)', () => {
+  const p = fresh('t-montage-music.ncproj');
+  run(['import', '--project', p, '--files', `${MEDIA}/clip1.mp4,${MEDIA}/clip2.mp4,${MEDIA}/music.mp3`]);
+  run(['add', '--project', p, '--media', 'music.mp3', '--at', '0', '--track', 'audio']);
+  const r = run(['montage', '--project', p, '--shot', '1.5', '--music', 'music.mp3']);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  assert.equal(r.json.data.music.reused, true);
+  const disk = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const proj = disk.project || disk;
+  const beds = (proj.tracks || []).filter(t => t.kind === 'audio')
+    .flatMap(t => t.clips || [])
+    .filter(c => (proj.media || []).find(m => m.id === c.mediaId && m.name === 'music.mp3'));
+  assert.equal(beds.length, 1, 'exactly one music bed after montage');
+});
+
 // ---------------------------------------------------------------------------
 // Auto Cut commands (silence / autocut) - Sprint 1, task S1-B.
 // Fixture: a generated 3.2s WAV (1s loud tone, 1.2s digital silence, 1s loud

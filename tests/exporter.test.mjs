@@ -676,3 +676,47 @@ test('S81-B: the keyframe stages compose with the effects split (the split emiss
   assert.match(g, /shadowx=6/, 'the drawtext slots ride');
   assertNoDoubleConsumedLabel(g);
 });
+
+test('project text scales into a custom export frame without mutating the project (D0)', opts, () => {
+  const p = project(
+    [track('vt', 'video', [clip('c', 'm1', 0, 3, {
+      title: { on: true, text: 'CENTER TITLE', x: 960, y: 540, size: 64, color: '#ffffff', animation: 'slideup' }
+    })])],
+    [M1],
+    {
+      subtitles: [{ id: 's1', start: 0, end: 3, text: 'hello' }],
+      subtitleStyle: { on: true, size: 48, color: '#ffffff', bottom: 60, outline: true, animation: 'fade' },
+      brand: { on: false, mediaId: null, corner: 'br', margin: 48, scale: 0.16, opacity: 0.9 }
+    }
+  );
+  const m = E.exportTextMetrics(p, settings());
+  assert.equal(m.W, 640);
+  assert.equal(m.H, 360);
+  assert.equal(m.projectW, 1920);
+  assert.equal(m.projectH, 1080);
+  assert.equal(m.textScale, 1 / 3);
+  const scaled = E.scaleTextForExport(p, m);
+  const t = scaled.tracks[0].clips[0].title;
+  assert.equal(t.x, 320);
+  assert.equal(t.y, 180);
+  assert.equal(t.size, 21);
+  assert.equal(scaled.subtitleStyle.size, 16);
+  assert.equal(scaled.subtitleStyle.bottom, 20);
+  assert.equal(scaled.brand.margin, 16);
+  assert.equal(p.tracks[0].clips[0].title.x, 960, 'the live project is untouched');
+  assert.equal(p.subtitleStyle.size, 48);
+
+  const texts = E.collectTexts(scaled, { width: m.W, height: m.H, textScale: m.textScale });
+  assert.ok(texts.some(x => x.id === 't:c' && x.text === 'CENTER TITLE'));
+  const r = E.buildExportArgs(scaled, settings(), 'out.mp4', {
+    textFiles: { 't:c': 'C:\\tmp\\t_c.txt', 's:s1': 'C:\\tmp\\s_s1.txt' },
+    warnings: [], pixelScale: m.textScale
+  });
+  const g = r.filterScript || r.args[r.args.indexOf('-filter_complex') + 1];
+  assert.match(g, /fontsize=21/);
+  assert.match(g, /x=320-text_w\/2/);
+  assert.match(g, /y='180-text_h\/2\+23\.333\*/, 'the anchored y lands at the scaled centre');
+  assert.match(g, /\+23\.333\*max\(0,1-min/, 'the slide offset scales with the export frame');
+  assert.match(g, /fontsize=16/);
+  assert.match(g, /y=h-20-text_h/);
+});

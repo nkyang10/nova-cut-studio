@@ -640,18 +640,22 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   // (cache-busting query) - earlier tests in this file mutate catalog key
   // ORDER in place (delete + restore moves a key to the end), which would
   // perturb JSON.stringify order without any real content drift.
+  // NINTH documented re-baseline (D12 monitor-volume clarification): the
+  // transport volume label changed from "Master volume"/主音量 to the
+  // preview-only monitor wording in all five catalogs. Values only — no key
+  // added or dropped, so the key-order hashes stand.
   const { default: crypto } = await import('node:crypto');
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    '79651f8da596e67eaebd1e54ca5a416cfbae9d350d522151de603d0c3d4b2edb',
-    'the en catalog must match the S123 re-baseline (the EIGHTH documented pass)');
+    '234ee370da64ab3ad50fc5c25a2d9c9b531fe8dc6357da143901329c55e615e2',
+    'the en catalog must match the D12 monitor-volume re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
     'the en key order must match the S122-B re-baseline (the appended family rides at the end)');
   assert.equal(h(fresh.CATALOGS['zh-CN']),
-    'd52d2023ae3f33cfcac7605eca954f52be990a21ab12196e02dd68b4dba24508',
-    'the zh-CN catalog must match the S123 re-baseline (the EIGHTH documented pass)');
+    'f5a153f3ef671c2d77b082f4841b160c7d0b0d303ad9925017babb09b80c596b',
+    'the zh-CN catalog must match the D12 monitor-volume re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
     'the zh-CN key order must match the S122-B re-baseline (the appended family rides at the end)');

@@ -667,3 +667,12 @@ test('real ffmpeg: stagger chain renders delayed units', { ...smoke, timeout: 12
   const late = brightAt(out, 50, 'st', 30);   // all units full
   assert.ok(early !== null && late !== null && late > early * 2, `stagger ramps: early=${early} late=${late}`);
 });
+
+test('animationSpecToDrawtext scales the fixed pop/slide offsets with pixelScale', () => {
+  const slide = K.animationSpecToDrawtext({ animation: 'slideup', duration: 2 }, { width: 640, height: 360, fontSize: 24, pixelScale: 1 / 3 });
+  assert.match(slide.y, /CENTER_Y\+23\.333\*/);
+  const pop = K.animationSpecToDrawtext({ animation: 'pop', duration: 2 }, { width: 640, height: 360, fontSize: 24, pixelScale: 0.5 });
+  assert.match(pop.y, /CENTER_Y\+23\*pow/);
+  const unchanged = K.animationSpecToDrawtext({ animation: 'slideup', duration: 2 }, { width: 640, height: 360, fontSize: 24 });
+  assert.match(unchanged.y, /CENTER_Y\+70\*/);
+});

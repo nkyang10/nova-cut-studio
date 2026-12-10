@@ -173,6 +173,52 @@ export function titleText(clip, width = 1920) {
   return wrapSubText(text, charsPerLine(width, t.size));
 }
 
+// Text authored in project pixels must travel into the export frame exactly
+// like clip geometry. The GUI/CLI render paths scale a project CLONE's text
+// values per job (leaving the live project and the exporter's byte-identical
+// direct contract untouched) and pass the same scale back for animation
+// offsets. This is the app-side seam for custom sizes and batch targets.
+export function exportTextMetrics(project, settings = {}) {
+  const W = Math.max(2, Math.round(num(settings.width, num(project.width, 1920))));
+  const H = Math.max(2, Math.round(num(settings.height, num(project.height, 1080))));
+  const projectW = Math.max(2, Math.round(num(project.width, W)));
+  const projectH = Math.max(2, Math.round(num(project.height, H)));
+  const scaleX = W / projectW, scaleY = H / projectH;
+  return { W, H, projectW, projectH, scaleX, scaleY, textScale: Math.min(scaleX, scaleY) };
+}
+
+export function scaleTextForExport(project, metrics) {
+  if (!project || !metrics) return project;
+  const { scaleX = 1, scaleY = 1, textScale = 1 } = metrics;
+  if (Math.abs(scaleX - 1) < 1e-9 && Math.abs(scaleY - 1) < 1e-9) return project;
+  const p = JSON.parse(JSON.stringify(project));
+  for (const track of p.tracks || []) {
+    for (const clip of track.clips || []) {
+      const t = clip && clip.title;
+      if (t && typeof t === 'object') {
+        if (Number.isFinite(Number(t.x))) t.x = Math.round(Number(t.x) * scaleX);
+        if (Number.isFinite(Number(t.y))) t.y = Math.round(Number(t.y) * scaleY);
+        t.size = Number.isFinite(Number(t.size))
+          ? Math.max(8, Math.round(Number(t.size) * textScale))
+          : Math.max(8, Math.round(64 * textScale));
+      }
+    }
+  }
+  const st = p.subtitleStyle;
+  if (st && typeof st === 'object') {
+    st.size = Number.isFinite(Number(st.size))
+      ? Math.max(8, Math.round(Number(st.size) * textScale))
+      : Math.max(8, Math.round(48 * textScale));
+    st.bottom = Number.isFinite(Number(st.bottom))
+      ? Math.max(0, Math.round(Number(st.bottom) * scaleY))
+      : Math.max(0, Math.round(60 * scaleY));
+  }
+  if (p.brand && typeof p.brand === 'object' && Number.isFinite(Number(p.brand.margin))) {
+    p.brand.margin = Math.max(0, Math.round(Number(p.brand.margin) * textScale));
+  }
+  return p;
+}
+
 // ---------- emphasis burn-in: one ASS document for marked-up cues ----------
 // Cues whose text carries *emphasis* markup are burned through a generated
 // ASS document: per-word {\c&HBBGGRR&} colour overrides around the keywords,
@@ -439,10 +485,12 @@ export function buildAssSubtitleFile(project, W = 1920, H = 1080, style = null, 
 }
 
 // every user-visible text that needs a textfile (apostrophe-safe rendering)
-export function collectTexts(project) {
+export function collectTexts(project, opts = {}) {
   const out = [];
   if (!project) return out;
-  const W = num(project.width, 1920);
+  const W = num(opts.width, num(project.width, 1920));
+  const H = num(opts.height, num(project.height, 1080));
+  const pixelScale = Math.max(0.01, num(opts.textScale, 1));
   const st = project.subtitleStyle || {};
   // Sprint 30A (task-61): an optional project-level profile id drives the
   // caption wrap limits (plain CJK drawtext cues + the ASS burn-in document).
@@ -464,9 +512,9 @@ export function collectTexts(project) {
         // textfile. Kinetic-gated / inactive carriers emit NOTHING (the
         // exporter's plan warns on the drop); the warnings sink here is
         // throwaway - buildExportArgs re-plans with the live channel.
-        const effPlan = titleEffectsPlan(clip, W, num(project.height, 1080), 30, '', []);
+        const effPlan = titleEffectsPlan(clip, W, H, 30, '', [], pixelScale);
         if (effPlan && effPlan.roundedActive && effPlan.assDrawing) {
-          const doc = buildTitleBgAssFile(clip, effPlan, W, num(project.height, 1080));
+          const doc = buildTitleBgAssFile(clip, effPlan, W, H);
           if (doc) out.push({ id: 'tbg:' + clip.id, text: doc });
         }
       }
@@ -501,7 +549,7 @@ export function collectTexts(project) {
       out.push({ id: 's:' + cue.id, text: captionText(cue, st, W, profId) });
     }
     if (hasAss) {
-      const doc = buildAssSubtitleFile(project, W, num(project.height, 1080), st, profId);
+      const doc = buildAssSubtitleFile(project, W, H, st, profId);
       if (doc) out.push({ id: ASS_TEXT_ID, text: doc });
     }
   }
@@ -656,11 +704,12 @@ function chromaSettings(clip, warnings) {
 }
 
 // ---------- title overlays (animated, boxed, mirrored by the preview) ----------
-function animationExprs(anim, entrance, dur) {
+function animationExprs(anim, entrance, dur, pixelScale = 1) {
   // returns { alpha, y } expression strings (or null). The y strings carry a
   // CENTER_Y placeholder that titleFilter replaces with the text's vertical
   // anchor (y - text_h/2), so animated titles share the fade titles' anchor
-  // instead of sitting text_h/2 lower.
+  // instead of sitting text_h/2 lower. The pixel offsets scale with the
+  // export frame so a pop/slide at 720p matches the project-space preview.
   // NOTE: ffmpeg's expression evaluator only takes 2-argument min()/max() and
   // has no Math.* helpers - keep these expressions plain.
   const e = Math.max(0.16, Math.min(1.2, Number(entrance) || 0.4));
@@ -669,16 +718,17 @@ function animationExprs(anim, entrance, dur) {
   const alphaIn = `max(0,t/${round3(e)})`;
   const alphaOut = `max(0,(${round3(d)}-t)/${round3(fadeOut)})`;
   const alphaAll = `min(1,min(${alphaIn},${alphaOut}))`;
+  const px = Math.max(0.01, Number(pixelScale) || 1);
   if (anim === 'pop') {
     return {
       alpha: alphaAll,
-      y: `CENTER_Y+46*pow(max(0,1-min(1,t/${round3(e)})),2)`
+      y: `CENTER_Y+${round3(46 * px)}*pow(max(0,1-min(1,t/${round3(e)})),2)`
     };
   }
   if (anim === 'slideup') {
     return {
       alpha: alphaAll,
-      y: `CENTER_Y+70*max(0,1-min(1,t/${round3(e)}))`
+      y: `CENTER_Y+${round3(70 * px)}*max(0,1-min(1,t/${round3(e)}))`
     };
   }
   if (anim === 'none') return { alpha: null, y: null };
@@ -743,7 +793,7 @@ function kineticTitleFilter(clip, title, kinId, W, H, textFiles, warnings, opts 
   // titleFilter's min(0.8, max(0.22, dur*0.28)) clamp exactly; duration
   // rides the clip like the legacy path's animationExprs.
   const spec = { animation: kinId, duration: dur };
-  const dt = animationSpecToDrawtext(spec, { width: W, height: H, fontSize: size });
+  const dt = animationSpecToDrawtext(spec, { width: W, height: H, fontSize: size, pixelScale: opts && opts.pixelScale });
   for (const w of dt.warnings) warnings.push(`Title ${clip.id}: ${w}`);
   const xBase = `${x}-text_w/2`;
   const yBase = `${y}-text_h/2`;
@@ -853,7 +903,7 @@ function kineticTitleFilter(clip, title, kinId, W, H, textFiles, warnings, opts 
 // exporter's max(4, round(size*0.35)) box pad. The rounded rectangle is an
 // approximation of the glyph extent - documented here, in the card's hint
 // and in the sprint report; the drawtext path it approximates is exact.
-function titleEffectsPlan(clip, W, H, FPS, fontDir, warnings) {
+function titleEffectsPlan(clip, W, H, FPS, fontDir, warnings, pixelScale = 1) {
   const title = Object.assign({}, DEFAULT_TITLE, (clip && clip.title) || {});
   const raw = title.effects;
   // absent carrier -> no plan (legacy byte-stability; nothing to warn about)
@@ -878,7 +928,7 @@ function titleEffectsPlan(clip, W, H, FPS, fontDir, warnings) {
   // gradient mask mirror + the ass box must never drift from the title)
   const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
   const entrance = Math.min(0.8, Math.max(0.22, dur * 0.28));
-  const exprs = animationExprs(anim, entrance, dur);
+  const exprs = animationExprs(anim, entrance, dur, pixelScale);
   // TWO normalize passes, one warnings array - documented engine contract
   // detail: normalizeTextEffects surfaces its junk channel ONLY through an
   // ARRAY sink (its function sink is the engine-internal contract and is
@@ -1024,7 +1074,7 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   }
   const anim = TITLE_ANIM_IDS.includes(title.animation) ? title.animation : 'fade';
   const entrance = Math.min(0.8, Math.max(0.22, dur * 0.28));
-  const exprs = animationExprs(anim, entrance, dur);
+  const exprs = animationExprs(anim, entrance, dur, opts.pixelScale);
   const parts = [
     `drawtext=fontfile='${font}'`,
     tOpt,
@@ -1054,7 +1104,7 @@ function titleFilter(clip, W, H, textFiles, warnings, opts = {}) {
   // this filter entirely when the gradient owns the title layer.
   const effPlan = opts && Object.prototype.hasOwnProperty.call(opts, 'effectsPlan')
     ? opts.effectsPlan
-    : titleEffectsPlan(clip, W, H, opts && opts.fps ? opts.fps : 30, fontDir, warnings);
+    : titleEffectsPlan(clip, W, H, opts && opts.fps ? opts.fps : 30, fontDir, warnings, opts && opts.pixelScale);
   if (effPlan && effPlan.dt.parts.length) parts.push(...effPlan.dt.parts);
   parts.push(...titleAnchorParts(x, y, exprs));
   return parts.join(':');
@@ -1112,10 +1162,11 @@ function subtitleFilters(project, W, H, FPS, textFiles, warnings, opts = {}) {
     }
     if (st.outline !== false) parts.push(`borderw=${Math.max(1, Math.round(size / 22))}`, 'bordercolor=black@0.6');
     const baseY = `h-${bottom}-text_h`;
+    const px = Math.max(0.01, num(opts.pixelScale, 1));
     if (anim === 'slideup') {
-      parts.push(`y='${baseY}+48*max(0,1-min(1,(t-${round3(cStart)})/${round3(entrance)}))'`);
+      parts.push(`y='${baseY}+${round3(48 * px)}*max(0,1-min(1,(t-${round3(cStart)})/${round3(entrance)}))'`);
     } else if (anim === 'pop') {
-      parts.push(`y='${baseY}+26*pow(max(0,1-min(1,(t-${round3(cStart)})/${round3(entrance)})),2)'`);
+      parts.push(`y='${baseY}+${round3(26 * px)}*pow(max(0,1-min(1,(t-${round3(cStart)})/${round3(entrance)})),2)'`);
     } else {
       parts.push(`y=${baseY}`);
     }
@@ -1289,6 +1340,9 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
   const warnings = Array.isArray(opts.warnings) ? opts.warnings : [];
   const textFiles = opts.textFiles || {};
   const fontDir = typeof opts.fontDir === 'string' ? opts.fontDir : '';
+  // The caller scales the project's text clone into the export frame and
+  // passes the same factor for animation pixel offsets (D0 app-side seam).
+  const pixelScale = Math.max(0.01, num(opts.pixelScale, 1));
   const videoOnly = opts.videoOnly != null ? opts.videoOnly === true : settings.videoOnly === true;
   const fmt = settings.format || 'mp4';
   const audioOnly = fmt === 'mp3' || fmt === 'wav';
@@ -1353,7 +1407,7 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       // the clip carries no clip.title.effects carrier or it normalizes to
       // nothing active; a kinetic title warns + drops). Titles only ever
       // render in the video chain, so the plan is video-chain-only.
-      const effPlan = videoChain ? titleEffectsPlan(clip, W, H, FPS, fontDir, warnings) : null;
+      const effPlan = videoChain ? titleEffectsPlan(clip, W, H, FPS, fontDir, warnings, pixelScale) : null;
 
       // ---- keyframe motion (Sprint 9) ----
       // clip.keyframes animates x/y/scale/rotation over CLIP-RELATIVE seconds;
@@ -1527,7 +1581,7 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
         const effSplit = !!(effPlan && effPlan.anyActive && (effPlan.roundedActive || effPlan.gradientActive));
         const tFilter = effSplit && effPlan.gradientActive
           ? null // the gradient composite owns the title layer (engine header step 4)
-          : titleFilter(clip, W, H, textFiles, warnings, { fontDir, effectsPlan: effPlan, fps: FPS });
+          : titleFilter(clip, W, H, textFiles, warnings, { fontDir, effectsPlan: effPlan, fps: FPS, pixelScale });
         if (tFilter && !effSplit) postTail.push(tFilter);
         if (opacity < 1) postTail.push(`colorchannelmixer=aa=${opacity}`);
         if (fadeIn > 0) postTail.push(`fade=t=in:st=0:d=${fadeIn}:alpha=1`);
@@ -1861,7 +1915,7 @@ export function buildExportArgs(project, settings, outPath, opts = {}) {
       vcur = out;
     });
     if (hasSubs) {
-      const subs = subtitleFilters(project, W, H, FPS, textFiles, warnings, { fontDir });
+      const subs = subtitleFilters(project, W, H, FPS, textFiles, warnings, { fontDir, pixelScale });
       for (const s of subs) {
         chains.push(`[${vcur}]${s.filter}[${s.out}]`);
         vcur = s.out;
@@ -2177,7 +2231,12 @@ async function runJob(job) {
   // Sprint 24B: a job may carry a per-project snapshot (repurposing batch
   // exports); otherwise the live project renders exactly as before.
   const project = (job.project && typeof job.project === 'object') ? job.project : state.project;
-  const texts = collectTexts(project);
+  // D0: titles/captions are authored in project pixels. Scale a CLONE's text
+  // values into this job's frame; the exporter's direct contract and the live
+  // project stay untouched (native-size jobs skip the clone entirely).
+  const metrics = exportTextMetrics(project, job.settings);
+  const exportProject = scaleTextForExport(project, metrics);
+  const texts = collectTexts(exportProject, { width: metrics.W, height: metrics.H, textScale: metrics.textScale });
   // texts go through files so apostrophes/newlines survive drawtext
   const prep = window.api && typeof window.api.prepareTexts === 'function'
     ? await window.api.prepareTexts(texts)
@@ -2186,10 +2245,11 @@ async function runJob(job) {
   let offProgress = null;
   try {
     if (job.cancelRequested) return { ok: false, canceled: true }; // canceled while preparing
-    const { args, total, filterScript } = buildExportArgs(project, job.settings, job.path, {
+    const { args, total, filterScript } = buildExportArgs(exportProject, job.settings, job.path, {
       textFiles: prep.files || {},
       warnings,
-      fontDir: fontDirCache || ''
+      fontDir: fontDirCache || '',
+      pixelScale: metrics.textScale
     });
     for (const w of warnings) console.warn('[export]', w);
     if (job.cancelRequested) return { ok: false, canceled: true };

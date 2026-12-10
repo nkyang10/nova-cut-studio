@@ -620,13 +620,13 @@ function paintTimeline() {
     ctx.restore();
   }
 
-  // snap guides during drags
+  // snap guides during drags (cyan, matching the README)
   for (const g of snapGuides) {
     const gx = timeToX(g);
     if (gx < sl + HEADER_W) continue;
     ctx.save();
-    ctx.strokeStyle = '#FF5C93';
-    ctx.globalAlpha = 0.7;
+    ctx.strokeStyle = '#2FC7D9';
+    ctx.globalAlpha = 0.85;
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath();

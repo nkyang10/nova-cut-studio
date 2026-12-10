@@ -567,9 +567,9 @@ function runFfmpeg(fullArgs, total, command) {
 }
 
 // ---------- export temp files (textfile= for apostrophe-safe text, filter script) ----------
-function collectTexts(project) {
+function collectTexts(project, opts = {}) {
   if (typeof exporter.collectTexts !== 'function') return [];
-  try { return exporter.collectTexts(project) || []; } catch { return []; }
+  try { return exporter.collectTexts(project, opts) || []; } catch { return []; }
 }
 
 function prepareTextFiles(texts) {
@@ -605,12 +605,18 @@ function cleanupPath(p) {
 
 // Build + run one render (export or frame). Returns { total, warnings, stderr }.
 async function render(project, settings, outPath, opts, command) {
-  const texts = collectTexts(project);
+  const metrics = typeof exporter.exportTextMetrics === 'function'
+    ? exporter.exportTextMetrics(project, settings)
+    : { W: settings.width, H: settings.height, textScale: 1 };
+  const exportProject = typeof exporter.scaleTextForExport === 'function'
+    ? exporter.scaleTextForExport(project, metrics)
+    : project;
+  const texts = collectTexts(exportProject, { width: metrics.W, height: metrics.H, textScale: metrics.textScale });
   const prep = prepareTextFiles(texts);
   let scriptPath = null;
   const warnings = [];
   try {
-    const built = exporter.buildExportArgs(project, settings, outPath, { ...opts, textFiles: prep.files, warnings });
+    const built = exporter.buildExportArgs(exportProject, settings, outPath, { ...opts, textFiles: prep.files, warnings, pixelScale: metrics.textScale });
     const fullArgs = Array.isArray(built.args) ? built.args.slice() : [];
     if (typeof built.filterScript === 'string' && built.filterScript.trim()) {
       // R8: Windows caps the command line at 32767 chars - use a filter script file
@@ -1756,11 +1762,17 @@ async function cmdFrame(args, command) {
     videoOnly: true
   };
   const warnings = [...(store.state.lastWarnings || [])];
-  const texts = collectTexts(proj);
+  const metrics = typeof exporter.exportTextMetrics === 'function'
+    ? exporter.exportTextMetrics(proj, settings)
+    : { W: settings.width, H: settings.height, textScale: 1 };
+  const exportProject = typeof exporter.scaleTextForExport === 'function'
+    ? exporter.scaleTextForExport(proj, metrics)
+    : proj;
+  const texts = collectTexts(exportProject, { width: metrics.W, height: metrics.H, textScale: metrics.textScale });
   const prep = prepareTextFiles(texts);
   let scriptPath = null;
   try {
-    const built = exporter.buildExportArgs(proj, settings, pngPath, { videoOnly: true, textFiles: prep.files, warnings });
+    const built = exporter.buildExportArgs(exportProject, settings, pngPath, { videoOnly: true, textFiles: prep.files, warnings, pixelScale: metrics.textScale });
     let fullArgs = Array.isArray(built.args) ? built.args.slice() : [];
     if (typeof built.filterScript === 'string' && built.filterScript.trim()) {
       scriptPath = nodePath.join(os.tmpdir(), `novacut-cli-filter-${process.pid}-${crypto.randomBytes(4).toString('hex')}.txt`);
@@ -2049,12 +2061,16 @@ async function cmdMontage(args, command) {
       let at = p.tracks.find(t => t.kind === 'audio' && (t.role || 'music') === 'music' && !t.locked)
         || p.tracks.find(t => t.kind === 'audio' && !t.locked);
       if (!at) at = store.addTrack('audio');
-      const clip = store.addClipToTrack(at.id, musicRef.id, 0);
+      // Reuse an existing bed instead of stacking a second clip of the same
+      // music at 0: two coincident clips made a full-length crossfade and a
+      // phantom transition on the audio track.
+      const existing = at.clips.find(c => c.mediaId === musicRef.id && c.start < 0.05);
+      const clip = existing || store.addClipToTrack(at.id, musicRef.id, 0);
       if (clip) {
         clip.duration = Math.min(musicRef.duration || plan.total, Math.max(plan.total, shot));
         store.reconcileTrack(at);
       }
-      musicOut = { track: at.name, media: musicRef.name };
+      musicOut = { track: at.name, media: musicRef.name, reused: !!existing };
     }
     return {
       track: track.name,
