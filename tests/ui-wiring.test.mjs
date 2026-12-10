@@ -12578,3 +12578,341 @@ test('S101-B-lite: the locale button opens a major-5 menu (registry-driven items
   // the button shows the CURRENT locale's label (menu semantics, not "the other")
   assert.match(appJs, /btn\.textContent = LOCALE_LABELS\[cur\] \|\| cur;/);
 });
+
+// =====================================================================
+// Sprint 113B (task-173) - Delivery-Spec GUI: the phase-14 "Review &
+// Delivery" GUI on the S109-A delivery-spec engine
+// (renderer/js/deliveryspecs.js, commit ea2daee, READ-ONLY - pure ESM
+// registry + honest checker + additive pack bridge). The export dialog
+// grows the platform picker row + conformance badge strip (S93-B chip
+// language) with the EXPLICIT apply; the publish-pack card gains the
+// per-target spec selects (mapped targets only - documented honesty) +
+// the pack-wide conformance report line (the S31-B card precedent, legacy
+// byte-stable). Same hermetic static-assert pattern as the blocks above;
+// every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const deliverySpecs = await import('../renderer/js/deliveryspecs.js');
+const s113Marker = '// ---------- Sprint 113B (task-173): Delivery-Spec GUI (export-modal platform picker + conformance badge strip + publish-pack spec selects) ----------';
+
+// The engine's FROZEN user-facing vocabulary (READ-ONLY module - the golden
+// list the five catalogs must carry): the 8 registry labelKeys + the 28
+// conformance detailKeys. The probe below re-extracts them from the engine
+// source so a registry/vocabulary change trips the pin loudly.
+const S113_ENGINE_VOCAB = [
+  'delivery.platform.youtube', 'delivery.platform.youtube_shorts',
+  'delivery.platform.instagram_reels', 'delivery.platform.instagram_stories',
+  'delivery.platform.instagram_feed', 'delivery.platform.tiktok',
+  'delivery.platform.twitter_x', 'delivery.platform.facebook_feed',
+  'delivery.conform.resolution.unknown', 'delivery.conform.resolution.pass',
+  'delivery.conform.resolution.offtier', 'delivery.conform.resolution.fail',
+  'delivery.conform.aspect.unknown', 'delivery.conform.aspect.pass',
+  'delivery.conform.aspect.reframe', 'delivery.conform.aspect.fail',
+  'delivery.conform.fps.unknown', 'delivery.conform.fps.pass',
+  'delivery.conform.fps.fail',
+  'delivery.conform.quality.bitrate.inband', 'delivery.conform.quality.bitrate.above',
+  'delivery.conform.quality.bitrate.below', 'delivery.conform.quality.pass',
+  'delivery.conform.quality.warn', 'delivery.conform.quality.fail',
+  'delivery.conform.quality.unknown',
+  'delivery.conform.container.pass', 'delivery.conform.container.mov',
+  'delivery.conform.container.webm', 'delivery.conform.container.audioonly',
+  'delivery.conform.container.unknown',
+  'delivery.conform.audio.aac', 'delivery.conform.audio.opus',
+  'delivery.conform.audio.mp3', 'delivery.conform.audio.pcm',
+  'delivery.conform.audio.unknown',
+];
+
+test('S113-B: the export-modal platform picker iterates the registry + the apply is explicit + the badge strip rides the chip language', () => {
+  // the engine import rides the house import block (the S109-A exports only)
+  assert.match(appJs, /import \{\r?\n\s*PLATFORM_SPECS, PLATFORM_SPEC_IDS, checkConformance, applySpecToSettings,\r?\n\s*packTargetSpecId\r?\n\} from '\.\/deliveryspecs\.js';/, 'the delivery-spec engine import must exist');
+  // the picker exists + iterates the LIVE registry - NO hard-coded platform list
+  assert.match(appJs, /function renderExpPlatformPicker\(\) \{/);
+  const pickerBody = appJs.slice(appJs.indexOf('function renderExpPlatformPicker'), appJs.indexOf('function updateExpConformance'));
+  assert.match(pickerBody, /for \(const id of PLATFORM_SPEC_IDS\)/, 'the picker iterates PLATFORM_SPEC_IDS');
+  assert.match(pickerBody, /o\.textContent = t\(PLATFORM_SPECS\[id\]\.labelKey\);/, 'the labels ride the registry labelKey via t()');
+  assert.ok(!/'youtube'/.test(pickerBody) && !/'tiktok'/.test(pickerBody) && !/'instagram/.test(pickerBody), 'the picker body carries NO hard-coded platform id');
+  // the picker rebuilds per open (locale-aware) + the wiring rides the export funnel
+  assert.match(appJs, /renderExportTargets\(\);\r?\n\s*setResolutionSelect\(\);[\s\S]{0,400}?renderExpPlatformPicker\(\);/, 'openExportModal rebuilds the picker before the strip renders');
+  assert.match(appJs, /wireLoudTarget\(\);[\s\S]{0,400}?wireDeliverySpecs\(\);/, 'the S113B wiring rides wireExport like the S61-B loudness picker');
+  // the strip recomputes on ANY relevant select change: the platform change
+  // handler recomputes ONLY (the apply stays explicit - NEVER silent), the
+  // resolution/fps/quality handlers ride the strip, the format funnel
+  // (syncExportFormatUI) recomputes on its tail, and the custom W/H inputs
+  // recompute too.
+  assert.match(appJs, /if \(plat\) plat\.addEventListener\('change', \(\) => \{\r?\n\s*dsvPlatformId = plat\.value;\r?\n\s*updateExpConformance\(\);[^\n]*\r?\n\s*\}\);/, 'the platform change recomputes only');
+  const changeSlice = appJs.slice(appJs.indexOf("plat.addEventListener('change'"), appJs.indexOf("apply.addEventListener('click'"));
+  assert.ok(!/deliveryApplySuggestion/.test(changeSlice), 'the change handler never applies (the apply is the click alone)');
+  assert.match(appJs, /if \(apply\) apply\.addEventListener\('click', \(\) => \{ deliveryApplySuggestion\(\); \}\);/, 'the apply button is the explicit click path');
+  assert.equal((appJs.match(/\r?\n\s*updateExpConformance\(\); \/\/ Sprint 113B: the strip rides every relevant select/g) || []).length, 3, 'resolution + fps + quality handlers ride the strip');
+  assert.match(appJs, /updateExportSummary\(\);\r?\n\s*\/\/ Sprint 113B \(task-173\): the conformance badge strip recomputes over the\r?\n\s*\/\/ modal's current settings on every funnel pass \(format change \+ open\)\.\r?\n\s*updateExpConformance\(\);/, 'syncExportFormatUI recomputes the strip on its tail');
+  assert.match(appJs, /for \(const id of \['exp-custom-w', 'exp-custom-h'\]\) \{\r?\n\s*const el = \$\(id\);\r?\n\s*if \(el\) el\.addEventListener\('input', \(\) => \{ updateExpConformance\(\); \}\);/, 'the custom W/H inputs recompute the strip');
+  // the explicit apply: the engine's suggestion lands on the modal's selects
+  // (the engine never mutates - the GUI decides), the fps snaps onto the
+  // select ladder, and the shipped funnel refreshes everything.
+  assert.match(appJs, /function deliveryApplySuggestion\(\) \{/);
+  assert.match(appJs, /const suggested = applySpecToSettings\(\r?\n\s*expDeliverySettings\(\), specId, \{ project: state\.project \}\);/, 'the apply rides applySpecToSettings with the project aspect');
+  assert.match(appJs, /\$\('exp-resolution'\)\.value = suggested\.resolution;/);
+  assert.match(appJs, /\$\('exp-fps'\)\.value = String\(deliverySnapFps\(suggested\.fps\)\);/);
+  assert.match(appJs, /\$\('exp-quality'\)\.value = suggested\.quality;/);
+  assert.match(appJs, /function deliverySnapFps\(fps\) \{[\s\S]{0,600}?Math\.abs\(o - fps\) < Math\.abs\(best - fps\)/, 'the fps snap takes the nearest select option');
+  // the conformance input = the project + the settings as currently selected
+  assert.match(appJs, /function expDeliverySettings\(\) \{[\s\S]{0,400}?const \{ width, height \} = resolutionForExport\(\);/, 'the settings compose the shipped resolution reader');
+  assert.match(appJs, /checkConformance\(\r?\n\s*\{ project: state\.project, settings: expDeliverySettings\(\) \}, specId\);/, 'the strip checks the project + the modal settings');
+  // the badge strip rides the S93-B chip language (.dk-chip + the
+  // HEALTH_CHIP_STYLE inks - mint=pass/warn butter/red=fail), the visible
+  // text is dimension · verdict (color-independent), the tooltip is the
+  // engine's detail translated (t(detailKey, params)).
+  assert.match(appJs, /chip\.className = 'dk-chip dsv-chip';/);
+  assert.match(appJs, /Object\.assign\(chip\.style, HEALTH_CHIP_STYLE\[check\.verdict === 'pass' \? 'ok' : check\.verdict\]\);/);
+  assert.match(appJs, /chip\.title = t\(check\.detailKey, check\.params\);/, 'each chip tooltip rides the engine detail key + params');
+  assert.match(appJs, /chip\.setAttribute\('aria-label', dim \+ ' — ' \+ verdict\);/, 'the chips announce dimension + verdict');
+  assert.match(appJs, /for \(const check of report\.checks\) \{/, 'one chip per engine check (the fixed six-dimension order)');
+  // the surfaces live INSIDE the two existing dialogs (no new modal - the
+  // S19-B focus manager + the Esc sweeps cover them; native select + button
+  // are tab-reachable under the generic focus ring) + the HTML order/labels.
+  const expModalAt = html.indexOf('id="export-modal"');
+  const batchAt = html.indexOf('id="exp-batch"');
+  const platRowAt = html.indexOf('id="exp-platform-row"');
+  const chipsAt = html.indexOf('id="exp-conform-chips"');
+  const applyAt = html.indexOf('id="exp-conform-apply"');
+  const fmtAt = html.indexOf('id="lbl-exp-format"');
+  assert.ok([expModalAt, batchAt, platRowAt, chipsAt, applyAt, fmtAt].every((i) => i > 0), 'the S113B ids must exist');
+  assert.ok(expModalAt < batchAt && batchAt < platRowAt && platRowAt < chipsAt && chipsAt < applyAt && applyAt < fmtAt, 'the picker row + strip ride between the batch checkbox and the Format row inside #export-modal');
+  assert.match(html, /<label id="lbl-exp-platform" for="exp-platform"/, 'the picker label is wired for=');
+  assert.match(html, /<select id="exp-platform"><\/select>/, 'the picker is a native select (options runtime-built)');
+  assert.match(html, /<button id="exp-conform-apply" class="mini pill dsv-apply"/, 'the apply is a native button riding .mini .pill');
+  assert.match(html, /<div id="exp-conform-chips" class="dsv-chips" role="group"/, 'the chip container is a labelled group (the S59-B AT contract)');
+});
+
+test('S113-B: the publish-pack card carries per-target spec selects for mapped targets only + the pack-wide report line (legacy byte-stable)', () => {
+  // the additive extension rides renderPublishPackTargets: the engine's
+  // bridge decides; NULL-MAPPED targets show NO affordance (documented
+  // honesty - no single spec clearly exists, nothing is fabricated).
+  assert.match(appJs, /const mappedSpec = packTargetSpecId\(id\);\r?\n\s*if \(mappedSpec !== null\) \{\r?\n\s*const sel = document\.createElement\('select'\);/, 'the spec select is built for mapped targets only');
+  assert.match(appJs, /sel\.className = 'dsv-spec';/);
+  assert.match(appJs, /sel\.id = 'pp-spec-' \+ id;/);
+  assert.match(appJs, /sel\.setAttribute\('aria-label', t\('publishpack\.spec\.aria', \{ target: dataLabel\('pack', id, 'name', target\.name\) \}\)\);/, 'the select names its target through the pack label');
+  assert.match(appJs, /for \(const pid of PLATFORM_SPEC_IDS\) \{\r?\n\s*const o = document\.createElement\('option'\);\r?\n\s*o\.value = pid;\r?\n\s*o\.textContent = t\(PLATFORM_SPECS\[pid\]\.labelKey\);/, 'the pack select iterates the registry (no hard-coded list)');
+  assert.match(appJs, /sel\.value = PLATFORM_SPEC_IDS\.includes\(held\) \? held : mappedSpec;/, 'the default = the engine mapped spec (the session pick wins when held)');
+  assert.match(appJs, /sel\.addEventListener\('change', \(\) => \{\r?\n\s*ppSpecSelections\.set\(id, sel\.value\);\r?\n\s*ppRenderConformReport\(\);\r?\n\s*\}\);/, 'the pick recomputes the report line ONLY');
+  // the report line: reviewSummary-style counts composed with t(); the
+  // check input mirrors the S31-B queue contract (the target's own geometry
+  // + quality, format mp4 - the queue path pins it - and fpsForExport(),
+  // the fps the job renders at).
+  assert.match(appJs, /function ppRenderConformReport\(\) \{/);
+  assert.match(appJs, /el\.textContent = counts\.checked\r?\n\s*\? t\('publishpack\.conform\.report', \{ pass: counts\.pass, warn: counts\.warn, fail: counts\.fail \}\)\r?\n\s*: t\('publishpack\.conform\.none'\);/, 'the line counts pass/warn/fail (or says so when nothing is checkable)');
+  assert.match(appJs, /format: 'mp4', \/\/ the S31-B queue path pins mp4 for the video jobs/);
+  assert.match(appJs, /fps: fpsForExport\(\) \/\/ the fps the job renders at \(queue-time supply, mirroring S24\)/);
+  assert.match(appJs, /function ppConformRows\(\) \{[\s\S]{0,700}?if \(!target \|\| target\.kind !== 'video'\) continue;/, 'the subs deliverables (no video geometry) are never checked');
+  assert.match(appJs, /if \(!specId \|\| !Object\.prototype\.hasOwnProperty\.call\(PLATFORM_SPECS, specId\)\) continue;/, 'a missing/junk spec degrades to not-checked, never fabricated');
+  // the line recomputes with every plan recompute (toggles + preset chips)
+  assert.match(appJs, /if \(qBtn\) qBtn\.disabled = !plan\.jobs\.length;\r?\n\s*\/\/ Sprint 113B[\s\S]{0,300}?ppRenderConformReport\(\);/, 'ppRecompute rides the report line');
+  // LEGACY BYTE-STABILITY: the S31-B plan/queue path is untouched - the
+  // spec selects feed the report only, the plan never reads them.
+  assert.match(appJs, /function ppCurrentOpts\(\) \{\r?\n\s*return \{\r?\n\s*targets: ppSelectedTargets\(\),\r?\n\s*naming: \{ prefix: \$\('pp-prefix'\)\.value \},\r?\n\s*subtitleProfile: \$\('pp-profile'\)\.value\r?\n\s*\};/, 'ppCurrentOpts keeps the S31-B shape');
+  assert.equal((appJs.match(/publishPackPlan\(state\.project, ppCurrentOpts\(\)\)/g) || []).length, 2, 'the two S31-B plan sites stand (ppRecompute + queuePublishPack)');
+  assert.match(appJs, /enqueueQueueJobs\(specs\); \/\/ Sprint 53B/, 'the queue funnel is untouched');
+  // the HTML: the report line rides under #pp-targets inside #publishpack-modal
+  const ppModalAt = html.indexOf('id="publishpack-modal"');
+  const ppTargetsAt = html.indexOf('id="pp-targets"');
+  const ppConformAt = html.indexOf('id="pp-conform"');
+  const ppSaveAt = html.indexOf('class="pp-save-row"');
+  assert.ok([ppModalAt, ppTargetsAt, ppConformAt, ppSaveAt].every((i) => i > 0), 'the S113B pack ids must exist');
+  assert.ok(ppModalAt < ppTargetsAt && ppTargetsAt < ppConformAt && ppConformAt < ppSaveAt, 'the report line rides between #pp-targets and the save row inside #publishpack-modal');
+  assert.match(html, /<div id="pp-conform" class="dsv-report" aria-live="polite"><\/div>/, 'the report line is a polite live region (the S59-B precedent)');
+});
+
+test('S113-B: the section marker + census discipline + dev-hook placement (the measured span-budget slot) + every older pin stands', () => {
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  // my section marker exists once + rides above the S97B marker (newest on top)
+  assert.equal(appJs.split(s113Marker).length - 1, 1, 'the S113B marker must occur exactly once');
+  const s113Start = appJs.indexOf(s113Marker);
+  const s97Start = appJs.indexOf(s97Marker);
+  assert.ok(s113Start > 0 && s113Start < s97Start, 'the S113B section rides above the S97B section (newest on top)');
+  // the section carries ZERO setClipProp / pushHistory / confirm / prompt
+  // sites (the conformance surface reads; the apply writes the MODAL's
+  // selects - the census bands do not move).
+  const secCode = strip(appJs.slice(s113Start, s97Start));
+  assert.equal((secCode.match(/setClipProp\(/g) || []).length, 0, 'the S113B section carries ZERO setClipProp call sites');
+  assert.equal((secCode.match(/pushHistory\(/g) || []).length, 0, 'the S113B section carries ZERO pushHistory call sites');
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the S113B section carries no confirm() call');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the S113B section carries no prompt() call');
+  // the golden census bands stand unchanged (the S91/S99 re-assert shape)
+  const M82 = '// ---------- Sprint 82B (task-140): Text Presets Browser GUI ----------';
+  const M81 = '// ---------- Sprint 81B (task-139): Text Effects GUI ----------';
+  const M80 = '// ---------- Sprint 80B (task-138): Title Layout & Positioning GUI ----------';
+  const M78 = '// ---------- Sprint 78B (task-136): Text Templates / Lower Thirds Browser GUI ----------';
+  const M79 = '// ---------- Sprint 79B (task-137): Subtitle Styling & Burn-in GUI ----------';
+  const M77 = '// ---------- Sprint 77B (task-132): Kinetic Typography GUI ----------';
+  const s82 = appJs.indexOf(M82);
+  const s81 = appJs.indexOf(M81);
+  const s80 = appJs.indexOf(M80);
+  const s78 = appJs.indexOf(M78);
+  const s79 = appJs.indexOf(M79);
+  const s77 = appJs.indexOf(M77);
+  const s69 = appJs.indexOf('// ---------- Sprint 69B (task-119): Color Scopes GUI ----------');
+  const s71 = appJs.indexOf('// ---------- Sprint 71B (task-124): Shot/Color Matching GUI ----------');
+  assert.ok([s82, s81, s80, s78, s79, s77, s69, s71].every((i) => i > 0), 'every census marker still exists');
+  assert.ok(s113Start < s82, 'the S113B section rides above every census marker');
+  const census = (a, b) => (strip(appJs.slice(a, b)).match(/setClipProp\(/g) || []).length;
+  assert.equal(census(s82, s81), 1, 'S82B -> S81B band = 1 (the S82-B slice pin)');
+  assert.equal(census(s81, s80), 1, 'S81B -> S80B band = 1 (the S81-B pin)');
+  assert.equal(census(s80, s78), 1, 'S80B -> S78B band = 1 (the S80-B pin)');
+  assert.equal(census(s78, s77), 1, 'S78B -> S77B band = 1 (the S78-B pin)');
+  assert.equal(census(s77, s69), 2, 'S77B -> S69B band = 2 (the S77-B pin)');
+  assert.equal(census(s71, appJs.length), 2, 'S71B -> EOF band = 2 (the S71-B pin)');
+  for (const [name, markerStr] of [['S82B', M82], ['S81B', M81], ['S80B', M80], ['S78B', M78], ['S79B', M79], ['S77B', M77]]) {
+    assert.equal(appJs.split(markerStr).length - 1, 1, `the ${name} decorated marker stays unique`);
+  }
+  // the dev hooks: each key rides exactly once, the block rides directly
+  // above the S97B hook comment (the newest-on-top slot - the MEASURED
+  // span-budget judgment: every tly->X pin starts below tlySetLayoutNow and
+  // no pin spans the cs*->S97B region, so the slot keeps every older span
+  // byte-identical; the S93-B/S95-B/S97-B precedent).
+  for (const key of [
+    'getDeliverySession: () => dsvSessionData(),',
+    'deliverySetPlatformNow: (specId) => dsvSetPlatformNow(specId),',
+    'deliveryApplyNow: () => deliveryApplySuggestion(),',
+    'getPackSpecSession: () => ppSpecSessionData(),',
+    'ppSetSpecNow: (targetId, specId) => ppSetSpecNow(targetId, specId),',
+  ]) {
+    assert.equal(appJs.split(key).length - 1, 1, `the hook key must be unique: ${key}`);
+  }
+  assert.match(appJs, /ppSetSpecNow: \(targetId, specId\) => ppSetSpecNow\(targetId, specId\),\r?\n\s*\/\/ Sprint 97B \(task-161\): preset interchange session/, 'the S113B hooks ride directly above the S97B hook block');
+  // my own hook block keeps its measured budget (233 chars measured)
+  assert.match(appJs, /getDeliverySession: \(\) => dsvSessionData\(\),[\s\S]{0,1500}?ppSetSpecNow: \(targetId, specId\) => ppSetSpecNow\(targetId, specId\),/, 'my hook block keeps its span budget');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 113B (task-173): delivery-spec session');
+  const hookEnd = appJs.indexOf('// Sprint 97B (task-161): preset interchange session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the delivery-spec hooks carry no setClipProp');
+  // every older span budget stands UNCHANGED (the measured spans - my block
+  // rides above tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands (measured 2978 of 3000)');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /getLaneSession: \(\) => laneSessionData\(\),[\s\S]{0,1500}?getProxyPolicySession: \(\) => ppxSessionData\(\),/);
+  assert.match(appJs, /getProxyPolicySession: \(\) => ppxSessionData\(\),[\s\S]{0,2000}?getStartupLedger: \(\) => stSessionData\(\),/);
+  assert.match(appJs, /getStartupLedger: \(\) => stSessionData\(\),[\s\S]{0,1000}?getMemorySession: \(\) => memSessionData\(\),/);
+  assert.match(appJs, /scriptSaveNow: \(name\) => scrSaveNow\(name\),\r?\n\s*\/\/ Sprint 93B \(task-159\): MCP catalogue session/, 'the S95-B adjacency stands');
+  assert.match(appJs, /getMcpCatalogSession: \(\) => mcpCatalogSession\(\),\r?\n\s*\/\/ Sprint 80B \(task-138\)/, 'the S93-B adjacency stands');
+  assert.match(appJs, /getScriptSession: \(\) => scrSessionData\(\),[\s\S]{0,1500}?getMcpCatalogSession: \(\) => mcpCatalogSession\(\),/, 'the S95B hook block keeps its span budget');
+  assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'the S97B hook block keeps its span budget');
+  assert.match(appJs, /bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),\r?\n\s*\/\/ Sprint 95B \(task-160\): scripting surface session/, 'the S97B hooks ride directly above the S95B block');
+  assert.match(appJs, /proxyGenerateNow: \(\) => ppxGenerateNow\(\),[\s\S]{0,9000}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /tpDeleteNow: \(id\) => \{[\s\S]{0,2500}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /txeSetEffectsNow: \(patch\) => \{[\s\S]{0,400}?ingestLoudnessMeasure\s*\n\s+\};/);
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+  // the help row registers directly under the presetio row (the S97B precedent)
+  assert.match(appJs, /\[t\('help\.row\.presetio'\), t\('help\.row\.presetio\.keys'\)\],\r?\n\s*\/\/ Sprint 113B[\s\S]{0,400}?\[t\('help\.row\.delivery'\), t\('help\.row\.delivery\.keys'\)\],/, 'the delivery help row rides the phase-12 rows');
+});
+
+test('S113-B: the i18n family resolves in ALL FIVE catalogs (engine vocabulary complete + zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  // the engine's frozen vocabulary: the golden 36 keys + a re-extraction of
+  // the literal delivery.* keys from the READ-ONLY engine source (a registry
+  // or vocabulary change trips the pin loudly).
+  const engineSrc = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'deliveryspecs.js'), 'utf8');
+  const engineLits = new Set([...engineSrc.matchAll(/'(delivery\.[a-z0-9_.]+)'/g)].map((m) => m[1]));
+  assert.equal(engineLits.size, 36, 'the engine source carries exactly the 36 frozen user-facing keys');
+  for (const k of S113_ENGINE_VOCAB) {
+    assert.ok(engineLits.has(k), `the engine source must carry ${k}`);
+  }
+  // the GUI-side literals: every delivery.* key in app.js + index.html and
+  // the new publishpack trio + the help pair (the S97-B scan pattern).
+  const keys = new Set(S113_ENGINE_VOCAB);
+  for (const m of appJs.matchAll(/'(delivery\.[^']+)'/g)) keys.add(m[1]);
+  for (const m of html.matchAll(/data-i18n(?:-title|-aria|-ph)?="(delivery\.[^"]+)"/g)) keys.add(m[1]);
+  for (const m of appJs.matchAll(/'(publishpack\.(?:conform|spec)\.[^']+)'/g)) keys.add(m[1]);
+  for (const m of appJs.matchAll(/'(help\.row\.delivery[^']*)'/g)) keys.add(m[1]);
+  // the dynamic template-key families (the fixed six-dimension + three-
+  // verdict vocabulary - the t(`health.status.${status}`) precedent)
+  for (const dim of ['resolution', 'aspect', 'fps', 'quality', 'container', 'audio']) keys.add('delivery.dim.' + dim);
+  for (const v of ['pass', 'warn', 'fail']) keys.add('delivery.verdict.' + v);
+  assert.equal(keys.size, 55, 'the S113-B family stands at exactly 55 keys');
+  // ALL FIVE catalogs carry every key non-empty (the major-5 lock)
+  const missing = [];
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    for (const k of keys) {
+      if (typeof cat[k] !== 'string' || cat[k] === '') missing.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'S113-B keys missing from the five catalogs');
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint/task tokens (BOTH catalogs - the S87-B..S97-B pattern checks en too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const SQ = String.fromCharCode(34);
+  const DQ = String.fromCharCode(8220);
+  const offenders = [];
+  for (const k of keys) {
+    if (zh[k].includes(SQ)) offenders.push(`straight:${k}`);
+    if (zh[k].includes(DQ)) offenders.push(`curly:${k}`);
+    if (tokenRe.test(zh[k])) offenders.push(`token:${k}`);
+    if (tokenRe.test(en[k])) offenders.push(`en-token:${k}`);
+  }
+  assert.deepEqual(offenders, [], 'S113-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the placeholder integrity over the family (the S102 contract, five-wide)
+  const re = /\{(\w+)\}/g;
+  const drift = [];
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const cat = I18N.CATALOGS[loc];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map((m) => m[1]).sort().join(',');
+      const b = [...String(cat[k]).matchAll(re)].map((m) => m[1]).sort().join(',');
+      if (a !== b) drift.push(`${loc}:${k}`);
+    }
+  }
+  assert.deepEqual(drift, [], 'S113-B placeholder-set drift across the five catalogs');
+  // the coverage bar stands at 100% with the documented expansion
+  const rep = I18N.coverageReport();
+  assert.equal(rep.pct, 100);
+  assert.deepEqual(rep.missing, []);
+  assert.ok(rep.total >= 3680, `the catalog stands at ${rep.total} keys (the S113-B family included)`);
+  // the engine agreement: the registry's labelKeys are the catalog keys
+  for (const id of deliverySpecs.PLATFORM_SPEC_IDS) {
+    const spec = deliverySpecs.PLATFORM_SPECS[id];
+    assert.ok(keys.has(spec.labelKey), `the registry labelKey must be in the family: ${spec.labelKey}`);
+  }
+});
+
+test('S113-B: the .dsv-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 113B');
+  assert.ok(start > 0, 'the S113B CSS block must be appended');
+  assert.ok(start > css.indexOf('/* ---------- Sprint 97B'), 'the S113B block rides at EOF, above nothing');
+  // the collision census (the S47+ convention): .dsv-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.dsv-'), 'the .dsv-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.dsv-strip \{/);
+  assert.match(stripped, /\.dsv-chips \{/);
+  assert.match(stripped, /\.dsv-chip \{/);
+  assert.match(stripped, /\.dsv-apply \{/);
+  assert.match(stripped, /\.dsv-report \{/);
+  assert.match(stripped, /\.dsv-spec \{/);
+  // the other owners' namespaces stay theirs
+  for (const ns of ['.sc-', '.csc-', '.lut-', '.cm-', '.ag-', '.lk-', '.gg-', '.kt-', '.tt-', '.cs-', '.tl-', '.tly-', '.tp-', '.dks-', '.dk-', '.pvc-', '.mem-', '.mh-', '.stu-', '.ppx-', '.lane-', '.mcp-', '.scr-', '.pxio-']) {
+    assert.ok(!stripped.includes(ns), `the S113-B block must not use the ${ns}* namespace`);
+  }
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S113-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S113-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S113-B block adds no keyframes');
+});
+
+test('S113-B: the README feature stack leads with the delivery-spec bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **🎯 Delivery specs (S113-B)**');
+  assert.ok(idx > 0, 'the README must carry the S113-B feature bullet');
+  const pxioIdx = readme.indexOf('- **💼 Preset interchange (S97-B)**');
+  assert.ok(pxioIdx > 0 && idx < pxioIdx, 'the newest bullet rides on top of the feature stack');
+});

@@ -450,7 +450,10 @@ test('S102: each new catalog validates at 100% against en (0 missing, 0 extra, s
   const L = await import('../renderer/js/localedata.js');
   const en = I.CATALOGS.en;
   const enKeys = Object.keys(en);
-  assert.equal(enKeys.length, 3625, 'the en reference catalog stands at 3625 keys');
+  // S113-B (task-173) documented content expansion: the 55-key delivery-spec
+  // family (delivery.* + the publishpack conformance trio + the help pair)
+  // appended to all five catalogs - 3625 -> 3680. Coverage stays 100% x5.
+  assert.equal(enKeys.length, 3680, 'the en reference catalog stands at 3680 keys');
   for (const loc of S102_NEW) {
     const cat = I.CATALOGS[loc];
     assert.ok(cat, `${loc} catalog must exist`);
@@ -543,8 +546,9 @@ test('S102: t() serves the trio, interpolates params, and setLocale accepts the 
 test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN', () => {
   for (const loc of ['en', 'zh-CN', ...S102_NEW]) {
     const r = I.coverageReport(loc);
-    assert.equal(r.total, 3625, `${loc}: total must count the en catalog`);
-    assert.equal(r.translated, 3625, `${loc}: every en key must carry a non-empty ${loc} value`);
+    // S113-B refresh: 3625 -> 3680 (the documented 55-key delivery family)
+    assert.equal(r.total, 3680, `${loc}: total must count the en catalog`);
+    assert.equal(r.translated, 3680, `${loc}: every en key must carry a non-empty ${loc} value`);
     assert.equal(r.pct, 100, `${loc}: coverage must be 100%`);
     assert.deepEqual([...r.missing], [], `${loc}: 0 missing`);
   }
@@ -555,7 +559,7 @@ test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN',
   // an unknown locale audits as an empty catalog - never a crash
   const rx = I.coverageReport('klingon');
   assert.equal(rx.translated, 0);
-  assert.equal(rx.missing.length, 3625);
+  assert.equal(rx.missing.length, 3680); // S113-B refresh: the 55-key delivery family
 });
 
 test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-regression)', async () => {
@@ -563,26 +567,34 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   // output). BASELINE NOTE: pinned at the S102 assembly, then re-baselined
   // ONCE for the tour.locale copy pass (the "Two languages" -> "Five
   // languages" major-5 wording update - 2 values per catalog; keys and key
-  // order untouched, the key-order hashes below are unchanged). Any drift
-  // in the two legacy catalogs beyond that documented pass is a regression,
-  // not an improvement. NOTE: the catalogs are read from a
-  // FRESH module instance (cache-busting query) - earlier tests in this
-  // file mutate catalog key ORDER in place (delete + restore moves a key
-  // to the end), which would perturb JSON.stringify order without any
+  // order untouched, the key-order hashes below are unchanged), then
+  // RE-BASELINED for the S113-B (task-173) documented content expansion -
+  // the 55-key delivery-spec family (delivery.* platform labels + dimension
+  // labels + verdict words + the 28 conformance detail keys + the
+  // publishpack conformance trio + the help pair) appended to ALL FIVE
+  // catalogs in one identical key order (3625 -> 3680 keys; coverage stays
+  // 100% x5 - the S102 contract tools validate it in the tests above). The
+  // appended family moves BOTH content hashes AND the key-order hashes (new
+  // keys ride at the end of every catalog); the anti-regression stance is
+  // unchanged - any drift in the two legacy catalogs beyond the documented
+  // passes is a regression, not an improvement. NOTE: the catalogs are read
+  // from a FRESH module instance (cache-busting query) - earlier tests in
+  // this file mutate catalog key ORDER in place (delete + restore moves a
+  // key to the end), which would perturb JSON.stringify order without any
   // real content drift.
   const { default: crypto } = await import('node:crypto');
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    '8d7c8bcafe69bb20ca6d375055f10ab5c7f67f645e4b21a50e858dec32387c5c',
-    'the en catalog must match the S102 baseline');
+    '5f0add4ca04117397a6244df4ca8ab81a1c23fa59505e4c62619dcef1377d01b',
+    'the en catalog must match the S113-B re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
-    '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
-    'the en key order must be untouched by S102');
+    'b8c7e6731069f204b115a9c15e6378dd9c672c87182e812a05e086eebbf24f2f',
+    'the en key order must match the S113-B re-baseline (the appended family rides at the end)');
   assert.equal(h(fresh.CATALOGS['zh-CN']),
-    '43c1277177198d2d63e284418db93ad5dcca72604a22481f5855e5a224d5e738',
-    'the zh-CN catalog must match the S102 baseline');
+    '38f4516509daa20ad7c1527c8d4ae58288dd7f9a2c6057cb8b2b5608cd088e3b',
+    'the zh-CN catalog must match the S113-B re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
-    '1d88137b9dc0c6854fea67168a62a4b10b29205140735931ee4d986c271a3302',
-    'the zh-CN key order must be untouched by S102');
+    'b8c7e6731069f204b115a9c15e6378dd9c672c87182e812a05e086eebbf24f2f',
+    'the zh-CN key order must match the S113-B re-baseline (the appended family rides at the end)');
 });

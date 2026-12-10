@@ -369,6 +369,14 @@ import {
   packCustomPresetNormalize, packVideoQueueSettings, packBurnInQueueSettings,
   packBatchPaths
 } from './publishpack.js';
+// Sprint 113B (task-173): the S109-A delivery-spec engine (commit ea2daee -
+// the PLATFORM_SPECS registry + checkConformance + applySpecToSettings + the
+// packTargetSpecId bridge; research N63). The engine is pure; the GUI half
+// lives in the delivery-spec section below.
+import {
+  PLATFORM_SPECS, PLATFORM_SPEC_IDS, checkConformance, applySpecToSettings,
+  packTargetSpecId
+} from './deliveryspecs.js';
 // Sprint 37B (task-76): the S37-A Spoken-Word Footage Search engine (commit
 // 9f15904 - buildSearchIndex / querySearch / suggestBrollFromQuery; research
 // signal N22). Pure ESM (imports wordtiming.js + util.js + mediaorg.js only),
@@ -4615,6 +4623,9 @@ function syncExportFormatUI() {
     out.dataset.path = fixed;
   }
   updateExportSummary();
+  // Sprint 113B (task-173): the conformance badge strip recomputes over the
+  // modal's current settings on every funnel pass (format change + open).
+  updateExpConformance();
 }
 
 function setResolutionSelect() {
@@ -4900,6 +4911,10 @@ function openExportModal(fromStudio = false) {
   if (fromStudio) switchTab('project');
   renderExportTargets();
   setResolutionSelect();
+  // Sprint 113B (task-173): the delivery-spec platform picker rebuilds its
+  // registry options (locale-aware) before the strip renders through
+  // syncExportFormatUI's tail.
+  renderExpPlatformPicker();
   $('exp-loudnorm').checked = !!(state.project.mix && state.project.mix.loudnorm);
   // Sprint 61B (task-107): re-sync the loudness target picker (chips +
   // summary + the armed-target line in the export summary).
@@ -5958,9 +5973,16 @@ function wireExport() {
   $('exp-resolution').addEventListener('change', () => {
     $('exp-custom-row').classList.toggle('hidden', $('exp-resolution').value !== 'custom');
     updateExportSummary();
+    updateExpConformance(); // Sprint 113B: the strip rides every relevant select
   });
-  $('exp-fps').addEventListener('change', updateExportSummary);
-  $('exp-quality').addEventListener('change', updateExportSummary);
+  $('exp-fps').addEventListener('change', () => {
+    updateExportSummary();
+    updateExpConformance(); // Sprint 113B: the strip rides every relevant select
+  });
+  $('exp-quality').addEventListener('change', () => {
+    updateExportSummary();
+    updateExpConformance(); // Sprint 113B: the strip rides every relevant select
+  });
   // Sprint 15B: encoder change refilters the preset ladder + parity note.
   $('exp-encoder').addEventListener('change', () => {
     refreshEncoderPresetUI();
@@ -6029,6 +6051,10 @@ function wireExport() {
   // Sprint 61B (task-107): the loudness target picker rides the export
   // funnel (chips + custom LUFS/TP inputs + master/measure buttons).
   wireLoudTarget();
+  // Sprint 113B (task-173): the delivery-spec picker + badge strip + the
+  // explicit apply ride the same funnel (plus the pack report's locale
+  // re-render - one subscriber covers both S113B surfaces).
+  wireDeliverySpecs();
 }
 
 // ---------- save frame / thumbnail ----------
@@ -16048,6 +16074,39 @@ function renderPublishPackTargets() {
       const span = document.createElement('span');
       span.textContent = dataLabel('pack', id, 'name', target.name);
       lab.append(box, span);
+      // Sprint 113B (task-173): the per-target spec affordance - ADDITIVE.
+      // Only targets whose packTargetSpecId is non-null (the engine's bridge:
+      // vertical1080 -> instagram_feed today; the mapping table lives in the
+      // engine) carry a small spec select; NULL-MAPPED targets show NO
+      // affordance (documented honesty - no single spec clearly exists for
+      // them, so nothing is fabricated). The select's default = the mapped
+      // spec; the session holds the pick (ppSpecSelections); changing it
+      // recomputes the pack report line ONLY - the plan/queue path never
+      // reads it (the S31-B legacy byte-stability). The select rides INSIDE
+      // the row label but is interactive content - the label's activation
+      // never forwards to it (the HTML contract), so the checkbox stays
+      // click-clean.
+      const mappedSpec = packTargetSpecId(id);
+      if (mappedSpec !== null) {
+        const sel = document.createElement('select');
+        sel.className = 'dsv-spec';
+        sel.id = 'pp-spec-' + id;
+        sel.setAttribute('aria-label', t('publishpack.spec.aria', { target: dataLabel('pack', id, 'name', target.name) }));
+        for (const pid of PLATFORM_SPEC_IDS) {
+          const o = document.createElement('option');
+          o.value = pid;
+          o.textContent = t(PLATFORM_SPECS[pid].labelKey);
+          sel.appendChild(o);
+        }
+        const held = ppSpecSelections.get(id);
+        sel.value = PLATFORM_SPEC_IDS.includes(held) ? held : mappedSpec;
+        ppSpecSelections.set(id, sel.value);
+        sel.addEventListener('change', () => {
+          ppSpecSelections.set(id, sel.value);
+          ppRenderConformReport();
+        });
+        lab.appendChild(sel);
+      }
       wrap.appendChild(lab);
     }
     host.appendChild(wrap);
@@ -16112,6 +16171,10 @@ function ppRecompute() {
   if (outEl) outEl.textContent = ppOutputHint();
   const qBtn = $('pp-queue');
   if (qBtn) qBtn.disabled = !plan.jobs.length;
+  // Sprint 113B (task-173): the pack-wide conformance report line recomputes
+  // with every plan recompute (target toggles + preset chips + spec picks -
+  // the spec selects' own change handler rides ppRenderConformReport too).
+  ppRenderConformReport();
   // Manual toggles may have matched or left a preset: re-derive the chip.
   ppPresetId = ppMatchPresetId();
   renderPublishPackPresets();
@@ -17525,6 +17588,8 @@ function openHelp() {
       [t('help.row.scripting'), t('help.row.scripting.keys')],
       // Sprint 97B (task-161): Preset import/export GUI (the 💼 interchange card under the 📜 scripting card - the six library surfaces' Export/Import rows + the bundle manager with preview-before-landing + the LUT/looks .cube export; the THIRD GUI of phase 12)
       [t('help.row.presetio'), t('help.row.presetio.keys')],
+      // Sprint 113B (task-173): Delivery-Spec GUI (the export dialog's platform picker + conformance badge strip with the explicit apply + the publish pack's per-target spec selects)
+      [t('help.row.delivery'), t('help.row.delivery.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22850,6 +22915,301 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 113B (task-173): Delivery-Spec GUI (export-modal platform picker + conformance badge strip + publish-pack spec selects) ----------
+// The GUI half of Sprint 109 (phase 14 "Review & Delivery", research N63:
+// per-platform delivery specs are stable, documented and buyer-critical, but
+// nothing checked the project/export settings against a platform's spec
+// before the creator burned render time) on the S109-A delivery-spec engine
+// (renderer/js/deliveryspecs.js, commit ea2daee, READ-ONLY this sprint - the
+// engine is the DATA registry + the honest pure checker; the GUI composes
+// with the engine). This rides ABOVE the S97B section (newest on top).
+//
+// THE SECTION'S JOB (deliverables 1-3 of the task)
+//   1. EXPORT-MODAL PLATFORM PICKER ROW: a spec select whose options are
+//      built at runtime from PLATFORM_SPEC_IDS (the registry - NO hard-coded
+//      platform list), labels through the registry's own labelKey via t().
+//      On change it recomputes checkConformance for the CURRENT modal
+//      settings (the project + the selects as they stand - resolutionForExport
+//      / fpsForExport are the shipped resolution/fps readers) and renders the
+//      CONFORMANCE BADGE STRIP: one chip per dimension (the fixed six-order
+//      resolution/aspect/fps/quality/container/audio) riding the S93-B chip
+//      language (.dk-chip base + the HEALTH_CHIP_STYLE inks - mint=pass,
+//      butter=warn, red=fail; the S51-audited status tokens, NO new colors),
+//      each chip's title tooltip = t(detailKey, params) - the engine's own
+//      detail keys, translated at render (the engine never carries
+//      user-facing text - its header's I18N discipline). The strip recomputes
+//      on ANY relevant select change (platform/format/resolution/fps/quality
+//      + the custom W/H inputs).
+//   2. THE EXPLICIT APPLY: ✨ Apply suggestion runs applySpecToSettings (the
+//      engine's suggested shape - width/height/fps/quality/resolution) and
+//      sets the modal's resolution/fps/quality selects + the custom W/H
+//      inputs. NEVER SILENT: the engine returns a suggestion object and the
+//      GUI decides; only the button click (or the ?dev=1 parity hook, which
+//      IS the click's function) writes the selects. The fps snaps onto the
+//      select's 24/25/30/60 ladder (the engine clamps numerically into the
+//      platform range; the GUI takes the NEAREST option, option order breaks
+//      exact ties - the engine header's documented seam).
+//   3. PUBLISH-PACK PER-TARGET SPEC AFFORDANCE: renderPublishPackTargets
+//      gains, ADDITIVELY, a small spec select on every target whose
+//      packTargetSpecId is non-null (the engine's bridge: vertical1080 ->
+//      instagram_feed today; the mapping table lives in the engine), default
+//      = the mapped spec, session-held in ppSpecSelections. NULL-MAPPED
+//      targets show NO affordance (documented honesty - vertical916 names
+//      THREE platforms, the masters are platform-agnostic, the subs
+//      deliverables carry no video geometry: no single spec clearly exists,
+//      so nothing is fabricated). The pack-wide report line (#pp-conform)
+//      counts the spec-carrying targets' verdicts (reviewSummary-style
+//      counts composed with t()): "N conform · M warn · K fail" - the check
+//      input mirrors the S31-B queue contract exactly (the target's own
+//      geometry + quality, format 'mp4' - queuePublishPack pins it - and
+//      fpsForExport(), the fps the job renders at, the queue-time supply).
+//      Legacy pack behavior is byte-stable: publishPackPlan/ppCurrentOpts/
+//      queuePublishPack are UNTOUCHED (the spec selects feed the report only;
+//      the plan and the queue path never read them).
+//
+// CENSUS DISCIPLINE: this section writes NO clips - ZERO setClipProp and
+// zero pushHistory call sites (the conformance surface reads the project +
+// the modal selects; the apply writes the MODAL's selects, never the
+// project). The ?dev=1 hooks getDeliverySession / deliverySetPlatformNow /
+// deliveryApplyNow / getPackSpecSession / ppSetSpecNow ride ABOVE the S97B
+// hook block; their slot is the MEASURED span-budget judgment (the S89-B/
+// S90-B/S93-B/S95-B/S97-B precedent - every tly->X pin starts below
+// tlySetLayoutNow and no pin spans the cs*->S97B region, so the
+// newest-on-top slot keeps every older span byte-identical).
+
+// ---------- session state ----------
+let dsvPlatformId = PLATFORM_SPEC_IDS[0]; // the export-modal picker's selection (session-local; the registry order's first id - no persistence, the S61-B loudness-target precedent)
+let dsvLastReport = null;                 // the last checkConformance result (the dev-hook readout)
+let ppSpecSelections = new Map();         // targetId -> specId (session; the per-target spec selects' state; default = the engine's mapped spec)
+
+// The conformance input: the project + the settings AS CURRENTLY SELECTED in
+// the modal. resolutionForExport/fpsForExport are the shipped readers (the
+// custom W/H + 'source' fps rules live there); quality/format ride the
+// selects verbatim. The engine takes it from here (junk-tolerant, pure,
+// never mutates).
+function expDeliverySettings() {
+  const { width, height } = resolutionForExport();
+  return {
+    width, height,
+    fps: fpsForExport(),
+    quality: $('exp-quality').value,
+    format: $('exp-format').value
+  };
+}
+
+// The picker's option set = the frozen registry ids in order; the labels ride
+// the registry's own labelKey (the engine DATA names the catalog key - the
+// GUI translates, never re-mirrors). Rebuilt per open + per locale change
+// (the select is native; the options are runtime-built like the loudness
+// chips / the encoder selects).
+function renderExpPlatformPicker() {
+  const sel = $('exp-platform');
+  if (!sel) return;
+  const prev = sel.value || dsvPlatformId;
+  sel.innerHTML = '';
+  for (const id of PLATFORM_SPEC_IDS) {
+    const o = document.createElement('option');
+    o.value = id;
+    o.textContent = t(PLATFORM_SPECS[id].labelKey);
+    sel.appendChild(o);
+  }
+  sel.value = PLATFORM_SPEC_IDS.includes(prev) ? prev : dsvPlatformId;
+  dsvPlatformId = sel.value;
+}
+
+// The badge strip: one chip per dimension, in the engine's fixed check order.
+// The verdict rides the S93-B chip language (the HEALTH_CHIP_STYLE inks -
+// pass maps to the ok mint); the visible text is the dimension label · the
+// verdict word (color-independent, the S51 stance); the title tooltip is the
+// engine's detail translated - t(check.detailKey, check.params) (the engine
+// never carries user-facing text). The dynamic dim/verdict keys ride the
+// fixed six-dimension / three-verdict vocabulary (the engine's contract; the
+// t(`health.status.${status}`) template-key precedent).
+function updateExpConformance() {
+  const host = $('exp-conform-chips');
+  if (!host) return;
+  const specId = $('exp-platform') ? $('exp-platform').value : dsvPlatformId;
+  dsvPlatformId = specId;
+  const report = checkConformance(
+    { project: state.project, settings: expDeliverySettings() }, specId);
+  dsvLastReport = report;
+  host.innerHTML = '';
+  for (const check of report.checks) {
+    const chip = document.createElement('span');
+    chip.className = 'dk-chip dsv-chip';
+    // pass -> the ok mint (the HEALTH_CHIP_STYLE vocabulary is ok/warn/fail)
+    Object.assign(chip.style, HEALTH_CHIP_STYLE[check.verdict === 'pass' ? 'ok' : check.verdict]);
+    const dim = t(`delivery.dim.${check.dimension}`);
+    const verdict = t(`delivery.verdict.${check.verdict}`);
+    chip.textContent = dim + ' · ' + verdict;
+    chip.title = t(check.detailKey, check.params);
+    chip.setAttribute('aria-label', dim + ' — ' + verdict);
+    host.appendChild(chip);
+  }
+}
+
+// The fps snap: the engine clamps numerically into the platform range (the
+// mission contract); the select's options are the fixed 24/25/30/60 ladder -
+// the GUI takes the NEAREST option (the engine header's documented seam),
+// option order breaks exact ties.
+function deliverySnapFps(fps) {
+  const sel = $('exp-fps');
+  if (!sel) return fps;
+  const opts = [...sel.options].map(o => parseFloat(o.value)).filter(Number.isFinite);
+  if (!opts.length) return fps;
+  if (opts.includes(fps)) return fps;
+  let best = opts[0];
+  for (const o of opts) {
+    if (Math.abs(o - fps) < Math.abs(best - fps)) best = o;
+  }
+  return best;
+}
+
+// ✨ Apply suggestion (the ONLY path that writes the modal's selects from the
+// engine's suggestion - never silent): applySpecToSettings returns a NEW
+// suggested-settings object (the engine never mutates the input); the GUI
+// lands it on the resolution/fps/quality selects + the custom W/H inputs
+// (when the tier is off-list the engine's 'custom' rides), then the shipped
+// syncExportFormatUI funnel refreshes the summary (and the strip, which
+// rides its tail).
+function deliveryApplySuggestion() {
+  const specId = $('exp-platform') ? $('exp-platform').value : dsvPlatformId;
+  const suggested = applySpecToSettings(
+    expDeliverySettings(), specId, { project: state.project });
+  if (!suggested) return false;
+  $('exp-resolution').value = suggested.resolution;
+  if (suggested.resolution === 'custom') {
+    $('exp-custom-w').value = suggested.width;
+    $('exp-custom-h').value = suggested.height;
+  }
+  $('exp-fps').value = String(deliverySnapFps(suggested.fps));
+  $('exp-quality').value = suggested.quality;
+  syncExportFormatUI(); // the shipped funnel: custom-row visibility + summary + strip
+  toast(t('delivery.applied', { platform: t(PLATFORM_SPECS[specId].labelKey) }), 'good');
+  return true;
+}
+
+// The S113B wiring rides the export funnel (wireExport) like the S61-B
+// loudness picker: the platform select + the explicit apply button + the
+// custom W/H inputs (the strip recomputes over them too) + the locale-change
+// re-render (picker labels + strip + the pack surfaces).
+function wireDeliverySpecs() {
+  const plat = $('exp-platform');
+  if (plat) plat.addEventListener('change', () => {
+    dsvPlatformId = plat.value;
+    updateExpConformance(); // recompute ONLY - the apply stays explicit
+  });
+  const apply = $('exp-conform-apply');
+  if (apply) apply.addEventListener('click', () => { deliveryApplySuggestion(); });
+  for (const id of ['exp-custom-w', 'exp-custom-h']) {
+    const el = $(id);
+    if (el) el.addEventListener('input', () => { updateExpConformance(); });
+  }
+  onLocaleChange(() => {
+    renderExpPlatformPicker();
+    updateExpConformance();
+    // the pack surfaces re-render only once a dialog session exists
+    // (ppSelected is null until the first open - the S31-B lifecycle).
+    if (ppSelected) {
+      renderPublishPackTargets();
+      ppRenderConformReport();
+    }
+  });
+}
+
+// ---------- the publish-pack conformance surface (additive on S31-B) ----------
+// The pack-wide report line's rows: the SELECTED targets that carry a spec
+// (the mapped default or the session pick) AND carry video geometry (the
+// subs deliverables have none - never checked). Null-mapped targets are
+// NEVER checked (no spec exists - documented honesty); a junk pick degrades
+// to "not checked", never to a fabricated verdict.
+function ppConformRows() {
+  const rows = [];
+  if (!ppSelected) return rows; // the dialog was never opened: nothing selected, nothing checked
+  for (const id of ppSelectedTargets()) {
+    const target = PACK_TARGETS[id];
+    if (!target || target.kind !== 'video') continue;
+    const specId = ppSpecSelections.get(id) || packTargetSpecId(id);
+    if (!specId || !Object.prototype.hasOwnProperty.call(PLATFORM_SPECS, specId)) continue;
+    rows.push({ id, target, specId });
+  }
+  return rows;
+}
+
+// reviewSummary-style counts over the checked rows (the S110-A summary's
+// shape - total verdict buckets; composed with t() at render).
+function ppConformCounts() {
+  const counts = { pass: 0, warn: 0, fail: 0, checked: 0 };
+  for (const { target, specId } of ppConformRows()) {
+    const report = checkConformance({
+      project: state.project,
+      settings: {
+        width: target.width, height: target.height,
+        quality: target.quality || 'high',
+        format: 'mp4', // the S31-B queue path pins mp4 for the video jobs
+        fps: fpsForExport() // the fps the job renders at (queue-time supply, mirroring S24)
+      }
+    }, specId);
+    counts.checked++;
+    if (report.verdict === 'pass') counts.pass++;
+    else if (report.verdict === 'warn') counts.warn++;
+    else counts.fail++;
+  }
+  return counts;
+}
+
+function ppRenderConformReport() {
+  const el = $('pp-conform');
+  if (!el) return;
+  const counts = ppConformCounts();
+  el.textContent = counts.checked
+    ? t('publishpack.conform.report', { pass: counts.pass, warn: counts.warn, fail: counts.fail })
+    : t('publishpack.conform.none');
+}
+
+// ---------- the ?dev=1 session readouts (automation parity) ----------
+function dsvSessionData() {
+  const r = dsvLastReport;
+  return {
+    platform: dsvPlatformId,
+    platformIds: PLATFORM_SPEC_IDS.slice(),
+    settings: expDeliverySettings(),
+    report: r ? {
+      specId: r.specId, verdict: r.verdict,
+      checks: r.checks.map((c) => ({ dimension: c.dimension, verdict: c.verdict, detailKey: c.detailKey })),
+      warnings: r.warnings.slice()
+    } : null
+  };
+}
+
+function dsvSetPlatformNow(specId) {
+  if (typeof specId !== 'string' || !PLATFORM_SPEC_IDS.includes(specId)) return false;
+  dsvPlatformId = specId;
+  const sel = $('exp-platform');
+  if (sel) sel.value = specId;
+  updateExpConformance();
+  return true;
+}
+
+function ppSpecSessionData() {
+  return {
+    specs: Object.fromEntries(ppSpecSelections),
+    mapped: Object.fromEntries(PACK_TARGET_IDS.map((id) => [id, packTargetSpecId(id)])),
+    selected: ppSelected ? ppSelectedTargets() : [],
+    counts: ppConformCounts()
+  };
+}
+
+function ppSetSpecNow(targetId, specId) {
+  if (typeof targetId !== 'string' || !Object.prototype.hasOwnProperty.call(PACK_TARGETS, targetId)) return false;
+  if (typeof specId !== 'string' || !PLATFORM_SPEC_IDS.includes(specId)) return false;
+  ppSpecSelections.set(targetId, specId);
+  const sel = $('pp-spec-' + targetId);
+  if (sel) sel.value = specId;
+  ppRenderConformReport();
+  return true;
 }
 
 // ---------- Sprint 97B (task-161): Preset import/export GUI (per-library surfaces + the bundle manager) ----------
@@ -34530,6 +34890,23 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 113B (task-173): delivery-spec session - the export-modal
+      // picker's selection + the last conformance report + the pack spec
+      // selections/counts for automation parity. Rides ABOVE
+      // ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands) and
+      // ABOVE the S97B hook block: the newest-on-top slot (the MEASURED
+      // span-budget judgment - every tly->X pin starts below tlySetLayoutNow
+      // and no pin spans the cs*->S97B region, so this slot keeps every
+      // older span byte-identical; the S93-B/S95-B/S97-B precedent). The
+      // hook lines carry no setClipProp. deliveryApplyNow is the explicit
+      // apply (the button's own entry point - automation rides the click's
+      // function, never a silent path); ppSetSpecNow validates against the
+      // registry + the pack target table (junk refused, never stored).
+      getDeliverySession: () => dsvSessionData(),
+      deliverySetPlatformNow: (specId) => dsvSetPlatformNow(specId),
+      deliveryApplyNow: () => deliveryApplySuggestion(),
+      getPackSpecSession: () => ppSpecSessionData(),
+      ppSetSpecNow: (targetId, specId) => ppSetSpecNow(targetId, specId),
       // Sprint 97B (task-161): preset interchange session - the manager state
       // (the engine picker + the creator label + the library counts) + the
       // last export/import reports for automation parity. Rides ABOVE

@@ -4701,3 +4701,26 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .locale-menu-item.active { background: var(--blush-50); border-color: var(--blush-300); font-weight: 700; }
 .locale-menu-label { font-weight: 700; }
 .locale-menu-name { font-size: 11px; color: var(--nc-text-muted); }
+
+/* ---------- Sprint 113B (task-173): delivery-spec GUI (.dsv-* namespace) ----------
+   The conformance chips ride the .dk-chip base + the HEALTH_CHIP_STYLE inks
+   (set inline in app.js - the S51-audited status tokens, NO new colors here);
+   this block only lays out the strip + the apply button + the pack report
+   line + the pack spec selects. Token-only, motion-free (the reduced-motion
+   roster stands; the S93-B/S95-B/S97-B block conventions). */
+.dsv-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin: 2px 0 10px;
+}
+.dsv-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.dsv-chip { cursor: default; }
+.dsv-apply { margin-left: auto; }
+.dsv-report {
+  margin: 8px 0 2px; font-size: 11px; color: var(--nc-text-soft);
+  font-variant-numeric: tabular-nums;
+}
+.dsv-spec {
+  margin-left: auto; height: 22px; font-size: 10.5px; font-weight: 700;
+  border: 1.5px solid var(--nc-border); border-radius: var(--r-sm);
+  background: var(--nc-surface); color: var(--nc-text);
+}

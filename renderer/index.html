@@ -2259,6 +2259,25 @@
         <div class="export-targets-head" data-i18n="export.targets.head">Where is it going?</div>
         <div id="exp-targets" class="export-targets"></div>
         <label class="chk"><input type="checkbox" id="exp-batch"> <span data-i18n="export.batch">Also export the other checked sizes</span></label>
+        <!-- Sprint 113B (task-173): Delivery-Spec GUI (research N63) on top of
+             the S109-A engine (renderer/js/deliveryspecs.js - READ-ONLY:
+             PLATFORM_SPECS registry + checkConformance + applySpecToSettings +
+             packTargetSpecId). The platform picker's options are runtime-built
+             from the registry (renderExpPlatformPicker - NO hard-coded list);
+             the conformance badge strip's chips are runtime-built too
+             (updateExpConformance - one .dk-chip per dimension riding the
+             S93-B chip language, title tooltips = the engine's detailKeys via
+             t()). The conformance input = the project + the settings as
+             currently selected in this modal; ✨ Apply suggestion is EXPLICIT
+             (applySpecToSettings only lands on the selects when the user
+             clicks - never silent). -->
+        <div class="prop-row" id="exp-platform-row"><label id="lbl-exp-platform" for="exp-platform" data-i18n="delivery.platform.label">Delivery platform</label>
+          <select id="exp-platform"></select>
+        </div>
+        <div id="exp-conform" class="dsv-strip">
+          <div id="exp-conform-chips" class="dsv-chips" role="group" data-i18n-aria="delivery.conform.aria" aria-label="Delivery conformance checks for the selected platform"></div>
+          <button id="exp-conform-apply" class="mini pill dsv-apply" data-i18n="delivery.apply" data-i18n-title="delivery.apply.title" title="Set the resolution, frame rate and quality selects above to the suggested platform shape — nothing changes until you click">✨ Apply suggestion</button>
+        </div>
         <div class="prop-row"><label id="lbl-exp-format" for="exp-format" data-i18n="export.format">Format</label>
           <select id="exp-format">
             <option value="mp4" selected data-i18n="export.fmt.mp4">MP4 (H.264 / AAC)</option>
@@ -2883,8 +2902,17 @@
         <div id="pp-preset-note" class="sh-fit-note" aria-live="polite"></div>
         <div class="export-targets-head" data-i18n="publishpack.targets.label">Targets</div>
         <!-- Checkbox groups are JS-built (renderPublishPackTargets) from the
-             engine's packTargetGroups() buckets: masters / verticals / subs. -->
+             engine's packTargetGroups() buckets: masters / verticals / subs.
+             Sprint 113B (task-173): targets whose packTargetSpecId is non-null
+             ALSO carry a small runtime-built spec select (default = the
+             mapped spec); null-mapped targets show NO affordance (documented
+             honesty). -->
         <div id="pp-targets"></div>
+        <!-- Sprint 113B (task-173): the pack-wide delivery conformance report
+             line (ppRenderConformReport). t()-at-render dynamic text, so it
+             carries NO data-i18n attribute (the S54-B macro-state precedent)
+             and it announces (aria-live - the S59-B a11y precedent). -->
+        <div id="pp-conform" class="dsv-report" aria-live="polite"></div>
         <div class="pp-save-row">
           <input type="text" id="pp-preset-name" maxlength="40" data-i18n-ph="publishpack.preset.name.ph" data-i18n-aria="publishpack.preset.name.aria" aria-label="Custom preset name" placeholder="preset name">
           <button id="pp-savepreset" class="mini pill" data-i18n="publishpack.preset.save">💾 Save selection</button>
