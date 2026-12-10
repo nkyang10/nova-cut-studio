@@ -4818,3 +4818,56 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .gal-picker-list { display: flex; flex-direction: column; gap: 7px; }
 .gal-picker-item { width: 100%; }
 
+/* ---------- Sprint 120B (task-181): Onboarding GUI (first-run checklist panel + tip rotation) ----------
+   The checklist strip rides the house chrome: the two-state step chips ride
+   the S112-B/S115 chip language (done = the S51 success ink on --mint-100,
+   todo = the neutral pill on --nc-surface - the EXACT ink pairs the S115
+   contrast audit pinned: ok-on-mint-100 + muted-on-white), the progress
+   pill rides the .rvw-progress geometry + the soft-on-blush-100 pair + the
+   .rvw-progress-done tint, the goal heads ride the .arc-head muted
+   uppercase family, the next-line rides the soft text tier, and the
+   dismiss ✕ rides the .mini family (NOT .mini.close - that class is
+   absolutely positioned for modal headers). The strip ground is
+   --nc-panel (96% white - the panel family the toolbar/timeline ride; the
+   muted tier on it is the S46-audited certification). The .ob-target
+   outline is the STEP_TARGETS surface highlight (token accent, no motion,
+   no layout shift - outline never affects geometry). Token-only colors
+   (the S51 stance - ZERO new colors), motion-free (the reduced-motion
+   roster stands; the S93-B/S95-B/S97-B/S112-B/S113-B/S114-B/S119-B block
+   conventions). */
+.ob-panel {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 8px 12px;
+  background: var(--nc-panel);
+  border: 1px solid var(--nc-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow);
+  flex-shrink: 0;
+}
+.ob-head { display: flex; align-items: center; gap: 8px; }
+.ob-title { font-family: 'Fredoka', 'Nunito', sans-serif; font-size: 12.5px; font-weight: 600; color: var(--nc-text); }
+.ob-head .mini { margin-left: auto; }
+.ob-progress {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  background: var(--blush-100); border-radius: var(--r-pill);
+  padding: 2px 8px;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.ob-progress-done { color: var(--nc-status-ok); background: var(--mint-100); }
+.ob-steps { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ob-goal { display: inline-flex; align-items: center; gap: 5px; }
+.ob-goal-head { font-size: 9.5px; font-weight: 800; color: var(--nc-text-muted); text-transform: uppercase; letter-spacing: 0.4px; }
+.ob-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; font-weight: 700; border-radius: var(--r-pill);
+  padding: 2px 8px; white-space: nowrap;
+  color: var(--nc-text-muted); background: var(--nc-surface);
+  border: 1px solid var(--nc-border);
+}
+.ob-chip-done { color: var(--nc-status-ok); background: var(--mint-100); border-color: var(--mint-100); }
+.ob-mark { font-weight: 800; }
+.ob-next { font-size: 10.5px; color: var(--nc-text-soft); line-height: 1.45; }
+.ob-next b { color: var(--nc-text); }
+.ob-next-hint { color: var(--nc-text-muted); }
+.ob-target { outline: 2px solid var(--nc-accent); outline-offset: 2px; }
+

@@ -13490,8 +13490,10 @@ test('S115: the phase-14 es/pt-BR/hi families ride the S102 glossary discipline 
   // S119-B count refresh: 3756 -> 3823 (the documented 67-key sample-gallery
   // family; the round-11 pass ITSELF still moved VALUES only - this catalog-
   // total pin moves under the authorized count-refresh protocol, exactly as
-  // tests/i18n.test.mjs + tests/localedata.test.mjs do)
-  assert.equal(I18N.coverageReport().total, 3823, 'the catalog stands at 3823 keys (the round-11 pass moved VALUES only; S119-B appended the documented 67-key family)');
+  // tests/i18n.test.mjs + tests/localedata.test.mjs do). S120-B count
+  // refresh: 3823 -> 3864 (the documented 41-key onboarding family - the
+  // same authorized protocol; the S120-B tour folds also moved VALUES only).
+  assert.equal(I18N.coverageReport().total, 3864, 'the catalog stands at 3864 keys (the S120-B pass moved VALUES only on the tour folds; S120-B appended the documented 41-key family)');
 });
 
 test('S115: contrast - the phase-14 chip/pill inks hold WCAG AA on their real grounds (recomputed from the shipped CSS)', () => {
@@ -13718,11 +13720,20 @@ test('S119-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
     assert.deepEqual(missing, [], `S119-B keys missing from ${loc}`);
   }
   // identical key order: the appended family rides the END of every catalog
-  // in one order (the S102 contract)
-  const enTail = Object.keys(en).slice(-67);
-  assert.deepEqual(enTail, keys, 'the family rides the catalog end in the canonical order');
+  // in one order (the S102 contract). S120-B re-baseline (documented - the
+  // authorized append moved the catalog end): the S120-B 41-key family
+  // appended AFTER this family, so the family-equality stance survives as
+  // the CONTIGUITY pin (the gallery family rides directly above the
+  // appended S120-B family, in canonical order, all five locales) + the
+  // cross-locale tail-order equality (the S112-B/S114-B form). The 67-key
+  // total + values + placeholder pins above are untouched.
+  const enAll = Object.keys(en);
+  assert.deepEqual(enAll.slice(-108, -41), keys, 'the gallery family rides contiguously above the appended S120-B family (the S120-B re-baseline)');
+  const enTail = enAll.slice(-67);
   for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
-    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-67), enTail, `${loc}: the appended family rides the same order`);
+    const locAll = Object.keys(I18N.CATALOGS[loc]);
+    assert.deepEqual(locAll.slice(-108, -41), keys, `${loc}: the gallery family rides contiguously above the S120-B family`);
+    assert.deepEqual(locAll.slice(-67), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
@@ -13780,5 +13791,281 @@ test('S119-B: the README feature stack leads with the sample-gallery bullet', ()
   assert.ok(idx > 0, 'the README must carry the S119-B feature bullet');
   const arcIdx = readme.indexOf('- **📦 Archive bundles (S114-B)**');
   assert.ok(arcIdx > 0 && idx < arcIdx, 'the newest bullet rides on top of the feature stack');
+});
+
+// =====================================================================
+// Sprint 120B (task-181) - Onboarding GUI: the first-run checklist panel
+// (the S118-A engine's GOALS registry, ITERATED - never hard-coded) + the
+// tour refresh to the v3 surface set (the S20A precedent: the visible 📦
+// archive step added; the modal-internal delivery specs + review
+// walkthrough folded into the export/review copy) + the progressive
+// welcome tip rotation. Static contract checks in this file's established
+// source-regex/DOM patterns (the S119-B block is the template); every
+// test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s120Marker = '// ---------- Sprint 120B (task-181): Onboarding GUI (first-run checklist panel + tour refresh + tip rotation) ----------';
+const ONBOARDING = await import('../renderer/js/onboarding.js');
+
+test('S120-B: the section exists + rides above the S119B section + writes nothing of its own', () => {
+  assert.equal(appJs.split(s120Marker).length - 1, 1, 'the S120B marker must occur exactly once');
+  const s120Start = appJs.indexOf(s120Marker);
+  const s119Start = appJs.indexOf(s119Marker);
+  assert.ok(s120Start > 0 && s119Start > s120Start, 'the S120B section rides above the S119B section (newest on top)');
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const secCode = strip(appJs.slice(s120Start, s119Start));
+  assert.equal((secCode.match(/setClipProp\(/g) || []).length, 0, 'the S120B section carries ZERO setClipProp call sites');
+  assert.equal((secCode.match(/pushHistory\(/g) || []).length, 0, 'the S120B section carries ZERO pushHistory');
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the S120B section carries no confirm() call');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the S120B section carries no prompt() call');
+  // NO hard-coded goal/step list: the render iterates the engine registry
+  // and the progress/what's-next ride the engine's resolvers (the
+  // predicates are the engine's - the GUI never re-implements them)
+  assert.ok(secCode.includes('for (const goal of GOALS)'), 'the panel iterates GOALS (the registry is the single source)');
+  assert.ok(secCode.includes('checklistProgress(GOALS, state.project,'), 'the progress rides the engine resolver over the LIVE project');
+  assert.ok(secCode.includes('nextSuggestedStep(GOALS, state.project,'), 'the what\'s-next hint rides the engine resolver');
+  // NO hard-coded goal ids: the side-goal ids DERIVE from the registry's
+  // kind field (the S119-B no-hard-coded-list stance, applied to goals)
+  for (const id of ['first-export', 'multicam', 'covers', 'archive']) {
+    assert.ok(!new RegExp(`'${id}'`).test(secCode), `the section code must not hard-code the goal id "${id}"`);
+  }
+  // the engine import rides the shipped module (READ-ONLY)
+  assert.match(appJs, /import \{ GOALS, STEP_TARGETS, checklistProgress, nextSuggestedStep \} from '\.\/onboarding\.js';/);
+});
+
+test('S120-B: the panel markup exists + every step-target selector resolves in index.html', () => {
+  // the panel root: static markup, role=group, i18n-wired, hidden by default
+  assert.match(html, /id="onboarding-panel" class="ob-panel hidden" role="group" data-i18n-aria="onboarding\.aria"/);
+  // the dock: its own row between #middle and #timeline-panel (the #app flex column)
+  const midAt = html.indexOf('id="middle"');
+  const panelAt = html.indexOf('id="onboarding-panel"');
+  const tlAt = html.indexOf('id="timeline-panel"');
+  assert.ok(midAt > 0 && panelAt > midAt && tlAt > panelAt, 'the panel rides between the middle area and the timeline');
+  // the anatomy ids the render code looks up
+  for (const id of ['ob-progress', 'ob-steps', 'ob-next', 'ob-dismiss']) {
+    assert.ok(html.includes(`id="${id}"`), `#${id} must exist`);
+  }
+  // the dismiss ✕ rides the .mini family (NOT .mini.close - that class is
+  // absolutely positioned for modal headers, the S54-B note) + the a11y name
+  assert.match(html, /id="ob-dismiss" class="mini" data-i18n-aria="onboarding\.dismiss\.aria" data-i18n-title="onboarding\.dismiss\.title" aria-label="/);
+  // EVERY step-target selector resolves in index.html (the engine header's
+  // VERIFIED claim, re-checked against the shipped markup)
+  for (const sel of Object.values(ONBOARDING.STEP_TARGETS)) {
+    assert.ok(htmlIds.has(sel.slice(1)), `the step-target selector ${sel} must exist in index.html`);
+  }
+});
+
+test('S120-B: the progress derivation matches the engine sessionLike shape + the dismiss/visit/export facts persist', () => {
+  // the sessionLike shape: { exportCompleted, visited } (the engine's
+  // documented contract - the GUI maps the ui-prefs file onto it)
+  assert.match(appJs, /function onboardingSessionLike\(\) \{/);
+  assert.match(appJs, /return \{ exportCompleted: onboardingFacts\.exportCompleted === true, visited \};/);
+  // the visited mirror keys off the registry-derived side-goal ids (NO
+  // hard-coded list - the kind === 'side' gate is the engine's own field)
+  assert.match(appJs, /function onboardingSideGoalIds\(\) \{\r?\n\s*return GOALS\.filter\(\(g\) => g\.kind === 'side'\)\.map\(\(g\) => g\.id\);/);
+  // the export fact rides the queue's settle/done branch (the ONE completion
+  // point - the S53-B funnel carries every export) + the ui-prefs write
+  assert.match(appJs, /onboardingNoteExportDone\(\); \/\/ Sprint 120B/);
+  assert.match(appJs, /void writeUiPrefs\(\{ exportCompleted: true \}\);/);
+  // the dismiss: never-show-again rides ui-prefs (absent = show) + hides
+  assert.match(appJs, /onboardingDismissed = prefs\.onboardingDismissed === true;/);
+  assert.match(appJs, /void writeUiPrefs\(\{ onboardingDismissed: true \}\);/);
+  // the visit facts: true-only persistence under one ui-prefs object
+  assert.match(appJs, /void writeUiPrefs\(\{ onboardingVisits: visits \}\);/);
+  // the registry gate: an unknown/spine id is refused, never stored
+  assert.match(appJs, /if \(!GOALS\.some\(\(g\) => g\.kind === 'side' && g\.id === goalId\)\) return;/);
+  // the live re-derivation: every project change re-renders the strip
+  assert.match(appJs, /on\('change', onboardingRefresh\);/);
+  assert.match(appJs, /on\('media', onboardingRefresh\);/);
+  // the step done states ride the engine's progress list (the (goalId,
+  // stepId) pair - step ids repeat across goals: 'visit' rides three)
+  assert.match(appJs, /progress\.steps\.find\(\(x\) => x\.goalId === goal\.id && x\.id === step\.id\)/);
+  // the highlight: the next step's target via STEP_TARGETS (cleared per render)
+  assert.match(appJs, /STEP_TARGETS\[step\.targetKey\]/);
+  assert.match(appJs, /target\.classList\.add\('ob-target'\);/);
+  assert.match(appJs, /onboardingHighlight\.classList\.remove\('ob-target'\);/);
+});
+
+test('S120-B: the dev hooks ride above the S119B block + the hook chain stands', () => {
+  for (const key of [
+    'getOnboardingSession: () => onboardingSessionData(),',
+    'onboardingVisitNow: (goalId) => { onboardingNoteVisit(goalId); return onboardingFacts.visited[goalId] === true; },',
+    'onboardingDismissNow: () => { onboardingDismissPanel(); return true; },',
+  ]) {
+    assert.equal(appJs.split(key).length - 1, 1, `the hook key must be unique: ${key}`);
+  }
+  assert.match(appJs, /onboardingDismissNow: \(\) => \{ onboardingDismissPanel\(\); return true; \},\r?\n\s*\/\/ Sprint 119B \(task-180\): sample-gallery session/, 'the S120B hooks ride directly above the S119B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 120B (task-181): onboarding session');
+  const hookEnd = appJs.indexOf('// Sprint 119B (task-180): sample-gallery session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the onboarding hooks carry no setClipProp');
+  // every older span budget stands UNCHANGED (my block rides ABOVE
+  // tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /archiveRestoreNow: \(name\) => archiveRestoreNow\(name\),\r?\n\s*\/\/ Sprint 112B \(task-172\): review walkthrough session/, 'the S114B hooks keep their adjacency');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S120-B: the focus/Esc conventions hold (the panel is not a modal; no focus is ever moved)', () => {
+  // the panel is NOT a .modal root: the S19-B focus manager does not adopt
+  // it and the wireKeys Esc sweep leaves it alone (dismissal is the ✕)
+  const panelTag = html.match(/<div id="onboarding-panel"[^>]*>/);
+  assert.ok(panelTag, 'the panel root must exist');
+  assert.ok(!panelTag[0].includes('modal'), 'the panel must not ride the modal class');
+  assert.match(appJs, /if \(tourOpen\) \{ endTour\(true\); return; \}/, 'the Esc tour skip stands');
+  // the section never moves focus (the highlight is a class only)
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const secCode = strip(appJs.slice(appJs.indexOf(s120Marker), appJs.indexOf(s119Marker)));
+  assert.ok(!/\.focus\(/.test(secCode), 'the onboarding section never moves focus');
+  // the dismiss ✕ is a native button (Tab-reachable by construction)
+  assert.match(html, /<button id="ob-dismiss" class="mini"/);
+  // the wireOnboarding call rides the deferred batch's tour-setup span
+  // (the prefs read is fire-and-forget; NO new deferred phase - the
+  // startuptrace registry's five applied candidates stand)
+  assert.match(appJs, /wireTour\(\);\r?\n\s*wireOnboarding\(\);/);
+  assert.match(appJs, /stDeferredFeed\.push\(\{ phase: 'tour-setup'/);
+});
+
+test('S120-B: the tour refresh keeps the S20 pins + covers the v3 surface set', () => {
+  // the S20 skeleton + surface targets all survive (the pin's own lists)
+  for (const sel of [...S20_TOUR_SKELETON, ...S20_TOUR_SURFACES]) {
+    assert.ok(appJs.includes(`target: '${sel}'`), `the tour must keep/cover ${sel}`);
+  }
+  // the new archive step: the visible target + the catalog keys
+  assert.match(appJs, /target: '#btn-archive',\r?\n\s*titleKey: 'tour\.archive\.title',\r?\n\s*textKey: 'tour\.archive\.text'/);
+  // the archive step rides the manage step (the media-org family adjacency)
+  const manageAt = appJs.indexOf("target: '#btn-albums'");
+  const archiveAt = appJs.indexOf("target: '#btn-archive'");
+  const localeAt = appJs.indexOf("target: '#btn-locale'");
+  assert.ok(manageAt > 0 && archiveAt > manageAt && localeAt > archiveAt, 'the archive step rides between manage and locale');
+  // the folds: the review/export step copy carries the walkthrough /
+  // delivery-spec mention (the modal-internal surfaces fold into their
+  // entry step - a spotlight step cannot anchor a closed dialog)
+  assert.ok(I18N.CATALOGS.en['tour.review.text'].includes('walkthrough'), 'the review fold names the walkthrough');
+  assert.ok(I18N.CATALOGS.en['tour.export.text'].includes('delivery platform'), 'the export fold names the delivery platform');
+  // the tour chrome stays untouched (skip + never-show-again + the flag)
+  assert.match(appJs, /\$\('tour-skip'\)\.addEventListener\('click', \(\) => endTour\(true\)\);/);
+  assert.match(appJs, /if \(markDone\) writeUiPrefs\(\{ tourDone: true \}\);/);
+});
+
+test('S120-B: the tip rotation keeps the static slot + advances per open', () => {
+  // the static slot stays byte-identical (the slot + the data-i18n-html
+  // attribute - the no-JS baseline keeps the static tip)
+  assert.match(html, /<span id="welcome-tip" data-i18n-html="welcome\.tip">/);
+  // the rotation list anchors the static tip + rides three rotating keys
+  assert.match(appJs, /const ONBOARDING_TIPS = \[\r?\n\s*'welcome\.tip',/);
+  for (const key of ['welcome.tip.gallery', 'welcome.tip.captions', 'welcome.tip.keyboard']) {
+    assert.ok(appJs.includes(`'${key}'`), `the rotation list must ride ${key}`);
+  }
+  // the open advances (paint the current, then wrap)
+  assert.match(appJs, /function renderWelcomeTip\(\) \{\r?\n\s*paintWelcomeTip\(\);\r?\n\s*welcomeTipShown = \(welcomeTipShown \+ 1\) % ONBOARDING_TIPS\.length;/);
+  assert.match(appJs, /renderWelcomeTip\(\); \/\/ Sprint 120B/);
+  // the locale switch repaints the CURRENT tip after the walker
+  assert.match(appJs, /paintWelcomeTip\(\);\r?\n\s*\/\/ Re-render the JS-built/);
+});
+
+test('S120-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  // the engine's key set DERIVES from the frozen registry (the mirror
+  // discipline): every goal label + every step label/hint/target key the
+  // registry references must exist as a catalog string in all five locales
+  const engineKeys = [];
+  for (const goal of ONBOARDING.GOALS) {
+    engineKeys.push(goal.labelKey);
+    for (const step of goal.steps) engineKeys.push(step.labelKey, step.hintKey, step.targetKey);
+  }
+  // the GUI chrome + the help pair + the tour archive pair + the tips
+  const guiKeys = [
+    'onboarding.head', 'onboarding.aria', 'onboarding.progress', 'onboarding.next',
+    'onboarding.allDone', 'onboarding.dismiss.aria', 'onboarding.dismiss.title',
+    'onboarding.step.done.aria', 'onboarding.step.todo.aria',
+    'help.row.onboarding', 'help.row.onboarding.keys',
+    'tour.archive.title', 'tour.archive.text',
+    'welcome.tip.gallery', 'welcome.tip.captions', 'welcome.tip.keyboard'
+  ];
+  const keys = [...engineKeys, ...guiKeys];
+  assert.equal(new Set(keys).size, keys.length, 'the family must carry no duplicate keys');
+  assert.equal(keys.length, 41, 'the S120-B family stands at exactly 41 keys');
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    const missing = keys.filter(k => typeof cat[k] !== 'string' || cat[k] === '');
+    assert.deepEqual(missing, [], `S120-B keys missing from ${loc}`);
+  }
+  // identical key order: the appended family rides the END of every catalog
+  // in one order (the S102 contract)
+  const enTail = Object.keys(en).slice(-41);
+  assert.deepEqual(enTail, keys, 'the family rides the catalog end in the canonical order');
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-41), enTail, `${loc}: the appended family rides the same order`);
+  }
+  // the placeholder sets ride en exactly (the S102 discipline)
+  const re = /\{(\w+)\}/g;
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const bad = [];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(I18N.CATALOGS[loc][k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `S120-B placeholder drift (${loc})`);
+  }
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint tokens (the S112-B/S114-B scan pattern - en rides the token check)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const offenders = [];
+  for (const k of keys) {
+    if (/["“”]/.test(zh[k])) offenders.push('zh:' + k);
+    if (tokenRe.test(zh[k])) offenders.push('zh-token:' + k);
+    if (tokenRe.test(en[k])) offenders.push('en-token:' + k);
+  }
+  assert.deepEqual(offenders, [], 'S120-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands with the new family (3823 -> 3864)
+  const rep = I18N.coverageReport();
+  assert.ok(rep.total >= 3864, `the catalog stands at ${rep.total} keys (the S120-B family included)`);
+  assert.equal(rep.pct, 100);
+});
+
+test('S120-B: the .ob-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 120B');
+  assert.ok(start > 0, 'the S120B CSS block must be appended');
+  // the collision census (the S47+ convention): .ob-* censused ZERO
+  assert.ok(!css.slice(0, start).includes('.ob-'), 'the .ob-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.ob-panel \{/);
+  assert.match(stripped, /\.ob-chip \{/);
+  assert.match(stripped, /\.ob-next \{/);
+  assert.match(stripped, /\.ob-target \{/);
+  // token-only: no hardcoded hex (the house CSS stance - ZERO new colors;
+  // the ink pairs are the S115-audited tokens: ok-on-mint-100 +
+  // muted-on-white chips + soft-on-blush-100 progress)
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S120-B color declarations must ride tokens');
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S120-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S120-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S120-B block adds no keyframes');
+});
+
+test('S120-B: the README feature stack leads with the onboarding bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **✨ First-run checklist (S120-B)**');
+  assert.ok(idx > 0, 'the README must carry the S120-B feature bullet');
+  const galIdx = readme.indexOf('- **🎁 Sample gallery (S119-B)**');
+  assert.ok(galIdx > 0 && idx < galIdx, 'the newest bullet rides on top of the feature stack');
 });
 

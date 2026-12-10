@@ -2131,6 +2131,24 @@
     </aside>
   </div>
 
+  <!-- Sprint 120B (task-181): the first-run checklist panel - the S118-A
+       engine's GOALS registry (ITERATED at render time - NO hard-coded step
+       list) as a dismissible studio strip between the middle area and the
+       timeline: per-step done states + the "what's next" hint + the progress
+       pct + the dismiss (never-show-again rides ui-prefs, the tourDone
+       precedent). The rows are JS-built; the root is static markup so the
+       boot wiring finds its ids. Not a .modal root (no focus trap; the Esc
+       sweep leaves it - dismissal is the explicit ✕). -->
+  <div id="onboarding-panel" class="ob-panel hidden" role="group" data-i18n-aria="onboarding.aria" aria-label="First-run checklist panel">
+    <div class="ob-head">
+      <span class="ob-title" data-i18n="onboarding.head">First-run checklist</span>
+      <span id="ob-progress" class="ob-progress"></span>
+      <button id="ob-dismiss" class="mini" data-i18n-aria="onboarding.dismiss.aria" data-i18n-title="onboarding.dismiss.title" aria-label="Dismiss the first-run checklist — never show it again" title="Dismiss — never show this again">✕</button>
+    </div>
+    <div id="ob-steps" class="ob-steps"></div>
+    <div id="ob-next" class="ob-next"></div>
+  </div>
+
   <!-- ======= TIMELINE ======= -->
   <footer id="timeline-panel">
     <div id="timeline-toolbar">

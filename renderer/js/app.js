@@ -642,6 +642,16 @@ import { planArchiveBundle } from './archivebundle.js';
 // (NO hard-coded recipe list); the engine carries no user-facing text (every
 // string rides the GUI's t() - the S113-B/S114-B engine stance).
 import { GALLERY_RECIPES, GALLERY_ASPECT_FORMATS, buildGalleryPlan } from './gallery.js';
+// Sprint 120B (task-181): the shipped S118-A onboarding-model engine
+// (renderer/js/onboarding.js, commit 6b27899, READ-ONLY this sprint) - the
+// pure frozen GOALS registry + the per-step completion predicates + the two
+// resolvers (checklistProgress / nextSuggestedStep). The GUI RENDERS the
+// registry (the step chips + the what's-next row ITERATE GOALS - NO
+// hard-coded goal/step list) and supplies the sessionLike facts (the engine
+// only computes); STEP_TARGETS maps the engine's targetKeys onto the
+// index.html-VERIFIED surface selectors. NAMED imports (every name is
+// onboarding-prefixed or unique in this file).
+import { GOALS, STEP_TARGETS, checklistProgress, nextSuggestedStep } from './onboarding.js';
 // Sprint 85B (task-148): the S85-A scale model engine (renderer/js/scalemodel.js,
 // commit aae0837, READ-ONLY) - operation-cost estimates, the LOD tier prediction,
 // the budget predicates, tier-boundary warnings and the deterministic
@@ -3659,6 +3669,7 @@ async function openWelcome() {
   state.welcomeOpen = true;
   buildWelcomePresetCards();
   buildGalleryCards(); // Sprint 119B: the gallery starters (the S117-A registry, iterated)
+  renderWelcomeTip(); // Sprint 120B: the progressive tip rotation (the static tip keeps its slot; each open advances)
   await renderRecent();
   $('welcome').classList.remove('hidden');
   if (!$('welcome').dataset.recoveryChecked) {
@@ -3728,6 +3739,13 @@ async function wireCrashToggle() {
 // per-launch 127.0.0.1:<ephemeral-port> origin, so the tourDone flag lives
 // in a tiny prefs JSON in userData (readUiPrefs/writeUiPrefs below). Skip +
 // never-show-again behaviour is untouched.
+// Sprint 120B refresh (task-181): the v3 surface set - the 📦 archive step
+// rides the manage step (the media-org family adjacency; #btn-archive is a
+// VISIBLE surface, so it gets its own step per the S20A precedent). The
+// modal-internal S113-B delivery specs + S112-B review walkthrough FOLD
+// into the export/review step copy (a spotlight step cannot anchor a closed
+// dialog). The S20 pins stay green: every skeleton + surface target
+// survives; the copy folds are value-level (the S119-B round-11 precedent).
 const TOUR_STEPS = [
   {
     target: '#btn-import',
@@ -3763,6 +3781,16 @@ const TOUR_STEPS = [
     target: '#btn-albums',
     titleKey: 'tour.manage.title',
     textKey: 'tour.manage.text'
+  },
+  {
+    // Sprint 120B (task-181): the v3 surface set - 📦 Archive (the S114-B
+    // media-org family sibling; the visible-surface step per the S20A
+    // precedent). The delivery specs (S113-B) + the review walkthrough
+    // (S112-B) are modal-internal - their copy folds into the export /
+    // review step texts instead of a spotlight step.
+    target: '#btn-archive',
+    titleKey: 'tour.archive.title',
+    textKey: 'tour.archive.text'
   },
   {
     target: '#btn-locale',
@@ -3882,6 +3910,10 @@ function wireLocale() {
   });
   onLocaleChange(() => {
     applyLocaleDom();
+    // Sprint 120B: the welcome tip is JS-owned now (the progressive
+    // rotation) - repaint the CURRENT tip after the walker (the static
+    // data-i18n-html attribute would otherwise reset the slot to tip #1).
+    paintWelcomeTip();
     // Re-render the JS-built/open surfaces that carry extracted strings.
     const help = $('help-modal');
     if (help && !help.classList.contains('hidden')) openHelp();
@@ -5702,6 +5734,7 @@ function handleExportQueueEvent(type, job) {
       // measure-source candidate - the readout's measure-contract line names
       // it (measureLoudnessArgs runs against the rendered/exported audio).
       loudLastExportPath = job.path;
+      onboardingNoteExportDone(); // Sprint 120B: the first-export spine's session fact (the engine's exportCompleted - the ui-prefs ride, the tourDone precedent; the settle/done branch is the ONE completion point - the S53-B funnel carries every export)
       toast(t('queue.done.toast', { label: job.label }), 'good', 4200);
       // Sprint 15B: the GPU encoder failed at runtime and this job was
       // re-rendered on x264 - tell the user so the slower render is explained.
@@ -17747,6 +17780,8 @@ function openHelp() {
       [t('help.row.archive'), t('help.row.archive.keys')],
       // Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + the toolbar gallery picker - generated-content starters riding the S41/S48 consent flow)
       [t('help.row.gallery'), t('help.row.gallery.keys')],
+      // Sprint 120B (task-181): Onboarding GUI (the first-run checklist strip + the tour refresh + the progressive tip rotation)
+      [t('help.row.onboarding'), t('help.row.onboarding.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -23080,6 +23115,347 @@ function wireChainLibrary() {
   if (descEl) descEl.addEventListener('input', cbRecompute);
 }
 
+// ---------- Sprint 120B (task-181): Onboarding GUI (first-run checklist panel + tour refresh + tip rotation) ----------
+// The GUI half of Sprint 118 (phase 15 "Maturity", research N66: the first-run
+// experience is a designed surface; task-anchored guidance beats feature
+// tours and a written checklist converts recall into recognition) on the
+// S118-A onboarding engine (renderer/js/onboarding.js, commit 6b27899,
+// READ-ONLY this sprint - the engine owns the frozen GOALS registry + the
+// PURE per-step completion predicates + the two resolvers; the GUI RENDERS
+// the registry through them, never re-implements the predicates). This rides
+// ABOVE the S119B section (newest on top).
+//
+// PLACEMENT DECISIONS (documented, per the spec's own guidance - the
+// roadmap §2 Sprint 120 paragraph: "welcome-card integration or a
+// dismissible studio panel - placement decided by reading conventions"):
+// 1. THE SURFACE: a DISMISSIBLE STUDIO PANEL, not a welcome-card section.
+//    The convention reading: the checklist tracks LIVE project state (the
+//    engine's predicates run over state.project + the session facts) and
+//    the welcome card is CLOSED for the whole editing session (closeWelcome
+//    - the hero actions are the exit), so a welcome-embedded checklist
+//    would be invisible for exactly the work the spine guides (import ->
+//    trim -> caption -> export all happen with the welcome closed). The
+//    studio strip stays visible while working - the task-anchored stance
+//    N66 measured - and the spec's dismiss + never-show-again rule only
+//    makes sense on a persistent surface (the welcome card's own ✕ is a
+//    session close, not a never-show-again flag). The dock: its own row
+//    between #middle and #timeline-panel (the #app flex column) - the
+//    timeline panel keeps its shipped 322px geometry (the canvas/minimap
+//    paint stays untouched) and #middle absorbs the height fluidly
+//    (min-height: 0 + overflow on every child).
+// 2. THE ANATOMY: the root is static markup (the boot wiring finds its ids;
+//    the S19-B focus manager does NOT adopt it - the panel is not a .modal
+//    root: no focus trap, and the wireKeys Esc sweep leaves it alone -
+//    dismissal is the explicit ✕). The rows ITERATE the engine's GOALS
+//    registry at render time - NO hard-coded goal/step list anywhere in
+//    this section (the S119-B gallery precedent). The step chips ride the
+//    S112-B two-state chip language (done = the S51 success ink on
+//    --mint-100, todo = the neutral pill - the exact S115-pinned ink
+//    pairs), the progress pill rides the .rvw-progress geometry, the ✕
+//    rides the .mini family (NOT .mini.close - that class is absolutely
+//    positioned for modal headers, the S54-B note).
+// 3. THE SESSION FACTS (the engine's documented contract): exportCompleted
+//    rides the ui-prefs file (the tourDone precedent - endTour writes the
+//    flag, the GUI maps it onto the engine fact; STRICT === true, absent
+//    stays absent). The export write rides the queue's settle/done branch
+//    (the S53-B funnel is the ONE completion point for every export). The
+//    side-goal VISIT facts key on the GOAL id (the engine's visitDone) -
+//    the GUI derives them from the registry too (every side goal's
+//    targetKey resolves through STEP_TARGETS to a toolbar selector; the
+//    click note rides THAT button - NO hard-coded surface list, and the
+//    goal.kind === 'side' gate is the engine's own field) and persists
+//    them under one ui-prefs object (true-only map: absent stays absent).
+// 4. THE HIGHLIGHT: the what's-next resolver's step target (STEP_TARGETS)
+//    gets a token-only outline class (.ob-target) - the engine header's
+//    "the S120 GUI highlights surfaces by these" stance - cleared on every
+//    re-render and on dismiss. NO focus is ever moved (the panel never
+//    steals it) and NO live region rides the strip (the re-render cadence
+//    is every project change - announcements would churn; the step
+//    aria-labels carry the done state for screen readers instead).
+// 5. THE TOUR REFRESH (the S20A precedent - one step per new VISIBLE
+//    surface; modal-internal surfaces FOLD into their entry step's copy):
+//    the ARCHIVE step rides the manage step (the 📦 family adjacency -
+//    #btn-archive is a visible surface); the delivery specs (S113-B, the
+//    export dialog's picker) FOLD into the export step's text and the
+//    review walkthrough (S112-B, the review dialog's bar) FOLD into the
+//    review step's text - both are modal-internal, so a spotlight step
+//    cannot anchor them while their dialogs are closed. The S20 pins stay
+//    GREEN (every skeleton + surface target survives; the tour key census
+//    only grows - the tour.* scan test picks up the two new keys).
+// 6. THE TIP ROTATION: the welcome footer's static tip KEEPS ITS SLOT
+//    (#welcome-tip + its data-i18n-html attribute stay byte-identical in
+//    index.html - the no-JS baseline + the S20-era markup); the rotation is
+//    PROGRESSIVE (each welcome open paints the current tip and advances,
+//    wrapping) - deterministic, no clock, no new motion (the
+//    reduced-motion roster stands; a timer carousel would be new motion +
+//    a11y churn). The locale switch repaints the CURRENT tip through the
+//    wireLocale subscriber AFTER the data-i18n walker (the attribute
+//    would otherwise reset the slot to the static tip).
+//
+// CENSUS DISCIPLINE: this section writes NO clips of its own - ZERO
+// setClipProp / pushHistory call sites (the checklist is a pure read of
+// state.project through the engine's predicates) and no confirm() /
+// prompt() (the house rule - the dismiss is a plain flag write). The
+// ?dev=1 hooks getOnboardingSession / onboardingVisitNow /
+// onboardingDismissNow ride ABOVE the S119B hook block; their slot is the
+// MEASURED span-budget judgment (the S93-B/S95-B/S97-B/S112-B/S113-B/
+// S114-B/S119-B precedent - every tly->X pin starts below tlySetLayoutNow,
+// so the slot keeps every older span byte-identical).
+
+// ---------- session state ----------
+// The session facts the engine computes over (the engine's documented
+// contract - the GUI supplies them, the engine only computes). The module
+// mirror initializes from ui-prefs at boot (absent stays absent: a missing
+// key = not-done, the engine's strict stance) and every write rides the
+// house writeUiPrefs file.
+const onboardingFacts = {
+  exportCompleted: false,
+  visited: {}
+};
+let onboardingDismissed = false; // the never-show-again flag (ui-prefs; absent = show)
+let onboardingReady = false;     // the prefs read settled (the first render waits for it)
+let onboardingHighlight = null;  // the element carrying the .ob-target outline (cleared per render)
+
+// The side-goal ids DERIVE from the registry (the engine's kind field - NO
+// hard-coded goal list anywhere in this section): the visited mirror + the
+// prefs round-trip key off them.
+function onboardingSideGoalIds() {
+  return GOALS.filter((g) => g.kind === 'side').map((g) => g.id);
+}
+
+// The engine's sessionLike shape (the engine header's documented contract):
+// { exportCompleted, visited } - the GUI maps the ui-prefs file onto it.
+function onboardingSessionLike() {
+  const visited = {};
+  for (const id of onboardingSideGoalIds()) visited[id] = onboardingFacts.visited[id] === true;
+  return { exportCompleted: onboardingFacts.exportCompleted === true, visited };
+}
+
+// The dev-hook session payload (JSON-serializable): the engine's progress +
+// the next-suggested step + the session facts + the dismiss stance + the
+// tip index.
+function onboardingSessionData() {
+  const session = onboardingSessionLike();
+  const progress = checklistProgress(GOALS, state.project, session);
+  const next = nextSuggestedStep(GOALS, state.project, session);
+  return {
+    dismissed: onboardingDismissed,
+    ready: onboardingReady,
+    exportCompleted: onboardingFacts.exportCompleted === true,
+    visited: { ...onboardingFacts.visited },
+    progress: { total: progress.total, done: progress.done, pct: progress.pct },
+    next: next ? { goalId: next.goalId, stepId: next.stepId, labelKey: next.labelKey, hintKey: next.hintKey } : null,
+    tipIndex: welcomeTipShown
+  };
+}
+
+// ---------- the prefs round-trip (the house ui-prefs file, absent-stays-absent) ----------
+// Boot read: the mirror initializes from the file (a missing key = not-done -
+// the engine's strict stance) + the dismiss flag decides the strip's show.
+async function initOnboardingPanel() {
+  try {
+    const prefs = await readUiPrefs();
+    onboardingFacts.exportCompleted = prefs.exportCompleted === true;
+    const v = (prefs.onboardingVisits && typeof prefs.onboardingVisits === 'object') ? prefs.onboardingVisits : {};
+    for (const id of onboardingSideGoalIds()) onboardingFacts.visited[id] = v[id] === true;
+    onboardingDismissed = prefs.onboardingDismissed === true;
+    onboardingReady = true;
+    onboardingRenderPanel();
+  } catch (e) { /* never block editing on the checklist flag */ }
+}
+
+// The export-completed write (the tourDone precedent - fire-and-forget: the
+// checklist must never break the export path). The settle/done branch of
+// handleExportQueueEvent is the ONE call site (the S53-B funnel carries
+// every export - there is no second completion path).
+function onboardingNoteExportDone() {
+  if (onboardingFacts.exportCompleted) return;
+  onboardingFacts.exportCompleted = true;
+  void writeUiPrefs({ exportCompleted: true });
+  onboardingRenderPanel();
+}
+
+// The side-goal visit note. The registry gate: only side-goal ids are visit
+// facts (the engine's kind field - an unknown/spine id is refused, never
+// stored). True-only persistence: the key exists once true, absent stays
+// absent. The click rides the registry-derived buttons in wireOnboarding;
+// automation rides onboardingVisitNow (the dev hook).
+function onboardingNoteVisit(goalId) {
+  if (!GOALS.some((g) => g.kind === 'side' && g.id === goalId)) return;
+  if (onboardingFacts.visited[goalId] === true) return;
+  onboardingFacts.visited[goalId] = true;
+  const visits = {};
+  for (const id of onboardingSideGoalIds()) {
+    if (onboardingFacts.visited[id] === true) visits[id] = true;
+  }
+  void writeUiPrefs({ onboardingVisits: visits });
+  onboardingRenderPanel();
+}
+
+// The dismiss (never-show-again): the flag rides ui-prefs (absent = show);
+// the highlight clears with it. The panel hides itself - the wireKeys Esc
+// sweep never touches it (it is not a .modal root).
+function onboardingDismissPanel() {
+  onboardingDismissed = true;
+  void writeUiPrefs({ onboardingDismissed: true });
+  onboardingClearHighlight();
+  const panel = $('onboarding-panel');
+  if (panel) panel.classList.add('hidden');
+}
+
+// ---------- the render (the registry iterated; the engine's resolvers authoritative) ----------
+function onboardingClearHighlight() {
+  if (onboardingHighlight) {
+    onboardingHighlight.classList.remove('ob-target');
+    onboardingHighlight = null;
+  }
+}
+
+function onboardingRenderPanel() {
+  const panel = $('onboarding-panel');
+  if (!panel) return;
+  if (!onboardingReady || onboardingDismissed) {
+    panel.classList.add('hidden');
+    onboardingClearHighlight();
+    return;
+  }
+  const session = onboardingSessionLike();
+  const progress = checklistProgress(GOALS, state.project, session);
+  const next = nextSuggestedStep(GOALS, state.project, session);
+  panel.classList.remove('hidden');
+  // the progress pill (the .rvw-progress geometry; the done tint at 100% -
+  // the S112-B .rvw-progress-done precedent)
+  const prog = $('ob-progress');
+  prog.textContent = t('onboarding.progress', { done: progress.done, total: progress.total, pct: progress.pct });
+  prog.classList.toggle('ob-progress-done', progress.total > 0 && progress.pct === 100);
+  // the what's-next row (the engine's resolver - the label + the hint ride
+  // the step's own catalog keys; all-done rides the allDone string)
+  const nextEl = $('ob-next');
+  nextEl.textContent = '';
+  if (next) {
+    const prefix = document.createElement('span');
+    prefix.textContent = t('onboarding.next') + ' ';
+    const label = document.createElement('b');
+    label.textContent = t(next.labelKey);
+    const hint = document.createElement('span');
+    hint.className = 'ob-next-hint';
+    hint.textContent = ' — ' + t(next.hintKey);
+    nextEl.append(prefix, label, hint);
+  } else {
+    nextEl.textContent = t('onboarding.allDone');
+  }
+  // the goal spine: the registry ITERATED (the frozen GOALS order - spine
+  // first), each step's done state straight from the engine's progress list
+  // (the (goalId, stepId) pair - step ids repeat across goals: 'visit'
+  // rides three). The chip title names the surface (the targetKey's
+  // catalog string - STEP_TARGETS' name family).
+  const host = $('ob-steps');
+  host.textContent = '';
+  for (const goal of GOALS) {
+    const group = document.createElement('span');
+    group.className = 'ob-goal';
+    const head = document.createElement('span');
+    head.className = 'ob-goal-head';
+    head.textContent = t(goal.labelKey);
+    group.appendChild(head);
+    for (const step of goal.steps) {
+      const row = progress.steps.find((x) => x.goalId === goal.id && x.id === step.id);
+      const done = row ? row.done === true : false;
+      const chip = document.createElement('span');
+      chip.className = 'ob-chip' + (done ? ' ob-chip-done' : '');
+      chip.title = t(step.targetKey);
+      chip.setAttribute('aria-label', done
+        ? t('onboarding.step.done.aria', { label: t(step.labelKey) })
+        : t('onboarding.step.todo.aria', { label: t(step.labelKey) }));
+      const mark = document.createElement('span');
+      mark.className = 'ob-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      mark.textContent = done ? '✓' : '○';
+      const lab = document.createElement('span');
+      lab.textContent = t(step.labelKey);
+      chip.append(mark, lab);
+      group.appendChild(chip);
+    }
+    host.appendChild(group);
+  }
+  // the highlight: the next step's target surface (STEP_TARGETS - the
+  // engine header's stance); cleared on every re-render first
+  onboardingClearHighlight();
+  if (next) {
+    const goal = GOALS.find((g) => g.id === next.goalId);
+    const step = goal ? goal.steps.find((s) => s.id === next.stepId) : null;
+    const sel = step ? STEP_TARGETS[step.targetKey] : null;
+    const target = sel ? document.querySelector(sel) : null;
+    if (target) {
+      target.classList.add('ob-target');
+      onboardingHighlight = target;
+    }
+  }
+}
+
+// The live re-derivation: every project change re-renders the strip (the
+// engine's predicates are pure reads over state.project + the session
+// facts - the panel converges with the state).
+function onboardingRefresh() {
+  if (!onboardingReady) return;
+  onboardingRenderPanel();
+}
+
+// ---------- the wiring (boot: the deferred batch rides it - the panel sits
+// behind the welcome overlay until closeWelcome) ----------
+function wireOnboarding() {
+  const dismiss = $('ob-dismiss');
+  if (dismiss) dismiss.addEventListener('click', onboardingDismissPanel);
+  // The visit notes DERIVE from the registry (NO hard-coded surface list):
+  // every SIDE goal's step targetKey resolves through STEP_TARGETS to a
+  // toolbar selector - the click note rides that button (the engine's goal
+  // id is the key; the kind === 'side' gate is the engine's own field). The
+  // buttons keep their own listeners (the surfaces open unchanged); the
+  // note is an ADDITIONAL listener (the surfaces' sections stay
+  // byte-identical). Automation rides onboardingVisitNow (the dev hook).
+  for (const goal of GOALS) {
+    if (goal.kind !== 'side') continue;
+    for (const step of goal.steps) {
+      const sel = STEP_TARGETS[step.targetKey];
+      if (!sel) continue;
+      const el = document.querySelector(sel);
+      if (el) el.addEventListener('click', () => onboardingNoteVisit(goal.id));
+    }
+  }
+  // The live re-derivation (the engine's predicates are pure reads).
+  on('change', onboardingRefresh);
+  on('media', onboardingRefresh);
+  // The prefs read decides show/dismiss (absent = show) - fire-and-forget
+  // (the checklist must never block boot).
+  void initOnboardingPanel();
+}
+
+// ---------- the welcome tip rotation (the progressive footer) ----------
+// The static tip KEEPS ITS SLOT (#welcome-tip + the data-i18n-html attribute
+// stay byte-identical in index.html - the no-JS baseline); the rotation is
+// PROGRESSIVE: each welcome open paints the current tip and advances
+// (wrapping) - deterministic, no clock, no new motion. The locale switch
+// repaints the CURRENT tip through the wireLocale subscriber (the data-i18n
+// walker would otherwise reset the slot to the static tip).
+const ONBOARDING_TIPS = [
+  'welcome.tip', // the static tip - slot #1 (the anchor keeps its slot)
+  'welcome.tip.gallery',
+  'welcome.tip.captions',
+  'welcome.tip.keyboard'
+];
+let welcomeTipShown = 0; // the tip index the footer currently shows
+
+function paintWelcomeTip() {
+  const el = $('welcome-tip');
+  if (!el) return;
+  el.innerHTML = t(ONBOARDING_TIPS[welcomeTipShown]); // static catalog strings (trusted - the data-i18n-html contract)
+}
+
+function renderWelcomeTip() {
+  paintWelcomeTip();
+  welcomeTipShown = (welcomeTipShown + 1) % ONBOARDING_TIPS.length;
+}
+
 // ---------- Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + the in-app gallery picker) ----------
 // The GUI half of Sprint 117 (phase 15 "Maturity", research N67: one curated
 // sample per use-case beats one generic sample) on the S117-A gallery engine
@@ -27829,8 +28205,12 @@ async function stDeferredBoot() {
   // -- tour-setup (the engine's tour-setup candidate: wireTour verbatim; the
   //    tour cue is static markup - the tour cannot start until wired (the
   //    engine's note) and the window is the batch span) --
+  // Sprint 120B (task-181): wireOnboarding rides this span (the first-run
+  // checklist wiring - the prefs read is fire-and-forget; NO new deferred
+  // phase, the startuptrace registry's five applied candidates stand).
   const tTour = performance.now();
   wireTour();
+  wireOnboarding();
   stDeferredFeed.push({ phase: 'tour-setup', durationMs: performance.now() - tTour, deferred: true });
 
   // -- version-status (the engine's version-status candidate: the cosmetic
@@ -36015,6 +36395,20 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 120B (task-181): onboarding session - the engine's progress +
+      // the next-suggested step + the session facts + the dismiss stance +
+      // the tip index for automation parity. Rides ABOVE ingestLoudnessMeasure
+      // (the S62-B/S71-B way - its pin stands) and ABOVE the S119B hook
+      // block: the newest-on-top slot (the MEASURED span-budget judgment -
+      // every tly->X pin starts below tlySetLayoutNow, so the slot keeps
+      // every older span byte-identical; the S93-B/S95-B/S97-B/S112-B/
+      // S113-B/S114-B/S119-B precedent). onboardingVisitNow /
+      // onboardingDismissNow are the strip's own entry points (automation
+      // rides the click's function, never a silent path); the hook lines
+      // carry no setClipProp.
+      getOnboardingSession: () => onboardingSessionData(),
+      onboardingVisitNow: (goalId) => { onboardingNoteVisit(goalId); return onboardingFacts.visited[goalId] === true; },
+      onboardingDismissNow: () => { onboardingDismissPanel(); return true; },
       // Sprint 119B (task-180): sample-gallery session - the last loaded
       // recipe + the last plan's expected shape + the picker/load stance for
       // automation parity. Rides ABOVE ingestLoudnessMeasure (the S62-B/
