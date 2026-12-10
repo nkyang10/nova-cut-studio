@@ -12916,3 +12916,239 @@ test('S113-B: the README feature stack leads with the delivery-spec bullet', () 
   const pxioIdx = readme.indexOf('- **💼 Preset interchange (S97-B)**');
   assert.ok(pxioIdx > 0 && idx < pxioIdx, 'the newest bullet rides on top of the feature stack');
 });
+
+// =====================================================================
+// Sprint 112B (task-172) - Review Walkthrough GUI: the S110 engine's status
+// flow + the ordered walkthrough + the frame-accurate anchoring in the
+// review dialog. Static contract checks in this file's established
+// source-regex/DOM patterns (the S113-B block is the template); every test
+// is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s112Marker = '// ---------- Sprint 112B (task-172): Review Walkthrough GUI (status flow + frame-accurate anchoring in the review dialog) ----------';
+
+test('S112-B: the status controls ride setCommentStatus (never direct mutation) + the segment/aria contract', () => {
+  // the segmented control iterates the engine's frozen vocabulary and every
+  // write rides store.setCommentStatus (the store's ONE-history-step API)
+  assert.match(appJs, /for \(const stId of COMMENT_STATUSES\) \{/);
+  assert.match(appJs, /if \(!setCommentStatus\(c\.id, stId\)\) return;/);
+  assert.match(appJs, /sb\.setAttribute\('aria-pressed', String\(st === stId\)\);/);
+  assert.match(appJs, /sb\.setAttribute\('data-pin', c\.id\);/);
+  assert.match(appJs, /sb\.setAttribute\('data-status', stId\);/);
+  // the status chip + the frame chip ride the row head (the S93-B chip
+  // language: the open stance + the success ink classes)
+  assert.match(appJs, /chip\.className = 'rvw-status ' \+ \(st === 'open' \? 'rvw-status-open' : 'rvw-status-done'\);/);
+  assert.match(appJs, /frame\.className = 'rvw-frame';/);
+  // NO direct status mutation anywhere on the review surface (the S17-B band
+  // OR the S112B section): the store owns the shape (the S110-F discipline -
+  // the GUI never writes c.status itself)
+  const rvStart = appJs.indexOf('// ---------- 💬 Review & Feedback Lite (Sprint 17B, GUI half) ----------');
+  const rvEnd = appJs.indexOf('// ---------- timeline rename dialog', rvStart);
+  assert.ok(rvStart > 0 && rvEnd > rvStart, 'the review surface must be located');
+  const s112Start = appJs.indexOf(s112Marker);
+  const s113Start = appJs.indexOf(s113Marker);
+  assert.ok(s112Start > 0 && s113Start > s112Start, 'the S112B section must be located');
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  for (const [label, code] of [['review band', appJs.slice(rvStart, rvEnd)], ['S112B section', appJs.slice(s112Start, s113Start)]]) {
+    assert.ok(!/\.status\s*=[^=]/.test(strip(code)), `the ${label} never mutates .status directly`);
+  }
+});
+
+test('S112-B: the walkthrough rides walkthroughOrder + nextPin/prevPin (WRAP) + the frame-accurate jump', () => {
+  assert.match(appJs, /const order = walkthroughOrder\(rvComments\(\)\);/);
+  assert.match(appJs, /const step = dir > 0 \? nextPin\(order, rvWalkId\) : prevPin\(order, rvWalkId\);/);
+  // { id: null } = the engine refused to guess -> the GUI restarts + says so
+  // (a first step with no cursor is a quiet fresh start - no pass to restart)
+  assert.match(appJs, /rvWalkId = dir > 0 \? order\[0\] : order\[order\.length - 1\];/);
+  assert.match(appJs, /toast\(t\('review\.walk\.restart'\), 'info', 2600\);/);
+  assert.match(appJs, /toast\(t\('review\.walk\.nopins'\), 'warn'\);/);
+  // every review-surface seek snaps through the engine's grid (N62): the
+  // walkthrough jump + the row's own Jump ride rvJumpToPin; the pin add
+  // snaps at birth
+  assert.match(appJs, /setPlayhead\(snapToFrame\(c\.time, state\.project\.fps\)\.time\);/);
+  assert.match(appJs, /time: snapToFrame\(state\.playhead, state\.project\.fps\)\.time,/);
+  // the frame index rides beside the timecode (the row) + in the playhead label
+  assert.match(appJs, /frameIndexOf\(c\.time, fps\)\.index/);
+  assert.match(appJs, /frameIndexOf\(state\.playhead, fps\)\.index/);
+  assert.match(appJs, /t\('review\.playhead\.frame'/);
+  // the walkthrough buttons exist + ride the step (Tab-reachable native
+  // buttons - no mouse-only gaps)
+  assert.match(html, /id="rvw-prev"/);
+  assert.match(html, /id="rvw-next"/);
+  assert.match(appJs, /\$\('rvw-prev'\)\.addEventListener\('click', \(\) => rvWalkStep\(-1\)\);/);
+  assert.match(appJs, /\$\('rvw-next'\)\.addEventListener\('click', \(\) => rvWalkStep\(1\)\);/);
+});
+
+test('S112-B: the progress pill rides reviewSummary + the contact-sheet checkbox defaults OFF (legacy pinned)', () => {
+  // the pill: the engine's summary counts + the integer progressPct, live
+  assert.match(appJs, /const sum = reviewSummary\(comments\);/);
+  assert.match(appJs, /prog\.textContent = t\('review\.progress', \{ done: sum\.resolved \+ sum\.approved, total: sum\.total, pct: sum\.progressPct \}\);/);
+  // the sheet row carries the opt-in checkbox; UNCHECKED = the default
+  assert.match(html, /id="rv-sheet-chips"/);
+  assert.ok(!/<input type="checkbox" id="rv-sheet-chips"[^>]*checked/.test(html), 'the sheet-chips checkbox must default UNCHECKED');
+  // the export feeds the engine's ADDITIVE opt (STRICT true rides the box);
+  // the legacy single-arg geometry stays the engine's pinned default (the
+  // call keeps its first argument - the layout input - untouched)
+  assert.match(appJs, /const chipsOn = !!\(chipsBox && chipsBox\.checked === true\);/);
+  assert.match(appJs, /\}, \{ statusChips: chipsOn \}\);/);
+  assert.match(appJs, /const layout = contactSheetLayout\(\{\s*\n\s*count: comments\.length,/);
+});
+
+test('S112-B: the S112B section + dev hooks ride above S113B + every older pin stands', () => {
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  // the marker exists once + rides above the S113B section (newest on top)
+  assert.equal(appJs.split(s112Marker).length - 1, 1, 'the S112B marker must occur exactly once');
+  const s112Start = appJs.indexOf(s112Marker);
+  const s113Start = appJs.indexOf(s113Marker);
+  assert.ok(s112Start > 0 && s112Start < s113Start, 'the S112B section rides above the S113B section');
+  // the section carries ZERO setClipProp / pushHistory / confirm / prompt
+  // sites (the status write rides the store's own history step - the census
+  // bands do not move)
+  const secCode = strip(appJs.slice(s112Start, s113Start));
+  assert.equal((secCode.match(/setClipProp\(/g) || []).length, 0, 'the S112B section carries ZERO setClipProp call sites');
+  assert.equal((secCode.match(/pushHistory\(/g) || []).length, 0, 'the S112B section carries ZERO pushHistory call sites');
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the S112B section carries no confirm() call');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the S112B section carries no prompt() call');
+  // the hook keys ride exactly once + ride directly above the S113B hook
+  // comment (the newest-on-top slot - the MEASURED span-budget judgment:
+  // every tly->X pin starts below tlySetLayoutNow, so the slot keeps every
+  // older span byte-identical; the S93-B/S95-B/S97-B/S113-B precedent)
+  for (const key of [
+    'getReviewWalkSession: () => rvwSessionData(),',
+    'rvSetStatusNow: (id, status) => rvwSetStatusNow(id, status),',
+    'rvWalkStepNow: (dir) => rvWalkStepNow(dir),',
+    'rvSheetChipsNow: (on) => rvSheetChipsNow(on),',
+  ]) {
+    assert.equal(appJs.split(key).length - 1, 1, `the hook key must be unique: ${key}`);
+  }
+  assert.match(appJs, /rvSheetChipsNow: \(on\) => rvSheetChipsNow\(on\),\r?\n\s*\/\/ Sprint 113B \(task-173\): delivery-spec session/, 'the S112B hooks ride directly above the S113B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 112B (task-172): review walkthrough session');
+  const hookEnd = appJs.indexOf('// Sprint 113B (task-173): delivery-spec session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the review-walkthrough hooks carry no setClipProp');
+  // every older span budget stands UNCHANGED (my block rides ABOVE
+  // tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands (measured 2978 of 3000)');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /getDeliverySession: \(\) => dsvSessionData\(\),[\s\S]{0,1500}?ppSetSpecNow: \(targetId, specId\) => ppSetSpecNow\(targetId, specId\),/, 'the S113B hook block keeps its span budget');
+  assert.match(appJs, /getScriptSession: \(\) => scrSessionData\(\),[\s\S]{0,1500}?getMcpCatalogSession: \(\) => mcpCatalogSession\(\),/, 'the S95B hook block keeps its span budget');
+  assert.match(appJs, /getBundleSession: \(\) => pxioSessionData\(\),[\s\S]{0,1200}?bundleImportApplyNow: \(\) => pxioImportApplyNow\(\),/, 'the S97B hook block keeps its span budget');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+  // the help row rides directly under the delivery row (the S113B precedent)
+  assert.match(appJs, /\[t\('help\.row\.delivery'\), t\('help\.row\.delivery\.keys'\)\],\r?\n\s*\/\/ Sprint 112B[\s\S]{0,400}?\[t\('help\.row\.reviewwalk'\), t\('help\.row\.reviewwalk\.keys'\)\],/, 'the review-walkthrough help row rides the phase-14 rows');
+});
+
+test('S112-B: the Esc/focus conventions ride the review modal + the keyboard flow has no mouse-only gaps', () => {
+  // the modal rides the house roots: .modal (the S19-B focus manager watches
+  // it - focus in / Tab trap / restore) + the wireKeys Esc sweep line (the
+  // historical close sweep) - both pre-existing conventions, re-pinned here
+  assert.match(html, /id="review-modal" class="modal hidden"/);
+  assert.match(appJs, /\$\('review-modal'\)\.classList\.add\('hidden'\);/);
+  // the status buttons are native buttons (Tab-reachable by construction;
+  // the walkthrough buttons are too - nothing is mouse-only)
+  assert.match(appJs, /sb\.type = 'button';/);
+  // the icon-only walkthrough buttons carry the accessible name (the S8 a11y
+  // census: aria-label + title in the markup, translated at render)
+  assert.match(html, /id="rvw-prev"[^>]*aria-label="/);
+  assert.match(html, /id="rvw-prev"[^>]*title="/);
+  assert.match(html, /id="rvw-next"[^>]*aria-label="/);
+  assert.match(html, /id="rvw-next"[^>]*title="/);
+  // the progress pill announces (role=status rides the polite live region)
+  assert.match(html, /id="rvw-progress"[^>]*role="status"/);
+});
+
+test('S112-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  const keys = [
+    'review.status.open', 'review.status.resolved', 'review.status.approved',
+    'review.status.aria', 'review.status.chip.title', 'review.status.toast',
+    'review.walk.prev.aria', 'review.walk.prev.title',
+    'review.walk.next.aria', 'review.walk.next.title',
+    'review.walk.nopins', 'review.walk.restart',
+    'review.frame.anchor', 'review.playhead.frame', 'review.progress',
+    'review.sheet.chips', 'review.sheet.chips.title',
+    'help.row.reviewwalk', 'help.row.reviewwalk.keys'
+  ];
+  assert.equal(keys.length, 19, 'the S112-B family stands at exactly 19 keys');
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    const missing = keys.filter(k => typeof cat[k] !== 'string' || cat[k] === '');
+    assert.deepEqual(missing, [], `S112-B keys missing from ${loc}`);
+  }
+  // identical key order: the appended family rides the END of every catalog
+  // in one order (the S102 contract)
+  const enTail = Object.keys(en).slice(-19);
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-19), enTail, `${loc}: the appended family rides the same order`);
+  }
+  // the placeholder sets ride en exactly (the S102 discipline)
+  const re = /\{(\w+)\}/g;
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const bad = [];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(I18N.CATALOGS[loc][k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `S112-B placeholder drift (${loc})`);
+  }
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint tokens (the S97-B/S113-B scan pattern - en rides the token check)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const offenders = [];
+  for (const k of keys) {
+    if (/["“”]/.test(zh[k])) offenders.push('zh:' + k);
+    if (tokenRe.test(zh[k])) offenders.push('zh-token:' + k);
+    if (tokenRe.test(en[k])) offenders.push('en-token:' + k);
+  }
+  assert.deepEqual(offenders, [], 'S112-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands with the new family (3680 -> 3699)
+  const rep = I18N.coverageReport();
+  assert.ok(rep.total >= 3699, `the catalog stands at ${rep.total} keys (the S112-B family included)`);
+  assert.equal(rep.pct, 100);
+});
+
+test('S112-B: the .rvw-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 112B');
+  assert.ok(start > 0, 'the S112B CSS block must be appended');
+  // the collision census (the S47+ convention): .rvw-* censused ZERO across
+  // the renderer before this block
+  assert.ok(!css.slice(0, start).includes('.rvw-'), 'the .rvw-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.rvw-bar \{/);
+  assert.match(stripped, /\.rvw-progress \{/);
+  assert.match(stripped, /\.rvw-frame \{/);
+  assert.match(stripped, /\.rvw-status \{/);
+  assert.match(stripped, /\.rvw-seg \{/);
+  assert.match(stripped, /\.rvw-segbtn \{/);
+  // token-only: no hardcoded hex (the house CSS stance - the status inks
+  // ride the S51 status tokens, ZERO new colors)
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S112-B color declarations must ride tokens');
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S112-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S112-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S112-B block adds no keyframes');
+});
+
+test('S112-B: the README feature stack carries the review-walkthrough bullet above the delivery-spec bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **💬 Review walkthrough (S112-B)**');
+  assert.ok(idx > 0, 'the README must carry the S112-B feature bullet');
+  const dsvIdx = readme.indexOf('- **🎯 Delivery specs (S113-B)**');
+  assert.ok(dsvIdx > 0 && idx < dsvIdx, 'the newest bullet rides on top of the feature stack');
+});

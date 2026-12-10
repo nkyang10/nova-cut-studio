@@ -3427,6 +3427,14 @@
       </div>
       <div class="rv-right">
         <div class="export-targets-head"><span data-i18n="review.pins">Pins</span> <span id="rv-count-pill" class="rv-count-pill"></span></div>
+        <!-- Sprint 112B (task-172): the walkthrough bar - ⏮ / ⏭ step the
+             engine's cyclic pin order (frame-accurate jumps) + the live
+             progress pill (role=status: the SRs hear every step) -->
+        <div class="rvw-bar">
+          <button id="rvw-prev" class="mini" data-i18n-aria="review.walk.prev.aria" data-i18n-title="review.walk.prev.title" aria-label="Previous pin" title="Jump to the previous pin (the pass wraps around)">⏮</button>
+          <button id="rvw-next" class="mini" data-i18n-aria="review.walk.next.aria" data-i18n-title="review.walk.next.title" aria-label="Next pin" title="Jump to the next pin (the pass wraps around)">⏭</button>
+          <span id="rvw-progress" class="rvw-progress" role="status"></span>
+        </div>
         <div id="rv-list" class="rv-list" role="list"></div>
         <div id="rv-empty" class="export-hint hidden" data-i18n-html="review.empty">No review comments yet. <b>The workflow:</b> play to a moment a reviewer flagged (or import their <b>novacut-review JSON</b>), type the feedback and <b>Add pin at playhead</b> — then <b>Export annotated frame</b> per pin or one <b>contact sheet</b> for the whole set. Everything stays local.</div>
       </div>
@@ -3436,6 +3444,9 @@
       <input type="file" id="rv-file" accept=".json,application/json" class="hidden" data-i18n-aria="review.file.aria" aria-label="NovaCut review JSON file" tabindex="-1">
       <button id="rv-export" class="tbtn" data-i18n="review.export">⬇ Export review JSON</button>
       <button id="rv-sheet" class="tbtn" data-i18n="review.sheet">🎞 Export contact sheet</button>
+      <!-- Sprint 112B (task-172): the opt-in status-chips caption mode -
+           UNCHECKED = the classic sheet (the engine-pinned legacy geometry) -->
+      <label class="chk rvw-sheet-chk"><input type="checkbox" id="rv-sheet-chips" data-i18n-title="review.sheet.chips.title" title="Caption every contact-sheet cell with its status chip (off = the classic sheet)"> <span data-i18n="review.sheet.chips">Status chips</span></label>
       <button id="rv-done" class="tbtn" data-i18n="review.done">Done</button>
     </div>
   </div>

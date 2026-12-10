@@ -13,7 +13,7 @@ import {
   setBeats, toggleBeatGrid, applyMontage, insertCard, pushHistory, allClips,
   setAutoCutSilences, setAutoCutOpts, applyAutoCutPlan, applyTranscriptPlan, splitClipAt, makeClip,
   createMulticamGroup, removeMulticamGroup, removeAngleFromGroup, getGroupForClip,
-  addComment, removeComment, getCommentsAt, importReviewComments,
+  addComment, removeComment, setCommentStatus, getCommentsAt, importReviewComments, // S112-B (task-172): setCommentStatus - the per-pin status write path (ONE history step)
   setMediaTags, setMediaRating, addMediaKeyword, removeMediaKeyword,
   relinkMediaBatch, MEDIA_KIND_EXTS, // Sprint 26C (task-58): batch relink wizard
   getProxyPath, // Sprint 27 (task-59): session proxy registry read for the health scan
@@ -603,7 +603,13 @@ import { bestEncoder, HW_PREFERENCE_ALL } from './encoders.js';
 // annotation-to-comment matching, review-doc builder). feedback.js is
 // dependency-free, so this import cannot create a cycle.
 import {
-  parseReviewDocument, buildReviewDocument, contactSheetLayout, FEEDBACK_LIMITS
+  parseReviewDocument, buildReviewDocument, contactSheetLayout, FEEDBACK_LIMITS,
+  // Sprint 112B (task-172): the S110 review-flow engine - the status
+  // vocabulary + the frame-grid anchoring + the cyclic walkthrough model +
+  // the summary counts (the engine stays READ-ONLY; the GUI composes with
+  // it, never duplicates it)
+  COMMENT_STATUSES, snapToFrame, frameIndexOf,
+  walkthroughOrder, nextPin, prevPin, reviewSummary
 } from './feedback.js';
 // Sprint 18B (task-42): the shipped S18-A media-org engine + the pure GUI
 // helpers appended to it in S18-B (byte formatting, diskusage size mapping,
@@ -14147,18 +14153,36 @@ function renderReviewList() {
   const host = $('rv-list');
   const empty = $('rv-empty');
   const pill = $('rv-count-pill');
+  const prog = $('rvw-progress');
   const ph = $('rv-playhead');
   if (!host) return;
   const comments = rvSorted();
-  if (ph) ph.textContent = t('review.playhead', { tc: fmtTC(state.playhead, state.project.fps) });
+  const fps = state.project.fps;
+  // S112-B (N62): the playhead label carries the frame index - the frame IS
+  // the professional anchor (the engine's round-half-up grid, the same
+  // convention snapToFrame rides), the timecode alone is not frame-accurate
+  if (ph) ph.textContent = t('review.playhead.frame', {
+    tc: fmtTC(state.playhead, fps), fi: frameIndexOf(state.playhead, fps).index
+  });
   host.textContent = '';
   if (pill) pill.textContent = comments.length ? (comments.length === 1 ? t('review.pins.one') : t('review.pins.many', { n: comments.length })) : '';
+  // S112-B: the progress pill - the engine's reviewSummary counts + the
+  // integer progressPct, recomputed on EVERY render (the 'change' re-render
+  // + the t() drive make it live); the 100% stance flips the pill to the
+  // success ink (the S93-B chip language - ZERO new colors)
+  if (prog) {
+    const sum = reviewSummary(comments);
+    prog.textContent = t('review.progress', { done: sum.resolved + sum.approved, total: sum.total, pct: sum.progressPct });
+    prog.classList.toggle('rvw-progress-done', sum.total > 0 && sum.progressPct === 100);
+  }
   if (!comments.length) {
     if (empty) empty.classList.remove('hidden');
     return;
   }
   if (empty) empty.classList.add('hidden');
-  const fps = state.project.fps;
+  // S112-B: the status words resolve ONCE per render pass (the segment
+  // buttons + the chips + the aria labels all read from here)
+  const words = rvStatusWords();
   // the pin nearest the playhead (default 0.5s window) reads as "current"
   const near = new Set(getCommentsAt(state.playhead).map(c => c.id));
   for (const c of comments) {
@@ -14170,10 +14194,24 @@ function renderReviewList() {
     const time = document.createElement('span');
     time.className = 'rv-time';
     time.textContent = fmtTC(c.time, fps);
+    // S112-B (N62): the frame index rides beside the timecode - every row is
+    // frame-anchored (the engine's frameIndexOf, the same round-half-up grid
+    // snapToFrame uses, so the pair stays consistent)
+    const frame = document.createElement('span');
+    frame.className = 'rvw-frame';
+    frame.textContent = t('review.frame.anchor', { fi: frameIndexOf(c.time, fps).index });
+    // S112-B: the status chip - the row's resolution state at a glance (the
+    // S93-B chip language: open = the neutral stance, resolved/approved =
+    // the success ink; ZERO new colors)
+    const st = rvStatusOf(c);
+    const chip = document.createElement('span');
+    chip.className = 'rvw-status ' + (st === 'open' ? 'rvw-status-open' : 'rvw-status-done');
+    chip.textContent = words[st];
+    chip.title = t('review.status.chip.title', { status: chip.textContent });
     const who = document.createElement('span');
     who.className = 'rv-who';
     who.textContent = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ') || t('review.comment.fallback');
-    head.append(time, who);
+    head.append(time, frame, chip, who);
     const annCount = Array.isArray(c.annotations) ? c.annotations.length : 0;
     if (annCount) {
       const chip = document.createElement('span');
@@ -14192,7 +14230,13 @@ function renderReviewList() {
     jump.type = 'button';
     jump.textContent = t('review.jump');
     jump.title = t('review.jump.title');
-    jump.addEventListener('click', () => setPlayhead(c.time));
+    jump.addEventListener('click', () => {
+      // S112-B (N62): the jump is FRAME-ACCURATE - the playhead lands on the
+      // pin's frame-grid point (rvJumpToPin rides snapToFrame), and the
+      // walkthrough cursor follows, so ⏮ / ⏭ continue from wherever the user
+      // jumped (the pass is a loop, not a ladder)
+      rvJumpToPin(c.id);
+    });
     const shot = document.createElement('button');
     shot.className = 'mini pill';
     shot.type = 'button';
@@ -14213,7 +14257,47 @@ function renderReviewList() {
         toast(t('review.removed'), 'info', 1800);
       }
     });
-    actions.append(jump, shot, del);
+    // S112-B: the segmented status control - open/resolved/approved mini
+    // buttons (aria-pressed on the active one) riding the engine's frozen
+    // vocabulary. The write rides store.setCommentStatus (ONE history step,
+    // the S110-F key-LAST shape); status is EXPLICIT - nothing is ever
+    // auto-marked (the walkthrough never touches it). Focus survives the
+    // re-render (the S75 focus-persistence precedent): the same pin's same
+    // button is re-found by its data attributes after the list rebuilds.
+    const seg = document.createElement('span');
+    seg.className = 'rvw-seg';
+    for (const stId of COMMENT_STATUSES) {
+      const sb = document.createElement('button');
+      sb.type = 'button';
+      sb.className = 'mini rvw-segbtn' + (stId === 'open' ? ' rvw-segbtn-open' : ' rvw-segbtn-done');
+      sb.textContent = words[stId];
+      sb.setAttribute('aria-pressed', String(st === stId));
+      sb.setAttribute('data-pin', c.id);
+      sb.setAttribute('data-status', stId);
+      const segLabel = t('review.status.aria', { status: words[stId] });
+      sb.title = segLabel;
+      sb.setAttribute('aria-label', segLabel);
+      sb.addEventListener('click', () => {
+        if (rvStatusOf(c) === stId) return; // already there - no junk undo step
+        // the focus capture rides BEFORE the write: setCommentStatus emits
+        // 'change' and wireReview's subscriber re-renders the list
+        // synchronously (the button under the pointer is replaced at that
+        // moment - focus drops to the body), so the restore target must be
+        // known while it is still true
+        const list = $('rv-list');
+        const hadFocus = list && list.contains(document.activeElement);
+        if (!setCommentStatus(c.id, stId)) return; // junk/unknown: the store refused
+        renderReviewList(); // the store's 'change' re-rendered too - idempotent rebuild
+        if (hadFocus) {
+          const again = list && [...list.querySelectorAll('.rvw-segbtn')]
+            .find(b => b.getAttribute('data-pin') === c.id && b.getAttribute('data-status') === stId);
+          if (again) again.focus({ preventScroll: true });
+        }
+        toast(t('review.status.toast', { status: words[stId] }), 'info', 1800);
+      });
+      seg.appendChild(sb);
+    }
+    actions.append(jump, shot, seg, del);
     row.append(head, body, actions);
     host.appendChild(row);
   }
@@ -14226,8 +14310,12 @@ function addReviewComment() {
   if ([...text].length > FEEDBACK_LIMITS.text) {
     toast(t('review.truncated', { max: FEEDBACK_LIMITS.text }), 'warn');
   }
+  // S112-B (N62): the pin rides the frame grid - snapToFrame(state.playhead)
+  // is the frame-aligned time (the engine's round-half-up grid, UNROUNDED
+  // output, 29.97-safe; junk fps degrades to the raw playhead time through
+  // the engine's warning channel), so the pin IS frame-accurate from birth
   const comment = addComment({
-    time: state.playhead,
+    time: snapToFrame(state.playhead, state.project.fps).time,
     author: $('rv-author').value,
     label: $('rv-label').value,
     text
@@ -14456,19 +14544,28 @@ async function rvExportContactSheet() {
   try {
     const W = state.project.width, H = state.project.height;
     const frameW = 1600; // sheet base width; the layout keeps the cell aspect
+    // S112-B: the opt-in status-chips caption mode - the checkbox in the sheet
+    // row feeds the engine's ADDITIVE second parameter (STRICT true; the
+    // engine pins the legacy single-arg geometry byte-identical, and the
+    // default is UNCHECKED = the classic sheet)
+    const chipsBox = $('rv-sheet-chips');
+    const chipsOn = !!(chipsBox && chipsBox.checked === true);
     const layout = contactSheetLayout({
       count: comments.length,
       frameW,
       frameH: frameW * (H / Math.max(1, W)),
       gap: 8,
       margin: 16
-    });
+    }, { statusChips: chipsOn });
     const cv = document.createElement('canvas');
     cv.width = Math.ceil(layout.width);
     cv.height = Math.ceil(layout.height);
     const ctx = cv.getContext('2d');
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, cv.width, cv.height);
+    // S112-B: the status words resolve ONCE per sheet (chip mode paints them
+    // through t() - the engine carries no user-facing text)
+    const sheetWords = rvStatusWords();
     for (let i = 0; i < comments.length; i++) {
       const c = comments[i];
       const cell = layout.cells[i];
@@ -14479,18 +14576,49 @@ async function rvExportContactSheet() {
       ctx.fillStyle = img ? '#17141C' : '#FFF0F7'; // undecodable cell: blush placeholder
       ctx.fillRect(cell.x, cell.y, cell.w, cell.h);
       if (img) ctx.drawImage(img, cell.x, cell.y, cell.w, cell.h);
-      // caption strip (overlay - documented choice: layout cells are
-      // frame-sized, there is no caption row to hang text under)
       const caption = [c.author, c.label].filter(s => typeof s === 'string' && s.trim()).join(' · ');
       const text = (caption ? caption + ' · ' : '') + fmtTC(c.time, state.project.fps);
-      const stripH = Math.max(14, cell.h * 0.2);
-      ctx.fillStyle = 'rgba(23,20,28,.72)';
-      ctx.fillRect(cell.x, cell.y + cell.h - stripH, cell.w, stripH);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${Math.max(9, stripH * 0.5)}px Nunito, 'Segoe UI', sans-serif`;
-      ctx.textBaseline = 'middle';
-      ctx.fillText(text.slice(0, 60), cell.x + 6, cell.y + cell.h - stripH / 2 + 0.5);
-      ctx.textBaseline = 'alphabetic';
+      if (chipsOn && cell.caption) {
+        // S112-B chips mode: the engine reserved a caption band UNDER the
+        // cell - the status chip rides it in canvas ink mirroring the CSS
+        // tokens EXACTLY (open = the neutral white/line stance, resolved/
+        // approved = the success mint; ZERO new colors), then the
+        // author/label/timecode text in the muted ink (the AA-clear 5.34 on
+        // white). The band clips so a long caption never bleeds over.
+        const st = rvStatusOf(c);
+        const word = sheetWords[st];
+        const cap = cell.caption;
+        const ink = st === 'open' ? '#74667C' : '#2B7665';   // --muted / --nc-status-ok
+        const fill = st === 'open' ? '#FFFFFF' : '#D7F7EE';  // --nc-surface / --mint-100
+        const line = st === 'open' ? '#FFE1EF' : '#D7F7EE';  // --line / --mint-100
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(cap.x, cap.y, cap.w, cap.h);
+        ctx.clip();
+        const fs = Math.max(8, cap.h * 0.42);
+        ctx.font = `800 ${fs}px Nunito, 'Segoe UI', sans-serif`;
+        const tw = ctx.measureText(word).width;
+        const chipW = Math.max(18, Math.min(cap.w - 12, tw + 12));
+        rvFillRound(ctx, cap.x + 4, cap.y + (cap.h - fs * 1.3) / 2, chipW, fs * 1.3, fs * 0.65, fill, line);
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = ink;
+        ctx.fillText(word, cap.x + 10, cap.y + cap.h / 2 + 0.5);
+        ctx.fillStyle = '#74667C'; // --muted
+        ctx.fillText(text.slice(0, 80), cap.x + chipW + 12, cap.y + cap.h / 2 + 0.5);
+        ctx.textBaseline = 'alphabetic';
+        ctx.restore();
+      } else {
+        // legacy caption strip (overlay - documented choice: layout cells are
+        // frame-sized, there is no caption row to hang text under)
+        const stripH = Math.max(14, cell.h * 0.2);
+        ctx.fillStyle = 'rgba(23,20,28,.72)';
+        ctx.fillRect(cell.x, cell.y + cell.h - stripH, cell.w, stripH);
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = `700 ${Math.max(9, stripH * 0.5)}px Nunito, 'Segoe UI', sans-serif`;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text.slice(0, 60), cell.x + 6, cell.y + cell.h - stripH / 2 + 0.5);
+        ctx.textBaseline = 'alphabetic';
+      }
     }
     const out = cv.toDataURL('image/png');
     const name = rvReviewName('-contact-sheet.png');
@@ -14522,6 +14650,13 @@ function wireReview() {
   $('rv-add').addEventListener('click', addReviewComment);
   $('rv-export').addEventListener('click', exportReviewJSON);
   $('rv-sheet').addEventListener('click', rvExportContactSheet);
+  // S112-B: the walkthrough - ⏮ / ⏭ step the engine's cyclic order
+  // (walkthroughOrder + nextPin/prevPin; WRAP semantics; { id: null } = the
+  // engine refused to guess, so the GUI restarts the pass and says so). Both
+  // are native buttons: Tab-reachable by construction, no mouse-only gaps
+  // (the S19-B focus manager + the wireKeys Esc sweep already ride the modal)
+  $('rvw-prev').addEventListener('click', () => rvWalkStep(-1));
+  $('rvw-next').addEventListener('click', () => rvWalkStep(1));
   $('rv-import').addEventListener('click', () => $('rv-file').click());
   $('rv-file').addEventListener('change', (e) => {
     const file = e.target.files && e.target.files[0];
@@ -17590,6 +17725,8 @@ function openHelp() {
       [t('help.row.presetio'), t('help.row.presetio.keys')],
       // Sprint 113B (task-173): Delivery-Spec GUI (the export dialog's platform picker + conformance badge strip with the explicit apply + the publish pack's per-target spec selects)
       [t('help.row.delivery'), t('help.row.delivery.keys')],
+      // Sprint 112B (task-172): Review Walkthrough GUI (per-pin status flow + the ordered walkthrough + frame-accurate anchoring in the review dialog)
+      [t('help.row.reviewwalk'), t('help.row.reviewwalk.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -22915,6 +23052,160 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 112B (task-172): Review Walkthrough GUI (status flow + frame-accurate anchoring in the review dialog) ----------
+// The GUI half of Sprint 110 (phase 14 "Review & Delivery", research N62:
+// review is frame-anchored and resolution states close the loop; N65: the
+// review exchange format evolves ADDITIVELY) on the S110 review-flow engine
+// (renderer/js/feedback.js, commit 3760133, READ-ONLY this sprint - the
+// engine owns the status vocabulary, the frame grid, the cyclic walkthrough
+// and the summary math; the GUI composes with the engine, never duplicates
+// it). This rides ABOVE the S113B section (newest on top).
+//
+// THE SECTION'S JOB (deliverables 1-3 of the task)
+//   1. PER-PIN STATUS CONTROLS: every review row carries a segmented
+//      open/resolved/approved mini-button group (aria-pressed on the active
+//      one) + a status chip in the row head. The write rides
+//      store.setCommentStatus (ONE history step, the S110-F key-LAST shape -
+//      'open' rides NO key); status is EXPLICIT - the walkthrough NEVER
+//      auto-marks. The color language rides the S93-B chip stance: open =
+//      the neutral stance (white pill / muted ink / line border), resolved +
+//      approved = the success ink (--nc-status-ok on --mint-100, the S51
+//      tokens) - ZERO new colors.
+//   2. THE ORDERED WALKTHROUGH: ⏮ / ⏭ ride walkthroughOrder + nextPin/
+//      prevPin (the engine's WRAP semantics; { id: null } is the engine
+//      refusing to guess - the GUI restarts the pass and says so with a
+//      toast). Every jump (walkthrough OR the row's own Jump) lands the
+//      playhead on the pin's frame-grid point via snapToFrame - frame-
+//      accurate per N62 - and the row's frame index rides frameIndexOf
+//      beside the timecode (the playhead label carries it too).
+//   3. THE PROGRESS PILL: reviewSummary's counts + the integer progressPct,
+//      recomputed on every render (the 'change' re-render + t() make it
+//      live). The contact sheet gains the opt-in status-chips caption mode
+//      (the checkbox feeds the engine's additive statusChips opt - STRICT
+//      true; the default UNCHECKED = the engine-pinned legacy geometry).
+//
+// CENSUS DISCIPLINE: this section writes NO clips - the status write rides
+// the store's setCommentStatus (the store owns its own history step), so the
+// census bands do not move. The ?dev=1 hooks getReviewWalkSession /
+// rvSetStatusNow / rvWalkStepNow / rvSheetChipsNow ride ABOVE the S113B hook
+// block; their slot is the MEASURED span-budget judgment (the S89-B/S90-B/
+// S93-B/S95-B/S97-B/S113-B precedent - every tly->X pin starts below
+// tlySetLayoutNow, so the slot keeps every older span byte-identical).
+
+// ---------- session state ----------
+let rvWalkId = null; // the walkthrough's current pin id (session-local; null = never walked)
+
+// The status read: the stored status is exactly 'resolved' / 'approved' or
+// ABSENT (the 'open' default rides no key - the S110-F shape), so the check
+// is plain; junk degrades to 'open' (the engine's conservative bucket,
+// mirrored here - reviewSummary counts junk as open too).
+function rvStatusOf(c) {
+  const s = c && typeof c.status === 'string' ? c.status : '';
+  return s === 'resolved' || s === 'approved' ? s : 'open';
+}
+
+// The three status words, translated in one place (the segment buttons +
+// the chips + the aria labels + the sheet all read from here - the engine
+// carries no user-facing text, the GUI owns the i18n).
+function rvStatusWords() {
+  return {
+    open: t('review.status.open'),
+    resolved: t('review.status.resolved'),
+    approved: t('review.status.approved')
+  };
+}
+
+// N62: every seek from the review surface is frame-grid accurate - the
+// playhead lands on the pin's frame-grid point (snapToFrame's round-half-up
+// grid, UNROUNDED output; junk fps degrades to the raw time through the
+// engine's warning channel). The walkthrough cursor follows the jump, so
+// ⏮ / ⏭ continue from wherever the user jumped.
+function rvJumpToPin(id) {
+  const c = rvComments().find(x => x && x.id === id);
+  if (!c) return false; // the pin vanished mid-click: a silent no-op
+  rvWalkId = c.id;
+  setPlayhead(snapToFrame(c.time, state.project.fps).time);
+  return true;
+}
+
+// The walkthrough step (dir: +1 next / -1 prev). The engine's WRAP is the
+// documented choice (pinned in the engine tests); { id: null } means the
+// engine refused to guess (an empty pass, or a cursor that is no longer in
+// it - a deleted pin): the GUI restarts the pass (next -> the first pin,
+// prev -> the last) and says so. A FIRST step (rvWalkId never set) is a
+// quiet fresh start - there is no pass to restart yet. Status is EXPLICIT:
+// walking never marks anything.
+function rvWalkStep(dir) {
+  const order = walkthroughOrder(rvComments());
+  if (!order.length) { toast(t('review.walk.nopins'), 'warn'); return; }
+  const hadCursor = typeof rvWalkId === 'string';
+  const step = dir > 0 ? nextPin(order, rvWalkId) : prevPin(order, rvWalkId);
+  if (step.id) {
+    rvWalkId = step.id;
+  } else {
+    rvWalkId = dir > 0 ? order[0] : order[order.length - 1];
+    if (hadCursor) toast(t('review.walk.restart'), 'info', 2600);
+  }
+  rvJumpToPin(rvWalkId);
+}
+
+// The canvas rounded-rect helper for the sheet's caption chips (timeline.js
+// owns its own roundRect for the ruler; the sheet section keeps its own -
+// the renderer modules stay decoupled).
+function rvFillRound(ctx, x, y, w, h, r, fill, stroke) {
+  const rr = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+  ctx.fillStyle = fill;
+  ctx.fill();
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.stroke(); }
+}
+
+// ---------- ?dev=1 hook entry points ----------
+// The session read + the three explicit write entry points (the buttons' own
+// functions - automation rides the click's function, never a silent path;
+// the S113-B deliveryApplyNow precedent).
+function rvwSessionData() {
+  const comments = rvComments();
+  const order = walkthroughOrder(comments);
+  const sum = reviewSummary(comments);
+  const box = $('rv-sheet-chips');
+  return {
+    currentId: typeof rvWalkId === 'string' && order.includes(rvWalkId) ? rvWalkId : null,
+    order: order.slice(),
+    summary: {
+      total: sum.total, open: sum.open, resolved: sum.resolved,
+      approved: sum.approved, progressPct: sum.progressPct
+    },
+    statuses: COMMENT_STATUSES.slice(),
+    fps: state.project.fps,
+    sheetChips: !!(box && box.checked === true)
+  };
+}
+
+function rvwSetStatusNow(id, status) {
+  const ok = setCommentStatus(id, status);
+  if (ok) renderReviewList(); // the store's 'change' re-renders too - idempotent
+  return { ok };
+}
+
+function rvWalkStepNow(dir) {
+  rvWalkStep(Number(dir) > 0 ? 1 : -1);
+  return { ok: true, currentId: rvWalkId };
+}
+
+function rvSheetChipsNow(on) {
+  const box = $('rv-sheet-chips');
+  if (!box) return { ok: false };
+  box.checked = on === true; // the STRICT-true gate stays the engine's
+  return { ok: true, checked: box.checked };
 }
 
 // ---------- Sprint 113B (task-173): Delivery-Spec GUI (export-modal platform picker + conformance badge strip + publish-pack spec selects) ----------
@@ -34890,6 +35181,20 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 112B (task-172): review walkthrough session - the current
+      // walk pin + the ordered pass + the summary counts + the status
+      // vocabulary + the sheet-chips stance for automation parity. Rides
+      // ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its pin stands)
+      // and ABOVE the S113B hook block: the newest-on-top slot (the
+      // MEASURED span-budget judgment - every tly->X pin starts below
+      // tlySetLayoutNow, so the slot keeps every older span byte-identical;
+      // the S93-B/S95-B/S97-B/S113-B precedent). rvSetStatusNow /
+      // rvWalkStepNow / rvSheetChipsNow are the buttons' own entry points
+      // (automation rides the click's function, never a silent path).
+      getReviewWalkSession: () => rvwSessionData(),
+      rvSetStatusNow: (id, status) => rvwSetStatusNow(id, status),
+      rvWalkStepNow: (dir) => rvWalkStepNow(dir),
+      rvSheetChipsNow: (on) => rvSheetChipsNow(on),
       // Sprint 113B (task-173): delivery-spec session - the export-modal
       // picker's selection + the last conformance report + the pack spec
       // selections/counts for automation parity. Rides ABOVE

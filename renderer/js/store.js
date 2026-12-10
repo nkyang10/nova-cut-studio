@@ -13,7 +13,8 @@ import {
 // round-trip. feedback.js imports nothing, so this cannot create a cycle.
 import {
   normalizeFeedbackPin, normalizeCommentOps, attachAnnotationsToComments,
-  commentDedupeKey, FEEDBACK_LIMITS
+  commentDedupeKey, FEEDBACK_LIMITS,
+  COMMENT_STATUSES // S112-B (task-172): the status vocabulary - ONE source shared with the engine + the GUI
 } from './feedback.js';
 // Sprint 18A: media organization (tags/ratings/keywords) shares the pure
 // token/rating repair helpers with the load path (validate.js) and the smart
@@ -1731,6 +1732,46 @@ export function removeComment(id) {
   if (idx < 0) return false;
   pushHistory();
   comments.splice(idx, 1);
+  emit('change');
+  return true;
+}
+
+// S112-B (task-172): the per-pin status WRITE path (N62: resolution states
+// close the loop). The GUI half of the engine's pure setPinStatus - the
+// store owns the persistence shape, the engine owns the vocabulary:
+//   - the id is matched trimmed (the house convention, like removeComment);
+//   - the status rides the engine's ONE normalizeStatus rule (the same
+//     vocabulary COMMENT_STATUSES - trimmed, case-sensitive; a padded valid
+//     status keeps, exactly like addComment's);
+//   - the stored shape keeps the S110-F discipline: status sits LAST and the
+//     'open' default rides NO key (setting 'open' DELETES the key, the
+//     engine's setPinStatus shape - a resolved/approved comment returns to
+//     the byte-identical v1 shape);
+//   - ONE history step + ONE 'change' emit per successful write;
+//   - junk id / junk status / an UNCHANGED write are silent no-ops returning
+//     false (the removeComment pattern - the store never warns on the write
+//     path; the GUI owns the vocabulary: its buttons only offer the engine's
+//     three statuses, so a junk status here is a programming error). An
+//     unchanged write (setting the status a comment already carries) is a
+//     no-op too - no junk undo step for a write that changes nothing;
+//   - the read path never seeds: a legacy project with no comments array
+//     stays byte-stable when the id simply is not there.
+export function setCommentStatus(id, status) {
+  const comments = Array.isArray(state.project.comments) ? state.project.comments : [];
+  const want = typeof id === 'string' ? id.trim() : '';
+  const idx = comments.findIndex(c => c && c.id === want);
+  if (idx < 0) return false; // unknown id: no-op (the removeComment pattern)
+  const s = typeof status === 'string' ? status.trim() : '';
+  if (!COMMENT_STATUSES.includes(s)) return false; // junk status: no-op
+  const c = comments[idx];
+  const current = (c.status === 'resolved' || c.status === 'approved') ? c.status : 'open';
+  if (current === s) return false; // unchanged write: no history step
+  pushHistory();
+  if (s === 'open') {
+    delete c.status; // the default rides no key (the S110-F lean shape)
+  } else {
+    c.status = s; // a present key keeps its LAST position; a fresh one appends
+  }
   emit('change');
   return true;
 }

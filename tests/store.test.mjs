@@ -1660,3 +1660,88 @@ test('S110-F: status-bearing comment ops still take ONE history step', () => {
   assert.equal(S.undo(), true, 'ONE step removes the whole batch');
   assert.equal(S.state.project.comments.length, 1);
 });
+
+// =====================================================================
+// Sprint 112B (task-172): the per-pin status WRITE path -
+// store.setCommentStatus (the GUI half of the engine's pure setPinStatus).
+// ONE history step per successful write, the S110-F shape (status LAST, the
+// 'open' default rides NO key - an open-write DELETES the key), junk id /
+// junk status / unchanged-write no-ops (the removeComment pattern - the
+// store never warns on the write path; the GUI owns the vocabulary).
+// APPEND-ONLY: every pre-existing pin rides untouched. Two-arg tests only
+// (the four-arg VACUOUS trap).
+// =====================================================================
+
+test('S112-B: setCommentStatus writes key-LAST + the default rides no key', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const c = S.addComment({ time: 1, author: 'A', text: 'status me' });
+  assert.ok(!('status' in c), 'the fresh comment rides the v1 shape');
+  // resolved: the key rides LAST (after every existing key)
+  assert.equal(S.setCommentStatus(c.id, 'resolved'), true);
+  assert.equal(c.status, 'resolved');
+  assert.deepEqual(Object.keys(c), ['id', 'time', 'author', 'label', 'text', 'status']);
+  // approved over resolved: the key keeps its LAST position
+  assert.equal(S.setCommentStatus(c.id, 'approved'), true);
+  assert.equal(c.status, 'approved');
+  assert.deepEqual(Object.keys(c), ['id', 'time', 'author', 'label', 'text', 'status']);
+  // back to open: the key is DELETED (the default rides no key - the engine's
+  // setPinStatus shape), so the comment returns to the byte-identical v1 shape
+  assert.equal(S.setCommentStatus(c.id, 'open'), true);
+  assert.ok(!('status' in c), "the 'open' default rides NO key");
+  assert.deepEqual(Object.keys(c), ['id', 'time', 'author', 'label', 'text']);
+  // annotations + status: status sits LAST, after annotations
+  const c2 = S.addComment({ time: 2, author: 'B', text: 'with ops', annotations: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] });
+  assert.equal(S.setCommentStatus(c2.id, 'resolved'), true);
+  assert.deepEqual(Object.keys(c2), ['id', 'time', 'author', 'label', 'text', 'annotations', 'status']);
+  // the serialized store keeps the same lean shape
+  const ser = JSON.stringify(S.state.project.comments);
+  assert.equal((ser.match(/"status"/g) || []).length, 1, 'only the non-default status serializes a key');
+});
+
+test('S112-B: setCommentStatus junk id / junk status / unchanged write are no-ops', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const c = S.addComment({ time: 1, author: 'A', text: 'no-op probe' });
+  const stepsBefore = S.getHistoryStats().count;
+  // unknown id -> false, nothing touched (the removeComment pattern)
+  assert.equal(S.setCommentStatus('nope', 'resolved'), false);
+  // junk status -> false (the GUI owns the vocabulary; the store refuses)
+  assert.equal(S.setCommentStatus(c.id, 'bogus'), false);
+  assert.equal(S.setCommentStatus(c.id, ''), false);
+  assert.equal(S.setCommentStatus(c.id, null), false);
+  assert.equal(S.setCommentStatus(c.id, 42), false);
+  // the unchanged write -> false (no junk undo step for no visible change)
+  assert.equal(S.setCommentStatus(c.id, 'open'), false, 'open over the default is unchanged');
+  assert.equal(S.setCommentStatus(c.id, 'resolved'), true);
+  assert.equal(S.setCommentStatus(c.id, 'resolved'), false, 'resolved over resolved is unchanged');
+  // a padded valid status keeps (the engine trims - the addComment rule)
+  assert.equal(S.setCommentStatus(c.id, ' approved '), true);
+  assert.equal(c.status, 'approved');
+  assert.equal(S.getHistoryStats().count, stepsBefore + 2, 'exactly TWO history steps landed (the two real writes)');
+  // the read path never seeds: a legacy project with no comments array stays
+  // byte-stable when the id simply is not there
+  S.newProject();
+  const hadComments = Array.isArray(S.state.project.comments);
+  assert.equal(S.setCommentStatus('ghost', 'resolved'), false);
+  assert.equal(Array.isArray(S.state.project.comments), hadComments, 'the read path never seeds');
+});
+
+test('S112-B: setCommentStatus is ONE history step (undo restores, redo re-applies)', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const c = S.addComment({ time: 1, author: 'A', text: 'undo me', status: 'resolved' });
+  assert.equal(S.undo(), true, 'ONE step removes the add');
+  assert.equal(S.state.project.comments.length, 0);
+  S.redo();
+  assert.equal(S.state.project.comments[0].status, 'resolved');
+  // the status WRITE itself is ONE step: undo restores the previous status,
+  // redo re-applies it; the open-write deletes the key and undo restores it
+  assert.equal(S.setCommentStatus(c.id, 'approved'), true);
+  assert.equal(S.state.project.comments[0].status, 'approved');
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.comments[0].status, 'resolved', 'the undo step restores the previous status');
+  assert.equal(S.redo(), true);
+  assert.equal(S.state.project.comments[0].status, 'approved');
+  assert.equal(S.setCommentStatus(c.id, 'open'), true);
+  assert.ok(!('status' in S.state.project.comments[0]), 'the open-write deletes the key');
+  assert.equal(S.undo(), true);
+  assert.equal(S.state.project.comments[0].status, 'approved', 'undo restores the deleted key');
+});

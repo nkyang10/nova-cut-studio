@@ -4724,3 +4724,39 @@ input[type=checkbox]:checked::after { transform: scale(1); }
   border: 1.5px solid var(--nc-border); border-radius: var(--r-sm);
   background: var(--nc-surface); color: var(--nc-text);
 }
+
+/* ---------- Sprint 112B (task-172): Review Walkthrough GUI (.rvw-* namespace) ----------
+   The status chip + the segmented status buttons ride the S93-B chip language
+   (the S51 status tokens: open = the neutral stance - white pill / muted ink /
+   line border; resolved/approved = the success ink --nc-status-ok on
+   --mint-100; ZERO new colors), the walkthrough bar + the progress pill ride
+   the .rv-count-pill geometry, and the sheet-chips checkbox is a plain
+   label.chk. Token-only, motion-free (the reduced-motion roster stands; the
+   S93-B/S95-B/S97-B/S113-B block conventions). */
+.rvw-bar {
+  display: flex; align-items: center; gap: 6px;
+  margin: 0 0 8px;
+}
+.rvw-progress {
+  font-size: 10.5px; font-weight: 800; color: var(--nc-text-soft);
+  background: var(--blush-100); border-radius: var(--r-pill);
+  padding: 2px 8px; margin-left: auto;
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.rvw-progress-done { color: var(--nc-status-ok); background: var(--mint-100); }
+.rvw-frame {
+  font-size: 9.5px; font-weight: 800; color: var(--nc-text-muted);
+  font-variant-numeric: tabular-nums; white-space: nowrap; flex-shrink: 0;
+}
+.rvw-status {
+  font-size: 9.5px; font-weight: 800; border-radius: var(--r-pill);
+  padding: 2px 8px; white-space: nowrap; flex-shrink: 0;
+}
+.rvw-status-open { color: var(--nc-text-muted); background: var(--nc-surface); border: 1px solid var(--nc-border); }
+.rvw-status-done { color: var(--nc-status-ok); background: var(--mint-100); }
+.rvw-seg { display: inline-flex; gap: 4px; align-items: center; flex-shrink: 0; }
+.rvw-segbtn { height: 22px; font-size: 10px; padding: 0 8px; }
+.rvw-segbtn[aria-pressed="true"] { background: var(--nc-surface); border-color: currentColor; font-weight: 800; }
+.rvw-segbtn-open[aria-pressed="true"] { color: var(--nc-text); }
+.rvw-segbtn-done[aria-pressed="true"] { color: var(--nc-status-ok); }
+.rvw-sheet-chk { align-self: center; margin: 0 2px; }
