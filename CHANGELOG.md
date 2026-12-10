@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.11.0 — the global release (sprints 101–108, phase 13)
+
+NovaCut Studio v2.11.0 goes global: the UI now ships in **five languages** — English, 简体中文, Español, Português (BR) and हिन्दी — each a 3625-key catalog at 100% coverage, riding the new locale-foundation engine (CLDR-48 plural rules, direction model, fallback chains) and the new accessibility engines (WCAG contrast math + a high-contrast token palette). An owner-scoped release: *"no need extra theme and only 5 major translate is good enough"* — the theme-picker GUI was cancelled and the RTL-readiness / full-WCAG-audit passes deferred; the engines ship as pinned infrastructure for the phases ahead.
+
+### 🌏 Sprint 101 — Locale Foundation + the Switcher
+- `renderer/js/localedata.js`: the 7-locale registry with CLDR-48 plural tables (119/119 Intl-agreement pins across the locale × number matrix), the direction model (ar is the rtl case), fallback chains mirroring the app's exact stance, the catalog-shape validator (the headless twin of `coverageReport`) and the frozen locale-switch event contract. 46 tests.
+- The locale menu picker (S101-B-lite): the binary EN/中文 toggle becomes a five-locale menu on the recentSwitcher popover precedent — items iterate the LIVE registry (no hard-coded list), `menu`/`menuitemradio` + `aria-checked` a11y, viewport clamp, Esc-sweep + outside-click close, focus lands inside; the button shows the CURRENT locale, `html lang` rides the real locale id and `html dir` rides the engine's direction contract.
+
+### 🗣️ Sprint 102 — the Major-5 Catalogs
+- es / pt-BR / hi: 3625 keys each at **100% coverage**, produced by the research-driven translation pipeline (per-language briefs + glossaries, chunked validation: exact key order, `{param}` placeholder sets equal to en, HTML/emoji passthrough, house punctuation rules — every chunk validator-PASS, including a full re-validation of the preserved hi chunks).
+- Registry promotion: `SUPPORTED_LOCALES` to the five-set, short switcher labels (EN / 中文 / ES / PT / हिं), env detection (es* / pt*→pt-BR / hi*), and the engine registry statuses flipped candidate→shipped (DATA-only, the documented promotion path) so the exact-equality registry↔i18n drift pin STANDS. The en/zh-CN catalogs stayed byte-identical through assembly (sha256 anti-regression pins).
+- The tour copy pass: "Two languages" → "Five languages" across all five catalogs (the hash pin re-baselined once, documented).
+
+### ♿ Sprints 103–104 — the Accessibility Engines (shipped as infrastructure)
+- `renderer/js/accessibility.js`: WCAG contrast math reproducing all nine house measurements ±0.01, the honest 27-pair token census (22 pass / 5 fail adjudication seeds), the 55-criterion WCAG 2.2 checklist spine and the palette-targets + 2.5.8 target-size model. 41 tests.
+- `renderer/js/hctokens.js`: the census-derived 15-token high-contrast palette, the `verifyTheme` gate (HC 27/27 AAA; the default theme honestly 22/5), the S19-B reconciliation and the S105 contract with the media-block edge flagged. 33 tests.
+- Owner scope decision: S105-B (theme picker GUI) CANCELLED — *"no need extra theme"*; the engines ship with no GUI this phase. S103-B (full audit pass) and S106-B (RTL readiness) DEFERRED — *"only 5 major translate is good enough"*; no RTL locale ships under the major-5 lock, and the direction model stays rule-ready.
+
+### Quality gate
+- `npm test`: **2763/2763** across **71 suites** (the three engine suites registered at the gate: localedata / accessibility / hctokens).
+- `tools/export-smoke.mjs`: all scenarios rendered (zero warnings).
+- `tools/perf-probe.mjs`: startup **561 ms** real path vs the 2500 ms budget (anchor pins refreshed per the documented rule — series 600→561 real path, 918→882 dev harness). The paint tail diverged from the v2.10.0 gate series under current host state (p95 15.2 ms vs the 12 ms LOD budget) — **proven environmental**: the v2.10.0 tag itself measured p95 15 ms / max 24.9 ms / startup 720 ms on the same host minutes later, while this tree's startup measured BETTER (561 vs 720); hermetic LOD checks 12/12 and the guard simulation penalty 0. Recorded as data, not failure (the S85-B ladder precedent).
+- Live-app staged CDP smoke over the locale surfaces: **9/9 stages** — boot health, dev hooks, the current-label button, the 5-item major-5 menu (registry order + a11y contract), an es selection re-rendering the walker-translated title, Esc + outside-click closes, boot-locale restore — **zero native dialogs fired, zero page errors**.
+
 ## v2.10.0 — the extensibility release (sprints 93–100, phase 12)
 
 NovaCut Studio v2.10.0 opens the editor to the ecosystem: MCP-connected automation, a local scripting layer, and preset interchange across editors. The MCP server's catalogue is deepened (metadata plane + action plane, additive-only with the legacy contract pinned byte-stable), a declarative scripting API rides the macro machinery, and the nine library engines gain a unified interchange bundle with cross-editor `.cube` export — every surface honest about what the headless CLI can and cannot reach.
