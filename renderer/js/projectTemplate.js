@@ -591,12 +591,15 @@ export function extractTemplate(project, opts = {}) {
       const ip = clampNum(inPoint, 0, MAX_TIME);
       let dur = Math.min(duration, MAX_TIME);
       const entry = entryByKey.get(mediaRef);
-      const remaining = (entry ? entry.duration : 1) - ip;
+      const remaining = ((entry ? entry.duration : 1) - ip) / speed;
       if (!(remaining > 0)) {
         warn(`Dropped clip ${clip.id || '(no id)'}: inPoint ${ip}s is at or past the end of the source media.`);
         continue;
       }
-      if (dur > remaining) dur = remaining;
+      if (dur > remaining) {
+        warn(`Clip ${clip.id || '(no id)'}: duration ${dur}s clamped to ${remaining}s (source media at ${speed}x).`);
+        dur = remaining;
+      }
       const fadeDur = dur;
       const fadeIn = clampNum(Number.isFinite(toNum(clip.fadeIn)) ? toNum(clip.fadeIn) : 0, 0, fadeDur);
       const fadeOut = clampNum(Number.isFinite(toNum(clip.fadeOut)) ? toNum(clip.fadeOut) : 0, 0, fadeDur);
@@ -819,12 +822,15 @@ export function validateTemplate(raw) {
       const ip = clampNum(inPoint, 0, MAX_TIME);
       let dur = Math.min(duration, MAX_TIME);
       const entry = entryByKey.get(mediaRef);
-      const remaining = entry.duration - ip;
+      const remaining = (entry.duration - ip) / speed;
       if (!(remaining > 0)) {
         warn(`Dropped clip ${clip.ref || `(no ref) #${ci}`}: inPoint ${ip}s is at or past the end of the placeholder media.`);
         continue;
       }
-      if (dur > remaining) dur = remaining;
+      if (dur > remaining) {
+        warn(`Clip ${clip.ref || `#${ci}`}: duration ${dur}s clamped to ${remaining}s (placeholder media at ${speed}x).`);
+        dur = remaining;
+      }
       let fit = clip.fit;
       if (!FIT_IDS.includes(fit)) {
         if (fit !== undefined && fit !== null) warn(`Clip ${clip.ref || `#${ci}`}: unknown fit mode "${String(fit).slice(0, 20)}"; using "contain".`);
@@ -968,7 +974,7 @@ export function applyTemplate(template, opts = {}) {
     out.visible = track.visible;
     out.clips = track.clips.map(clip => {
       const entry = entryByKey.get(clip.mediaRef);
-      const remaining = entry ? entry.duration - clip.inPoint : clip.duration;
+      const remaining = entry ? (entry.duration - clip.inPoint) / clip.speed : clip.duration;
       let dur = clip.duration;
       if (dur > remaining) {
         warn(`Clip ${clip.ref}: duration ${dur}s clamped to ${remaining}s (placeholder media source).`);

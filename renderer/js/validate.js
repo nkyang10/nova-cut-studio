@@ -241,7 +241,7 @@ export function reconcileClips(clips, minTransition = MIN_TRANSITION) {
 function normalizeChromaColor(v, fallback, clipId, what, warn) {
   const s = String(v == null ? '' : v).trim();
   if (!s) return fallback;
-  const n = normalizeColor(s, '');
+  const n = normalizeColor(s, '').toLowerCase();
   // 3/6-digit hex normalises; 8-digit keeps its alpha bytes we do not want;
   // CSS names pass normalizeColor too but cannot reach the filter graph as a
   // deterministic 0xRRGGBB value, so they fall back with a warning.
@@ -529,7 +529,7 @@ export function normalizeProject(input) {
         warn(`Dropped clip ${clip.id}: unknown media id "${clip.mediaId}".`);
         continue;
       }
-      const remaining = media.duration - clip.inPoint;
+      const remaining = (media.duration - clip.inPoint) / speed;
       if (!(remaining > 0)) {
         warn(`Dropped clip ${clip.id}: inPoint ${clip.inPoint}s is at or past the end of "${media.name}" (${media.duration}s).`);
         continue;

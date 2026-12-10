@@ -1,7 +1,9 @@
 // tests/exporter.test.mjs - filter-graph semantics that the review found broken.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { core, media, clip, track, project, settings } from './helpers.mjs';
+import fs from 'node:fs';
+import nodePath from 'node:path';
+import { ROOT, core, media, clip, track, project, settings } from './helpers.mjs';
 
 const E = await core('exporter');
 // Sprint 30A (task-61): the profile registry + kinsoku tables live in
@@ -680,7 +682,17 @@ test('S81-B: the keyframe stages compose with the effects split (the split emiss
 test('project text scales into a custom export frame without mutating the project (D0)', opts, () => {
   const p = project(
     [track('vt', 'video', [clip('c', 'm1', 0, 3, {
-      title: { on: true, text: 'CENTER TITLE', x: 960, y: 540, size: 64, color: '#ffffff', animation: 'slideup' }
+      title: {
+        on: true, text: 'CENTER TITLE', x: 960, y: 540, size: 64, color: '#ffffff', animation: 'slideup',
+        effects: { shadow: { on: true, x: 6, y: -6 }, stroke: { on: true, width: 6 }, background: { on: true, radius: 12 } }
+      },
+      transform: { x: 300, y: 150, scale: 1.4, rotation: 0 },
+      keyframes: [
+        { t: 0, prop: 'x', value: -300, ease: 'linear' },
+        { t: 3, prop: 'x', value: 300, ease: 'linear' },
+        { t: 0, prop: 'y', value: -150, ease: 'linear' },
+        { t: 3, prop: 'y', value: 150, ease: 'linear' }
+      ]
     })])],
     [M1],
     {
@@ -703,7 +715,20 @@ test('project text scales into a custom export frame without mutating the projec
   assert.equal(scaled.subtitleStyle.size, 16);
   assert.equal(scaled.subtitleStyle.bottom, 20);
   assert.equal(scaled.brand.margin, 16);
+  const sc = scaled.tracks[0].clips[0];
+  assert.equal(sc.transform.x, 100, 'static pan x scales with the export frame');
+  assert.equal(sc.transform.y, 50, 'static pan y scales with the export frame');
+  assert.deepEqual(sc.keyframes.map(k => [k.prop, k.value]), [
+    ['x', -100], ['x', 100], ['y', -50], ['y', 50]
+  ], 'keyframed pan values scale too');
+  assert.equal(sc.title.effects.shadow.x, 2, 'shadow x scales with the text');
+  assert.equal(sc.title.effects.shadow.y, -2, 'shadow y scales with the text');
+  assert.equal(sc.title.effects.stroke.width, 2, 'stroke width scales');
+  assert.equal(sc.title.effects.background.radius, 4, 'rounded-bg radius scales');
   assert.equal(p.tracks[0].clips[0].title.x, 960, 'the live project is untouched');
+  assert.equal(p.tracks[0].clips[0].transform.x, 300, 'the live transform is untouched');
+  assert.equal(p.tracks[0].clips[0].keyframes[0].value, -300, 'the live keyframes are untouched');
+  assert.equal(p.tracks[0].clips[0].title.effects.shadow.x, 6, 'the live effects are untouched');
   assert.equal(p.subtitleStyle.size, 48);
 
   const texts = E.collectTexts(scaled, { width: m.W, height: m.H, textScale: m.textScale });
@@ -719,4 +744,15 @@ test('project text scales into a custom export frame without mutating the projec
   assert.match(g, /\+23\.333\*max\(0,1-min/, 'the slide offset scales with the export frame');
   assert.match(g, /fontsize=16/);
   assert.match(g, /y=h-20-text_h/);
+});
+
+test('the hardware-encoder retry re-renders the scaled clone (D0 fallback parity)', () => {
+  const src = fs.readFileSync(nodePath.join(ROOT, 'renderer', 'js', 'exporter.js'), 'utf8');
+  assert.match(src, /const retry = buildExportArgs\(exportProject, fallbackSettings, job\.path, \{/,
+    'the retry must build from the scaled export clone, not the live project');
+  const retryBlock = src.slice(src.indexOf('const retry = buildExportArgs('));
+  const end = retryBlock.indexOf('});');
+  assert.ok(end > 0, 'the retry call must close');
+  assert.match(retryBlock.slice(0, end), /pixelScale: metrics\.textScale/,
+    'the retry must carry the same pixel scale as the primary render');
 });

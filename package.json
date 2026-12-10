@@ -59,8 +59,7 @@
           "target": "portable",
           "arch": [
             "x64"
-          ],
-          "artifactName": "NovaCut-Studio-${version}-win-${arch}-portable.${ext}"
+          ]
         }
       ],
       "icon": "build/icon.ico"
@@ -73,6 +72,9 @@
       "createStartMenuShortcut": true,
       "shortcutName": "NovaCut Studio",
       "artifactName": "NovaCut-Studio-${version}-win-${arch}-setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "NovaCut-Studio-${version}-win-${arch}-portable.${ext}"
     }
   },
   "devDependencies": {

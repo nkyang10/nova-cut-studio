@@ -1753,11 +1753,15 @@ async function cmdFrame(args, command) {
   if (at > duration + 1e-9) {
     throw new CliError(`--at ${at}s is beyond the timeline (${duration.toFixed(3)}s)`);
   }
+  const quality = args.quality === undefined || args.quality === true ? 'medium' : String(args.quality);
+  if (!QUALITIES.includes(quality)) {
+    throw new CliError(`invalid --quality "${quality}" (expected ${QUALITIES.join('|')})`);
+  }
   const settings = {
     width: dimension(args, 'width', proj.width || 1920),
     height: dimension(args, 'height', proj.height || 1080),
     fps: fpsArg(args, proj.fps || 30),
-    quality: args.quality && args.quality !== true ? String(args.quality) : 'medium',
+    quality,
     format: 'mp4',
     videoOnly: true
   };
@@ -4463,13 +4467,14 @@ function composeLibraryUpdates(engineId, entry, clips, libraryDir, primaryEntrie
 // recipe execution path the GUI's chain applier uses - the ops wrapped in the
 // recipe envelope executeRecipe consumes, runRecipeStep as the op dispatcher
 // (the CLI's own contract; fail-fast, earlier steps stay applied). --dry-run
-// previews against a throwaway copy; the project file is never written (the
-// recipe --run preview discipline).
-async function runOpReplay(projectPath, recipe, label, dryRun) {
+// previews against a throwaway copy; --no-save previews the same chain without
+// writing the project file (the step commands save only the throwaway copy).
+async function runOpReplay(projectPath, recipe, label, dryRun, noWrite = false) {
   const lib = requireRecipes();
+  const preview = dryRun || noWrite;
   let target = projectPath;
   let tempCopy = null;
-  if (dryRun) {
+  if (preview) {
     tempCopy = nodePath.join(os.tmpdir(), `novacut-libapply-${process.pid}-${crypto.randomBytes(4).toString('hex')}.ncproj`);
     try {
       fs.copyFileSync(projectPath, tempCopy);
@@ -4496,7 +4501,7 @@ async function runOpReplay(projectPath, recipe, label, dryRun) {
       e.warnings = [...warnings, ...done];
       throw e;
     }
-    return { dryRun, steps: outcome.steps, results: outcome.results, warnings };
+    return { dryRun, saved: !preview, steps: outcome.steps, results: outcome.results, warnings };
   } finally {
     if (tempCopy) {
       try { fs.unlinkSync(tempCopy); } catch { /* already gone */ }
@@ -4608,7 +4613,7 @@ async function cmdLibraryApply(engineId, args, command) {
     }
     const v = lib.validateRecipe(recipe);
     if (!v.valid) throw recipeValidationFailure(recipe, v);
-    const replay = await runOpReplay(projectPath, recipe, `recipe "${entry.id}"`, dryRun);
+    const replay = await runOpReplay(projectPath, recipe, `recipe "${entry.id}"`, dryRun, noSave(args));
     return { engine: 'recipes', entry: entry.id, ...replay };
   }
 
@@ -4652,7 +4657,7 @@ async function cmdLibraryApply(engineId, args, command) {
         name: entry.name,
         steps: res.patch.ops.map(o => ({ op: o.op, args: o.args }))
       };
-      const replay = await runOpReplay(projectPath, recipe, `chain "${entry.name}"`, false);
+      const replay = await runOpReplay(projectPath, recipe, `chain "${entry.name}"`, false, noSave(args));
       return { engine: 'chains', entry: entry.name, ops: res.patch.ops.length, ...replay };
     } finally {
       if (tempCopy) {

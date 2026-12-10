@@ -310,7 +310,7 @@
             <div class="cs-block-head" data-i18n="cs.preview.head">Live styled preview</div>
             <div id="cs-preview" class="cs-preview"></div>
             <div class="cs-note" data-i18n="cs.preview.note">Illustrative HTML preview of the normalized style - size, colour, outline, box, margins, position, italic and uppercase all apply; the exporter's own rendering is the authority at export time.</div>
-            <div id="cs-karaoke" class="cs-karaoke hidden">
+            <div id="cs-karaoke-preview" class="cs-karaoke hidden">
               <div id="cs-karaoke-line" class="cs-karaoke-line"></div>
               <input type="range" id="cs-karaoke-scrub" min="0" max="100" step="0.01" value="0" data-i18n-aria="cs.karaoke.scrub.aria" aria-label="Scrub the karaoke preview time within the cue">
               <div id="cs-karaoke-warn" class="cs-karaoke-warn hidden"></div>
@@ -1978,7 +1978,7 @@
             <button class="promo-btn" id="btn-montage3"><b data-i18n="studio.promo.montage">🎬 Auto montage</b><span data-i18n="studio.promo.montage.sub">Cut selected clips to the beat</span></button>
             <button class="promo-btn" id="btn-card3"><b data-i18n="studio.promo.card">✨ Title card</b><span data-i18n="studio.promo.card.sub">Hook, end card or link-in-bio card</span></button>
             <button class="promo-btn" id="btn-frame"><b data-i18n="studio.promo.frame">🖼 Save thumbnail</b><span data-i18n="studio.promo.frame.sub">Export the current frame as PNG/JPG</span></button>
-            <button class="promo-btn" id="btn-batch"><b data-i18n="studio.promo.batch">📦 Multi-size export</b><span data-i18n="studio.promo.batch.sub">YouTube + Shorts + Feed in one go</span></button>
+            <button class="promo-btn" id="btn-promo-batch"><b data-i18n="studio.promo.batch">📦 Multi-size export</b><span data-i18n="studio.promo.batch.sub">YouTube + Shorts + Feed in one go</span></button>
           </div>
         </div>
       </div>
@@ -2689,7 +2689,7 @@
 <!-- scene cuts: shot-change intelligence -->
 <div id="scenecut-modal" class="modal hidden" role="dialog" aria-modal="true" data-i18n-aria="scenecut.aria" aria-label="Scene cuts">
   <div class="modal-box wide">
-    <div class="modal-title"><span data-i18n="scenecut.title">Scene cuts 🎬</span> <button id="sc-close" class="mini close" data-i18n-aria="scenecut.close.aria" data-i18n-title="scenecut.close.title" aria-label="Close scene cuts dialog" title="Close (Esc)">✕</button></div>
+    <div class="modal-title"><span data-i18n="scenecut.title">Scene cuts 🎬</span> <button id="sct-close" class="mini close" data-i18n-aria="scenecut.close.aria" data-i18n-title="scenecut.close.title" aria-label="Close scene cuts dialog" title="Close (Esc)">✕</button></div>
     <div class="modal-body scene-body">
       <div class="scene-left">
         <div class="export-targets-head" data-i18n="scenecut.detected">Detected scenes</div>
@@ -2697,8 +2697,8 @@
           <input type="range" id="sc-threshold" min="0.1" max="0.9" step="0.05" value="0.35">
           <span id="sc-threshold-val" class="unit wide">0.35</span>
         </div>
-        <div id="sc-status" class="export-summary" aria-live="polite" data-i18n="autocut.status">Analyzing media…</div>
-        <div id="sc-list" class="mg-list"></div>
+        <div id="sct-status" class="export-summary" aria-live="polite" data-i18n="autocut.status">Analyzing media…</div>
+        <div id="sct-list" class="mg-list"></div>
       </div>
       <div class="scene-right">
         <div class="export-targets-head" data-i18n="scenecut.cutit">Cut it</div>
@@ -2726,7 +2726,7 @@
       </div>
     </div>
     <div class="modal-actions">
-      <button id="sc-done" class="tbtn accent" data-i18n="scenecut.done">Done</button>
+      <button id="sct-done" class="tbtn accent" data-i18n="scenecut.done">Done</button>
     </div>
   </div>
 </div>

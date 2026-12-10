@@ -197,6 +197,39 @@ function isInsideDir(root, candidate) {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+// >>> parseRangeHeader >>>
+// Parse one HTTP byte range. Supported forms: "bytes=start-end",
+// "bytes=start-" and the suffix form "bytes=-n" (the LAST n bytes). Returns
+// null for a malformed header (callers fall back to a full 200 response),
+// { unsatisfiable: true } for a syntactically valid but impossible range
+// (416), or { start, end } (inclusive, clamped to the file size) for 206.
+// Multi-range request headers are treated as the first range only: Chromium's
+// media stack asks for one range at a time, and answering a single 206 is
+// preferable to a malformed multipart body.
+function parseRangeHeader(header, size) {
+  const m = /^bytes=(\d*)-(\d*)/.exec(String(header == null ? '' : header).trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  const total = Math.max(0, Math.floor(Number(size) || 0));
+  if (!(total > 0)) return { unsatisfiable: true };
+  let start, end;
+  if (!m[1]) {
+    // suffix range: bytes=-500 = the final 500 bytes
+    const suffix = parseInt(m[2], 10);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    start = Math.max(0, total - suffix);
+    end = total - 1;
+  } else {
+    start = parseInt(m[1], 10);
+    end = m[2] ? parseInt(m[2], 10) : total - 1;
+  }
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
+  start = Math.max(0, start);
+  end = Math.min(end, total - 1);
+  if (start > end) return { unsatisfiable: true };
+  return { start, end };
+}
+// <<< parseRangeHeader <<<
+
 let server = null;
 function startServer(cb) {
   if (server) { cb(server.address().port); return; }
@@ -256,20 +289,14 @@ function startServer(cb) {
       }
       const mime = MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream';
       const range = req.headers.range;
-      if (range) {
-        const m = /bytes=(\d*)-(\d*)/.exec(range);
-        let start = 0, end = st.size - 1;
-        if (m) {
-          if (m[1]) start = parseInt(m[1], 10);
-          if (m[2]) end = parseInt(m[2], 10);
-          else if (!m[1]) { start = st.size - parseInt(m[2], 10); }
-        }
-        start = Math.max(0, start); end = Math.min(end, st.size - 1);
-        if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
-          res.writeHead(416, { ...extraHeaders, 'Content-Range': `bytes */${st.size}` });
-          res.end();
-          return;
-        }
+      const parsedRange = range ? parseRangeHeader(range, st.size) : null;
+      if (parsedRange && parsedRange.unsatisfiable) {
+        res.writeHead(416, { ...extraHeaders, 'Content-Range': `bytes */${st.size}` });
+        res.end();
+        return;
+      }
+      if (parsedRange) {
+        const { start, end } = parsedRange;
         res.writeHead(206, {
           ...extraHeaders,
           'Content-Range': `bytes ${start}-${end}/${st.size}`,
@@ -662,7 +689,7 @@ function safeTextFileName(id) {
 
 handle('export:prepareTexts', async (_e, texts) => {
   const tempRoot = path.join(app.getPath('userData'), 'temp');
-  const dir = path.join(tempRoot, `export-${Date.now()}`);
+  const dir = path.join(tempRoot, `export-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
   await fs.promises.mkdir(dir, { recursive: true });
   const files = {};
   const used = new Set();
@@ -901,7 +928,7 @@ handle('record:save', async (_e, { data, ext }) => {
   const dir = path.join(app.getPath('userData'), 'recordings');
   fs.mkdirSync(dir, { recursive: true });
   const safeExt = String(ext == null ? 'webm' : ext).toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 8) || 'webm';
-  const p = path.join(dir, `voice-${Date.now()}.${safeExt}`);
+  const p = path.join(dir, `voice-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${safeExt}`);
   await fs.promises.writeFile(p, Buffer.from(data));
   return p;
 });
@@ -973,7 +1000,7 @@ handle('media:saveCard', async (_e, { data, name, format }) => {
   const wantJpeg = format === 'jpeg' || format === 'jpg';
   if (wantJpeg && !isJpeg) throw new Error('media:saveCard format "jpeg" received non-JPEG image data');
   const ext = isJpeg ? 'jpg' : 'png';
-  const p = path.join(dir, `${safe}-${Date.now()}.${ext}`);
+  const p = path.join(dir, `${safe}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}`);
   await fs.promises.writeFile(p, buf);
   return p;
 });
@@ -2351,20 +2378,35 @@ handle('project:restoreSnapshot', async (_e, payload) => {
   return { restored: true, snapshotOf: projectPath, safetySnapshot };
 });
 
-function runProcess(bin, args) {
+const MAX_PROCESS_MS = 10 * 60 * 1000; // no media/IPC child may hang a channel forever
+
+function runProcess(bin, args, timeoutMs = MAX_PROCESS_MS) {
   return new Promise((resolve) => {
     let p;
     try {
       p = spawn(bin, args, { windowsHide: true });
     } catch (err) {
-      resolve({ code: -1, stdout: '', stderr: String(err) });
+      resolve({ code: -1, stdout: '', stderr: String(err), timedOut: false });
       return;
     }
     let stdout = '', stderr = '';
+    let settled = false, timedOut = false;
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+        timedOut = true;
+        try { p.kill('SIGKILL'); } catch (e) { /* already exited */ }
+      }, timeoutMs)
+      : null;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(result);
+    };
     p.stdout.on('data', d => stdout += d);
     p.stderr.on('data', d => stderr += d);
-    p.on('close', code => resolve({ code: normalizeExitCode(code), stdout, stderr }));
-    p.on('error', err => resolve({ code: -1, stdout, stderr: String(err) }));
+    p.on('close', code => finish({ code: normalizeExitCode(code), stdout, stderr, timedOut }));
+    p.on('error', err => finish({ code: -1, stdout, stderr: String(err), timedOut }));
   });
 }
 
@@ -3009,6 +3051,7 @@ handle('archive:extract', async (_e, payload) => {
       destDir = path.join(extractedDir, `${stem}-${n++}`);
     }
   }
+  const destExisted = fs.existsSync(destDir);
   fs.mkdirSync(destDir, { recursive: true });
 
   // unzip (copy-form; proven): unique ASCII copy name inside destDir, tar -xf
@@ -3028,6 +3071,12 @@ handle('archive:extract', async (_e, payload) => {
     try { fs.unlinkSync(copyPath); } catch (e) { /* best effort */ }
   }
   if (tarRes.code !== 0) {
+    // A failed unzip leaves a half-extracted destDir behind (the user-visible
+    // artifact of a corrupt bundle); remove it before throwing so a retry does
+    // not collide with it. A caller-supplied EXISTING destDir is never deleted.
+    if (!destExisted) {
+      try { fs.rmSync(destDir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
+    }
     throw new Error('archive:extract: bsdtar failed: ' + String(tarRes.stderr).slice(-400));
   }
 

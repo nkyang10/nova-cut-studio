@@ -1,5 +1,43 @@
 # Changelog
 
+## Unreleased — post-v3.0.0 audit round (review → fix)
+
+A fresh independent review of the v3.0.0 tree (report: [review/REPORT-V3.md](review/REPORT-V3.md)) found and fixed 27 defects across the GUI, data model, export engine, CLI/MCP contract and Electron shell. Verification: `npm run check` green; `npm test` **2981/2981** (baseline 2964, +17 regression tests); `electron-builder --dir` now packages successfully.
+
+### GUI
+
+- **Scene cuts works again:** the dialog no longer shares the shortcut editor's `sc-*` element ids (`sct-*` now); the detected-scene list, status line and Done/Close buttons bind to the right nodes. All static ids are now pinned unique.
+- **Karaoke preview restored:** the preview wrapper no longer collides with the karaoke checkbox, so the timing preview renders and unchecking never hides the checkbox.
+- **Batch button split:** the toolbar "Batch from data" button opens the batch dialog only; the Studio "Multi-size export" tile has its own `btn-promo-batch` and opens the export dialog.
+- **No duplicate wiring:** template / auto-cut / scene handlers are registered once (they were double-registered, running each analysis twice per open).
+
+### Data model
+
+- Loading a sped-up clip now clamps by source ÷ speed (a 10 s source at 2× is 5 timeline seconds), matching the store; project templates apply the same rule at extract, validate and apply.
+- Splitting a clip keeps the user's outgoing transition on the right half (the new cut is a hard cut); locked tracks now refuse split, clear and auto-cut plans like every other mutator.
+- Uppercase 3-digit chroma colours (`#F0A`) normalize instead of resetting to default green.
+
+### Export / preview
+
+- Hardware-encoder fallback at a custom size re-renders the **scaled** clone with the same `pixelScale` (previously half-sized, mis-anchored text).
+- Non-native exports now scale clip pan (`transform.x/y`), keyframe pan values and text-effect pixel dressing (shadow/stroke/rounded-bg) along with title/caption text.
+- Preview honours explicit `brand.margin = 0` / `opacity = 0` (no more `||` fallback) and mirrors the exporter's transition clamp (neighbour − 1 ms, sub-50 ms hard cut).
+- Archive bundles cap generated assets **per kind**, so a large card set cannot silently drop every thumbnail/proxy.
+
+### CLI / MCP
+
+- `library --apply --engine recipes|chains --no-save` now replays against a throwaway copy and reports `saved:false`; it previously wrote the project.
+- `frame --quality` validates `high|medium|low` (exit 2 on junk) like `export`.
+- MCP: `silence`/`autocut` schemas expose the shipped `presets` flags (and `autocut.list`); `scenes` documents the real `0.35` default; `bundle-export` is annotated destructive because it writes its `--out` file (7 read-only tools, not 8).
+- Docs corrected: README's read-only count, `library --no-save` semantics, and the duplicate-only-import exit-code wording.
+
+### Shell / packaging / CI
+
+- HTTP Range suffix requests (`bytes=-500`) now serve the **last** N bytes with a truthful `Content-Range`; open/closed/clamped/malformed vectors are unit-tested.
+- All `runProcess` children have a 10-minute budget (a wedged ffprobe/ffmpeg no longer hangs import/thumb/analysis IPC forever); same-millisecond recordings, cards and export staging dirs are collision-free; a failed unzip removes its half-extracted destination.
+- `npm run dist` is fixed: the invalid `artifactName` inside `win.target[]` moved to `build.portable.artifactName` (electron-builder schema). Verified with a successful `--dir` package run.
+- CI drops the duplicated ESM parse step (`npm run check` already runs it).
+
 ## v3.0.0 — the maturity release (sprints 117–124, phase 15)
 
 NovaCut Studio v3.0.0 is the master arc's capstone: a brand-new creator now goes from install to a shipped video inside one guided session — five curated **sample-gallery starters** load a complete, real project in one consented click, a persistent **onboarding checklist** tracks the first-export spine (import → trim/split → captions → export) against live project state with a refreshed v3 tour, and the stability ledger from audit round 11 is fully closed: the house-wide **delete-focus-hand-back class**, the last five **canvas inks**, and the **archive delete** that S114 deliberately deferred. The docs grew a user-facing **Getting Started** and an accuracy-audited CLI/MCP map; audit round 12 (`docs/product/AUDIT-S123.md`) closes or re-defers every S115 item with evidence. The i18n base grew from 3756 to **3874 keys × 5 languages** through the phase, staying at 100% coverage throughout.

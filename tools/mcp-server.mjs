@@ -477,14 +477,16 @@ const TOOLS = [
         project: projectProp,
         media: mediaProp,
         thresholdDb: { type: 'number', description: 'Silence threshold in dB (default -35).' },
-        minSilence: { type: 'number', exclusiveMinimum: 0, description: 'Minimum silence duration in seconds to report (default 0.5).' }
+        minSilence: { type: 'number', exclusiveMinimum: 0, description: 'Minimum silence duration in seconds to report (default 0.5).' },
+        presets: { type: 'string', enum: ['talkinghead', 'vlog', 'podcast'], description: 'Sensitivity preset (talkinghead -25 dB/0.35 s, vlog -35 dB/0.5 s default, podcast -45 dB/0.8 s); explicit thresholdDb/minSilence override it.' }
       },
       required: ['project', 'media'],
       additionalProperties: false
     },
     flags: {
       project: ['--project', 'str'], media: ['--media', 'str'],
-      thresholdDb: ['--threshold-db', 'num'], minSilence: ['--min-silence', 'num']
+      thresholdDb: ['--threshold-db', 'num'], minSilence: ['--min-silence', 'num'],
+      presets: ['--presets', 'str']
     }
   },
   {
@@ -500,6 +502,8 @@ const TOOLS = [
         minSilence: { type: 'number', exclusiveMinimum: 0, description: 'Minimum silence seconds to cut.' },
         pad: { type: 'number', minimum: 0, description: 'Seconds of audio to keep around each cut.' },
         maxCut: { type: 'number', exclusiveMinimum: 0, description: 'Maximum seconds removed per clip.' },
+        presets: { type: 'string', enum: ['talkinghead', 'vlog', 'podcast'], description: 'Sensitivity preset (flag > preset > default).' },
+        list: { type: 'boolean', description: 'Preview the review list (one entry per planned cut) without applying or saving.' },
         dryRun: { type: 'boolean', description: 'Preview the plan; never write the project.' },
         noSave: { type: 'boolean', description: 'Skip saving even when not a dry run.' }
       },
@@ -510,6 +514,7 @@ const TOOLS = [
       project: ['--project', 'str'], track: ['--track', 'str'],
       thresholdDb: ['--threshold-db', 'num'], minSilence: ['--min-silence', 'num'],
       pad: ['--pad', 'num'], maxCut: ['--max-cut', 'num'],
+      presets: ['--presets', 'str'], list: ['--list', 'bare'],
       dryRun: ['--dry-run', 'bare'], noSave: ['--no-save', 'bare']
     }
   },
@@ -545,7 +550,7 @@ const TOOLS = [
       properties: {
         project: projectProp,
         media: mediaProp,
-        threshold: { type: 'number', minimum: 0, maximum: 1, description: 'Scene-change threshold 0..1 (default 0.4).' }
+        threshold: { type: 'number', minimum: 0, maximum: 1, description: 'Scene-change threshold 0..1 (default 0.35).' }
       },
       required: ['project', 'media'],
       additionalProperties: false
@@ -824,11 +829,9 @@ const TOOL_BY_NAME = new Map(TOOLS.map(t => [t.name, t]));
 // title + ToolAnnotations, derived once from the catalogue (never per-call).
 // READ_ONLY_TOOLS = tools whose EVERY mode only reads state; everything else
 // has at least one mutating mode and gets the worst-mode annotation (see the
-// header). S93-C adds library-list + bundle-export: bundle-export writes ONLY
-// its --out deliverable (never a project or an existing library - the covers
-// deliverable precedent), so its worst mode is still read-only. openWorldHint:
-// false across the board - all tools ride the local CLI.
-const READ_ONLY_TOOLS = new Set(['help', 'status', 'validate', 'silence', 'scenes', 'covers', 'library-list', 'bundle-export']);
+// header). bundle-export writes its --out bundle file, so it is NOT read-only
+// under the spec's environment semantics (it is admitted by an explicit ask).
+const READ_ONLY_TOOLS = new Set(['help', 'status', 'validate', 'silence', 'scenes', 'covers', 'library-list']);
 const TOOL_TITLES = {
   help: 'CLI help',
   new: 'New project',

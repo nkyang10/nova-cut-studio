@@ -18,9 +18,7 @@ jobs:
         run: npm ci
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
-      - name: Syntax-check main/preload
+      - name: Syntax-check main/preload + every ESM module
         run: npm run check
-      - name: Parse-check every ESM module
-        run: node tests/check-syntax.mjs
       - name: Contract tests
         run: npm test

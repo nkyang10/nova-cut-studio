@@ -578,3 +578,28 @@ test('S110-F: a status-bearing project is byte-stable on save->load', () => {
   assert.deepEqual(p2.comments.map(c => c.status), ['resolved', 'approved', undefined],
     'statuses survive the load->save->load cycle');
 });
+
+test('normalizeProject clamps a sped-up clip by source/speed, not just source', () => {
+  const p = V.normalizeProject({
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [clip('c', 'm1', 0, 10, { inPoint: 0, speed: 2 })] }],
+    media: [media('m1', 'clip1.mp4', 'video', 10)],
+    warnings: [],
+  });
+  const c = p.tracks[0].clips[0];
+  assert.equal(c.duration, 5, 'a 10s source at 2x is 5 timeline seconds');
+  assert.ok(p.warnings.some(w => /clamped to 5/.test(w)), 'the clamp is reported');
+  // the same geometry written through the store is already 5s; load must agree
+  assert.ok(c.duration * c.speed <= 10 + 1e-9, 'source use never exceeds the media');
+});
+
+test('normalizeChroma accepts uppercase 3-digit hex (valid green-screen colours)', () => {
+  const p = V.normalizeProject({
+    tracks: [{ id: 't', kind: 'video', name: 'V', clips: [clip('c', 'm1', 0, 2, {
+      chroma: { on: true, color: '#F0A' }
+    })] }],
+    media: [media('m1', 'clip1.mp4', 'video', 10)],
+    warnings: [],
+  });
+  assert.equal(p.tracks[0].clips[0].chroma.color, '#ff00aa', 'uppercase 3-digit hex expands instead of resetting');
+  assert.ok(!p.warnings.some(w => /chroma key colour/.test(w)), 'no bogus colour warning');
+});

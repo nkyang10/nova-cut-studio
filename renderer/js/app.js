@@ -2524,7 +2524,7 @@ function wireStudio() {
   $('btn-montage3').addEventListener('click', openMontage);
   $('btn-card3').addEventListener('click', openCardModal);
   $('btn-frame').addEventListener('click', saveFrame);
-  $('btn-batch').addEventListener('click', () => openExportModal(true));
+  $('btn-promo-batch').addEventListener('click', () => openExportModal(true));
 }
 
 // ---------- voiceover recording ----------
@@ -4245,9 +4245,6 @@ function wireToolbar() {
   $('btn-export').addEventListener('click', () => openExportModal(false));
   $('btn-montage').addEventListener('click', openMontage);
   $('btn-montage2').addEventListener('click', openMontage);
-  $('btn-templates').addEventListener('click', openTemplates);
-  $('btn-autocut').addEventListener('click', openAutoCut);
-  $('btn-scenecuts').addEventListener('click', openSceneCuts);
   $('btn-titlecard').addEventListener('click', openCardModal);
   $('btn-card2').addEventListener('click', openCardModal);
   $('btn-help').addEventListener('click', openHelp);
@@ -10193,7 +10190,7 @@ function sceneCutScenesByMedia(targets) {
 
 async function runSceneAnalysis() {
   const runId = ++scRunId;
-  const statusEl = $('sc-status');
+  const statusEl = $('sct-status');
   if (!window.api || typeof window.api.scenes !== 'function') {
     statusEl.textContent = t('scenecut.unavailable');
     return;
@@ -10244,7 +10241,7 @@ async function runSceneAnalysis() {
 }
 
 function renderSceneCuts() {
-  const listEl = $('sc-list');
+  const listEl = $('sct-list');
   const brollEl = $('sc-broll');
   const hintEl = $('sc-broll-hint');
   const markersBtn = $('sc-markers');
@@ -10446,8 +10443,8 @@ function openSceneCuts() {
 
 function wireSceneCuts() {
   $('btn-scenecuts').addEventListener('click', openSceneCuts);
-  $('sc-close').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
-  $('sc-done').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
+  $('sct-close').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
+  $('sct-done').addEventListener('click', () => $('scenecut-modal').classList.add('hidden'));
   $('sc-markers').addEventListener('click', addSceneMarkers);
   $('sc-jumpcut').addEventListener('click', jumpCutScenes);
   const rerun = () => {
@@ -22567,6 +22564,32 @@ function chainRescaleFrame(oldW, oldH, newW, newH) {
         clip.transform.x = Math.round((Number(clip.transform.x) || 0) * sx);
         clip.transform.y = Math.round((Number(clip.transform.y) || 0) * sy);
       }
+      // keyframed pan values are project pixels (the store rescale mirror)
+      if (Array.isArray(clip.keyframes)) {
+        for (const k of clip.keyframes) {
+          if (!k || typeof k !== 'object') continue;
+          const v = Number(k.value);
+          if (!Number.isFinite(v)) continue;
+          if (k.prop === 'x') k.value = Math.round(v * sx);
+          else if (k.prop === 'y') k.value = Math.round(v * sy);
+        }
+      }
+      // text-effects pixel values scale with the text (the store mirror)
+      const fx = title && title.effects;
+      if (fx && typeof fx === 'object' && !Array.isArray(fx)) {
+        for (const slot of ['shadow', 'stroke', 'background']) {
+          const v = fx[slot];
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+          if (slot === 'shadow') {
+            if (Number.isFinite(Number(v.x))) v.x = Math.max(-64, Math.min(64, Math.round(Number(v.x) * s)));
+            if (Number.isFinite(Number(v.y))) v.y = Math.max(-64, Math.min(64, Math.round(Number(v.y) * s)));
+          } else if (slot === 'stroke') {
+            if (Number.isFinite(Number(v.width))) v.width = Math.max(0, Math.min(64, Math.round(Number(v.width) * s)));
+          } else if (Number.isFinite(Number(v.radius))) {
+            v.radius = Math.max(0, Math.min(256, Math.round(Number(v.radius) * s)));
+          }
+        }
+      }
     }
   }
   const st = state.project.subtitleStyle;
@@ -27394,7 +27417,7 @@ const MCP_CATALOG = Object.freeze([
   { name: 'covers', title: 'Cover plans', klass: 'analysis', description: 'Build cover/thumbnail plans with the Cover Studio engine - pure, deterministic and PROJECT-FREE (no project argument): a cover plan JSON (template layout blocks + safe zone + export filename), or a deterministic A/B variant set with variants (1..5). Covers are DELIVERABLES, not project state: nothing is ever written. template: bold-banner|face-circle|arrow-callout|split-compare|big-number; size: youtube|shorts|igSquare|igPortrait; palette: candy|mint|sunset|ocean|grape|midnight or a {from,to,accent,ink} JSON object.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
   { name: 'library-list', title: 'Library listing', klass: 'library', description: 'List the entries of one NovaCut library engine (Sprint 93-C library surface). engine: looks | luts | textTemplates | textPresets | gradeRecipes | chains | recipes | templates | presets. The six creator-data engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains) read their GUI userData library file from libraryDir (--library-dir / NOVACUT_LIBRARY_DIR; the CLI never guesses - a missing dir or file is a usage error). templates/presets/recipes are engine-owned catalogs (no file; data.source "engine-catalog"). READ-ONLY: nothing is ever written. data { engine, source, dir?, file?, entries[], count, warnings[] }.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
   { name: 'library-apply', title: 'Apply library entry', klass: 'library', description: 'Apply one library entry to a project (Sprint 93-C action plane). Per-engine support matrix (honest - the CLI never fakes an apply): looks/luts/textTemplates/textPresets/gradeRecipes ride the engines\' group-apply functions through the mutateProject discipline (clip.color / clip.title / per-cue stylePatch); chains compose via chainToPatch and replay through the recipe execution path (the GUI\'s CHAIN_UNSUPPORTED_OPS boundary refuses whole chains carrying autocut/filler-clean/shorts-materialize/cover-generate/broll-suggest); recipes replay the built-in packs; presets applies a caption style as the project-level subtitleStyle patch. templates REFUSES (engine-owned placement-plan references; no headless project-apply semantics). targets: clip ids (default: every clip on unlocked tracks; locked tracks stay untouched with a warning). dryRun previews without writing. Mutates the project unless dryRun/noSave.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
-  { name: 'bundle-export', title: 'Export preset bundle', klass: 'bundle', description: 'Export the creator-data libraries from libraryDir into ONE interchange bundle file (Sprint 93-C, riding presetio.js: per-entry validation on the way out + the accept/reject report; the no-local-paths rule refuses machine-specific paths with a reason). Engines: the six file engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains); engines restricts; a missing library file is skipped WITH a warning, a corrupt file is a usage error. Writes ONLY the --out deliverable (atomic) - never a project or an existing library (read-only worst-mode annotation). data { out, libraryDir, engines[], manifest, report { ok, accepted, rejected[], warnings[] } }.', annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: false }) },
+  { name: 'bundle-export', title: 'Export preset bundle', klass: 'bundle', description: 'Export the creator-data libraries from libraryDir into ONE interchange bundle file (Sprint 93-C, riding presetio.js: per-entry validation on the way out + the accept/reject report; the no-local-paths rule refuses machine-specific paths with a reason). Engines: the six file engines (looks/luts/textTemplates/textPresets/gradeRecipes/chains); engines restricts; a missing library file is skipped WITH a warning, a corrupt file is a usage error. Writes ONLY the --out deliverable (atomic) - never a project or an existing library. data { out, libraryDir, engines[], manifest, report { ok, accepted, rejected[], warnings[] } }.', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) },
   { name: 'bundle-import', title: 'Import preset bundle', klass: 'bundle', description: 'Import an interchange bundle file (Sprint 93-C, riding presetio.js validatePresetBundle: per-entry validation through each engine\'s own normalizer, never half-loaded, the rejection report never silent). DEFAULT mode is the REPORT (data.report { ok, errors, warnings, accepted[], rejected[] } - nothing is written; structural breakage is a usage error). apply:true LANDS the accepted entries into the libraryDir library files - all-or-nothing per engine (existing identities are skipped + reported, re-imports never overwrite; every serialization is pre-computed before the first write). Engine-owned catalog engines (templates/presets/recipes) carry reference entries - reported under data.notLanded with a precise reason. Writes library files when apply:true (destructive).', annotations: Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: false }) }
 ]);
 // The deferred tool classes (the S93-A/S93-C deferrals, kept honest): what
@@ -32500,7 +32523,7 @@ function renderCsBurn() {
 // CJK rule (isCjkChar). The DOM rebuild rides a sentinel (the playhead
 // fires ~60x/s - the updateActiveCueHighlight precedent).
 function renderCsKaraoke(force) {
-  const wrap = $('cs-karaoke');
+  const wrap = $('cs-karaoke-preview');
   const line = $('cs-karaoke-line');
   const scrub = $('cs-karaoke-scrub');
   const warn = $('cs-karaoke-warn');

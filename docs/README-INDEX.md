@@ -37,6 +37,7 @@ instead of carrying the full map.)
 | Document | What it is |
 |---|---|
 | [product/ROADMAP.md](product/ROADMAP.md) | The master roadmap (the arc's spine); per-phase roadmaps live beside it (`ROADMAP-S*.md`). |
+| [../review/REPORT-V3.md](../review/REPORT-V3.md) | Independent review + fix round of the v3.0.0 tree: the confirmed defects, the fixes and their regression tests, and the deliberately deferred items. |
 | product/AUDIT-S83.md … AUDIT-S123.md | The audit trail — one round per phase-gate: the measured lenses (keyboard / screen-reader / focus / contrast / reduced-motion / error identification / i18n naturalness / consistency sweeps) over that phase's surfaces, plus the deferral ledger each round closes or re-defers. |
 
 The audit rounds are the ticket list for the hardening sprints: every deferral an audit

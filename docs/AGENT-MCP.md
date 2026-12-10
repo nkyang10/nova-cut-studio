@@ -95,8 +95,8 @@ lot). Results are the CLI's single JSON object as text:
 | `marker` | `marker` | `project` (required), `add?`/`rename?`/`remove?`/`clear?`, `label?` |
 | `brand` | `brand` | `project` (required), `on?`, `media?`, `corner?`, `scale?`, `opacity?`, `margin?` |
 | `mix` | `mix` | `project` (required), `ducking?`, `loudnorm?`, `music?`, `voice?`, `noiseRemove?`, `voicePreset?` |
-| `silence` | `silence` | `project`, `media` (required), `thresholdDb?`, `minSilence?` |
-| `autocut` | `autocut` | `project` (required), `track?`, `thresholdDb?`, `minSilence?`, `pad?`, `maxCut?`, `dryRun?`, `noSave?` |
+| `silence` | `silence` | `project`, `media` (required), `thresholdDb?`, `minSilence?`, `presets?` (`talkinghead`\|`vlog`\|`podcast`) |
+| `autocut` | `autocut` | `project` (required), `track?`, `thresholdDb?`, `minSilence?`, `pad?`, `maxCut?`, `presets?` (`talkinghead`\|`vlog`\|`podcast`), `list?`, `dryRun?`, `noSave?` |
 | `transcript-clean` | `transcript-clean` | `project` (required), `fillers?`, `minPause?`, `pad?`, `dryRun?`, `noSave?` |
 | `scenes` | `scenes` | `project`, `media` (required), `threshold?` |
 | `montage` | `montage` | `project` (required), `media[]?`, `shot?`, `transition?`, `transitionDuration?`, `beat?`, `music?`, `duration?`, `trackName?` |
@@ -107,7 +107,7 @@ lot). Results are the CLI's single JSON object as text:
 | `covers` | `covers` | no project — `template?`, `size?`, `headline?`, `subtext?`, `number?`, `palette?`, `variant?`, `variants?` (1..5), `before?`, `after?`, `caption?` |
 | `library-list` | `library --list` | `engine` (required: looks / luts / textTemplates / textPresets / gradeRecipes / chains / recipes / templates / presets), `libraryDir?` (the six file engines; defaults to `NOVACUT_LIBRARY_DIR`). READ-ONLY. |
 | `library-apply` | `library --apply` | `project`, `engine`, `entry` (required), `targets[]?` (clip ids; default every clip on unlocked tracks), `libraryDir?`, `dryRun?`, `noSave?`. Mutates the project unless dry-run; `templates` refuses (no headless apply semantics — the reason rides the error). |
-| `bundle-export` | `bundle --export` | `out` (required), `libraryDir?`, `engines[]?` (restricts the six file engines), `creator?`. Writes ONLY the `--out` deliverable (read-only worst-mode annotation). |
+| `bundle-export` | `bundle --export` | `out` (required), `libraryDir?`, `engines[]?` (restricts the six file engines), `creator?`. Writes the `--out` deliverable (a write, so NOT read-only). |
 | `bundle-import` | `bundle --import` | `in` (required), `libraryDir?`, `apply?` (default false = the REPORT; `apply: true` lands the accepted entries into the library files — destructive). |
 | `help` | `help` | — |
 
@@ -116,9 +116,9 @@ Full flag semantics, return shapes and validation limits: [docs/CLI.md](CLI.md).
 The catalogue stands at **24 tools** (the count `tools/list` returns). The last four
 (S93-C) are the exception to one-tool-per-command: `library-list` / `library-apply`
 both ride the multi-mode `library` command and `bundle-export` / `bundle-import`
-both ride `bundle` — each tool pins its mode via `fixedFlags`, and the read-only
-annotations cover `library-list` + `bundle-export` (the export writes only its
-`--out` deliverable — never a project or an existing library).
+both ride `bundle` — each tool pins its mode via `fixedFlags`. The read-only
+annotation covers `library-list`; `bundle-export` writes its `--out` file, so it is
+annotated destructive (a client must not auto-approve it as read-only).
 
 ### Sprint 25 surface notes
 

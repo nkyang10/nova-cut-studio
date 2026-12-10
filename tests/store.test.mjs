@@ -1745,3 +1745,43 @@ test('S112-B: setCommentStatus is ONE history step (undo restores, redo re-appli
   assert.equal(S.undo(), true);
   assert.equal(S.state.project.comments[0].status, 'approved', 'undo restores the deleted key');
 });
+
+test('split carries the original outgoing transition onto the right half', () => {
+  seed([
+    clip('A', 'm1', 0, 8, { transition: { type: 'wipeleft', duration: 1 } }),
+    clip('B', 'm2', 7.5, 2)
+  ]);
+  const originalTransition = S.getClip('A').transition;
+  const b = S.splitClipAt(S.getClip('A'), 3);
+  const a = S.getClip('A');
+  assert.ok(a && b);
+  assert.equal(a.transition, null, 'the new a->b cut is hard');
+  assert.equal(b.transition && b.transition.type, 'wipeleft', 'the clip end keeps the user transition type');
+  assert.ok(Math.abs(b.transition.duration - 0.5) < 1e-9, 'duration clamps to the surviving overlap');
+  assert.notEqual(b.transition, originalTransition, 'the transition is a detached copy');
+});
+
+test('locked tracks refuse split and clear (the L-08/M-09 lock policy)', () => {
+  seed([clip('A', 'm1', 0, 8)]);
+  const track = S.state.project.tracks[0];
+  track.locked = true;
+  assert.equal(S.splitClipAt(S.getClip('A'), 3), null, 'splitClipAt honours the lock');
+  assert.equal(S.clearTrack(track.id), false, 'clearTrack honours the lock');
+  S.selectClip('A');
+  S.setPlayhead(3);
+  assert.equal(S.splitAtPlayhead().length, 0, 'splitAtPlayhead honours the lock');
+  assert.equal(track.clips.length, 1, 'locked footage is untouched');
+});
+
+test('applyAutoCutPlan skips locked tracks and reports nothing applied', () => {
+  seed([clip('A', 'm1', 0, 6, { inPoint: 0 }), clip('B', 'm2', 6, 4, { inPoint: 0 })]);
+  const track = S.state.project.tracks[0];
+  track.locked = true;
+  const applied = S.applyAutoCutPlan({
+    ops: [{ clipId: 'A', inPoint: 2, duration: 4 }],
+    shifts: [{ clipId: 'B', start: 4 }]
+  });
+  assert.equal(applied, 0, 'nothing applies to a locked track');
+  assert.equal(track.clips.length, 2);
+  assert.equal(S.getClip('A').inPoint, 0, 'locked clip is untouched');
+});

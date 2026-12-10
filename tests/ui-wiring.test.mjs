@@ -19,6 +19,51 @@ const main = read('main.js');
 
 const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
 
+test('every static element id is unique (getElementById resolves exactly one node)', () => {
+  const seen = new Map();
+  for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+    seen.set(m[1], (seen.get(m[1]) || 0) + 1);
+  }
+  const dupes = [...seen].filter(([, n]) => n > 1).map(([id, n]) => `${id} x${n}`);
+  assert.deepEqual(dupes, [], 'duplicate ids:\n' + dupes.join('\n'));
+});
+
+test('scene-cuts dialog uses its own ids; karaoke preview and promo batch are distinct', () => {
+  for (const id of ['scenecut-modal', 'sct-close', 'sct-status', 'sct-list', 'sct-done', 'cs-karaoke-preview', 'btn-promo-batch']) {
+    assert.ok(htmlIds.has(id), `#${id} must exist`);
+  }
+  // the scene handlers resolve the scene ids, never the shortcut editor's
+  assert.ok(appJs.includes("const statusEl = $('sct-status')"), 'scene status binding');
+  assert.ok(appJs.includes("const listEl = $('sct-list')"), 'scene list binding');
+  assert.ok(appJs.includes("$('sct-close').addEventListener"), 'scene close binding');
+  assert.ok(appJs.includes("$('sct-done').addEventListener"), 'scene done binding');
+  // the karaoke renderer targets the preview wrapper, the checkbox keeps its id
+  assert.match(appJs, /const wrap = \$\('cs-karaoke-preview'\)/);
+  assert.match(appJs, /\$\('cs-karaoke'\)\.addEventListener\('change'/);
+  // the Studio promo tile is its own button (the toolbar button stays batch-from-data)
+  assert.match(appJs, /\$\('btn-promo-batch'\)\.addEventListener\('click', \(\) => openExportModal\(true\)\)/);
+});
+
+test('wireToolbar does not double-register handlers owned by feature wire functions', () => {
+  const start = appJs.indexOf('function wireToolbar()');
+  assert.ok(start > 0, 'wireToolbar must exist');
+  const end = appJs.indexOf('\nfunction ', start + 10);
+  const block = appJs.slice(start, end > start ? end : undefined);
+  for (const id of ['btn-templates', 'btn-autocut', 'btn-scenecuts']) {
+    assert.ok(!block.includes(`$('${id}')`), `wireToolbar must not register #${id} twice`);
+  }
+});
+
+test('preview honours explicit 0 brand values and clamps transitions like the exporter', () => {
+  assert.match(previewJs, /const numOr = \(v, dflt\) => \(Number\.isFinite\(Number\(v\)\) \? Number\(v\) : dflt\);/,
+    'the preview uses finite-value fallbacks, not ||');
+  assert.ok(previewJs.includes('clamp(numOr(brand.margin, 48)'), 'margin 0 stays 0 in the preview');
+  assert.ok(previewJs.includes('clamp(numOr(brand.opacity, 0.9), 0, 1)'), 'opacity 0 stays 0 in the preview');
+  assert.ok(previewJs.includes('const exportedDur = (a, b) =>'), 'the preview mirrors the exporter transition clamp');
+  assert.ok(previewJs.includes('- 0.001'), 'the 1 ms neighbour clamp rides the preview');
+  assert.ok(previewJs.includes('return dur >= 0.05 ? dur : 0;'), 'sub-50 ms overlaps degrade to a hard cut');
+});
+
 // Elements the renderer creates at runtime rather than declaring in HTML.
 const RUNTIME_IDS = new Set(['media-pool', 'sec-multi', 'multi-count', 'tl-tooltip']);
 
@@ -512,7 +557,9 @@ test('S20-A: package.json carries a released version with the polished NSIS inst
   assert.equal(nsis.createStartMenuShortcut, true, 'start-menu shortcut');
   assert.match(nsis.artifactName || '', /NovaCut-Studio-\$\{version\}/, 'installer artifact naming');
   // the portable target gets its own artifact name (no collision with the setup exe)
-  const portable = pkg.build.win.target.find(t => t.target === 'portable');
+  // electron-builder's TargetConfiguration accepts only target/arch; the name
+  // lives in build.portable (the schema-valid home).
+  const portable = pkg.build.portable;
   assert.match((portable && portable.artifactName) || '', /NovaCut-Studio-\$\{version\}/);
   // icon sanity
   assert.equal(pkg.build.win.icon, 'build/icon.ico');
@@ -8225,7 +8272,7 @@ test('S79-B: the caption style & burn-in card ships with the documented ids + bo
     'cs-mleft', 'cs-mright', 'cs-bgcolor', 'cs-bgopacity', 'cs-color', 'cs-hlcolor', 'cs-outlinecolor',
     'cs-outline', 'cs-bold', 'cs-italic', 'cs-upper', 'cs-bg', 'cs-karaoke', 'cs-anim', 'cs-align',
     'cs-mode', 'cs-format', 'cs-burn-status', 'cs-refuse', 'cs-refuse-text', 'cs-refuse-detail',
-    'cs-refuse-fix', 'cs-preview', 'cs-karaoke', 'cs-karaoke-line', 'cs-karaoke-scrub',
+    'cs-refuse-fix', 'cs-preview', 'cs-karaoke', 'cs-karaoke-preview', 'cs-karaoke-line', 'cs-karaoke-scrub',
     'cs-karaoke-warn', 'cs-warn', 'cs-status']) {
     assert.ok(htmlIds.has(id), `#${id} must exist in index.html`);
   }
@@ -11518,11 +11565,11 @@ test('S93-B: the catalogue mirror is contract-identical to the server (24 tools,
   for (const r of rows) {
     assert.equal(r.title, serverTitles.get(r.name), `the mirror title for ${r.name} rides the server's string verbatim`);
   }
-  // the annotation derivation: the eight READ_ONLY_TOOLS names are the
+  // the annotation derivation: the seven READ_ONLY_TOOLS names are the
   // readOnly rows; every other tool is destructive; openWorldHint:false across
   const mirrorReadOnly = new Set(rows.filter((r) => r.readOnly).map((r) => r.name));
   assert.deepEqual(mirrorReadOnly, serverReadOnly, 'the readOnly set equals the server READ_ONLY_TOOLS');
-  assert.equal(mirrorReadOnly.size, 8, 'eight read-only tools');
+  assert.equal(mirrorReadOnly.size, 7, 'seven read-only tools (bundle-export writes its --out file)');
   for (const r of rows) {
     assert.equal(r.destructive, !r.readOnly, `${r.name}: destructiveHint is the worst-mode complement`);
     assert.equal(r.openWorld, false, `${r.name}: openWorldHint stays false (every tool rides the local CLI)`);

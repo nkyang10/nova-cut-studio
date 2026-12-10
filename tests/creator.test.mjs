@@ -165,19 +165,40 @@ test('newProject honours a preset and seeds creator settings', () => {
   store.newProject();
 });
 
-test('switching format rescales titles, captions and brand margin', () => {
+test('switching format rescales titles, captions, brand margin and pixel geometry', () => {
   const { p, m1 } = seed();
   const trackId = p.tracks[0].id;
   store.addClipToTrack(trackId, 'm1', 0);
   const c = p.tracks[0].clips[0];
-  store.setClipProp(c.id, 'title', { on: true, text: 'hi', x: 960, y: 540, size: 96 });
+  store.setClipProp(c.id, 'title', {
+    on: true, text: 'hi', x: 960, y: 540, size: 96,
+    effects: { shadow: { on: true, x: 8, y: -6 }, stroke: { on: true, width: 6 }, background: { on: true, radius: 40 } }
+  });
+  store.setClipProp(c.id, 'transform.x', 160);
+  store.setClipProp(c.id, 'transform.y', 90);
+  store.setClipProp(c.id, 'keyframes', [
+    { t: 0, prop: 'x', value: -160 },
+    { t: 2, prop: 'x', value: 160 },
+    { t: 0, prop: 'y', value: -90 },
+    { t: 2, prop: 'y', value: 90 }
+  ]);
   store.setSubtitleStyle({ size: 60, bottom: 90 });
   store.setBrand({ on: true, mediaId: 'm3', margin: 48 });
   assert.ok(store.setProjectPreset('shorts'));
-  const title = p.tracks[0].clips[0].title;
+  const clip = p.tracks[0].clips[0];
+  const title = clip.title;
   assert.equal(title.x, 540, 'x scaled by 1080/1920');
   assert.equal(title.y, 960, 'y scaled by 1920/1080');
   assert.equal(title.size, 54, 'font scaled by the smaller ratio');
+  assert.equal(title.effects.shadow.x, 5, 'shadow x follows the text scale');
+  assert.equal(title.effects.shadow.y, -3, 'shadow y follows the text scale');
+  assert.equal(title.effects.stroke.width, 3, 'stroke width follows the text scale');
+  assert.equal(title.effects.background.radius, 23, 'rounded-bg radius follows the text scale');
+  assert.equal(clip.transform.x, 90, 'static pan x scales');
+  assert.equal(clip.transform.y, 160, 'static pan y scales');
+  assert.deepEqual(clip.keyframes.map(k => [k.prop, k.value]), [
+    ['x', -90], ['y', -160], ['x', 90], ['y', 160]
+  ], 'keyframed pan values keep their relative motion path');
   assert.equal(p.subtitleStyle.size, 34);
   assert.equal(p.subtitleStyle.bottom, 160);
   assert.equal(p.brand.margin, 27);

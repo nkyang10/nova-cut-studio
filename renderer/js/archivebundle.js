@@ -389,10 +389,11 @@ export function planArchiveBundle(input) {
       if (rows === undefined) continue;
       if (!Array.isArray(rows)) { pushWarning(warnings, `opts.assets.${kind} is not an array; ignored`); continue; }
       const used = new Set();
+      let kindCount = 0;
       for (let i = 0; i < rows.length; i++) {
         const a = rows[i];
         if (!isObj(a)) { pushWarning(warnings, `asset ${kind} ${i}: not an object; dropped`); continue; }
-        if (assetEntries.length >= ARCHIVE_LIMITS.assetsPerKind) {
+        if (kindCount >= ARCHIVE_LIMITS.assetsPerKind) {
           pushWarning(warnings, `assets capped at ${ARCHIVE_LIMITS.assetsPerKind} per kind; the rest dropped`);
           break;
         }
@@ -408,6 +409,7 @@ export function planArchiveBundle(input) {
           file: `assets/${kind}/${dedupeStagedName(used, base)}`,
           path
         });
+        kindCount++;
       }
     }
   }

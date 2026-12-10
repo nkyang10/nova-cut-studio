@@ -1161,10 +1161,11 @@ export function splitClipAt(clip, t) {
   // t is timeline time; must be strictly inside clip
   const media = getMedia(clip.mediaId);
   if (!media) return null;
+  const track = findClipTrack(clip.id);
+  if (!track || track.locked) return null;
   const local = (t - clip.start) * clip.speed; // source offset into used range
   if (local <= 0.05 || local >= clip.duration * clip.speed - 0.05) return null;
   pushHistory();
-  const track = findClipTrack(clip.id);
   const a = { ...clip, transform: { ...clip.transform }, title: { ...clip.title } };
   const b = {
     ...clip, id: uid(),
@@ -1172,7 +1173,10 @@ export function splitClipAt(clip, t) {
     inPoint: clip.inPoint + local,
     duration: clip.duration - (t - clip.start),
     transform: { ...clip.transform }, title: { ...clip.title },
-    transition: null
+    // the outgoing transition belongs to the RIGHT half (it owns the clip's
+    // end); the new a->b boundary is a hard cut. Deep-copied so the halves
+    // never share the transition object.
+    transition: clip.transition ? { ...clip.transition } : null
   };
   // chroma carries over to both halves (detached so the bg is not shared)
   const chromaA = chromaCopy(clip.chroma);
@@ -1325,7 +1329,7 @@ export function duplicateClip(clipId) {
 
 export function clearTrack(trackId) {
   const track = getTrack(trackId);
-  if (!track || !track.clips.length) return false;
+  if (!track || !track.clips.length || track.locked) return false;
   pushHistory();
   track.clips = [];
   emit('change');
@@ -1575,6 +1579,34 @@ function rescaleProjectElements(oldW, oldH, newW, newH) {
       if (clip.transform && (clip.transform.x || clip.transform.y)) {
         clip.transform.x = Math.round((Number(clip.transform.x) || 0) * sx);
         clip.transform.y = Math.round((Number(clip.transform.y) || 0) * sy);
+      }
+      // Keyframed pan values are project pixels too; a format switch must
+      // preserve the motion path's relative geometry, not just the static pan.
+      if (Array.isArray(clip.keyframes)) {
+        for (const k of clip.keyframes) {
+          if (!k || typeof k !== 'object') continue;
+          const v = Number(k.value);
+          if (!Number.isFinite(v)) continue;
+          if (k.prop === 'x') k.value = Math.round(v * sx);
+          else if (k.prop === 'y') k.value = Math.round(v * sy);
+        }
+      }
+      // Text-effects pixel values (shadow offsets ±64, stroke 0..64, rounded
+      // background radius 0..256) keep their proportion to the text size.
+      const fx = title && title.effects;
+      if (fx && typeof fx === 'object' && !Array.isArray(fx)) {
+        for (const slot of ['shadow', 'stroke', 'background']) {
+          const v = fx[slot];
+          if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+          if (slot === 'shadow') {
+            if (Number.isFinite(Number(v.x))) v.x = Math.max(-64, Math.min(64, Math.round(Number(v.x) * s)));
+            if (Number.isFinite(Number(v.y))) v.y = Math.max(-64, Math.min(64, Math.round(Number(v.y) * s)));
+          } else if (slot === 'stroke') {
+            if (Number.isFinite(Number(v.width))) v.width = Math.max(0, Math.min(64, Math.round(Number(v.width) * s)));
+          } else if (Number.isFinite(Number(v.radius))) {
+            v.radius = Math.max(0, Math.min(256, Math.round(Number(v.radius) * s)));
+          }
+        }
       }
     }
   }
@@ -2449,7 +2481,11 @@ export function applyAutoCutPlan(plan) {
   const isIdentity = (frags, clip) => !!(frags && frags.length === 1
     && Math.abs(frags[0].inPoint - (Number(clip.inPoint) || 0)) < EPS
     && Math.abs(frags[0].duration - (Number(clip.duration) || 0)) < EPS);
-  const needsWork = state.project.tracks.some(track => clipsSorted(track).some(c => {
+  // Locked tracks are never touched (the L-08/M-09 lock policy every other
+  // mutator follows); they are excluded from the work test so a plan that only
+  // targets locked footage reports 0 and pushes no history entry.
+  const editableTracks = state.project.tracks.filter(t => t && !t.locked);
+  const needsWork = editableTracks.some(track => clipsSorted(track).some(c => {
     if (shiftByClip.has(c.id)) return true;
     const frags = opsByClip.get(c.id);
     return !!frags && frags.length !== 0 && !isIdentity(frags, c);
@@ -2457,7 +2493,7 @@ export function applyAutoCutPlan(plan) {
   if (!needsWork) return 0;
   pushHistory();
   let applied = 0;
-  for (const track of state.project.tracks) {
+  for (const track of editableTracks) {
     const oldClips = clipsSorted(track);
     if (!oldClips.some(c => opsByClip.has(c.id) || shiftByClip.has(c.id))) continue;
     const newClips = [];

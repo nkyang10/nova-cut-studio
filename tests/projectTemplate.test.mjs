@@ -5,7 +5,7 @@
 // package.json (run via `node --test tests/projectTemplate.test.mjs`).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { core, media, project as projFixture, MEDIA } from './helpers.mjs';
+import { core, media, clip, track, project as projFixture, MEDIA } from './helpers.mjs';
 
 const PT = await core('projectTemplate');
 const {
@@ -617,4 +617,21 @@ test('engine constant mirrors match the owning modules', async () => {
   assert.deepEqual({ ...TEMPLATE_SUBTITLE_STYLE_DEFAULTS }, V.SUBTITLE_STYLE_DEFAULTS);
   assert.deepEqual({ ...TEMPLATE_MIX_DEFAULTS }, V.MIX_DEFAULTS);
   assert.deepEqual(U.TRANSITION_LIST.includes('fade'), true);
+});
+
+test('template timing caps a sped-up clip by source/speed (extract and apply agree)', () => {
+  const p = projFixture(
+    [track('t-v', 'video', [clip('c1', 'm1', 0, 10, { speed: 2 })])],
+    [media('m1', 'beach.mp4', 'video', 10)],
+    {}
+  );
+  const { template, warnings } = extractTemplate(p);
+  const c1 = template.project.tracks[0].clips[0];
+  assert.equal(c1.duration, 5, '10s source at 2x is 5 timeline seconds');
+  assert.ok(warnings.some((w) => /clamped to 5/.test(w)), 'the clamp is warned');
+  const applied = applyTemplate(JSON.parse(JSON.stringify(template)));
+  assert.equal(applied.ok, true);
+  const out = applied.project.tracks[0].clips[0];
+  assert.equal(out.duration, 5, 'apply re-instantiates the valid source range');
+  assert.equal(out.duration * out.speed, 10, 'no template can write a 20s use of a 10s source');
 });

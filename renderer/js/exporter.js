@@ -173,11 +173,16 @@ export function titleText(clip, width = 1920) {
   return wrapSubText(text, charsPerLine(width, t.size));
 }
 
-// Text authored in project pixels must travel into the export frame exactly
-// like clip geometry. The GUI/CLI render paths scale a project CLONE's text
-// values per job (leaving the live project and the exporter's byte-identical
-// direct contract untouched) and pass the same scale back for animation
-// offsets. This is the app-side seam for custom sizes and batch targets.
+// Text and pixel geometry authored in project pixels must travel into the
+// export frame exactly like clip geometry. The GUI/CLI render paths scale a
+// project CLONE's frame-authored values per job (leaving the live project and
+// the exporter's byte-identical direct contract untouched):
+//   - title anchor (x/y), font size, shadow offsets, stroke width, rounded-bg
+//     radius, subtitle size/bottom, brand margin;
+//   - clip transform pan (x/y) and every keyframe pan value;
+// and pass the same text scale back for animation offsets. The name is
+// historical (the D0 text seam shipped first); the clone is the app-side seam
+// for custom sizes and batch targets.
 export function exportTextMetrics(project, settings = {}) {
   const W = Math.max(2, Math.round(num(settings.width, num(project.width, 1920))));
   const H = Math.max(2, Math.round(num(settings.height, num(project.height, 1080))));
@@ -192,6 +197,7 @@ export function scaleTextForExport(project, metrics) {
   const { scaleX = 1, scaleY = 1, textScale = 1 } = metrics;
   if (Math.abs(scaleX - 1) < 1e-9 && Math.abs(scaleY - 1) < 1e-9) return project;
   const p = JSON.parse(JSON.stringify(project));
+  const scalePx = (v, s, lo, hi) => clamp(Math.round(num(v, 0) * s), lo, hi);
   for (const track of p.tracks || []) {
     for (const clip of track.clips || []) {
       const t = clip && clip.title;
@@ -201,6 +207,41 @@ export function scaleTextForExport(project, metrics) {
         t.size = Number.isFinite(Number(t.size))
           ? Math.max(8, Math.round(Number(t.size) * textScale))
           : Math.max(8, Math.round(64 * textScale));
+        // text-effects pixel values (shadow offsets ±64, stroke 0..64,
+        // rounded-bg radius 0..256) scale with the font so the dressing keeps
+        // its proportion at any export size.
+        const fx = t.effects;
+        if (fx && typeof fx === 'object' && !Array.isArray(fx)) {
+          for (const slot of ['shadow', 'stroke', 'background']) {
+            const v = fx[slot];
+            if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
+            if (slot === 'shadow') {
+              v.x = scalePx(v.x, textScale, -64, 64);
+              v.y = scalePx(v.y, textScale, -64, 64);
+            } else if (slot === 'stroke') {
+              v.width = scalePx(v.width, textScale, 0, 64);
+            } else {
+              v.radius = scalePx(v.radius, textScale, 0, 256);
+            }
+          }
+        }
+      }
+      const tf = clip && clip.transform;
+      if (tf && typeof tf === 'object') {
+        if (Number.isFinite(Number(tf.x))) tf.x = Math.round(Number(tf.x) * scaleX);
+        if (Number.isFinite(Number(tf.y))) tf.y = Math.round(Number(tf.y) * scaleY);
+      }
+      // Keyframed pan values are project pixels too (resolveTransform feeds
+      // them straight into the same fit geometry); static transform neutralises
+      // itself when a property is keyed, so both need the same scale.
+      if (clip && Array.isArray(clip.keyframes)) {
+        for (const k of clip.keyframes) {
+          if (!k || typeof k !== 'object') continue;
+          const v = Number(k.value);
+          if (!Number.isFinite(v)) continue;
+          if (k.prop === 'x') k.value = Math.round(v * scaleX);
+          else if (k.prop === 'y') k.value = Math.round(v * scaleY);
+        }
       }
     }
   }
@@ -2279,10 +2320,11 @@ async function runJob(job) {
       if (job.cancelRequested) return { ok: false, canceled: true };
       const fallbackSettings = { ...job.settings, encoder: 'libx264' };
       delete fallbackSettings.encoderPreset;
-      const retry = buildExportArgs(project, fallbackSettings, job.path, {
+      const retry = buildExportArgs(exportProject, fallbackSettings, job.path, {
         textFiles: prep.files || {},
         warnings,
-        fontDir: fontDirCache || ''
+        fontDir: fontDirCache || '',
+        pixelScale: metrics.textScale
       });
       const retryResult = await window.api.startExport(retry.args, retry.total, retry.filterScript);
       if (retryResult.canceled) return { ok: false, canceled: true };

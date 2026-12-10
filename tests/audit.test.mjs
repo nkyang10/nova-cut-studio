@@ -102,3 +102,52 @@ test('S35: real odd-fps fixture - ffmpeg generates 27.5 fps, ffprobe + mirror pa
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) { /* best effort */ }
   }
 });
+
+// ---------- HTTP range parser (the media route's suffix-range fix) ----------
+const rangeStart = main.indexOf('// >>> parseRangeHeader >>>');
+const rangeEnd = main.indexOf('// <<< parseRangeHeader <<<');
+const parseRange = rangeStart >= 0 && rangeEnd > rangeStart
+  ? new Function(`${main.slice(rangeStart, rangeEnd)}\nreturn parseRangeHeader;`)()
+  : null;
+
+test('the media server range parser handles suffix/closed/open ranges', () => {
+  assert.ok(parseRange, 'main.js must carry the marked parseRangeHeader block');
+  assert.deepEqual(parseRange('bytes=-500', 10000), { start: 9500, end: 9999 }, 'suffix = the LAST n bytes');
+  assert.deepEqual(parseRange('bytes=-1', 10000), { start: 9999, end: 9999 }, 'a one-byte tail');
+  assert.deepEqual(parseRange('bytes=0-', 10000), { start: 0, end: 9999 }, 'open-ended');
+  assert.deepEqual(parseRange('bytes=100-199', 10000), { start: 100, end: 199 }, 'closed');
+  assert.deepEqual(parseRange('bytes=9999-12000', 10000), { start: 9999, end: 9999 }, 'clamped to EOF');
+  assert.deepEqual(parseRange('bytes=-20000', 10000), { start: 0, end: 9999 }, 'an over-long suffix serves the whole file');
+  assert.deepEqual(parseRange('bytes=0-1,5-9', 10000), { start: 0, end: 1 }, 'multi-range = the first range');
+  assert.deepEqual(parseRange('bytes=200-100', 10000), { unsatisfiable: true });
+  assert.equal(parseRange('items=0-1', 10000), null, 'non-bytes units fall back to a full response');
+  assert.equal(parseRange('bytes=-0', 10000), null, 'zero-length suffix is malformed');
+  assert.equal(parseRange('bytes=abc', 10000), null, 'junk is malformed');
+});
+
+test('packaging config keeps only schema-valid target keys (npm run dist)', () => {
+  const pkg = JSON.parse(fs.readFileSync(nodePath.join(ROOT, 'package.json'), 'utf8'));
+  const targets = pkg.build && pkg.build.win && pkg.build.win.target;
+  assert.ok(Array.isArray(targets) && targets.length >= 2, 'win targets present');
+  for (const target of targets) {
+    assert.deepEqual(Object.keys(target).filter(k => !['target', 'arch'].includes(k)), [],
+      `target ${target.target} carries only the schema's target/arch keys`);
+  }
+  assert.equal(pkg.build.portable && pkg.build.portable.artifactName,
+    'NovaCut-Studio-${version}-win-${arch}-portable.${ext}',
+    'portable artifactName lives in the portable block (where electron-builder accepts it)');
+});
+
+test('shell robustness pins: bounded child processes, unique temps, archive failure cleanup', () => {
+  assert.ok(main.includes('const MAX_PROCESS_MS = 10 * 60 * 1000'), 'a process budget exists');
+  assert.match(main, /function runProcess\(bin, args, timeoutMs = MAX_PROCESS_MS\)/);
+  assert.ok(main.includes("p.kill('SIGKILL')"), 'the timeout kills the child');
+  assert.ok(main.includes("export-${Date.now()}-${crypto.randomBytes(4).toString('hex')}"),
+    'concurrent text staging dirs never collide');
+  assert.ok(main.includes("voice-${Date.now()}-${crypto.randomBytes(3).toString('hex')}"),
+    'same-millisecond recordings never overwrite each other');
+  assert.ok(main.includes("${safe}-${Date.now()}-${crypto.randomBytes(3).toString('hex')}.${ext}"),
+    'same-millisecond cards never overwrite each other');
+  assert.ok(main.includes('fs.rmSync(destDir, { recursive: true, force: true })'),
+    'a failed unzip removes its half-extracted destDir');
+});

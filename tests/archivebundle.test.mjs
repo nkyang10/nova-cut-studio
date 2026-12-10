@@ -655,3 +655,25 @@ test('main.js archive handlers carry the documented contract', () => {
   assert.ok(PRELOAD_SRC.includes("ipcRenderer.invoke('archive:list'"), 'preload must expose archiveList');
   assert.ok(PRELOAD_SRC.includes("ipcRenderer.invoke('archive:extract'"), 'preload must expose archiveExtract');
 });
+
+test('asset caps apply per kind, so a large card set cannot starve thumbs/proxies', () => {
+  const cards = Array.from({ length: A.ARCHIVE_LIMITS.assetsPerKind + 5 }, (_, i) => ({
+    name: `card-${i}.png`, path: `C:/u/cards/card-${i}.png`, bytes: 1
+  }));
+  const { plan, warnings } = A.planArchiveBundle({
+    project: mkProject(), mediaList: mkMedia(), diskRows: DISK_ROWS,
+    opts: {
+      ...OPTS,
+      assets: {
+        cards,
+        thumbs: [{ name: 'thumb-1.jpg', path: 'C:/u/thumbs/thumb-1.jpg', bytes: 2 }],
+        proxies: [{ name: 'proxy-1.mp4', path: 'C:/u/proxies/proxy-1.mp4', bytes: 3 }]
+      }
+    }
+  });
+  const kinds = plan.assetEntries.map((e) => e.kind);
+  assert.equal(kinds.filter((k) => k === 'cards').length, A.ARCHIVE_LIMITS.assetsPerKind);
+  assert.equal(kinds.filter((k) => k === 'thumbs').length, 1, 'the thumb survives the card cap');
+  assert.equal(kinds.filter((k) => k === 'proxies').length, 1, 'the proxy survives the card cap');
+  assert.ok(warnings.some((w) => /assets capped at .* per kind/.test(w)), 'the card overflow is warned');
+});

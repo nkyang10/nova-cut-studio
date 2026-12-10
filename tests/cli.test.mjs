@@ -71,6 +71,12 @@ test('frame beyond the timeline is a usage error', () => {
   assert.equal(r.code, 2);
 });
 
+test('frame validates --quality like export (junk is exit 2, never silently ignored)', () => {
+  const r = run(['frame', '--project', projPath, '--at', '0.1', '--out', nodePath.join(TMP, 'fq.png'), '--quality', 'junk']);
+  assert.equal(r.code, 2);
+  assert.match(r.json.error, /invalid --quality "junk"/);
+});
+
 test('delete on a locked track fails loudly', () => {
   // work on a copy: this test must not leave the shared fixture locked
   const lockedPath = nodePath.join(TMP, 'locked.ncproj');
@@ -3823,6 +3829,26 @@ test('library --apply templates REFUSES with a precise reason (never fakes an ap
   assert.match(r.json.error, /engine-owned placement-plan references/);
   assert.match(r.json.error, /no headless project-apply semantics/);
   assert.equal(fs.readFileSync(p, 'utf8'), before, 'a refused apply writes nothing');
+});
+
+test('library --apply --no-save replays against a throwaway copy (recipes + chains)', async () => {
+  const pr = s93cProject('s93c-lib-nosave-recipes.ncproj');
+  const beforeR = fs.readFileSync(pr, 'utf8');
+  const recipe = run(['library', '--apply', '--project', pr, '--engine', 'recipes', '--entry', 'clean-audio-pack', '--no-save']);
+  assert.equal(recipe.code, 0, recipe.json && recipe.json.error);
+  assert.equal(recipe.json.data.saved, false, 'the result states nothing was saved');
+  assert.equal(recipe.json.data.dryRun, false, 'no-save is not reported as a dry run');
+  assert.equal(fs.readFileSync(pr, 'utf8'), beforeR, 'the recipes replay never writes the project');
+
+  const chainMod = await core('chain');
+  const quick = chainMod.buildChain([{ presetId: 'shorts' }], { name: 'Quick 9:16' });
+  const dir = await seedLibDir('s93c-lib-nosave-chains', { chains: { 'quick-9-16': quick } });
+  const pc = s93cProject('s93c-lib-nosave-chains.ncproj');
+  const beforeC = fs.readFileSync(pc, 'utf8');
+  const chain = run(['library', '--apply', '--project', pc, '--engine', 'chains', '--entry', 'quick-9-16', '--library-dir', dir, '--no-save']);
+  assert.equal(chain.code, 0, chain.json && chain.json.error);
+  assert.equal(chain.json.data.saved, false);
+  assert.equal(fs.readFileSync(pc, 'utf8'), beforeC, 'the chain replay never writes the project');
 });
 
 test('library --apply an unknown entry is exit 2 listing what is known', async () => {

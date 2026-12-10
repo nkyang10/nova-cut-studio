@@ -256,12 +256,20 @@ function transitionProgress(track, clip, t) {
   const idx = clips.indexOf(clip);
   if (idx < 0) return null;
 
+  // The exporter clamps a transition to the shorter neighbour minus 1 ms and
+  // degrades sub-50 ms overlaps to a hard cut; mirror that here so preview
+  // alpha and the rendered xfade always agree on overflow/short clips.
+  const exportedDur = (a, b) => {
+    const maxDur = Math.min(Number(a.duration) || 0, Number(b.duration) || 0) - 0.001;
+    const dur = clamp((Number(a.start) || 0) + (Number(a.duration) || 0) - (Number(b.start) || 0), 0, maxDur);
+    return dur >= 0.05 ? dur : 0;
+  };
+
   // outgoing half: this clip overlaps the next clip and owns the transition
   const next = clips[idx + 1];
   if (next && clip.transition) {
-    const endA = clipEnd(clip);
-    const dur = endA - next.start;
-    if (dur > 0 && t >= next.start - 1e-6 && t < endA - 1e-6) {
+    const dur = exportedDur(clip, next);
+    if (dur > 0 && t >= next.start - 1e-6 && t < clipEnd(clip) - 1e-6) {
       return { role: 'out', p: clamp((t - next.start) / dur, 0, 1), type: clip.transition.type, other: next };
     }
   }
@@ -269,9 +277,8 @@ function transitionProgress(track, clip, t) {
   // incoming half: the previous clip overlaps this one
   const prev = clips[idx - 1];
   if (prev && prev.transition) {
-    const endA = clipEnd(prev);
-    const dur = endA - clip.start;
-    if (dur > 0 && t >= clip.start - 1e-6 && t < endA - 1e-6) {
+    const dur = exportedDur(prev, clip);
+    if (dur > 0 && t >= clip.start - 1e-6 && t < clipEnd(prev) - 1e-6) {
       return { role: 'in', p: clamp((t - clip.start) / dur, 0, 1), type: prev.transition.type, other: prev };
     }
   }
@@ -1362,9 +1369,10 @@ function drawBrand() {
   const W = canvas.width, H = canvas.height;
   const iw = el.naturalWidth || el.videoWidth || media.width || 1;
   const ih = el.naturalHeight || el.videoHeight || media.height || 1;
-  const bw = Math.max(8, W * clamp(Number(brand.scale) || 0.16, 0.02, 1));
+  const numOr = (v, dflt) => (Number.isFinite(Number(v)) ? Number(v) : dflt);
+  const bw = Math.max(8, W * clamp(numOr(brand.scale, 0.16), 0.02, 1));
   const bh = Math.max(8, bw * (ih / iw));
-  const margin = Math.round(clamp(Number(brand.margin) || 48, 0, Math.min(W, H) / 2));
+  const margin = Math.round(clamp(numOr(brand.margin, 48), 0, Math.min(W, H) / 2));
   const corner = brand.corner || 'br';
   let x = W - bw - margin, y = H - bh - margin;
   if (corner === 'tl') { x = margin; y = margin; }
@@ -1375,7 +1383,7 @@ function drawBrand() {
   else if (corner === 'bl') { x = margin; y = H - bh - margin; }
   else if (corner === 'bc') { x = (W - bw) / 2; y = H - bh - margin; }
   ctx.save();
-  ctx.globalAlpha = clamp(Number(brand.opacity) || 0.9, 0, 1);
+  ctx.globalAlpha = clamp(numOr(brand.opacity, 0.9), 0, 1);
   try { ctx.drawImage(el, x, y, bw, bh); } catch (e) { /* not ready */ }
   ctx.restore();
 }
