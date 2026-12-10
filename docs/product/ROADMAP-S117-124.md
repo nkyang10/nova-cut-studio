@@ -57,13 +57,13 @@
 
 | Sprint | Theme | Status |
 |---|---|---|
-| 117 | Sample-gallery engine | ⚪ planned (wave 1) |
-| 118 | Onboarding-model engine | ⚪ planned (wave 1) |
-| 119 | Sample-gallery GUI | ⚪ planned (wave 2) |
-| 120 | Onboarding GUI + tour refresh | ⚪ planned (wave 2) |
-| 121 | Stability hardening I (focus class + drift ledger) | ⚪ planned |
-| 122 | Stability hardening II (ink sprint + archive delete) | ⚪ planned |
-| 123 | Docs overhaul + audit round 12 | ⚪ planned |
-| 124 | v3.0.0 release gate | ⚪ planned |
+| 117 | Sample-gallery engine | ✅ shipped (122d814 — gallery.js, 20 tests) |
+| 118 | Onboarding-model engine | ✅ shipped (6b27899 — onboarding.js, 26 tests) |
+| 119 | Sample-gallery GUI | ✅ shipped (0aca6c4 — welcome gallery + toolbar picker, keys 3756→3823) |
+| 120 | Onboarding GUI + tour refresh | ✅ shipped (bc41013 — checklist dock + v3 tour, keys →3864) |
+| 121 | Stability hardening I (focus class + drift ledger) | ✅ shipped (4186442 — 14-site focusHandback class + pt drift + the playhead stance call) |
+| 122 | Stability hardening II (ink sprint + archive delete) | ✅ shipped (a99a389 — four inks compliant + the flag's documented brand call + archive delete end-to-end, keys →3874) |
+| 123 | Docs overhaul + audit round 12 | ✅ shipped (216e04c — GETTING-STARTED + README-INDEX + CLI/MCP accuracy + AUDIT-S123 ledger closure) |
+| 124 | v3.0.0 release gate | ✅ shipped (release commit — 2961/2961, 75 suites; export-smoke clean; perf anchor 599/923 refreshed, paint tail re-proved environmental via the v2.12.0-tagged same-host comparison; staged CDP smoke 8/8, zero dialogs/page errors; tag v3.0.0) |
 
-**Release plan:** v3.0.0 after S124 — the arc's capstone tag. Phase-14 baseline: v2.12.0 tagged (c75d54a), gate 2885/2885 (73 suites). Parked business items: PHASE4-KICKOFF.md §5 D1–D10. Master arc: PHASE6-15-PLAN.md.
+**Release plan:** v3.0.0 after S124 — the arc's capstone tag. **DONE: v3.0.0 tagged at the S124 gate** (baseline entering the phase: v2.12.0 tagged c75d54a, 2885/2885, 73 suites). Parked business items: PHASE4-KICKOFF.md §5 D1–D10. Master arc: PHASE6-15-PLAN.md.
