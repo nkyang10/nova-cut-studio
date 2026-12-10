@@ -572,7 +572,19 @@ handle('media:thumb', async (_e, { src, time, outPath }) => {
   try { fs.mkdirSync(path.dirname(outResolved), { recursive: true }); } catch (e) {}
   const args = ['-ss', String(Math.max(0, time)), '-i', src, '-frames:v', '1', '-vf', 'scale=200:-2', '-y', outResolved];
   const { code } = await runProcess(ffmpegPath, args);
-  return code === 0;
+  // v2.12.0 gate finding: ffmpeg EXITS 0 WITHOUT WRITING when a still-image
+  // source is seeked past its only frame ("Output file is empty, nothing was
+  // encoded" - probed on a sample card PNG). Returning the bare exit code set
+  // thumbUrl for a file that never existed (media-bin 404s for EVERY image
+  // media). Fix: retry once from frame 0 (a still image's only frame is at 0),
+  // then require a file that was actually written - the honest ok.
+  let written = code === 0 && fs.existsSync(outResolved);
+  if (!written && code === 0) {
+    const retry = ['-ss', '0', '-i', src, '-frames:v', '1', '-vf', 'scale=200:-2', '-y', outResolved];
+    const r2 = await runProcess(ffmpegPath, retry);
+    written = r2.code === 0 && fs.existsSync(outResolved);
+  }
+  return written;
 });
 
 handle('dialog:saveProject', async (_e, defaultName) => {
@@ -2983,7 +2995,13 @@ handle('archive:extract', async (_e, payload) => {
     destDir = dResolved;
   } else {
     // default: userData/archives/extracted/<bundle-stem> (-2, -3 on collision)
-    let stem = path.basename(bundlePath).replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._-]+/g, '_').replace(/^[._]+/, '').slice(0, 64);
+    // The dest dir is created by Node fs (never a tar argv), so it keeps
+    // unicode bundle stems - the ASCII discipline (S111) applies to the tar
+    // argv + staged entry names (runTarInDir), NOT here. The v2.12.0 gate
+    // caught the old [A-Za-z0-9._-] sanitize emptying CJK stems ("示例项目-
+    // <stamp>.zip" extracted to "-<stamp>"): strip only path separators,
+    // control chars, and leading dots/dashes.
+    let stem = path.basename(bundlePath).replace(/\.[^.]*$/, '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-').replace(/^[.\-]+/, '').slice(0, 64);
     if (!stem) stem = 'bundle';
     destDir = path.join(extractedDir, stem);
     let n = 2;
