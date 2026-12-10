@@ -66,3 +66,5 @@
 | 108 | v2.11.0 release gate | ⚪ planned |
 
 **Release plan:** v2.11.0 after S108. Phase-12 baseline: v2.10.0 tagged (aa8f7c7), gate 2633/2633 tests (68 suites). Parked business items: PHASE4-KICKOFF.md §5 D1–D10. Master arc: PHASE6-15-PLAN.md.
+
+**PHASE-13 PAUSE (owner decision, 2026-12-10):** phase 13 is paused at the engine milestone. SHIPPED: S101-A localedata (58400ad), S103-A accessibility (ea8a821), S104-A hctokens (b9cec68) — all committed, registered, suite green. ON HOLD: S102 locale content (es complete / pt-BR 3/4 / hi 0/4 preserved in %TEMP%\s102 with the full pipeline), S101-B locale picker, S105-B theme picker, S106-B RTL readiness, S103-B WCAG audit pass, S107 polish, S108 v2.11.0 gate. The tree is clean at 3e31898 (v2.10.0 tagged at aa8f7c7). RESUME POINT: dispatch S105-B (theme picker — task-167 pending on the board), then S106-B → S103-B → S107 → S108; the locale-completion pass (S102 remainder + S101-B) resumes whenever the owner lifts the translation pause.
