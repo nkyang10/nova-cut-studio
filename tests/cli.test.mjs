@@ -3963,3 +3963,79 @@ test('help lists library + bundle and documents the support matrix', () => {
     'a library example must ride in help'
   );
 });
+
+// ---------------------------------------------------------------------------
+// Sprint 110-F (task-177): feedback-import STATUS persistence - the CLI
+// mirror of the store silent-strip guard. A status-bearing review doc lands
+// its comments WITH status (key LAST; the default 'open' and junk ride no
+// key), the v1 4-key marker bridge stays untouched, and the documented data
+// contract { imported, comments, warnings, markersAdded, commentsAdded,
+// commentsSkipped } gains NO keys. Hermetic fixtures as the S17-A section
+// (feedbackFixture / reviewJson / run). Two-arg tests only.
+// ---------------------------------------------------------------------------
+
+test('S110-F: feedback-import persists status-bearing comments (the silent-strip guard)', () => {
+  const p = feedbackFixture('t-s110f-status.ncproj');
+  const f = reviewJson('t-s110f-status.json', {
+    format: 'novacut-review', version: 1, project: 'feedback-fixture',
+    comments: [
+      { id: 's1', time: 1, author: 'Alice', text: 'approved one', status: 'approved' },
+      { id: 's2', time: 2, author: 'Bob', text: 'resolved two', status: 'resolved' },
+      { id: 's3', time: 3, author: 'Carol', text: 'explicit open', status: 'open' },
+      { id: 's4', time: 4, author: 'Dave', text: 'junk status', status: 'bogus' }
+    ],
+    annotations: []
+  });
+  const r = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r.code, 0, r.json && r.json.error);
+  // the documented data contract is UNCHANGED: no status-aware key was added
+  assert.deepEqual(Object.keys(r.json.data).sort(),
+    ['comments', 'commentsAdded', 'commentsSkipped', 'imported', 'markersAdded', 'warnings']);
+  assert.equal(r.json.data.imported, 4);
+  assert.equal(r.json.data.commentsAdded, 4);
+  assert.equal(r.json.data.commentsSkipped, 0);
+  assert.equal(r.json.data.markersAdded, 4, 'the marker bridge stays exactly as-is');
+  // the parser already warns about the junk status (it rides parsed.warnings)
+  assert.ok(r.json.data.warnings.some(w => /not a valid status/.test(w)),
+    JSON.stringify(r.json.data.warnings));
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const byId = Object.fromEntries(saved.project.comments.map(c => [c.id, c]));
+  assert.equal(byId.s1.status, 'approved', 'an imported approved comment lands WITH status');
+  assert.equal(byId.s2.status, 'resolved');
+  assert.ok(!('status' in byId.s3), "the default 'open' rides no key");
+  assert.ok(!('status' in byId.s4), 'junk status lands as the default (no key)');
+  // canonical key order: status LAST; the status-less comment keeps the v1 shape
+  assert.deepEqual(Object.keys(byId.s1), ['id', 'time', 'author', 'label', 'text', 'status']);
+  assert.deepEqual(Object.keys(byId.s3), ['id', 'time', 'author', 'label', 'text'],
+    'the status-less comment keeps the v1 key shape');
+  // the v1 4-key marker ride-along is untouched (no status there)
+  assert.equal(saved.project.markers.length, 4);
+  assert.ok(saved.project.markers.every(m => !('status' in m)), 'markers never carry status');
+});
+
+test('S110-F: a status-bearing project survives a CLI save->load cycle (round-trip)', () => {
+  const p = feedbackFixture('t-s110f-roundtrip.ncproj');
+  const f = reviewJson('t-s110f-roundtrip.json', {
+    format: 'novacut-review', version: 1,
+    comments: [
+      { id: 'r1', time: 1, author: 'A', text: 'approved', status: 'approved' },
+      { id: 'r2', time: 2, author: 'B', text: 'resolved', status: 'resolved' }
+    ]
+  });
+  const r1 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r1.code, 0, r1.json && r1.json.error);
+  assert.equal(r1.json.data.commentsAdded, 2);
+  // re-importing the same doc dedupes the comments (the markers ride again -
+  // the existing no-dedupe marker behavior) but the load path must NOT strip
+  // the statuses the first run persisted: mutateProject deserializes (the
+  // validate.js load path keeps status) and saves once more.
+  const r2 = run(['feedback-import', '--project', p, '--file', f]);
+  assert.equal(r2.code, 0, r2.json && r2.json.error);
+  assert.equal(r2.json.data.commentsAdded, 0, 'the dedupe still holds');
+  assert.equal(r2.json.data.commentsSkipped, 2);
+  const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const byId = Object.fromEntries(saved.project.comments.map(c => [c.id, c]));
+  assert.equal(byId.r1.status, 'approved', 'status survives the second load->save cycle');
+  assert.equal(byId.r2.status, 'resolved');
+  assert.deepEqual(Object.keys(byId.r1), ['id', 'time', 'author', 'label', 'text', 'status']);
+});

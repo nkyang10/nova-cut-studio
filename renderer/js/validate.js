@@ -799,9 +799,12 @@ export function normalizeProject(input) {
   // list is dropped, the cue.words precedent). Entries over the cap are
   // trimmed with a warning (the multicamGroups precedent - review files are
   // already capped at FEEDBACK_LIMITS.pins by the parser). Stored comments
-  // use the canonical key order {id, time, author, label, text, annotations?}
-  // - the same order store.js addComment/importReviewComments write - so
-  // load-then-save stays byte-stable for comment-carrying projects too.
+  // use the canonical key order {id, time, author, label, text,
+  // annotations?, status?} - the same order store.js addComment/
+  // importReviewComments write - so load-then-save stays byte-stable for
+  // comment-carrying projects too. S110-F: the additive status key (N62/
+  // N65) rides the SAME feedback.js rule the engine owns and sits LAST,
+  // ABSENT for the default 'open' (the engine's lean shape).
   if ('comments' in project) {
     if (project.comments === null || project.comments === undefined) {
       delete project.comments; // explicit null/undefined == missing
@@ -819,6 +822,13 @@ export function normalizeProject(input) {
         if (!isObj(raw)) { warn('Dropped a review comment that is not an object.'); continue; }
         const input = { time: raw.time, author: raw.author, label: raw.label, text: raw.text };
         if (typeof raw.id === 'string' && raw.id.trim()) input.id = raw.id;
+        // S110-F: status rides additively through the SAME rule feedback.js
+        // owns (normalizeFeedbackPin -> normalizeStatus): a valid status in
+        // COMMENT_STATUSES keeps, junk repairs to the 'open' default + warning
+        // through this loop's existing warn() channel, and the default itself
+        // rides NO key. validate.js already imports feedback.js, so the load
+        // path cannot drift from the engine's single status rule.
+        if (raw.status !== undefined) input.status = raw.status;
         const { pin, warnings: pw } = normalizeFeedbackPin(input);
         for (const msg of pw) warn(`Review comment: ${msg}`);
         pin.id = ensureId(pin.id, 'comment', usedCommentIds, warn);
@@ -834,6 +844,11 @@ export function normalizeProject(input) {
             if (ops.length) comment.annotations = ops; // empty stays absent (cue.words precedent)
           }
         }
+        // S110-F: status sits LAST in the stored shape {id, time, author,
+        // label, text, annotations?, status?} and is ABSENT for the default
+        // 'open' (the engine's lean shape), so a status-less comment keeps its
+        // exact v1 JSON bytes and a status-bearing one round-trips save->load.
+        if (pin.status !== undefined) comment.status = pin.status;
         keptComments.push(comment);
       }
       project.comments = keptComments;

@@ -1677,7 +1677,9 @@ export function clearMarkers() {
 //     absent absent - the multicamGroups precedent);
 //   - every successful mutation is ONE history step and emits 'change';
 //   - stored comments use the canonical key order {id, time, author, label,
-//     text, annotations?} - the same order validate.js writes on load.
+//     text, annotations?, status?} - the same order validate.js writes on
+//     load. S110-F: the additive status key (N62/N65) rides the engine's
+//     normalizeStatus rule and sits LAST, ABSENT for the default 'open'.
 // RELATIONSHIP TO 💬 MARKERS: the CLI feedback-import still writes 💬 markers
 // (labels via reviewMarkerLabel, click-to-seek) until the deferred CLI
 // comment-attachment upgrade - markers stay jump-compat, the comment store is
@@ -1697,9 +1699,13 @@ function sortComments(list) {
 
 export function addComment(input) {
   const src = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  const { pin } = normalizeFeedbackPin({
-    time: src.time, author: src.author, label: src.label, text: src.text
-  });
+  // S110-F: an optional status rides the SAME normalizeFeedbackPin rule the
+  // engine owns (feedback.js normalizeStatus): a valid non-default status
+  // keeps, junk or the 'open' default rides NO key. addComment surfaces no
+  // warnings (its existing pattern), so junk silently lands as the default.
+  const pinInput = { time: src.time, author: src.author, label: src.label, text: src.text };
+  if (src.status !== undefined) pinInput.status = src.status;
+  const { pin } = normalizeFeedbackPin(pinInput);
   let annotations = null;
   if (Array.isArray(src.annotations) && src.annotations.length) {
     const { ops } = normalizeCommentOps(src.annotations);
@@ -1710,6 +1716,7 @@ export function addComment(input) {
   pushHistory();
   const comment = { id: uid(), time: pin.time, author: pin.author, label: pin.label, text: pin.text };
   if (annotations) comment.annotations = annotations;
+  if (pin.status !== undefined) comment.status = pin.status; // S110-F: status LAST, default 'open' rides no key
   comments.push(comment);
   sortComments(comments);
   emit('change');
@@ -1745,9 +1752,12 @@ export function getCommentsAt(time, toleranceSec = 0.5) {
 
 // importReviewComments(doc, opts) -> { imported, skipped, warnings }
 // Appends a parseReviewDocument()-shaped doc to the comment store in ONE
-// history step. doc = { comments: [{time, author, label, text, id?}],
+// history step. doc = { comments: [{time, author, label, text, id?, status?}],
 // annotations: [{id?, pinId?, time, ops}] } (already hardened by the parser;
-// re-normalized here defensively). opts:
+// re-normalized here defensively). S110-F: a non-default status on an imported
+// comment RIDES through to the stored entry (the silent-strip regression
+// guard: an imported 'approved' comment lands WITH status, key LAST, the
+// default 'open' rides no key). opts:
 //   - projectDuration: clamp incoming times into [0, duration] (the
 //     mapReviewCommentsToPins convention); invalid/absent = no upper bound;
 //   - annotationToleranceSec: nearest-comment matching window (default 2s).
@@ -1827,6 +1837,9 @@ export function importReviewComments(doc, opts = {}) {
       id: pin.id, time: pin.time, author: pin.author, label: pin.label, text: pin.text
     };
     if (pin.annotations) comment.annotations = pin.annotations;
+    // S110-F: status LAST (the silent-strip guard - the doc comment already
+    // rides the pin from normalizeFeedbackPin above; the default rides no key)
+    if (pin.status !== undefined) comment.status = pin.status;
     target.push(comment);
   }
   sortComments(target);

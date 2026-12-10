@@ -1203,8 +1203,10 @@ async function cmdTranscriptImport(args, command) {
 // annotations matched via attachAnnotationsToComments (pinId -> exact r3 time
 // -> nearest comment within 2s; orphans counted + warned, never fatal) and
 // validated per comment via normalizeCommentOps, FEEDBACK_LIMITS.pins cap,
-// canonical key order {id, time, author, label, text, annotations?} and the
-// deterministic (time, author, text) sort. The legacy-absent comments array is
+// canonical key order {id, time, author, label, text, annotations?, status?}
+// (S110-F: the additive status key rides the engine's normalizeStatus rule,
+// sits LAST, the default 'open' rides no key) and the deterministic
+// (time, author, text) sort. The legacy-absent comments array is
 // seeded only when something is actually written (validate.js keeps
 // absent-absent, the multicamGroups precedent).
 // Comment times are clamped to [0, timeline duration]; the 500-marker project
@@ -1286,6 +1288,9 @@ function importReviewCommentsToProject(doc, project, rawDuration) {
   for (const pin of batch) {
     const comment = { id: pin.id, time: pin.time, author: pin.author, label: pin.label, text: pin.text };
     if (pin.annotations) comment.annotations = pin.annotations;
+    // S110-F: status LAST (the silent-strip guard - the doc comment already
+    // rides the pin from normalizeFeedbackPin above; the default rides no key)
+    if (pin.status !== undefined) comment.status = pin.status;
     project.comments.push(comment);
   }
   project.comments.sort((a, b) =>

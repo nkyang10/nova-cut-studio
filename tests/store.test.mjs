@@ -1579,3 +1579,84 @@ test('S87B store API: the count-cap discipline is untouched by the additive API 
   while (S.undo()) n++;
   assert.equal(n, 60);
 });
+
+// =====================================================================
+// Sprint 110-F (task-177): comment-STATUS persistence wiring - the store
+// write path. addComment takes an optional status and importReviewComments
+// carries it from imported review docs (the S110-A silent-strip regression
+// guard: an imported 'approved' comment must land WITH status). The rule is
+// the engine's ONE normalizeStatus (feedback.js): a valid non-default status
+// keeps, the 'open' default and junk ride NO key, status sits LAST in the
+// stored shape {id, time, author, label, text, annotations?, status?}.
+// APPEND-ONLY: every pre-existing pin rides untouched (they carry no
+// status). Two-arg tests only (the four-arg VACUOUS trap).
+// =====================================================================
+
+test('S110-F: addComment rides an optional status (key LAST, default/junk ride no key)', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const plain = S.addComment({ time: 1, author: 'A', text: 'plain' });
+  const resolved = S.addComment({ time: 2, author: 'B', text: 'done', status: 'resolved' });
+  const approved = S.addComment({ time: 3, author: 'C', text: 'shipped', status: 'approved' });
+  const explicitOpen = S.addComment({ time: 4, author: 'D', text: 'default', status: 'open' });
+  const junk = S.addComment({ time: 5, author: 'E', text: 'bogus', status: 'bogus' });
+  const padded = S.addComment({ time: 6, author: 'F', text: 'trimmed', status: ' resolved ' });
+  assert.ok(!('status' in plain), 'no status -> no key (the v1 shape)');
+  assert.deepEqual(Object.keys(plain), ['id', 'time', 'author', 'label', 'text']);
+  assert.equal(resolved.status, 'resolved');
+  assert.deepEqual(Object.keys(resolved), ['id', 'time', 'author', 'label', 'text', 'status'],
+    'status sits LAST in the stored shape');
+  assert.equal(approved.status, 'approved');
+  assert.ok(!('status' in explicitOpen), "the default 'open' rides no key");
+  assert.ok(!('status' in junk), 'junk status rides no key (the default)');
+  assert.equal(padded.status, 'resolved', 'a padded valid status keeps (the engine trims)');
+  // the serialized store keeps the same lean shape: exactly the three
+  // non-default statuses (resolved, approved, padded resolved) ride a key
+  const ser = JSON.stringify(S.state.project.comments);
+  assert.equal((ser.match(/"status"/g) || []).length, 3,
+    'only the non-default statuses serialize a key');
+});
+
+test('S110-F: importReviewComments carries status through (the silent-strip guard)', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  const res = S.importReviewComments({ comments: [
+    { id: 'r1', time: 1, author: 'A', text: 'approved one', status: 'approved' },
+    { id: 'r2', time: 2, author: 'B', text: 'resolved two', status: 'resolved' },
+    { id: 'r3', time: 3, author: 'C', text: 'explicit open', status: 'open' },
+    { id: 'r4', time: 4, author: 'D', text: 'junk status', status: 'bogus' }
+  ], annotations: [
+    { pinId: 'r2', time: 9, ops: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] }
+  ] });
+  assert.equal(res.imported, 4, 'every comment lands - status never changes the import counts');
+  const byId = Object.fromEntries(S.state.project.comments.map(c => [c.id, c]));
+  assert.equal(byId.r1.status, 'approved', 'an imported approved comment lands WITH status');
+  assert.equal(byId.r2.status, 'resolved');
+  assert.ok(!('status' in byId.r3), "the default 'open' rides no key");
+  assert.ok(!('status' in byId.r4), 'junk status repairs to the default (no key)');
+  assert.deepEqual(Object.keys(byId.r1), ['id', 'time', 'author', 'label', 'text', 'status']);
+  // annotations + status: status sits LAST, after annotations
+  assert.deepEqual(Object.keys(byId.r2), ['id', 'time', 'author', 'label', 'text', 'annotations', 'status']);
+  // the store round-trips: deserialize(serialize()) keeps status + key order
+  S.deserialize(S.serialize());
+  const reloaded = Object.fromEntries(S.state.project.comments.map(c => [c.id, c]));
+  assert.equal(reloaded.r1.status, 'approved');
+  assert.equal(reloaded.r2.status, 'resolved');
+  assert.deepEqual(Object.keys(reloaded.r1), ['id', 'time', 'author', 'label', 'text', 'status']);
+});
+
+test('S110-F: status-bearing comment ops still take ONE history step', () => {
+  seed([clip('A', 'm1', 0, 5)]);
+  S.addComment({ time: 1, author: 'A', text: 'done', status: 'resolved' });
+  assert.equal(S.state.project.comments.length, 1);
+  assert.equal(S.undo(), true, 'ONE step removes the add');
+  assert.equal(S.state.project.comments.length, 0);
+  assert.equal(S.redo(), true);
+  assert.equal(S.state.project.comments[0].status, 'resolved', 'the undo step restores the status');
+  // a status-bearing import batch is ONE step too
+  S.importReviewComments({ comments: [
+    { time: 5, author: 'B', text: 'batch one', status: 'approved' },
+    { time: 6, author: 'C', text: 'batch two', status: 'resolved' }
+  ] });
+  assert.equal(S.state.project.comments.length, 3);
+  assert.equal(S.undo(), true, 'ONE step removes the whole batch');
+  assert.equal(S.state.project.comments.length, 1);
+});

@@ -487,3 +487,94 @@ test('S41: too many plans are trimmed to LIMITS.coverPlans with a warning', () =
   assert.equal(Object.keys(p.coverPlans).length, V.LIMITS.coverPlans);
   assert.equal(V.LIMITS.coverPlans, CV.COVER_PLAN_LIMIT, 'the cap rides covers.js as the single source');
 });
+
+// =====================================================================
+// Sprint 110-F (task-177): comment-STATUS persistence wiring - the load
+// path (normalizeProject) keeps the additive status key the S110-A engine
+// owns (feedback.js COMMENT_STATUSES/normalizeStatus). Contract: valid
+// statuses ('open'/'resolved'/'approved') keep; junk repairs to the 'open'
+// default + warning through the EXISTING warn() channel; the default itself
+// rides NO key; status sits LAST in the stored shape {id, time, author,
+// label, text, annotations?, status?} - so a status-less project serializes
+// byte-identically to v1 and a status-bearing one survives save->load.
+// APPEND-ONLY: every pre-existing comment pin above rides untouched (they
+// carry no status). Two-arg tests only (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s110fProject = (comments) => V.normalizeProject(project(
+  [track('vt', 'video', [])], [media('m1', 'clip1.mp4', 'video', 10)], { comments }
+));
+
+test('S110-F: a valid status survives normalizeProject (status kept, key LAST)', () => {
+  const p = s110fProject([
+    { id: 'c1', time: 2, author: 'A', label: 'hook', text: 'resolved one', status: 'resolved' },
+    { id: 'c2', time: 5, author: 'B', text: 'approved two', status: 'approved' },
+    { time: 7, author: 'C', text: 'explicit open', status: 'open' },  // default rides no key
+    { time: 9, author: 'D', text: 'no status at all' },               // v1 shape
+    { time: 1, author: 'E', text: 'trimmed', status: ' resolved ' }   // trimmed keeps
+  ]);
+  assert.equal(p.comments.length, 5);
+  const byAuthor = Object.fromEntries(p.comments.map(c => [c.author, c]));
+  assert.equal(byAuthor.A.status, 'resolved');
+  assert.equal(byAuthor.B.status, 'approved');
+  assert.ok(!('status' in byAuthor.C), "the default 'open' rides no key");
+  assert.ok(!('status' in byAuthor.D), 'status-less stays status-less');
+  assert.equal(byAuthor.E.status, 'resolved', 'a padded valid status keeps (the engine trims)');
+  // canonical key order: status LAST
+  assert.deepEqual(Object.keys(byAuthor.A), ['id', 'time', 'author', 'label', 'text', 'status']);
+  assert.deepEqual(Object.keys(byAuthor.B), ['id', 'time', 'author', 'label', 'text', 'status']);
+  assert.deepEqual(Object.keys(byAuthor.D), ['id', 'time', 'author', 'label', 'text'],
+    'the status-less v1 key order is untouched');
+  // annotations + status: status sits after annotations (LAST in the shape)
+  const p2 = s110fProject([
+    { id: 'ann', time: 1, author: 'F', text: 'with ops', status: 'approved',
+      annotations: [{ kind: 'rect', x: 0.1, y: 0.1, w: 0.2, h: 0.2 }] }
+  ]);
+  assert.deepEqual(Object.keys(p2.comments[0]), ['id', 'time', 'author', 'label', 'text', 'annotations', 'status']);
+  // a valid status never warns
+  assert.ok(!p.warnings.some(w => /status/.test(w)), JSON.stringify(p.warnings));
+});
+
+test('S110-F: junk statuses drop to the default + warn (the existing warn channel)', () => {
+  const p = s110fProject([
+    { id: 'j1', time: 1, author: 'A', text: 'bogus', status: 'bogus' },
+    { id: 'j2', time: 2, author: 'B', text: 'number', status: 42 },
+    { id: 'j3', time: 3, author: 'C', text: 'null-ish', status: null },
+    { id: 'j4', time: 4, author: 'D', text: 'case', status: 'Resolved' } // case-sensitive
+  ]);
+  for (const c of p.comments) {
+    assert.ok(!('status' in c), `junk status must not ride a key (${c.author})`);
+  }
+  assert.ok(p.warnings.some(w => /status/.test(w)),
+    'the junk statuses warn through the Review comment channel: ' + JSON.stringify(p.warnings));
+  // idempotent: the repaired project round-trips byte-stably without re-warning
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'byte-stable second pass');
+  assert.ok(!p2.warnings.some(w => /status/.test(w)), 'the repair does not re-warn');
+});
+
+test('S110-F: status-less comments serialize byte-identically (the v1 golden)', () => {
+  // the exact pre-S110-F serialized shape a status-less comment produced
+  const v1Golden = '[{"id":"c9","time":1,"author":"A","label":"","text":"legacy"}]';
+  const p = s110fProject([{ id: 'c9', time: 1, author: 'A', text: 'legacy' }]);
+  assert.equal(JSON.stringify(p.comments), v1Golden, 'the status-less comment keeps its v1 bytes');
+  assert.ok(!JSON.stringify(p).includes('status'), 'no status key may leak into a v1 project');
+  // byte-stable round-trip (the project helper's defaulted sections normalize once)
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'round-trip is byte-identical');
+});
+
+test('S110-F: a status-bearing project is byte-stable on save->load', () => {
+  const p = s110fProject([
+    { id: 'c1', time: 2, author: 'A', text: 'resolved one', status: 'resolved' },
+    { id: 'c2', time: 5, author: 'B', text: 'approved two', status: 'approved' },
+    { time: 7, author: 'C', text: 'plain' }
+  ]);
+  const json = JSON.stringify(p);
+  const p2 = V.normalizeProject(JSON.parse(json));
+  assert.equal(JSON.stringify(p2), json, 'the status-bearing project round-trips byte-identically');
+  assert.deepEqual(p2.comments.map(c => c.status), ['resolved', 'approved', undefined],
+    'statuses survive the load->save->load cycle');
+});
