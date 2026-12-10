@@ -30,6 +30,11 @@
       <!-- Sprint 49 (task-87): recent-projects quick switcher - project-file
            family (New/Open/Save group); toggles the runtime-built popover. -->
       <button id="btn-recent" class="tbtn" data-i18n="toolbar.recent" data-i18n-title="toolbar.recent.title" data-i18n-aria="toolbar.recent.aria" aria-label="Recent projects" title="Recent projects">🕘 Recent</button>
+      <!-- Sprint 119B (task-180): the sample-gallery picker - the 🎁 starter
+           family (the welcome gallery's in-app twin; the project-file group:
+           loading a starter IS creating a new project). Toggles the
+           runtime-built popover (the S49 recentSwitcher precedent). -->
+      <button id="btn-gallery" class="tbtn" data-i18n="toolbar.gallery" data-i18n-title="toolbar.gallery.title" data-i18n-aria="toolbar.gallery.aria" aria-label="Sample gallery" title="Sample gallery — curated starters, generated on the spot">🎁 Gallery</button>
       <button id="btn-import" class="tbtn accent" data-i18n="toolbar.import" data-i18n-title="toolbar.import.title" title="Import media (Ctrl+I)">＋ Media</button>
     </div>
 
@@ -2196,6 +2201,12 @@
     <div class="welcome-body">
       <div class="welcome-section">
         <div class="welcome-head" data-i18n="welcome.what">1 · What are you making?</div>
+        <!-- Sprint 119B (task-180): the GALLERY - the S117-A engine's curated
+             starters (GALLERY_RECIPES, iterated at build time - NO hard-coded
+             list). The section's headline content; the format cards below
+             stay (the "pick a format" route - the hero hint still applies). -->
+        <div class="gal-head" data-i18n="gallery.head">Pick a curated starter — every card, caption and marker is generated on the spot, no imported files</div>
+        <div id="gallery-cards" class="gal-cards"></div>
         <div id="preset-cards" class="preset-cards"></div>
       </div>
       <div class="welcome-section">

@@ -4776,3 +4776,45 @@ input[type=checkbox]:checked::after { transform: scale(1); }
 .arc-banner { margin: 2px 0 8px; }
 .arc-ok { color: var(--nc-status-ok); }
 .arc-bad { color: var(--nc-status-fail); }
+/* ---------- Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + picker) ----------
+   The welcome gallery cards + the toolbar picker popover ride the welcome
+   card's anatomy (the .preset-card geometry - surface/border/radius + the
+   label/chip/blurb stack, hover WITHOUT transition - the motion-free block
+   stance) and the S49 recentSwitcher popover chrome (fixed, viewport-
+   clamped, head + hint + list). Token-only colors (the S51 stance - ZERO
+   new colors), motion-free (the reduced-motion roster stands; the
+   S93-B/S95-B/S97-B/S112-B/S113-B/S114-B block conventions). */
+.gal-head { font-size: 11px; color: var(--nc-text-muted); margin: -2px 0 7px; line-height: 1.45; }
+.gal-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 12px; }
+.gal-card {
+  display: flex; align-items: flex-start;
+  padding: 10px 12px;
+  background: var(--nc-surface);
+  border: 1.5px solid var(--nc-border);
+  border-radius: var(--r);
+  text-align: left;
+}
+.gal-card:hover { border-color: var(--blush-300); box-shadow: var(--shadow); }
+.gal-copy { min-width: 0; }
+.gal-card b { display: block; font-size: 13px; font-weight: 800; }
+.gal-chip {
+  display: inline-block; font-family: 'Fredoka', 'Nunito', sans-serif;
+  color: var(--nc-accent); font-size: 11px; font-weight: 600; margin-top: 1px;
+}
+.gal-blurb { display: block; font-size: 10.5px; color: var(--nc-text-muted); margin-top: 3px; line-height: 1.4; }
+.gal-picker {
+  position: fixed; z-index: 90;
+  width: 348px; max-width: calc(100vw - 16px);
+  max-height: 72vh; overflow: auto;
+  background: var(--nc-surface);
+  border: 1.5px solid var(--nc-border);
+  border-radius: var(--r);
+  box-shadow: var(--shadow-lg);
+  padding: 12px 14px;
+}
+.gal-picker-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.gal-picker-title { font-family: 'Fredoka', 'Nunito', sans-serif; font-size: 13px; font-weight: 600; margin-right: auto; }
+.gal-picker-hint { font-size: 10.5px; color: var(--nc-text-muted); line-height: 1.45; margin-bottom: 8px; }
+.gal-picker-list { display: flex; flex-direction: column; gap: 7px; }
+.gal-picker-item { width: 100%; }
+

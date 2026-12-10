@@ -635,6 +635,13 @@ import {
 // S18-B disk-report machinery); the engine carries no user-facing text (the
 // relink vocabulary rides the GUI's t()).
 import { planArchiveBundle } from './archivebundle.js';
+// Sprint 119B (task-180): the shipped S117-A sample-gallery engine
+// (renderer/js/gallery.js, READ-ONLY this sprint) - the pure frozen-recipe
+// registry + plan-builder engine. The GUI rides buildGalleryPlan DIRECTLY
+// for every starter load and GALLERY_RECIPES for the card/picker iteration
+// (NO hard-coded recipe list); the engine carries no user-facing text (every
+// string rides the GUI's t() - the S113-B/S114-B engine stance).
+import { GALLERY_RECIPES, GALLERY_ASPECT_FORMATS, buildGalleryPlan } from './gallery.js';
 // Sprint 85B (task-148): the S85-A scale model engine (renderer/js/scalemodel.js,
 // commit aae0837, READ-ONLY) - operation-cost estimates, the LOD tier prediction,
 // the budget predicates, tier-boundary warnings and the deterministic
@@ -3651,6 +3658,7 @@ async function renderRecent() {
 async function openWelcome() {
   state.welcomeOpen = true;
   buildWelcomePresetCards();
+  buildGalleryCards(); // Sprint 119B: the gallery starters (the S117-A registry, iterated)
   await renderRecent();
   $('welcome').classList.remove('hidden');
   if (!$('welcome').dataset.recoveryChecked) {
@@ -17737,6 +17745,8 @@ function openHelp() {
       [t('help.row.reviewwalk'), t('help.row.reviewwalk.keys')],
       // Sprint 114B (task-174): Archive GUI (bundle create/list/restore + the validation report with the relink hand-off)
       [t('help.row.archive'), t('help.row.archive.keys')],
+      // Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + the toolbar gallery picker - generated-content starters riding the S41/S48 consent flow)
+      [t('help.row.gallery'), t('help.row.gallery.keys')],
       // Sprint 54B (task-97): Macro Recorder GUI (record/replay edit sequences)
       [t('help.row.macro'), t('help.row.macro.keys')],
       // Sprint 56B (task-99): Project Template Library GUI (save/new-from-template)
@@ -20678,6 +20688,10 @@ function wireKeys() {
       // popover (a sweep close is the safe default; outside-click also closes).
       if (recentSwitchDlg && !recentSwitchDlg.root.classList.contains('hidden')) closeRecentSwitchGuard();
       if (recentSwitcher) closeRecentSwitcher();
+      // Sprint 119B (task-180): same for the runtime-built sample-gallery
+      // picker popover (the S49 recentSwitcher precedent; a sweep close is
+      // the safe default, outside-click too).
+      if (galleryPicker) closeGalleryPicker();
       // task-58: same for the runtime-built batch relink dialog (close is a
       // no-op mid-apply - cancel-safe by contract).
       if (relinkBatchDlg && !relinkBatchDlg.root.classList.contains('hidden')) closeRelinkBatch();
@@ -23064,6 +23078,296 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + the in-app gallery picker) ----------
+// The GUI half of Sprint 117 (phase 15 "Maturity", research N67: one curated
+// sample per use-case beats one generic sample) on the S117-A gallery engine
+// (renderer/js/gallery.js, READ-ONLY this sprint - the engine owns the frozen
+// recipe registry + the plan builder; the GUI EXECUTES the plans through the
+// EXISTING sample primitives, never re-implements the registry). This rides
+// ABOVE the S114B section (newest on top).
+//
+// PLACEMENT DECISIONS (documented):
+// 1. WELCOME SECTION 1: the "1 · What are you making?" section becomes the
+//    GALLERY - the recipe cards (the engine's GALLERY_RECIPES, ITERATED at
+//    build time - NO hard-coded recipe list anywhere in this section) ride
+//    between the section head and the format cards. The preset cards STAY
+//    below (the "pick a format" route the hero hint still points at - the
+//    gallery is additive; the format path is untouched). The legacy 🎁
+//    welcome-sample button KEEPS WORKING as-is: the single-sample path
+//    (loadSampleProject) is the acceptance floor and stays byte-identical;
+//    the gallery is the richer sibling alongside it, not a replacement.
+// 2. IN-APP ENTRY: the 🎁 sample action grows a gallery picker - a toolbar
+//    button (#btn-gallery) in the project-file group (loading a starter IS
+//    creating a new project - the doNew family) toggling a runtime-built
+//    popover on the S49 recentSwitcher precedent (role=dialog + aria-label,
+//    viewport-clamped placement, outside-click + the wireKeys sweep close,
+//    focus lands on the close button). The picker's rows ride the SAME
+//    loader as the welcome cards (one flow, two doors).
+// 3. THE LOADER: loadGalleryProject MIRRORS loadSampleProject's S41/S48
+//    flow exactly - the CONSENT guard FIRST (openSampleReloadConfirm: a
+//    dirty project asks in-app, cancel leaves it untouched), then the
+//    COALESCING guard (the S41 sampleLoadInFlight slot is SHARED with the
+//    legacy flow - one generated load runs at a time, a second call joins
+//    the first promise; interleaving two doNew resets corrupts the project),
+//    then the step execution with status-line progress (never silent) and
+//    an honest failure toast (the sample.failed pattern).
+//
+// CENSUS DISCIPLINE: this section writes NO clips of its own - the card
+// inserts ride the EXISTING insertCard primitive (the sample flow's own
+// path), and there are ZERO setClipProp / pushHistory / confirm() /
+// prompt() call sites here (the native-dialog rule: the S48 in-app consent
+// modal is the precedent). The ?dev=1 hooks getGallerySession /
+// galleryLoadNow / galleryRecipesNow ride ABOVE the S114B hook block; their
+// slot is the MEASURED span-budget judgment (the S93-B/S95-B/S97-B/S112-B/
+// S113-B/S114-B precedent - every tly->X pin starts below tlySetLayoutNow,
+// so the slot keeps every older span byte-identical).
+
+// ---------- session state ----------
+let galleryLastId = null;      // the last recipe the gallery loaded (null = never)
+let galleryLastPlan = null;    // the last buildGalleryPlan result (the dev hook exposes expected)
+let galleryActive = false;     // the gallery flow itself is the in-flight load
+let galleryPicker = null;      // the runtime-built picker popover (module ref, not $())
+
+// The dev-hook session payload (JSON-serializable): the last loaded recipe +
+// the last plan's expected shape + the picker/load stance.
+function gallerySessionData() {
+  return {
+    lastRecipeId: galleryLastId,
+    lastExpected: galleryLastPlan ? galleryLastPlan.expected : null,
+    pickerOpen: !!galleryPicker,
+    inFlight: galleryActive,             // THIS gallery flow is the in-flight load
+    sampleInFlight: !!sampleLoadInFlight // the shared S41 guard (either flow)
+  };
+}
+
+// The dev-hook registry read (JSON-serializable): one row per frozen recipe.
+function galleryRecipesData() {
+  return GALLERY_RECIPES.map((r) => ({
+    id: r.id, labelKey: r.labelKey, blurbKey: r.blurbKey, aspect: r.aspect,
+    steps: r.steps.length, kinds: r.steps.map((s) => s.kind)
+  }));
+}
+
+// ---------- the loader (the S41/S48 flow, per-recipe) ----------
+// Mirrors loadSampleProject: consent FIRST, coalescing SECOND, then the step
+// execution through the EXISTING primitives (the engine's GALLERY_KIND_
+// PRIMITIVES mapping - preset -> doNew(getPreset(...)), card -> drawCard ->
+// saveCard -> importMedia -> insertCard, caption -> addSubtitleCue, marker ->
+// addMarker, name -> setProjectName). The plan is the engine's DATA; this
+// function is the executor. Progress rides the status line (never a silent
+// build); a failure toasts honestly (the sample.failed pattern).
+async function loadGalleryProject(recipeId) {
+  const plan = buildGalleryPlan(recipeId);
+  if (!plan) {
+    // The engine's junk-tolerance rides an honest toast, never silence.
+    toast(t('gallery.unknown'), 'warn');
+    return null;
+  }
+  // COALESCING (the S41 stance, extended): the sampleLoadInFlight slot is
+  // SHARED with the legacy sample flow - one generated load runs at a time;
+  // a second call (sample or gallery) joins the first promise.
+  if (sampleLoadInFlight) return sampleLoadInFlight;
+  // CONSENT FIRST (the S48 stance): a DIRTY project asks IN-APP before
+  // anything is touched; cancel resolves false and leaves it untouched.
+  if (state.dirty && !(await openSampleReloadConfirm())) return null;
+  // The await above opened a re-entry window - the coalescing guard stands.
+  if (sampleLoadInFlight) return sampleLoadInFlight;
+  sampleReloadConsent = true; // one-shot: the flow's doNew consumes it (S48)
+  galleryActive = true;
+  galleryLastId = plan.recipe.id;
+  galleryLastPlan = plan;
+  sampleLoadInFlight = (async () => {
+    try {
+      const label = t(plan.recipe.labelKey);
+      const steps = plan.steps;
+      // 1. the preset step FIRST (the engine guarantees preset-first: the
+      //    project frame is established before any step places content).
+      for (const step of steps) {
+        if (step.kind !== 'preset') continue;
+        if (!doNew(getPreset(step.presetId))) return null; // consent rides (S48)
+      }
+      // 2. the cards: generate (drawCard) -> save (saveCard) -> ONE batch
+      //    import (importMedia) -> insert each clip (insertCard) - the
+      //    sample flow's own pipeline, per the plan's card steps. cardDims()
+      //    rides the frame doNew just established (the engine's GALLERY_
+      //    ASPECT_FORMATS mirror agrees - the frames are pinned by presets).
+      const cardSteps = steps.filter((s) => s.kind === 'card');
+      const dims = cardDims();
+      const cardPaths = [];
+      let done = 0;
+      for (const step of cardSteps) {
+        const title = t(step.titleKey);
+        setStatus(t('gallery.progress', { label, done: done + 1, total: cardSteps.length }));
+        const dataUrl = drawCard({
+          title,
+          subtitle: step.subtitleKey ? t(step.subtitleKey) : '',
+          styleId: step.styleId, layout: step.layout,
+          width: dims.width, height: dims.height,
+          handle: step.handleKey ? t(step.handleKey) : '',
+          confetti: step.confetti
+        });
+        const p = await window.api.saveCard(dataUrl, cardFileName(title));
+        cardPaths.push(p);
+        done += 1;
+      }
+      const media = await importMedia(cardPaths);
+      if (media.length !== cardSteps.length) throw new Error('gallery cards could not be imported');
+      cardSteps.forEach((step, i) => {
+        insertCard(media[i].id, step.start, step.duration, { fadeIn: step.fadeIn, fadeOut: step.fadeOut });
+      });
+      // 3. the remaining steps in order (captions / markers / name) - fast
+      //    primitives; the final status line covers the whole build.
+      for (const step of steps) {
+        if (step.kind === 'caption') addSubtitleCue({ start: step.start, end: step.end, text: t(step.textKey) });
+        else if (step.kind === 'marker') addMarker(step.time, t(step.labelKey));
+        else if (step.kind === 'name') setProjectName(t(step.nameKey));
+      }
+      state.playhead = 0;
+      renderSubs();
+      renderMediaBin();
+      updateTitle();
+      refreshPreviewEmpty();
+      closeWelcome();
+      setStatus(t('gallery.status', { label }));
+      toast(t('gallery.toast', { label }), 'good', 5200);
+      return { ok: true, recipeId: plan.recipe.id };
+    } catch (e) {
+      toast(t('gallery.failed', { label: t(plan.recipe.labelKey), message: String((e && e.message) || e) }), 'bad', 6000);
+      return null;
+    }
+  })();
+  try {
+    return await sampleLoadInFlight;
+  } finally {
+    sampleLoadInFlight = null;
+    galleryActive = false;
+    sampleReloadConsent = false; // belt-and-braces: the flag is one-shot
+  }
+}
+
+// ---------- the welcome gallery (section 1: "What are you making?") ----------
+// The recipe cards ITERATE the engine's GALLERY_RECIPES (NO hard-coded
+// list - the registry is the single source). Every visible string rides
+// t(): the label via recipe.labelKey, the blurb via recipe.blurbKey, the
+// aspect chip rides the engine's GALLERY_ASPECT_FORMATS mirror resolved
+// through getPreset (the same aspect · W×H convention as the preset cards).
+// Built fresh on every welcome open (the buildWelcomePresetCards precedent -
+// a locale switch is picked up next time; the overlay blocks the locale
+// menu meanwhile). ONE anatomy for both doors (the welcome cards and the
+// picker rows ride the SAME builder).
+function buildGalleryCardButton(recipe) {
+  const b = document.createElement('button');
+  b.className = 'gal-card';
+  b.type = 'button';
+  b.title = t('gallery.card.title');
+  const copy = document.createElement('span');
+  copy.className = 'gal-copy';
+  const label = document.createElement('b');
+  label.textContent = t(recipe.labelKey);
+  const chip = document.createElement('span');
+  chip.className = 'gal-chip';
+  const fmt = GALLERY_ASPECT_FORMATS[recipe.aspect] || null;
+  const preset = fmt ? getPreset(fmt.presetId) : null;
+  chip.textContent = preset ? `${preset.aspect} · ${preset.width}×${preset.height}` : recipe.aspect;
+  const blurb = document.createElement('span');
+  blurb.className = 'gal-blurb';
+  blurb.textContent = t(recipe.blurbKey);
+  copy.append(label, chip, blurb);
+  b.append(copy);
+  return b;
+}
+
+function buildGalleryCards() {
+  const host = $('gallery-cards');
+  if (!host) return;
+  host.innerHTML = '';
+  for (const recipe of GALLERY_RECIPES) {
+    const b = buildGalleryCardButton(recipe);
+    b.addEventListener('click', () => { void loadGalleryProject(recipe.id); });
+    host.appendChild(b);
+  }
+}
+
+// ---------- the in-app picker (the toolbar 🎁 twin of the welcome gallery) ----------
+// The S49 recentSwitcher precedent: a runtime-built popover (module ref, not
+// $()), fixed position clamped into the viewport, outside-click + the
+// wireKeys sweep close, focus lands on the close button. The rows ride the
+// SAME loader as the welcome cards (one flow, two doors); the registry is
+// DATA, so the build is synchronous (no loading guard needed).
+function toggleGalleryPicker() {
+  if (galleryPicker) closeGalleryPicker();
+  else openGalleryPicker();
+}
+
+function openGalleryPicker() {
+  const btn = $('btn-gallery');
+  if (!btn) return;
+  closeGalleryPicker();
+  const root = document.createElement('div');
+  root.className = 'gal-picker';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-label', t('gallery.picker.title'));
+
+  const head = document.createElement('div');
+  head.className = 'gal-picker-head';
+  const title = document.createElement('span');
+  title.className = 'gal-picker-title';
+  title.textContent = t('gallery.picker.title');
+  const closeBtn = document.createElement('button');
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  closeBtn.setAttribute('aria-label', t('gallery.picker.close.aria'));
+  closeBtn.addEventListener('click', closeGalleryPicker);
+  head.append(title, closeBtn);
+
+  const hint = document.createElement('div');
+  hint.className = 'gal-picker-hint';
+  hint.textContent = t('gallery.picker.hint');
+
+  const list = document.createElement('div');
+  list.className = 'gal-picker-list';
+  for (const recipe of GALLERY_RECIPES) { // the SAME iteration as the welcome cards
+    const b = buildGalleryCardButton(recipe);
+    b.classList.add('gal-picker-item');
+    b.addEventListener('click', () => {
+      closeGalleryPicker();
+      void loadGalleryProject(recipe.id);
+    });
+    list.appendChild(b);
+  }
+
+  root.append(head, hint, list);
+  document.body.appendChild(root);
+  // placement: below the toolbar button, right-aligned to it, clamped into
+  // the viewport (the recentSwitcher / tl-tooltip convention)
+  const r = btn.getBoundingClientRect();
+  const w = root.offsetWidth;
+  root.style.top = (r.bottom + 6) + 'px';
+  root.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+  galleryPicker = root;
+  // keyboard flow (the recentSwitcher precedent): land on the close button
+  // so Tab starts INSIDE the popover and Esc (the wireKeys sweep) closes it.
+  try { closeBtn.focus({ preventScroll: true }); } catch (e) { /* never block on focus */ }
+}
+
+function closeGalleryPicker() {
+  if (galleryPicker) { galleryPicker.remove(); galleryPicker = null; }
+}
+
+function wireGalleryPicker() {
+  const btn = $('btn-gallery');
+  if (btn) btn.addEventListener('click', toggleGalleryPicker);
+  // outside-click closes (the recentSwitcher precedent); the button itself is
+  // excluded so its own toggle click never double-fires
+  document.addEventListener('click', (e) => {
+    if (!galleryPicker) return;
+    if (galleryPicker.contains(e.target)) return;
+    if (btn && btn.contains(e.target)) return;
+    closeGalleryPicker();
+  });
 }
 
 // ---------- Sprint 114B (task-174): Archive GUI (bundle create/list/restore + validation report) ----------
@@ -34956,6 +35260,10 @@ async function boot() {
   // guard dialog, plus the toolbar recent-projects switcher wiring.
   wireRecentSwitchGuard();
   wireRecentSwitcher();
+  // Sprint 119B (task-180): the sample-gallery picker wiring (the runtime-built
+  // popover needs no S19-B adoption - it manages its own focus, the
+  // recentSwitcher precedent).
+  wireGalleryPicker();
   // task-58: same adoption for the runtime-built batch relink dialog.
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
@@ -35707,6 +36015,19 @@ async function boot() {
         });
         return { mode: cfg.mode, format: cfg.format, filter: cfg.filter, forceStyle: cfg.forceStyle, soft: cfg.soft, warnings };
       },
+      // Sprint 119B (task-180): sample-gallery session - the last loaded
+      // recipe + the last plan's expected shape + the picker/load stance for
+      // automation parity. Rides ABOVE ingestLoudnessMeasure (the S62-B/
+      // S71-B way - its pin stands) and ABOVE the S114B hook block: the
+      // newest-on-top slot (the MEASURED span-budget judgment - every tly->X
+      // pin starts below tlySetLayoutNow, so the slot keeps every older span
+      // byte-identical; the S93-B/S95-B/S97-B/S112-B/S113-B/S114-B
+      // precedent). galleryLoadNow is the cards'/picker's own entry point
+      // (automation rides the click's function, never a silent path); the
+      // hook lines carry no setClipProp.
+      getGallerySession: () => gallerySessionData(),
+      galleryLoadNow: (recipeId) => loadGalleryProject(recipeId),
+      galleryRecipesNow: () => galleryRecipesData(),
       // Sprint 114B (task-174): archive session - the last plan + the bundle
       // rows + the last validation report + the modal stance for automation
       // parity. Rides ABOVE ingestLoudnessMeasure (the S62-B/S71-B way - its

@@ -13487,7 +13487,11 @@ test('S115: the phase-14 es/pt-BR/hi families ride the S102 glossary discipline 
   for (const loc of I18N.SUPPORTED_LOCALES) {
     assert.equal(I18N.coverageReport(loc).pct, 100, `${loc}: coverage must hold at 100%`);
   }
-  assert.equal(I18N.coverageReport().total, 3756, 'the catalog stands at 3756 keys (the round-11 pass moved VALUES only)');
+  // S119-B count refresh: 3756 -> 3823 (the documented 67-key sample-gallery
+  // family; the round-11 pass ITSELF still moved VALUES only - this catalog-
+  // total pin moves under the authorized count-refresh protocol, exactly as
+  // tests/i18n.test.mjs + tests/localedata.test.mjs do)
+  assert.equal(I18N.coverageReport().total, 3823, 'the catalog stands at 3823 keys (the round-11 pass moved VALUES only; S119-B appended the documented 67-key family)');
 });
 
 test('S115: contrast - the phase-14 chip/pill inks hold WCAG AA on their real grounds (recomputed from the shipped CSS)', () => {
@@ -13550,3 +13554,231 @@ test('S115: contrast - the phase-14 chip/pill inks hold WCAG AA on their real gr
   assert.match(ruleOf('.arc-ok'), /color:\s*var\(--nc-status-ok\)/);
   assert.match(ruleOf('.arc-bad'), /color:\s*var\(--nc-status-fail\)/);
 });
+// =====================================================================
+// Sprint 119B (task-180) - Sample-Gallery GUI: the welcome "What are you
+// making?" section becomes the gallery (the S117-A engine's frozen recipes,
+// ITERATED - never hard-coded) + the toolbar 🎁 picker's in-app twin, both
+// riding the S41/S48 consent + coalescing flow. Static contract checks in
+// this file's established source-regex/DOM patterns (the S114-B block is
+// the template); every test is two-arg (the four-arg VACUOUS trap).
+// =====================================================================
+
+const s119Marker = '// ---------- Sprint 119B (task-180): Sample-Gallery GUI (welcome starters + the in-app gallery picker) ----------';
+const GALLERY = await import('../renderer/js/gallery.js');
+
+test('S119-B: the section exists + rides above the S114B section + writes nothing of its own', () => {
+  assert.equal(appJs.split(s119Marker).length - 1, 1, 'the S119B marker must occur exactly once');
+  const s119Start = appJs.indexOf(s119Marker);
+  const s114Start = appJs.indexOf(s114Marker);
+  assert.ok(s119Start > 0 && s114Start > s119Start, 'the S119B section rides above the S114B section (newest on top)');
+  const strip = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const secCode = strip(appJs.slice(s119Start, s114Start));
+  assert.equal((secCode.match(/setClipProp\(/g) || []).length, 0, 'the S119B section carries ZERO setClipProp call sites');
+  assert.equal((secCode.match(/pushHistory\(/g) || []).length, 0, 'the S119B section carries ZERO pushHistory');
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the S119B section carries no confirm() call');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the S119B section carries no prompt() call');
+  // NO hard-coded recipe list: the section iterates the engine registry
+  assert.ok(secCode.includes('for (const recipe of GALLERY_RECIPES)'), 'the cards iterate GALLERY_RECIPES (the registry is the single source)');
+  for (const id of ['podcast-intro', 'reels-promo', 'tutorial-intro', 'shorts-montage', 'product-showcase']) {
+    assert.ok(!secCode.includes(id), `the section code must not hard-code the recipe id "${id}"`);
+  }
+});
+
+test('S119-B: the loader mirrors the S41/S48 flow (consent first, coalescing, status progress, honest failure)', () => {
+  const body = appJs.match(/async function loadGalleryProject\(recipeId\) \{([\s\S]*?)\n\}/);
+  assert.ok(body, 'loadGalleryProject must exist');
+  const src = body[1];
+  // the plan rides the engine (never re-implemented)
+  assert.match(src, /buildGalleryPlan\(recipeId\)/);
+  // CONSENT FIRST: the dirty question precedes anything touched (S48)
+  const consentAt = src.indexOf('openSampleReloadConfirm()');
+  const doNewAt = src.indexOf('doNew(getPreset(');
+  assert.ok(consentAt > 0 && doNewAt > consentAt, 'the consent guard precedes the load');
+  // COALESCING: the shared S41 slot + the re-entry check after the await
+  assert.ok((src.match(/sampleLoadInFlight/g) || []).length >= 4, 'the coalescing guard rides the flow');
+  assert.match(src, /sampleReloadConsent = true;/);
+  // the step execution rides the EXISTING primitives (the engine mapping)
+  assert.match(src, /drawCard\(\{/);
+  assert.match(src, /window\.api\.saveCard\(dataUrl, cardFileName\(title\)\)/);
+  assert.match(src, /await importMedia\(cardPaths\)/);
+  assert.match(src, /insertCard\(media\[i\]\.id, step\.start, step\.duration/);
+  assert.match(src, /addSubtitleCue\(\{ start: step\.start, end: step\.end, text: t\(step\.textKey\) \}\)/);
+  assert.match(src, /addMarker\(step\.time, t\(step\.labelKey\)\)/);
+  assert.match(src, /setProjectName\(t\(step\.nameKey\)\)/);
+  // progress rides the status line (never silent) + honest failure
+  assert.match(src, /setStatus\(t\('gallery\.progress'/);
+  assert.match(src, /toast\(t\('gallery\.failed', \{ label:[\s\S]*?message:/);
+  assert.match(src, /closeWelcome\(\);/);
+  // generated content only: no file dialog, no external media
+  assert.ok(!/openMediaDialog|testmedia/.test(src), 'the gallery flow must not import external media');
+});
+
+test('S119-B: the welcome section becomes the gallery + the legacy sample path stays intact', () => {
+  // the section head keeps its slot; the gallery rides between it and the format cards
+  assert.match(html, /data-i18n="welcome\.what">1 · What are you making\?<\/div>/);
+  assert.match(html, /<div class="gal-head" data-i18n="gallery\.head"/);
+  assert.match(html, /<div id="gallery-cards" class="gal-cards"><\/div>/);
+  const galleryAt = html.indexOf('id="gallery-cards"');
+  const presetAt = html.indexOf('id="preset-cards"');
+  assert.ok(galleryAt > 0 && presetAt > galleryAt, 'the gallery cards ride above the format cards inside section 1');
+  // the legacy 🎁 button KEEPS WORKING (the acceptance floor)
+  const m = html.match(/<button id="welcome-sample"([^>]*)>/);
+  assert.ok(m, '#welcome-sample must survive');
+  assert.match(m[1], /data-i18n="welcome\.sample"/);
+  assert.match(appJs, /\$\('welcome-sample'\)\.addEventListener\('click', loadSampleProject\);/);
+  // the builder iterates the registry + the labels/blurbs ride t()
+  assert.match(appJs, /function buildGalleryCards\(\) \{[\s\S]{0,900}?for \(const recipe of GALLERY_RECIPES\)/);
+  assert.match(appJs, /label\.textContent = t\(recipe\.labelKey\);/);
+  assert.match(appJs, /blurb\.textContent = t\(recipe\.blurbKey\);/);
+  // openWelcome builds the gallery alongside the preset cards
+  assert.match(appJs, /buildWelcomePresetCards\(\);\r?\n\s*buildGalleryCards\(\);/);
+});
+
+test('S119-B: the in-app picker entry exists + rides the Esc/focus conventions', () => {
+  // the toolbar trigger rides the project-file group (the New/Open/Save/Recent family)
+  assert.match(html, /id="btn-gallery" class="tbtn"/);
+  const recentAt = html.indexOf('id="btn-recent"');
+  const galAt = html.indexOf('id="btn-gallery"');
+  const importAt = html.indexOf('id="btn-import"');
+  assert.ok(recentAt > 0 && galAt > recentAt && importAt > galAt, 'the gallery button rides the project-file group beside 🕘 Recent');
+  // the popover: role=dialog + aria-label + the close-button focus landing
+  // (the S49 recentSwitcher precedent)
+  assert.match(appJs, /root\.className = 'gal-picker';/);
+  assert.match(appJs, /root\.setAttribute\('role', 'dialog'\);/);
+  assert.match(appJs, /root\.setAttribute\('aria-label', t\('gallery\.picker\.title'\)\);/);
+  assert.match(appJs, /closeBtn\.focus\(\{ preventScroll: true \}\);/);
+  // the wiring: the toggle + the outside-click close + the wireKeys sweep line
+  assert.match(appJs, /wireGalleryPicker\(\);/);
+  assert.match(appJs, /if \(galleryPicker\) closeGalleryPicker\(\);/);
+  // native buttons only (Tab-reachable by construction - no mouse-only gaps)
+  assert.match(appJs, /b\.type = 'button';/);
+});
+
+test('S119-B: the dev hooks ride above the S114B block + the hook chain stands', () => {
+  for (const key of [
+    'getGallerySession: () => gallerySessionData(),',
+    'galleryLoadNow: (recipeId) => loadGalleryProject(recipeId),',
+    'galleryRecipesNow: () => galleryRecipesData(),',
+  ]) {
+    assert.equal(appJs.split(key).length - 1, 1, `the hook key must be unique: ${key}`);
+  }
+  assert.match(appJs, /galleryRecipesNow: \(\) => galleryRecipesData\(\),\r?\n\s*\/\/ Sprint 114B \(task-174\): archive session/, 'the S119B hooks ride directly above the S114B hook block');
+  // the hook block carries no setClipProp (comments stripped)
+  const hookStart = appJs.indexOf('// Sprint 119B (task-180): sample-gallery session');
+  const hookEnd = appJs.indexOf('// Sprint 114B (task-174): archive session', hookStart);
+  assert.ok(hookStart > 0 && hookEnd > hookStart, 'the hook block must be located');
+  const hookCode = appJs.slice(hookStart, hookEnd)
+    .split('\n')
+    .filter((l) => !l.trimStart().startsWith('//'))
+    .join('\n');
+  assert.equal((hookCode.match(/setClipProp\(/g) || []).length, 0, 'the gallery hooks carry no setClipProp');
+  // every older span budget stands UNCHANGED (my block rides ABOVE
+  // tlySetLayoutNow, so every tly->X span stays byte-identical)
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getCacheSession: \(\) => \{/, 'the S86-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getMemorySession: \(\) => memSessionData\(\),/, 'the S87-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getStartupLedger: \(\) => stSessionData\(\),/, 'the S88-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getProxyPolicySession: \(\) => ppxSessionData\(\),/, 'the S89-B pin stands');
+  assert.match(appJs, /tlySetLayoutNow: \(patch\) => \{[\s\S]{0,3000}?getLaneSession: \(\) => laneSessionData\(\),/, 'the S90-B pin stands');
+  assert.match(appJs, /archiveRestoreNow: \(name\) => archiveRestoreNow\(name\),\r?\n\s*\/\/ Sprint 112B \(task-172\): review walkthrough session/, 'the S114B hooks keep their adjacency');
+  assert.match(appJs, /ingestLoudnessMeasure\s*\n\s+\};/, 'ingestLoudnessMeasure stays the last key');
+});
+
+test('S119-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  // the engine's key set DERIVES from the frozen registry (the mirror
+  // discipline): every label/blurb/card/caption/marker/name key the
+  // recipes reference must exist as a catalog string in all five locales
+  const engineKeys = [];
+  for (const r of GALLERY.GALLERY_RECIPES) {
+    engineKeys.push(r.labelKey, r.blurbKey);
+    for (const s of r.steps) {
+      if (s.kind === 'card') {
+        engineKeys.push(s.titleKey);
+        if (s.subtitleKey) engineKeys.push(s.subtitleKey);
+        if (s.handleKey) engineKeys.push(s.handleKey);
+      } else if (s.kind === 'caption') engineKeys.push(s.textKey);
+      else if (s.kind === 'marker') engineKeys.push(s.labelKey);
+      else if (s.kind === 'name') engineKeys.push(s.nameKey);
+    }
+  }
+  // the GUI chrome + the toolbar trio + the help pair
+  const guiKeys = [
+    'gallery.head', 'gallery.card.title', 'gallery.picker.title', 'gallery.picker.hint',
+    'gallery.picker.close.aria', 'gallery.progress', 'gallery.status', 'gallery.toast',
+    'gallery.failed', 'gallery.unknown', 'toolbar.gallery', 'toolbar.gallery.title',
+    'toolbar.gallery.aria', 'help.row.gallery', 'help.row.gallery.keys'
+  ];
+  const keys = [...engineKeys, ...guiKeys];
+  assert.equal(new Set(keys).size, keys.length, 'the family must carry no duplicate keys');
+  assert.equal(keys.length, 67, 'the S119-B family stands at exactly 67 keys');
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    const missing = keys.filter(k => typeof cat[k] !== 'string' || cat[k] === '');
+    assert.deepEqual(missing, [], `S119-B keys missing from ${loc}`);
+  }
+  // identical key order: the appended family rides the END of every catalog
+  // in one order (the S102 contract)
+  const enTail = Object.keys(en).slice(-67);
+  assert.deepEqual(enTail, keys, 'the family rides the catalog end in the canonical order');
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-67), enTail, `${loc}: the appended family rides the same order`);
+  }
+  // the placeholder sets ride en exactly (the S102 discipline)
+  const re = /\{(\w+)\}/g;
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const bad = [];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(I18N.CATALOGS[loc][k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `S119-B placeholder drift (${loc})`);
+  }
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint tokens (the S112-B/S114-B scan pattern - en rides the token check)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const offenders = [];
+  for (const k of keys) {
+    if (/["“”]/.test(zh[k])) offenders.push('zh:' + k);
+    if (tokenRe.test(zh[k])) offenders.push('zh-token:' + k);
+    if (tokenRe.test(en[k])) offenders.push('en-token:' + k);
+  }
+  assert.deepEqual(offenders, [], 'S119-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands with the new family (3756 -> 3823)
+  const rep = I18N.coverageReport();
+  assert.ok(rep.total >= 3823, `the catalog stands at ${rep.total} keys (the S119-B family included)`);
+  assert.equal(rep.pct, 100);
+});
+
+test('S119-B: the .gal-* CSS block is namespaced at EOF (collision census + no new motion)', () => {
+  const css = read('renderer/css/style.css');
+  const start = css.indexOf('/* ---------- Sprint 119B');
+  assert.ok(start > 0, 'the S119B CSS block must be appended');
+  // the collision census (the S47+ convention): .gal-* censused ZERO
+  assert.ok(!css.slice(0, start).includes('.gal-'), 'the .gal-* namespace must be zero across the renderer before this block');
+  const stripped = css.slice(start).replace(/\/\*[\s\S]*?\*\//g, ''); // comments out (the S81-B pattern)
+  assert.match(stripped, /\.gal-card \{/);
+  assert.match(stripped, /\.gal-chip \{/);
+  assert.match(stripped, /\.gal-picker \{/);
+  // token-only: no hardcoded hex (the house CSS stance - ZERO new colors)
+  const hardcoded = [];
+  for (const m of stripped.matchAll(/(?:color|background|border-color):\s*([^;]+);/g)) {
+    if (m[1].includes('#')) hardcoded.push(m[1].trim());
+  }
+  assert.deepEqual(hardcoded, [], 'S119-B color declarations must ride tokens');
+  // no new motion (the reduced-motion roster is unchanged)
+  assert.ok(!/\btransition\b/.test(stripped), 'the S119-B block adds no transitions');
+  assert.ok(!/\banimation\b/.test(stripped), 'the S119-B block adds no animations');
+  assert.ok(!/@keyframes/.test(stripped), 'the S119-B block adds no keyframes');
+});
+
+test('S119-B: the README feature stack leads with the sample-gallery bullet', () => {
+  // the bullet rides on top of the feature stack (the newest-on-top rule)
+  const readme = fs.readFileSync(nodePath.join(ROOT, 'README.md'), 'utf8');
+  const idx = readme.indexOf('- **🎁 Sample gallery (S119-B)**');
+  assert.ok(idx > 0, 'the README must carry the S119-B feature bullet');
+  const arcIdx = readme.indexOf('- **📦 Archive bundles (S114-B)**');
+  assert.ok(arcIdx > 0 && idx < arcIdx, 'the newest bullet rides on top of the feature stack');
+});
+
