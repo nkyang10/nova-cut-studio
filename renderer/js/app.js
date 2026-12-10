@@ -10693,6 +10693,7 @@ function renderSmartAlbumList() {
     del.textContent = '✕';
     del.title = `Delete album "${a.name}"`;
     del.setAttribute('aria-label', del.title);
+    del.setAttribute('data-fb', 'sa-del|' + a.id); // S121: the shared focus-key (the delete-focus hand-back class)
     del.addEventListener('click', () => deleteSmartAlbum(a.id));
     row.append(apply, del);
     host.appendChild(row);
@@ -10727,12 +10728,16 @@ function applySmartAlbum(id) {
 
 function deleteSmartAlbum(id) {
   const a = (smartAlbums || []).find(x => x.id === id);
-  smartAlbums = (smartAlbums || []).filter(x => x.id !== id);
-  if (activeAlbumId === id) activeAlbumId = null;
-  persistSmartAlbums();
-  renderSmartAlbumList();
-  renderMediaBin();
-  toast(a ? t('albums.deleted', { name: a.name }) : t('albums.deleted.noname'), 'info', 2200);
+  // S121: the shared focus hand-back — the ✕ destroys its own row inside the
+  // rebuild; capture BEFORE, hand back AFTER (the adjacent row's ✕).
+  focusHandback($('sa-albums'), 'sa-del|' + id, () => {
+    smartAlbums = (smartAlbums || []).filter(x => x.id !== id);
+    if (activeAlbumId === id) activeAlbumId = null;
+    persistSmartAlbums();
+    renderSmartAlbumList();
+    renderMediaBin();
+    toast(a ? t('albums.deleted', { name: a.name }) : t('albums.deleted.noname'), 'info', 2200);
+  });
 }
 
 async function openAlbums() {
@@ -14210,6 +14215,19 @@ function renderReviewList() {
   // S112-B (N62): the playhead label carries the frame index - the frame IS
   // the professional anchor (the engine's round-half-up grid, the same
   // convention snapToFrame rides), the timecode alone is not frame-accurate
+  // S121 LIVE-REGION STANCE (the S115 deferred call, FINAL): #rv-playhead
+  // deliberately carries NO aria-live - the label repaints on EVERY list
+  // re-render (this function runs on every store 'change' while the dialog
+  // is open), so a live region here would announce on unrelated project
+  // edits (the announcement-noise risk the S115 audit documented; the house
+  // index.html stance: high-frequency repaint surfaces stay silent, the
+  // S83 "the 60 Hz karaoke warning deliberately stays silent" precedent).
+  // The walk/jump feedback rides the EXISTING announcers - the progress
+  // pill's role=status + the toast-wrap live region (restart/remove/status
+  // toasts) - and the SR path rides the named Jump/⏮/⏭ buttons + the
+  // per-row frame-index text. A guarded side-region (announce-on-walk-only)
+  // was considered and rejected: new DOM/CSS surface for feedback the
+  // existing announcers already carry. Pinned in tests/ui-wiring (S121).
   if (ph) ph.textContent = t('review.playhead.frame', {
     tc: fmtTC(state.playhead, fps), fi: frameIndexOf(state.playhead, fps).index
   });
@@ -14300,11 +14318,16 @@ function renderReviewList() {
     del.textContent = '✕';
     del.title = t('review.delete.title');
     del.setAttribute('aria-label', t('review.delete.aria', { tc: fmtTC(c.time, fps) }));
+    del.setAttribute('data-fb', 'rv-del|' + c.id); // S121: the shared focus-key (the delete-focus hand-back class)
     del.addEventListener('click', () => {
-      if (removeComment(c.id)) {
+      // S121: the house-wide delete-focus hand-back (the S112-B status
+      // hand-back generalized) — the ✕ destroys its own row inside the write;
+      // capture BEFORE, hand back AFTER (the adjacent row's ✕).
+      focusHandback($('rv-list'), 'rv-del|' + c.id, () => {
+        if (!removeComment(c.id)) return;
         renderReviewList();
         toast(t('review.removed'), 'info', 1800);
-      }
+      });
     });
     // S112-B: the segmented status control - open/resolved/approved mini
     // buttons (aria-pressed on the active one) riding the engine's frozen
@@ -21162,7 +21185,9 @@ function buildMacroRow(entry, recording) {
         : t('macro.batch.title', { name: entry.name });
   actions.appendChild(mkBtn(t('macro.batch'), batchTitle, () => replayMacroBatch(entry), recording || !hasAnchor || !hasTargets));
   actions.appendChild(mkBtn('✎', t('macro.rename.title'), () => openRenameDialog('macro', { id: entry.id, name: entry.name }), recording));
+  actions.lastElementChild.setAttribute('data-fb', 'macro-ren|' + entry.id); // S121: the shared focus-key (the rename hand-back anchors here)
   actions.appendChild(mkBtn('🗑', t('macro.delete.title'), () => deleteMacroEntry(entry.id), recording));
+  actions.lastElementChild.setAttribute('data-fb', 'macro-del|' + entry.id); // S121: the shared focus-key (the delete-focus hand-back class)
 
   row.append(info, actions);
   return row;
@@ -21278,27 +21303,38 @@ function renameMacroEntry(id, name) {
   const clean = String(name || '').trim();
   if (!clean) { toast(t('rename.empty'), 'warn'); return; } // the dialog guards; belt-and-braces
   if (clean === entry.name) return;
-  entry.name = clean.slice(0, MACRO_NAME_MAX_UI);
-  try {
-    // re-serialize under the new name (the engine owns the envelope)
-    entry.json = macro.serializeMacro({ ...entry.macro, name: entry.name });
-  } catch (e) {
-    toast(t('macro.rename.fail', { message: e.message }), 'bad');
-    return;
-  }
-  void persistMacroLibrary();
-  renderMacroList();
-  toast(t('macro.rename.done', { name: entry.name }), 'good');
+  // S121: the rename hand-back (the shared pattern) — the dialog's confirm
+  // holds focus during the write, so the row's ✎ button (data-fb
+  // macro-ren|id) anchors the capture; the hand-back is the exact re-find
+  // (the macro id survives the rename). A refused serialize keeps the
+  // dialog open — the bail (false) skips the hand-back.
+  focusHandback($('macro-list'), 'macro-ren|' + id, () => {
+    entry.name = clean.slice(0, MACRO_NAME_MAX_UI);
+    try {
+      // re-serialize under the new name (the engine owns the envelope)
+      entry.json = macro.serializeMacro({ ...entry.macro, name: entry.name });
+    } catch (e) {
+      toast(t('macro.rename.fail', { message: e.message }), 'bad');
+      return false;
+    }
+    void persistMacroLibrary();
+    renderMacroList();
+    toast(t('macro.rename.done', { name: entry.name }), 'good');
+  }, fbAnchor($('macro-list'), 'macro-ren|' + id));
 }
 
 function deleteMacroEntry(id) {
   // house pattern (deleteSmartAlbum): direct delete + toast, no confirm
   const idx = macroLibrary.findIndex(e => e.id === id);
   if (idx < 0) return;
-  const [entry] = macroLibrary.splice(idx, 1);
-  void persistMacroLibrary();
-  renderMacroList();
-  toast(t('macro.deleted', { name: entry.name }), 'info', 2200);
+  // S121: the shared focus hand-back — the 🗑 destroys its own row inside the
+  // rebuild; capture BEFORE, hand back AFTER (the adjacent row's 🗑).
+  focusHandback($('macro-list'), 'macro-del|' + id, () => {
+    const [entry] = macroLibrary.splice(idx, 1);
+    void persistMacroLibrary();
+    renderMacroList();
+    toast(t('macro.deleted', { name: entry.name }), 'info', 2200);
+  });
 }
 
 // S54-B delete routing: while a recording session is active, a single-clip
@@ -21484,6 +21520,7 @@ function buildTemplateRow(item, tpl) {
   };
   actions.appendChild(mkBtn(t('template.new'), t('template.new.title', { name: item.name }), () => newProjectFromTemplate(item.id)));
   actions.appendChild(mkBtn('🗑', t('template.delete.title', { name: item.name }), () => deleteTemplateEntry(item.id)));
+  actions.lastElementChild.setAttribute('data-fb', 'tpl-del|' + item.id); // S121: the shared focus-key (the line above stays byte-identical - the golden pin)
 
   row.append(info, actions);
   return row;
@@ -21671,10 +21708,14 @@ function deleteTemplateEntry(id) {
   if (!templateLibrary || !Array.isArray(templateLibrary.templates)) return;
   const idx = templateLibrary.templates.findIndex(x => x && x.id === id);
   if (idx < 0) return;
-  const [entry] = templateLibrary.templates.splice(idx, 1);
-  void persistTemplateLibrary();
-  renderTemplateList();
-  toast(t('template.deleted', { name: entry.name }), 'info', 2200);
+  // S121: the shared focus hand-back — the 🗑 destroys its own row inside the
+  // rebuild; capture BEFORE, hand back AFTER (the adjacent row's 🗑).
+  focusHandback($('template-list'), 'tpl-del|' + id, () => {
+    const [entry] = templateLibrary.templates.splice(idx, 1);
+    void persistTemplateLibrary();
+    renderTemplateList();
+    toast(t('template.deleted', { name: entry.name }), 'info', 2200);
+  });
 }
 
 // ---------- 📂 new from template (fresh install + relink hand-off) ----------
@@ -21939,7 +21980,9 @@ function buildChainRow(name, chainDoc) {
   // direct delete + toast, no confirm).
   actions.appendChild(mkBtn(t('chain.load'), t('chain.load.title', { name }), () => openChainBuilder(chainDoc)));
   actions.appendChild(mkBtn('✎', t('chain.rename.title', { name }), () => openRenameDialog('chain', { id: name, name })));
+  actions.lastElementChild.setAttribute('data-fb', 'chain-ren|' + name); // S121: the shared focus-key (the rename hand-back anchors here)
   actions.appendChild(mkBtn('🗑', t('chain.delete.title', { name }), () => deleteChainEntry(name)));
+  actions.lastElementChild.setAttribute('data-fb', 'chain-del|' + name); // S121: the shared focus-key (the line above stays byte-identical - the golden pin)
 
   row.append(info, actions);
   return row;
@@ -21968,22 +22011,33 @@ function renameChainEntry(oldName, name) {
   }
   const chainDoc = chainLibrary[oldName];
   if (!chainDoc) return;
-  delete chainLibrary[oldName];
-  // the library key IS the name (serializeChainLibrary keys entries by name);
-  // the chain's own name field follows so the two never drift.
-  chainLibrary[clean] = chainDoc.name === clean ? chainDoc : { ...chainDoc, name: clean };
-  void persistChainLibrary();
-  renderChainList();
-  toast(t('chain.rename.done', { name: clean }), 'good');
+  // S121: the rename hand-back (the shared pattern) — the dialog's confirm
+  // holds focus during the write, so the row's ✎ button (data-fb
+  // chain-ren|oldName) anchors the capture. The library key IS the name, so
+  // the hand-back rekeys to the NEW key (the renamed entry's own ✎ at its
+  // new position - the object key order moves the entry to the end).
+  focusHandback($('chain-list'), 'chain-ren|' + oldName, () => {
+    delete chainLibrary[oldName];
+    // the library key IS the name (serializeChainLibrary keys entries by name);
+    // the chain's own name field follows so the two never drift.
+    chainLibrary[clean] = chainDoc.name === clean ? chainDoc : { ...chainDoc, name: clean };
+    void persistChainLibrary();
+    renderChainList();
+    toast(t('chain.rename.done', { name: clean }), 'good');
+  }, fbAnchor($('chain-list'), 'chain-ren|' + oldName), 'chain-ren|' + clean);
 }
 
 function deleteChainEntry(name) {
   // house pattern (deleteMacroEntry): direct delete + toast, no confirm
   if (!chainLibrary || !Object.hasOwn(chainLibrary, name)) return;
-  delete chainLibrary[name];
-  void persistChainLibrary();
-  renderChainList();
-  toast(t('chain.deleted', { name }), 'info', 2200);
+  // S121: the shared focus hand-back — the 🗑 destroys its own row inside the
+  // rebuild; capture BEFORE, hand back AFTER (the adjacent row's 🗑).
+  focusHandback($('chain-list'), 'chain-del|' + name, () => {
+    delete chainLibrary[name];
+    void persistChainLibrary();
+    renderChainList();
+    toast(t('chain.deleted', { name }), 'info', 2200);
+  });
 }
 
 // ---------- the chain builder dialog (step list + params + patch preview) ----------
@@ -23113,6 +23167,151 @@ function wireChainLibrary() {
   if (nameEl) nameEl.addEventListener('input', cbRecompute);
   const descEl = $('cb-desc');
   if (descEl) descEl.addEventListener('input', cbRecompute);
+}
+
+// ---------- Sprint 121 (task-182): Stability Hardening I — the house-wide delete-focus hand-back (ONE shared pattern) ----------
+// The S99/S115 deferral ledger class (roadmap N69: hardening = pay the
+// documented ledger; ROADMAP-S117-124 §2/§3 work it IN ORDER): row-level
+// delete/rename controls DESTROY their own row via the re-render — the
+// focused button is replaced mid-write and focus falls to <body>. The
+// S112-B status hand-back (capture hadFocus BEFORE the store write, re-find
+// the replacement by its data attributes AFTER the rebuild — the
+// rvSetStatusNow region) is the in-repo precedent; the S99 step-editor
+// hand-back (stable data-scr-key + the position-clamped delete landing) is
+// the row-control precedent. This section generalizes BOTH into ONE shared
+// helper that every enumerated site rides — fix the class ONCE, never
+// per-site copy-paste.
+//
+// THE PATTERN (one, shared — fbCapture -> write -> fbHandback):
+//   1. CAPTURE (before the write): the focused control's stable identity —
+//      the 'data-fb' attribute "<kind>|<id>" stamped on every enumerated
+//      delete/rename button (the S99 data-scr-key precedent) — plus its
+//      position among the same-kind peers. anchorEl: the rename path's
+//      explicit capture anchor (the dialog's confirm holds focus during the
+//      write, so the row's own ✎ button anchors the capture instead of the
+//      active element).
+//   2. WRITE: the removal/rename write — the synchronous re-render rides
+//      INSIDE it (the S112-B stance: the identity must be known while the
+//      focused control is still true). The async-persist family (tp/tt/lut/
+//      gg/lk: persist -> .then -> render) brackets the same pattern itself:
+//      fbCapture before the persist, fbHandback inside the settle after the
+//      rebuild — the semantics live in the helper, never at the site.
+//   3. HAND BACK (after the rebuild): re-find the SAME data-fb control
+//      (rename: the entry survives — exact re-find; chain/script ride the
+//      name as the library key, so the hand-back rekeys to the new key).
+//      A DELETE has no replacement: the hand-back lands on the ADJACENT
+//      row's same-kind control — the captured position clamped to the
+//      rebuilt list (the keyboard user stays in the list, never falls to
+//      <body>; an emptied list leaves the S19-B fallback landing — sane,
+//      not a trap, the S115 audit's own documented stance). A writeFn that
+//      returns false bailed (a refused rename keeps its dialog open) — no
+//      hand-back: focus never moves on a refused write.
+//
+// THE CENSUS (every delete/rename handler in app.js — enumerated per the
+// S121 mission; the audit's library class APPLIED, the rest documented):
+//   APPLIED (14 sites — review ✕ + macro delete/rename + EVERY library
+//   surface; the keys ride the data-fb stamps at each row builder):
+//     rv-del     review-row ✕        removeComment        (sync)
+//     macro-del  macro 🗑            deleteMacroEntry     (sync)
+//     macro-ren  macro ✎ -> dialog   renameMacroEntry     (sync + anchor)
+//     tpl-del    template 🗑         deleteTemplateEntry  (sync)
+//     chain-del  chain 🗑            deleteChainEntry     (sync)
+//     chain-ren  chain ✎ -> dialog   renameChainEntry     (sync + anchor + rekey)
+//     script-del script 🗑           deleteScriptEntry    (sync)
+//     script-ren script ✎ -> dialog  renameScriptEntry    (sync + anchor + rekey)
+//     sa-del     smart-album ✕       deleteSmartAlbum     (sync)
+//     tp-del     text-preset 🗑      tpDeleteRow          (async persist)
+//     tt-del     title-template 🗑   ttDeleteRow          (async persist)
+//     lut-del    LUT 🗑              lutDeleteRow         (async persist / sync custom)
+//     gg-del     grade-recipe 🗑     ggDeleteRecipeRow    (async persist)
+//     lk-del     look 🗑             lkDeleteRow          (async persist)
+//   ENUMERATED, NOT LIBRARY ROWS (the documented stance: in-editor /
+//   in-flight surfaces — the S19-B fallback landing is sane, not a trap
+//   (the S115 audit's own words); the S123 audit round re-classifies if the
+//   ledger grows):
+//     subtitle-cue ✕ (removeSubtitleCue + renderSubs) · media-row remove
+//     (removeMedia) · media keyword chip ✕ (removeMediaKeyword) · protected
+//     pause ✕ (removeProtectedPause) · multicam group 🗑 (deleteMulticamGroup)
+//     · multicam angle ✕ (removeAngleFromGroup) · cover-plan ✕
+//     (removeCvPlanFromRegistry) · chain-builder step 🗑 (cbRemoveStep) +
+//     the builder param-row 🗑 · render-queue cancel ✕ (cancelHeldJob /
+//     cancelExportJob) + the queue dependency chip ✕ · advanced-grading
+//     curve-point ✕ (agPointDelete) · the marker/track rename dialog modes
+//     (project-level rows — the timeline surfaces are not library rows) ·
+//     btn-delete toolbar + deleteSelectionRouted + the keyboard Del/Backspace
+//     + menu:delete (the TRIGGER button survives the write — nothing to hand
+//     back; the S54-B routing stays untouched).
+//
+// CENSUS DISCIPLINE: this section writes NO clips — ZERO setClipProp, ZERO
+// pushHistory, ZERO native-dialog call sites; the hook-adjacency chain
+// moves by MEASUREMENT only and S121 moves NOTHING (the section rides the
+// section bodies, ABOVE the hook blocks — every tly->X span stays
+// byte-identical, the S99/S113-B/S114-B precedent).
+
+// The shared pattern's parts (the ONE pattern — every enumerated site rides
+// these; no site re-implements the capture/hand-back logic):
+function fbPeers(scope, key) {
+  // the same-kind stamped controls in the scope (the kind = the key's prefix
+  // before the '|'; the entry id rides getAttribute comparisons, never a CSS
+  // value selector - chain/script keys are user-chosen names)
+  const kind = key.slice(0, key.indexOf('|'));
+  return [...scope.querySelectorAll('[data-fb]')]
+    .filter((el) => {
+      const v = el.getAttribute('data-fb');
+      return typeof v === 'string' && v.slice(0, v.indexOf('|')) === kind;
+    });
+}
+
+function fbAnchor(scope, key) {
+  // the rename capture anchor: the row control carrying the key (the dialog's
+  // confirm holds focus during the write, so the active element cannot anchor)
+  try {
+    if (!scope) return null;
+    return [...scope.querySelectorAll('[data-fb]')].find((el) => el.getAttribute('data-fb') === key) || null;
+  } catch (e) { return null; }
+}
+
+function fbCapture(scope, key, anchorEl) {
+  // 1. CAPTURE (before the write — the S112-B stance): the focused control's
+  //    stable identity + its position among the same-kind peers. A mouse-only
+  //    click (focus never moved into the scope) captures nothing — there is
+  //    no keyboard focus to hand back.
+  try {
+    if (!scope) return null;
+    const active = document.activeElement;
+    let ctrl = null;
+    if (anchorEl && scope.contains(anchorEl)) ctrl = anchorEl;
+    else if (active && scope.contains(active)) ctrl = active.closest('[data-fb]');
+    if (!ctrl || ctrl.getAttribute('data-fb') !== key) return null;
+    return { key, pos: fbPeers(scope, key).indexOf(ctrl) };
+  } catch (e) { return null; }
+}
+
+function fbHandback(scope, cap, rekey) {
+  // 3. HAND BACK (after the rebuild): the exact re-find (rename: the entry
+  //    survives — or rekeys to the new key when the name IS the key), else
+  //    the adjacent row's same-kind control (delete: the captured position
+  //    clamped to the rebuilt list). preventScroll everywhere; a failed
+  //    hand-back never blocks (the S99 "never block on focus" stance).
+  try {
+    if (!cap || !scope) return;
+    const peers = fbPeers(scope, cap.key);
+    const again = peers.find((el) => el.getAttribute('data-fb') === (rekey || cap.key))
+      || peers[Math.min(cap.pos, peers.length - 1)];
+    if (again && typeof again.focus === 'function') again.focus({ preventScroll: true });
+  } catch (e) { /* never block on focus */ }
+}
+
+function focusHandback(scope, key, writeFn, anchorEl, rekey) {
+  // The ONE shared entry point: capture -> write -> hand back. The sync
+  // family rides this; the async-persist family brackets fbCapture/fbHandback
+  // around its settle (the semantics live here, once). writeFn returning
+  // false = the write bailed (a refused rename keeps its dialog open) — no
+  // hand-back: focus never moves on a refused write.
+  const cap = fbCapture(scope, key, anchorEl);
+  const out = writeFn();
+  if (out !== false) fbHandback(scope, cap, rekey);
+  return out;
 }
 
 // ---------- Sprint 120B (task-181): Onboarding GUI (first-run checklist panel + tour refresh + tip rotation) ----------
@@ -24327,6 +24526,8 @@ function rvJumpToPin(id) {
   // re-renders. The frame-anchoring promise (N62) is that the dialog ALWAYS
   // shows the frame you landed on - the label updates in place (no list
   // rebuild, so no focus hand-back needed on the jump path).
+  // S121: the jump path announces NOTHING here (the FINAL live-region
+  // stance - see the comment in renderReviewList).
   const ph = $('rv-playhead');
   if (ph) ph.textContent = t('review.playhead.frame', {
     tc: fmtTC(state.playhead, state.project.fps),
@@ -26677,7 +26878,9 @@ function buildScriptRow(script) {
     actions.appendChild(mkBtn(t('script.preview'), t('script.preview.title', { name: script.name }), () => previewScriptUnroll(script.name)));
   }
   actions.appendChild(mkBtn('✎', t('script.rename.title'), () => openRenameDialog('script', { id: script.name, name: script.name })));
+  actions.lastElementChild.setAttribute('data-fb', 'script-ren|' + script.name); // S121: the shared focus-key (the rename hand-back anchors here)
   actions.appendChild(mkBtn('🗑', t('script.delete.title'), () => deleteScriptEntry(script.name)));
+  actions.lastElementChild.setAttribute('data-fb', 'script-del|' + script.name); // S121: the shared focus-key (the delete-focus hand-back class)
 
   row.append(info, actions);
   return row;
@@ -26739,21 +26942,27 @@ function renameScriptEntry(oldName, newName) {
     toast(t('script.rename.duplicate', { name: clean }), 'warn');
     return;
   }
-  try {
-    // rebuild the entry under the new name (the engine owns the shape; the
-    // canonical entry normalizes warning-free - the fixed point).
-    const norm = scriptapi.normalizeScript({ ...lib[idx], name: clean });
-    if (!norm.ok) throw new Error(norm.warnings[0] || 'invalid script');
-    if (norm.warnings.length) throw new Error(norm.warnings[0]);
-    // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
-    scrLibrary = lib.map((s, i) => (i === idx ? norm.script : s));
-  } catch (e) {
-    toast(t('script.rename.fail', { message: (e && e.message) || String(e) }), 'bad');
-    return;
-  }
-  void persistScriptLibrary();
-  renderScriptList();
-  toast(t('script.rename.done', { name: clean }), 'good');
+  // S121: the rename hand-back (the shared pattern) — the dialog's confirm
+  // holds focus during the write, so the row's ✎ button (data-fb
+  // script-ren|oldName) anchors the capture. The name IS the library key, so
+  // the hand-back rekeys to the NEW key (the renamed entry's own ✎).
+  focusHandback($('scr-list'), 'script-ren|' + oldName, () => {
+    try {
+      // rebuild the entry under the new name (the engine owns the shape; the
+      // canonical entry normalizes warning-free - the fixed point).
+      const norm = scriptapi.normalizeScript({ ...lib[idx], name: clean });
+      if (!norm.ok) throw new Error(norm.warnings[0] || 'invalid script');
+      if (norm.warnings.length) throw new Error(norm.warnings[0]);
+      // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
+      scrLibrary = lib.map((s, i) => (i === idx ? norm.script : s));
+    } catch (e) {
+      toast(t('script.rename.fail', { message: (e && e.message) || String(e) }), 'bad');
+      return false; // the bail keeps the dialog open - no hand-back
+    }
+    void persistScriptLibrary();
+    renderScriptList();
+    toast(t('script.rename.done', { name: clean }), 'good');
+  }, fbAnchor($('scr-list'), 'script-ren|' + oldName), 'script-ren|' + clean);
 }
 
 function deleteScriptEntry(name) {
@@ -26762,12 +26971,16 @@ function deleteScriptEntry(name) {
   if (!lib) return;
   const idx = lib.findIndex((s) => s.name === name);
   if (idx < 0) return;
-  const entry = lib[idx];
-  // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
-  scrLibrary = lib.filter((s, i) => i !== idx);
-  void persistScriptLibrary();
-  renderScriptList();
-  toast(t('script.deleted', { name: entry.name }), 'info', 2200);
+  // S121: the shared focus hand-back — the 🗑 destroys its own row inside the
+  // rebuild; capture BEFORE, hand back AFTER (the adjacent row's 🗑).
+  focusHandback($('scr-list'), 'script-del|' + name, () => {
+    const entry = lib[idx];
+    // COPY-ON-WRITE: the engine's library array is deep-frozen - rebuild it.
+    scrLibrary = lib.filter((s, i) => i !== idx);
+    void persistScriptLibrary();
+    renderScriptList();
+    toast(t('script.deleted', { name: entry.name }), 'info', 2200);
+  });
 }
 
 // ---------- the dataLoop / batch seam (the unroll preview) ----------
@@ -29646,6 +29859,7 @@ function buildTpRow(r) {
   actions.appendChild(mkBtn('▶', t('tp.row.apply.title', { name: tpRowName(r) }), () => tpApplyRow(r)));
   if (r.kind === 'custom') {
     actions.appendChild(mkBtn('🗑', t('tp.row.remove.title', { name: tpRowName(r) }), () => tpDeleteRow(r)));
+    actions.lastElementChild.setAttribute('data-fb', 'tp-del|' + r.item.id); // S121: the shared focus-key (the delete-focus hand-back class)
   }
 
   row.append(info, actions);
@@ -30096,12 +30310,17 @@ async function tpSaveFromSelectionNow(forcedName = null) {
 
 function tpDeleteRow(r) {
   if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  // S121: the shared focus hand-back — the ASYNC family brackets the pattern
+  // itself: capture BEFORE the persist, hand back inside the settle after the
+  // rebuild (the 🗑 destroys its own row when renderTpAll lands).
+  const cap = fbCapture($('tp-list'), 'tp-del|' + r.item.id);
   const next = (tpLibrary || []).filter((e) => e.id !== r.item.id);
   void persistTpLibrary(next).then((ok) => {
     if (!ok) return;
     if (tpSelected && tpSelected.kind === 'custom' && tpSelected.item.id === r.item.id) tpSelected = null;
     toast(t('tp.delete.done', { name: r.item.name }));
     renderTpAll();
+    fbHandback($('tp-list'), cap);
   });
 }
 
@@ -31463,6 +31682,7 @@ function buildTtRow(r) {
   actions.appendChild(mkBtn('▶', t('tt.row.apply.title', { name: ttRowName(r) }), () => ttApplyRow(r)));
   if (r.kind === 'custom') {
     actions.appendChild(mkBtn('🗑', t('tt.row.remove.title', { name: ttRowName(r) }), () => ttDeleteRow(r)));
+    actions.lastElementChild.setAttribute('data-fb', 'tt-del|' + r.item.id); // S121: the shared focus-key (the delete-focus hand-back class)
   }
 
   row.append(info, actions);
@@ -31716,12 +31936,17 @@ async function ttSaveFromClipNow(forcedName = null, forcedCategory = null) {
 
 function ttDeleteRow(r) {
   if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  // S121: the shared focus hand-back — the ASYNC family brackets the pattern
+  // itself: capture BEFORE the persist, hand back inside the settle after the
+  // rebuild (the 🗑 destroys its own row when renderTtAll lands).
+  const cap = fbCapture($('tt-list'), 'tt-del|' + r.item.id);
   const next = (ttLibrary || []).filter((e) => e.id !== r.item.id);
   void persistTtLibrary(next).then((ok) => {
     if (!ok) return;
     if (ttSelected && ttSelected.kind === 'custom' && ttSelected.item.id === r.item.id) ttSelected = null;
     toast(t('tt.delete.done', { name: r.item.name }));
     renderTtAll();
+    fbHandback($('tt-list'), cap);
   });
 }
 
@@ -33201,6 +33426,7 @@ function buildLutRow(r) {
   actions.appendChild(mkBtn('▶', t('lut.row.apply.title', { name: lutRowName(r) }), () => lutApplyRow(r)));
   if (r.kind === 'library' || r.kind === 'custom') {
     actions.appendChild(mkBtn('🗑', t('lut.row.remove.title', { name: lutRowName(r) }), () => lutDeleteRow(r)));
+    actions.lastElementChild.setAttribute('data-fb', 'lut-del|' + r.item.id); // S121: the shared focus-key (the delete-focus hand-back class)
   }
 
   row.append(info, actions);
@@ -33406,19 +33632,26 @@ async function lutSaveEntryNow() {
 }
 
 function lutDeleteRow(r) {
+  // S121: the shared focus hand-back — the library branch is the ASYNC family
+  // (capture BEFORE the persist, hand back inside the settle after the
+  // rebuild); the session-file branch is synchronous (focusHandback wrapper).
   if (r.kind === 'library') {
+    const cap = fbCapture($('lut-list'), 'lut-del|' + r.item.id);
     const next = (lutLibrary || []).filter((e) => e.id !== r.item.id);
     void persistLutLibrary(next).then((ok) => {
       if (!ok) return;
       if (lutSelected && lutSelected.kind === 'library' && lutSelected.item.id === r.item.id) lutSelected = null;
       toast(t('lut.delete.done', { name: r.item.name }));
       renderLutBrowser();
+      fbHandback($('lut-list'), cap);
     });
   } else if (r.kind === 'custom') {
     // session file: remove from the browse list (the file on disk is untouched)
-    lutCustomFiles = lutCustomFiles.filter((f) => f.id !== r.item.id);
-    if (lutSelected && lutSelected.kind === 'custom' && lutSelected.item.id === r.item.id) lutSelected = null;
-    renderLutBrowser();
+    focusHandback($('lut-list'), 'lut-del|' + r.item.id, () => {
+      lutCustomFiles = lutCustomFiles.filter((f) => f.id !== r.item.id);
+      if (lutSelected && lutSelected.kind === 'custom' && lutSelected.item.id === r.item.id) lutSelected = null;
+      renderLutBrowser();
+    });
   }
 }
 
@@ -33906,6 +34139,7 @@ function buildGgRecipeRow(r) {
   // (persisted delete - the S70-B/S73-B house direct pattern).
   actions.appendChild(mkBtn('▶', t('gg.recipe.row.load.title', { name: r.name }), () => ggLoadRecipeRow(r)));
   actions.appendChild(mkBtn('🗑', t('gg.recipe.row.remove.title', { name: r.name }), () => ggDeleteRecipeRow(r)));
+  actions.lastElementChild.setAttribute('data-fb', 'gg-del|' + r.id); // S121: the shared focus-key (the delete-focus hand-back class)
 
   row.append(info, actions);
   return row;
@@ -33951,11 +34185,16 @@ function ggLoadRecipeRow(r) {
 }
 
 function ggDeleteRecipeRow(r) {
+  // S121: the shared focus hand-back — the ASYNC family brackets the pattern
+  // itself: capture BEFORE the persist, hand back inside the settle after the
+  // rebuild (the 🗑 destroys its own row when renderGgAll lands).
+  const cap = fbCapture($('gg-recipe-list'), 'gg-del|' + r.id);
   const next = ggRecipes.filter((e) => e.id !== r.id);
   void persistGgRecipes(next).then((ok) => {
     if (!ok) return;
     toast(t('gg.recipe.delete.done', { name: r.name }));
     renderGgAll();
+    fbHandback($('gg-recipe-list'), cap);
   });
 }
 
@@ -34456,6 +34695,7 @@ function buildLkRow(r) {
   actions.appendChild(mkBtn('▶', t('lk.row.apply.title', { name: lkRowName(r) }), () => lkApplyRow(r)));
   if (r.kind === 'custom') {
     actions.appendChild(mkBtn('🗑', t('lk.row.remove.title', { name: lkRowName(r) }), () => lkDeleteRow(r)));
+    actions.lastElementChild.setAttribute('data-fb', 'lk-del|' + r.item.id); // S121: the shared focus-key (the delete-focus hand-back class)
   }
 
   row.append(info, actions);
@@ -34677,12 +34917,17 @@ async function lkSaveFromClipNow(forcedName = null, forcedCategory = null) {
 
 function lkDeleteRow(r) {
   if (r.kind !== 'custom') return; // built-ins are frozen engine data
+  // S121: the shared focus hand-back — the ASYNC family brackets the pattern
+  // itself: capture BEFORE the persist, hand back inside the settle after the
+  // rebuild (the 🗑 destroys its own row when renderLkAll lands).
+  const cap = fbCapture($('lk-list'), 'lk-del|' + r.item.id);
   const next = (lkLibrary || []).filter((e) => e.id !== r.item.id);
   void persistLkLibrary(next).then((ok) => {
     if (!ok) return;
     if (lkSelected && lkSelected.kind === 'custom' && lkSelected.item.id === r.item.id) lkSelected = null;
     toast(t('lk.delete.done', { name: r.item.name }));
     renderLkAll();
+    fbHandback($('lk-list'), cap);
   });
 }
 

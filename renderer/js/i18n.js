@@ -12756,7 +12756,7 @@ export const CATALOGS = {
     'disk.sort.size': 'Tamanho (maiores primeiro)',
     'disk.sort.name': 'Nome (A→Z)',
     'disk.selectorphans': '🎯 Selecionar mídias órfãs',
-    'disk.selectorphans.title': 'Seleciona todas as mídias órfãs no painel de mídia — marque tags em lote, avalie ou remova',
+    'disk.selectorphans.title': 'Selecione todas as mídias órfãs no painel de mídia — marque tags em lote, avalie ou remova',
     'disk.rescan': '🔄 Reescanear',
     'disk.done': 'Concluído',
     // ----- versions -----
@@ -14283,10 +14283,10 @@ export const CATALOGS = {
     'queue.restore.head': '{n} job(s) de exportação estavam pendentes quando o NovaCut foi fechado da última vez — nada é retomado automaticamente:',
     'queue.restore.requeue': 'Enfileirar de novo',
     'queue.restore.requeue.aria': 'Enfileirar de novo {label}',
-    'queue.restore.requeue.title': 'Coloca este job de volta na fila de exportação',
+    'queue.restore.requeue.title': 'Coloque este job de volta na fila de exportação',
     'queue.restore.discard': 'Descartar',
     'queue.restore.discard.aria': 'Descartar {label}',
-    'queue.restore.discard.title': 'Remove este job interrompido da lista',
+    'queue.restore.discard.title': 'Remova este job interrompido da lista',
     'queue.restore.requeued': '{label} voltou para a fila',
     // ----- proxy -----
     'proxy.auto.head': '⚡ Proxies de reprodução',

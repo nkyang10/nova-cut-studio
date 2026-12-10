@@ -14069,3 +14069,147 @@ test('S120-B: the README feature stack leads with the onboarding bullet', () => 
   assert.ok(galIdx > 0 && idx < galIdx, 'the newest bullet rides on top of the feature stack');
 });
 
+// =====================================================================
+// Sprint 121 (task-182) - Stability Hardening I: the house-wide
+// delete-focus hand-back class (the S99/S115 ledger: ONE shared pattern -
+// capture the focused control's data-fb identity BEFORE the removal write,
+// re-find + refocus AFTER the synchronous re-render - the S112-B status
+// hand-back generalized, the S99 data-scr-key row precedent) + the #rv-
+// playhead live-region FINAL stance (the S115 deferred call) + the pt-BR
+// tu-form drift fixes (the S115 round-11 value-pass precedent: VALUES only,
+// never keys). Pure tail appends, every test two-arg (the four-arg VACUOUS
+// trap). No golden pin was edited; no hash re-baseline (the en/zh catalogs
+// did not move - the S102 anti-regression hashes stand in i18n.test.mjs).
+// =====================================================================
+
+test('S121: the delete-focus hand-back rides ONE shared pattern (the S112-B status hand-back generalized)', () => {
+  // the section marker exists once + rides above the S120B section (newest on top)
+  const s121Marker = '---------- Sprint 121 (task-182)';
+  assert.equal(appJs.split(s121Marker).length - 1, 1, 'the S121 section marker must occur exactly once');
+  const s121Start = appJs.indexOf(s121Marker);
+  const s120Start = appJs.indexOf('// ---------- Sprint 120B');
+  assert.ok(s121Start > 0 && s120Start > s121Start, 'the S121 section must exist and ride ABOVE the S120B section');
+  // the census discipline: the section slice carries ZERO setClipProp /
+  // pushHistory / native-dialog call sites (comments stripped - the S81-B pattern)
+  const code = appJs.slice(s121Start, s120Start).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  assert.equal((code.match(/setClipProp\(/g) || []).length, 0, 'the S121 section carries ZERO setClipProp');
+  assert.equal((code.match(/pushHistory\(/g) || []).length, 0, 'the S121 section carries ZERO pushHistory');
+  assert.equal((code.match(/\bconfirm\s*\(/g) || []).length, 0, 'the S121 section carries ZERO native confirm');
+  assert.equal((code.match(/\bprompt\s*\(/g) || []).length, 0, 'the S121 section carries ZERO native prompt');
+  assert.equal((code.match(/\balert\s*\(/g) || []).length, 0, 'the S121 section carries ZERO native alert');
+  // the shared pattern's parts exist exactly once (the class is fixed ONCE -
+  // no site re-implements the capture/hand-back logic)
+  assert.equal(appJs.split('function fbPeers(scope, key) {').length - 1, 1, 'fbPeers exists once');
+  assert.equal(appJs.split('function fbAnchor(scope, key) {').length - 1, 1, 'fbAnchor exists once');
+  assert.equal(appJs.split('function fbCapture(scope, key, anchorEl) {').length - 1, 1, 'fbCapture exists once');
+  assert.equal(appJs.split('function fbHandback(scope, cap, rekey) {').length - 1, 1, 'fbHandback exists once');
+  assert.equal(appJs.split('function focusHandback(scope, key, writeFn, anchorEl, rekey) {').length - 1, 1, 'focusHandback exists once');
+  // the pattern's stance lines: the capture reads the active element BEFORE
+  // the write (the S112-B stance), the hand-back re-finds by data-fb and
+  // focuses with preventScroll inside the never-block stance (the S99 idiom)
+  assert.match(appJs, /else if \(active && scope\.contains\(active\)\) ctrl = active\.closest\('\[data-fb\]'\);/,
+    'the capture anchors on the focused control inside the scope (before the write)');
+  assert.match(appJs, /const again = peers\.find\(\(el\) => el\.getAttribute\('data-fb'\) === \(rekey \|\| cap\.key\)\)/,
+    'the hand-back re-finds the same data-fb control (rename: exact; delete: rekey or adjacent)');
+  assert.match(appJs, /if \(again && typeof again\.focus === 'function'\) again\.focus\(\{ preventScroll: true \}\);/,
+    'the hand-back focuses with preventScroll (the S99/S112-B idiom)');
+  assert.match(appJs, /if \(out !== false\) fbHandback\(scope, cap, rekey\);/,
+    'a refused write (false) never moves focus');
+});
+
+test('S121: every enumerated library surface carries the data-fb stamp (the 14-site census)', () => {
+  // the census: review ✕ + macro delete/rename + EVERY library surface
+  // (the audit's class) - each enumerated delete/rename control carries the
+  // stable focus key stamped at its row builder
+  const kinds = ['rv-del', 'macro-del', 'macro-ren', 'tpl-del', 'chain-del', 'chain-ren',
+    'script-del', 'script-ren', 'sa-del', 'tp-del', 'tt-del', 'lut-del', 'gg-del', 'lk-del'];
+  for (const kind of kinds) {
+    assert.ok(
+      new RegExp("setAttribute\\('data-fb', '" + kind.replace(/-/g, '\\-') + "\\|'").test(appJs),
+      `the ${kind} control must carry the data-fb focus key`);
+  }
+  // the sync family rides focusHandback; the async-persist family brackets
+  // fbCapture/fbHandback around its settle - both ride the SAME helper parts
+  assert.match(appJs, /focusHandback\(\$\('macro-list'\), 'macro-del\|' \+ id,/, 'the macro delete rides the shared wrapper');
+  assert.match(appJs, /focusHandback\(\$\('chain-list'\), 'chain-del\|' \+ name,/, 'the chain delete rides the shared wrapper');
+  assert.match(appJs, /focusHandback\(\$\('scr-list'\), 'script-del\|' \+ name,/, 'the script delete rides the shared wrapper');
+  assert.match(appJs, /focusHandback\(\$\('template-list'\), 'tpl-del\|' \+ id,/, 'the template delete rides the shared wrapper');
+  assert.match(appJs, /focusHandback\(\$\('sa-albums'\), 'sa-del\|' \+ id,/, 'the smart-album delete rides the shared wrapper');
+  assert.match(appJs, /const cap = fbCapture\(\$\('tp-list'\), 'tp-del\|' \+ r\.item\.id\);/, 'the tp async bracket captures before the persist');
+  assert.match(appJs, /fbHandback\(\$\('tp-list'\), cap\);/, 'the tp async bracket hands back after the rebuild');
+  assert.match(appJs, /const cap = fbCapture\(\$\('gg-recipe-list'\), 'gg-del\|' \+ r\.id\);/, 'the gg async bracket captures before the persist');
+  assert.match(appJs, /fbHandback\(\$\('gg-recipe-list'\), cap\);/, 'the gg async bracket hands back after the rebuild');
+  // the rename anchors: the dialog's confirm holds focus during the write,
+  // so the row's ✎ button anchors the capture (macro exact; chain/script rekey)
+  assert.match(appJs, /fbAnchor\(\$\('macro-list'\), 'macro-ren\|' \+ id\)/, 'the macro rename anchors on the row ✎');
+  assert.match(appJs, /fbAnchor\(\$\('chain-list'\), 'chain-ren\|' \+ oldName\), 'chain-ren\|' \+ clean/, 'the chain rename anchors + rekeys');
+  assert.match(appJs, /fbAnchor\(\$\('scr-list'\), 'script-ren\|' \+ oldName\), 'script-ren\|' \+ clean/, 'the script rename anchors + rekeys');
+  // the census documents the non-library sites (the in-editor/in-flight
+  // surfaces ride the S19-B fallback - the S115 audit's documented stance)
+  assert.match(appJs, /ENUMERATED, NOT LIBRARY ROWS/, 'the census comment enumerates the non-library sites');
+});
+
+test('S121: representative sites — the review ✕ + the macro delete/rename + the async tp bracket', () => {
+  // site 1: the review-row ✕ (the S115 deferral, now fixed)
+  assert.match(appJs, /del\.setAttribute\('data-fb', 'rv-del\|' \+ c\.id\);/, 'the review ✕ carries the focus key');
+  assert.match(appJs, /focusHandback\(\$\('rv-list'\), 'rv-del\|' \+ c\.id, \(\) => \{/, 'the review ✕ delete rides the shared wrapper');
+  // site 2: the macro delete + rename (the audit's named functions)
+  assert.match(appJs, /actions\.lastElementChild\.setAttribute\('data-fb', 'macro-del\|' \+ entry\.id\);/, 'the macro 🗑 carries the focus key');
+  assert.match(appJs, /actions\.lastElementChild\.setAttribute\('data-fb', 'macro-ren\|' \+ entry\.id\);/, 'the macro ✎ carries the focus key');
+  assert.match(appJs, /focusHandback\(\$\('macro-list'\), 'macro-ren\|' \+ id, \(\) => \{/, 'the macro rename rides the shared wrapper');
+  // the golden pins stand: the macro 🗑 line keeps its deleteMacroEntry shape
+  // (the S54-B pin) and the dialog confirm shapes are byte-identical
+  assert.match(appJs, /deleteMacroEntry\(entry\.id\)/, 'the S54-B macro delete pin shape stands');
+  assert.match(appJs, /if \(d\.mode === 'macro'\) \{[\s\S]*?renameMacroEntry\(d\.targetId, next\.slice\(0, MACRO_NAME_MAX_UI\)\);/,
+    'the macro dialog confirm shape stands');
+  // site 3: the async family (tp) - the persist settle brackets the pattern
+  assert.match(appJs, /function tpDeleteRow\(r\) \{\s*\n\s*if \(r\.kind !== 'custom'\) return; \/\/ built-ins are frozen engine data/,
+    'the tpDeleteRow golden shape stands (the first two lines byte-identical)');
+});
+
+test('S121: the #rv-playhead live-region call — the FINAL documented stance (silent label; pill + toasts announce)', () => {
+  // the S115 deferred call, made + documented + pinned (the S121 spec accepts
+  // either disposition; this is the documented-stance one, with evidence):
+  // (1) the label tag stays SILENT in index.html - no aria-live (the house
+  //     index.html stance: high-frequency repaint surfaces stay silent, the
+  //     S83 "the 60 Hz karaoke warning deliberately stays silent" precedent)
+  const tag = /<div id="rv-playhead"[^>]*>/.exec(html);
+  assert.ok(tag, '#rv-playhead must exist in index.html');
+  assert.ok(!tag[0].includes('aria-live'), '#rv-playhead must NOT carry aria-live (the repaints-on-every-re-render noise risk)');
+  // (2) the app.js stance comments record the decision at BOTH label-write
+  //     sites (the render path + the jump path)
+  assert.match(appJs, /S121 LIVE-REGION STANCE \(the S115 deferred call, FINAL\)/, 'the render-path stance comment records the call');
+  assert.match(appJs, /S121: the jump path announces NOTHING here/, 'the jump-path stance comment records the call');
+  // (3) the evidence the SR path stays covered: the progress pill rides
+  //     role=status (the S115 pin re-asserted) + the walk feedback rides the
+  //     toast announcer (the restart toast rides rvWalkStep)
+  assert.match(html, /id="rvw-progress"[^>]*role="status"/, 'the progress pill still rides role=status (the SR path)');
+  assert.match(html, /id="toast-wrap" role="status" aria-live="polite"/, 'the toast announcer stands (the walk feedback rides it)');
+  assert.match(appJs, /toast\(t\('review\.walk\.restart'\), 'info', 2600\)/, 'the walkthrough restart still announces via the toast');
+});
+
+test('S121: the pt-BR tu-form drift fixes are value-level (the S115 round-11 precedent)', () => {
+  const pt = I18N.CATALOGS['pt-BR'];
+  const en = I18N.CATALOGS.en;
+  // the documented S121 ticket: the disk family's tu-form "Seleciona" mixed
+  // with the você "marque/avalie/remova" in ONE string (the S115 audit's
+  // out-of-scope drift note) - now the whole string rides the você imperative
+  assert.ok(pt['disk.selectorphans.title'].startsWith('Selecione '),
+    'pt-BR: disk.selectorphans.title rides the você imperative (the S121 ticket)');
+  // the sweep found the same documented class in the queue-restore family
+  // (the S115 verb precedent: "Coloca um chip" -> "Coloque um chip", pinned
+  // at the S115 block; the house "Remova" precedent rides queue.cycle.fix)
+  assert.ok(pt['queue.restore.requeue.title'].startsWith('Coloque '),
+    'pt-BR: queue.restore.requeue.title rides the você imperative (the S115 verb precedent)');
+  assert.ok(pt['queue.restore.discard.title'].startsWith('Remova '),
+    'pt-BR: queue.restore.discard.title rides the você imperative (the house Remova precedent)');
+  // the es/hi sweeps found NO drift of the class (es rides tú consistently -
+  // the glossary; hi rides the formal imperative register) - the en value of
+  // the fixed family is UNTOUCHED (values only, never keys; the en/zh
+  // anti-regression hashes stand in i18n.test.mjs)
+  assert.ok(en['disk.selectorphans.title'].startsWith('Select every orphaned'),
+    'en: disk.selectorphans.title is untouched');
+  assert.equal(Object.keys(pt).length, 3864, 'pt-BR: the key count is unchanged (value-only pass)');
+  assert.equal(Object.keys(en).length, 3864, 'en: the key count is unchanged');
+});
+
