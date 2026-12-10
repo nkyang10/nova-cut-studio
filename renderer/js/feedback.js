@@ -116,7 +116,7 @@ export function normalizeFeedbackPin(input) {
   if (!isObj(input)) {
     return { pin: null, warnings: ['entry is not an object; dropped'] };
   }
-  const KNOWN = ['time', 'author', 'label', 'text', 'id'];
+  const KNOWN = ['time', 'author', 'label', 'text', 'id', 'status']; // S110-A: 'status' rides additively (N65)
   for (const key of Object.keys(input)) {
     if (!KNOWN.includes(key)) warnings.push(`unknown key "${key}" ignored`);
   }
@@ -141,6 +141,11 @@ export function normalizeFeedbackPin(input) {
       warnings.push('id is not a non-empty string; ignored');
     }
   }
+  // S110-A: the status field rides additively (N62/N65). Only NON-default
+  // statuses get a key (canonical order: status LAST), so a status-less v1
+  // pin keeps its exact shape; junk statuses repair to 'open' + warning.
+  const status = normalizeStatus(input.status, warnings);
+  if (status !== 'open') pin.status = status;
   return { pin, warnings };
 }
 
@@ -316,10 +321,19 @@ export function blurZone(input) {
 // junk; count 0 yields an empty sheet; every junk field repairs with a warning.
 // Cell thumbnails keep the frame aspect ratio; tiny frames grow the sheet so
 // cells never collapse below 1px. Deterministic: same input, same layout.
-export function contactSheetLayout(input) {
+export function contactSheetLayout(input, opts = {}) { // S110-A: additive second parameter
   const warnings = [];
   const src = isObj(input) ? input : {};
   if (!isObj(input)) warnings.push('layout input is not an object; using defaults');
+  // S110-A additive opts (the SECOND parameter - existing single-arg calls are
+  // unaffected): statusChips === true (STRICT true per the S110 spec) enables
+  // the caption mode; any other truthy value is refused with a warning.
+  const o = isObj(opts) ? opts : {};
+  let statusChips = false;
+  if (o.statusChips !== undefined) {
+    if (o.statusChips === true) statusChips = true;
+    else if (o.statusChips !== false) warnings.push(`statusChips ${show(o.statusChips)} is not true; caption mode off`);
+  }
 
   let count = 0;
   if (src.count !== undefined) {
@@ -366,8 +380,19 @@ export function contactSheetLayout(input) {
   let cellW = (frameW - 2 * margin - (cols - 1) * gap) / cols;
   if (cellW < 1) cellW = 1; // tiny frames: keep cells visible, the sheet grows
   const cellH = Math.max(1, (cellW * frameH) / frameW);
+  // S110-A caption band (chip mode only): a ratio of the cell height (floored
+  // at 1px) or an explicit opts.captionHeight override (junk -> default).
+  let captionH = 0;
+  if (statusChips) {
+    captionH = r3(Math.max(SHEET_CAPTION_MIN, cellH * SHEET_CAPTION_RATIO));
+    if (o.captionHeight !== undefined) {
+      const n = toNum(o.captionHeight);
+      if (Number.isFinite(n) && n > 0) captionH = r3(n);
+      else warnings.push(`captionHeight ${show(o.captionHeight)} is invalid; using ${captionH}`);
+    }
+  }
   const width = Math.max(frameW, 2 * margin + cols * cellW + (cols - 1) * gap);
-  const height = 2 * margin + rows * cellH + (rows - 1) * gap;
+  let height = 2 * margin + rows * cellH + (rows - 1) * gap; // S110-A: let (chip mode re-spaces)
   const cells = [];
   for (let i = 0; i < count; i++) {
     const col = i % cols;
@@ -380,6 +405,18 @@ export function contactSheetLayout(input) {
       col,
       row
     });
+  }
+  // S110-A status-chip caption mode: re-space the rows to reserve a caption
+  // band under every cell (the GUI S112 paints the status chip there) and
+  // attach the segment. Legacy path untouched: statusChips off -> the exact
+  // pre-S110 output (the legacy golden test pins it).
+  if (statusChips) {
+    const rowPitch = cellH + captionH + gap;
+    for (const cell of cells) {
+      cell.y = r3(margin + cell.row * rowPitch);
+      cell.caption = { x: cell.x, y: r3(cell.y + cell.h), w: cell.w, h: captionH };
+    }
+    height = 2 * margin + rows * (cellH + captionH) + (rows - 1) * gap;
   }
   return { cells, width: r3(width), height: r3(height), warnings };
 }
@@ -734,6 +771,10 @@ export function buildReviewDocument(comments, opts = {}) {
     const src = isObj(list[i]) ? list[i] : {};
     const input = { time: src.time, author: src.author, label: src.label, text: src.text };
     if (typeof src.id === 'string' && src.id.trim()) input.id = src.id;
+    // S110-A: status rides additively - normalizeFeedbackPin validates it and
+    // only NON-default statuses reach the pin, so status-less comments export
+    // as the exact v1 shape (byte-stable) and junk statuses warn.
+    if (src.status !== undefined) input.status = src.status;
     const { pin, warnings: w } = normalizeFeedbackPin(input);
     for (const msg of w) warnings.push(`comment ${i}: ${msg}`);
     outComments.push(pin);
@@ -761,3 +802,253 @@ export function buildReviewDocument(comments, opts = {}) {
   doc.annotations = annotations;
   return { doc, warnings };
 }
+
+// ============================================================================
+// Sprint 110-A (task-170): Review-Flow Engine - comment status, frame-grid
+// anchoring, walkthrough model, status-chip sheet captions. APPEND-ONLY: the
+// novacut-review v1 contract stands (research signal N65) - every addition is
+// additive, v1 files stay valid, status-less v1 exports serialize
+// byte-identically, and every pre-existing export keeps its exact behavior.
+// Pure ESM, dependency-free: no DOM, no imports; junk repairs with warnings
+// through the same opts.warn channel the accessibility.js/scalemodel.js
+// engines use. Round-half convention, wrap choice and every degrade rule are
+// documented at the function and pinned by tests/feedback.test.mjs.
+// ============================================================================
+
+// ---------- comment status model (N62: resolution states close the loop) ----------
+
+// The resolution states a review comment can carry. 'open' is the documented
+// DEFAULT - the status field rides the pin/comment shape additively, but the
+// key is only present when the status DIFFERS from the default, so status-less
+// v1 shapes stay byte-stable and old readers never see the new key unless a
+// comment was actually resolved/approved. Case-sensitive; trimmed.
+export const COMMENT_STATUSES = Object.freeze(['open', 'resolved', 'approved']);
+
+// Canonical pin/comment key order WITH status: { time, author, label, text,
+// id?, status? } - status is appended LAST so the v1 shape { time, author,
+// label, text, id? } keeps its exact key (and JSON byte) order when no status
+// is set. normalizeStatus is shared by normalizeFeedbackPin and setPinStatus
+// (ONE validation rule across import, export and the GUI write path).
+function normalizeStatus(value, warnings) {
+  if (value === undefined) return 'open'; // missing == the default (v1 shape)
+  if (typeof value !== 'string') {
+    warnings.push('status is not a string; using open');
+    return 'open';
+  }
+  const s = value.trim();
+  if (s === 'open') return 'open';
+  if (s === 'resolved' || s === 'approved') return s;
+  warnings.push(`status ${show(value)} is not a valid status; using open`);
+  return 'open';
+}
+
+// ---------- frame-grid anchoring (N62: the frame index is the anchor) ----------
+
+// The warnings channel (the accessibility.js/scalemodel.js house pattern):
+// collect into the result array AND forward to opts.warn when the caller
+// supplied one. Junk never throws.
+function makeWarns(opts) {
+  const list = [];
+  const cb = isObj(opts) && typeof opts.warn === 'function' ? opts.warn : null;
+  const push = (msg) => { list.push(msg); if (cb) cb(msg); };
+  return { list, push };
+}
+
+// One fps through the house toNum (numeric strings tolerated): valid means
+// finite AND > 0. Junk (0/NaN/missing/negative/non-numeric) yields null +
+// warning - the caller degrades, never throws.
+function gridFps(value, push) {
+  const f = toNum(value);
+  if (!Number.isFinite(f) || f <= 0) {
+    push(`fps ${show(value)} is invalid; frame-grid math degraded`);
+    return null;
+  }
+  return f;
+}
+
+// One time through the house repair (the normalizeFeedbackPin convention):
+// non-finite -> 0 + warning, negative -> clamped to 0 + warning. Frame math
+// does NOT enforce MAX_TIME - that is a pin-storage concern, not a grid one.
+function gridTime(value, push) {
+  const t = toNum(value);
+  if (!Number.isFinite(t)) {
+    push(`time ${show(value)} is not a finite number; using 0`);
+    return 0;
+  }
+  if (t < 0) {
+    push(`negative time ${t} clamped to 0`);
+    return 0;
+  }
+  return t;
+}
+
+// snapToFrame(timeSec, fps, opts={}) -> { time, warnings }.
+// The frame-aligned time: the NEAREST frame-grid point. CONVENTIONS (pinned):
+//   - grid point i occurs at i/fps seconds; the index is Math.round(t * fps)
+//     - round HALF UP (an exact half-frame time rounds up; Math.round's
+//     convention; times are clamped >= 0 first, so half-up is also
+//     away-from-zero);
+//   - result = index / fps, returned UNROUNDED: display rounding would
+//     destroy frame accuracy at fps values like 29.97 (r3 would snap
+//     1/29.97 onto 0.033); consumers that store r3 times round themselves;
+//   - JUNK fps (0/NaN/missing/negative/non-numeric): degrade - the
+//     (time-repaired) INPUT TIME comes back UNSNAPPED + a warning, never a
+//     throw (the opts.warn channel carries the warning when supplied).
+// Idempotent: snapping an already-snapped time is a fixed point.
+export function snapToFrame(timeSec, fps, opts = {}) {
+  const { list: warnings, push } = makeWarns(opts);
+  const t = gridTime(timeSec, push);
+  const f = gridFps(fps, push);
+  if (f === null) return { time: t, warnings }; // degrade: raw (repaired) input
+  return { time: Math.round(t * f) / f, warnings };
+}
+
+// frameIndexOf(timeSec, fps, opts={}) -> { index, warnings }.
+// The index of the NEAREST frame-grid point - the SAME round-half-up
+// convention as snapToFrame, so the pair stays consistent:
+// snapToFrame(t).time === frameIndexOf(t).index / fps. Always an integer.
+// Junk fps degrades to 0 + warning (0 is the house junk-repair floor; a GUI
+// shows the raw time instead of a fake grid position). Junk times repair.
+export function frameIndexOf(timeSec, fps, opts = {}) {
+  const { list: warnings, push } = makeWarns(opts);
+  const t = gridTime(timeSec, push);
+  const f = gridFps(fps, push);
+  if (f === null) return { index: 0, warnings };
+  return { index: Math.round(t * f), warnings };
+}
+
+// framesBetween(aSec, bSec, fps, opts={}) -> { frames, warnings }.
+// The grid distance between two times: |frameIndexOf(b) - frameIndexOf(a)| -
+// consistent with frameIndexOf by construction (NOT round(|b-a| * fps), which
+// can differ for sub-frame offsets). Symmetric: framesBetween(a, b) ===
+// framesBetween(b, a). Junk fps degrades to 0 + warning; junk times repair.
+export function framesBetween(aSec, bSec, fps, opts = {}) {
+  const { list: warnings, push } = makeWarns(opts);
+  const a = gridTime(aSec, push);
+  const b = gridTime(bSec, push);
+  const f = gridFps(fps, push);
+  if (f === null) return { frames: 0, warnings };
+  return { frames: Math.abs(Math.round(b * f) - Math.round(a * f)), warnings };
+}
+
+// ---------- walkthrough model (pure; N62: walk a piece in order) ----------
+
+// walkthroughOrder(pins) -> string[] of pin ids: time-sorted and STABLE.
+// The list is the whole result (no warnings channel by design - junk is
+// skipped, never fatal):
+//   - entries that are not objects, or carry no non-empty string id, are
+//     SKIPPED: a walkthrough step is referenced by id, and an id-less pin
+//     cannot be walked to;
+//   - sort: time ascending; ties keep INPUT order (stable - an explicit index
+//     tie-break makes it deterministic on any engine); junk times count as 0;
+//   - duplicate ids: the first in sort order wins (later ones dropped - a
+//     walkthrough step is unique).
+export function walkthroughOrder(pins) {
+  const list = Array.isArray(pins) ? pins : [];
+  const rows = [];
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    if (!isObj(p)) continue;
+    const id = typeof p.id === 'string' ? p.id.trim() : '';
+    if (!id) continue;
+    const t = toNum(p.time);
+    rows.push({ id, time: Number.isFinite(t) ? t : 0, idx: i });
+  }
+  rows.sort((a, b) => (a.time - b.time) || (a.idx - b.idx));
+  const seen = new Set();
+  const order = [];
+  for (const r of rows) {
+    if (seen.has(r.id)) continue;
+    seen.add(r.id);
+    order.push(r.id);
+  }
+  return order;
+}
+
+// nextPin/prevPin(order, currentId) -> { id, index }.
+// WRAP (cyclic) is the documented choice (pinned in tests): stepping past the
+// last pin lands on the first and stepping before the first lands on the last
+// - a review pass is a loop, and a clamp would stall repeat clicks at the
+// ends. Degradation is total, never throws:
+//   - non-array or empty order -> { id: null, index: -1 };
+//   - currentId not in the order (or not a string) -> { id: null, index: -1 }:
+//     the GUI decides whether to restart the walk; the engine never guesses.
+export function nextPin(order, currentId) {
+  const list = Array.isArray(order) ? order : [];
+  if (!list.length) return { id: null, index: -1 };
+  const idx = typeof currentId === 'string' ? list.indexOf(currentId) : -1;
+  if (idx < 0) return { id: null, index: -1 };
+  const next = (idx + 1) % list.length;
+  return { id: list[next], index: next };
+}
+
+export function prevPin(order, currentId) {
+  const list = Array.isArray(order) ? order : [];
+  if (!list.length) return { id: null, index: -1 };
+  const idx = typeof currentId === 'string' ? list.indexOf(currentId) : -1;
+  if (idx < 0) return { id: null, index: -1 };
+  const prev = (idx - 1 + list.length) % list.length;
+  return { id: list[prev], index: prev };
+}
+
+// setPinStatus(pins, id, status) -> { pins, warnings }. PURE: returns a NEW
+// list - a shallow copy (the input array is never handed back, never mutated;
+// untouched pins are shared references, the edited pin is a fresh object):
+//   - the pin is matched by id (trimmed, house convention); an unknown id
+//     yields the content-unchanged list + a warning;
+//   - status rides the SAME normalizeStatus rule as normalizeFeedbackPin:
+//     'resolved'/'approved' set pin.status; 'open' (or junk status, warned)
+//     REMOVES the key - the canonical lean shape, since 'open' is the
+//     documented default and rides no key;
+//   - the list shape is the caller's (stored comments ride annotations and
+//     whatever else the store keeps): the engine only adds/replaces/removes
+//     the status field - nothing else is touched, re-normalized or re-sorted.
+export function setPinStatus(pins, id, status) {
+  const warnings = [];
+  if (!Array.isArray(pins)) {
+    warnings.push('pins list is not an array; returning no pins');
+    return { pins: [], warnings };
+  }
+  const s = normalizeStatus(status, warnings);
+  const want = typeof id === 'string' ? id.trim() : '';
+  const idx = pins.findIndex((p) => isObj(p) && typeof p.id === 'string' && p.id.trim() === want);
+  if (idx < 0 || !want) {
+    warnings.push(`pin ${show(id)} not found; list unchanged`);
+    return { pins: pins.slice(), warnings };
+  }
+  const out = pins.slice();
+  const next = { ...out[idx] };
+  if (s === 'open') delete next.status; // the default rides no key
+  else next.status = s;
+  out[idx] = next;
+  return { pins: out, warnings };
+}
+
+// reviewSummary(pins) -> { total, open, resolved, approved, progressPct }.
+// The S112 progress-pill data. total is the list length (non-array -> 0 and
+// every count 0). Every entry counts: a valid status lands in its bucket;
+// 'open'/missing/junk-status/junk-entry all land in `open` (the conservative
+// unresolved bucket - the summary never warns; repair-with-warning lives in
+// the normalize path). progressPct = round((resolved + approved) / total *
+// 100) to an INTEGER; 0 pins -> 0 (never NaN).
+export function reviewSummary(pins) {
+  const list = Array.isArray(pins) ? pins : [];
+  let open = 0;
+  let resolved = 0;
+  let approved = 0;
+  for (const p of list) {
+    const s = isObj(p) && typeof p.status === 'string' ? p.status.trim() : '';
+    if (s === 'resolved') resolved++;
+    else if (s === 'approved') approved++;
+    else open++;
+  }
+  const total = list.length;
+  const progressPct = total ? Math.round(((resolved + approved) / total) * 100) : 0;
+  return { total, open, resolved, approved, progressPct };
+}
+
+// ---------- contact-sheet caption constants (S110-A status-chip mode) ----------
+// The caption band under each cell in statusChips mode: SHEET_CAPTION_RATIO of
+// the cell height (floored at SHEET_CAPTION_MIN px, the tiny-frame floor).
+const SHEET_CAPTION_RATIO = 0.15;
+const SHEET_CAPTION_MIN = 1;
