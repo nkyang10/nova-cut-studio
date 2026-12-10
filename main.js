@@ -3046,6 +3046,64 @@ handle('archive:extract', async (_e, payload) => {
   return { destDir, report };
 });
 
+// CONTRACT (documented): delete ONE bundle from the userData/archives home -
+// the S114 deferral, closed by S122 (ROADMAP-S117-124 §2 Sprint 122).
+// Input { bundlePath }:
+//  - bundlePath: ABSOLUTE. CONFINEMENT (the M-22 isInsideDir rule, tightened
+//    to the flat-listing stance): the resolved path must sit DIRECTLY inside
+//    userData/archives - the bundle home archive:list enumerates. The
+//    dirname check rejects nesting (the extracted/ subtree, any other
+//    directory); the isInsideDir rule rejects traversal ('..' collapses in
+//    path.resolve BEFORE the check, so a traversing input can never resolve
+//    inside and sneak past). The type check is lstat (never stat): a
+//    symlinked entry is REJECTED, never followed - only real files directly
+//    inside the home are deletable. (Defense in depth: the rename below
+//    moves the directory ENTRY itself, so even a followed symlink could only
+//    ever remove the link - the handler never reaches that.)
+// Mechanics (the S8-A atomic pattern mirrored for removal - rename-to-tmp-
+// then-remove + the remove-then-verify leg): the bundle is renamed to a
+// unique temp name under userData/temp FIRST (atomic disappearance from the
+// bundle home - the user-visible removal is done at that moment; the same
+// .part + rename discipline the create's finalize rides), then the temp file
+// is unlinked best-effort (the create staging-cleanup stance: a leftover
+// temp file is never user-visible data). Both roots live under userData -
+// same volume by construction, so no EXDEV fallback is needed (the create's
+// cross-volume path exists because outPath is caller-chosen; this handler's
+// temp name is main-chosen). A rename failure (locked file, vanished entry)
+// throws BEFORE anything user-visible changes - the honest failure path.
+// Result: { name } - the deleted bundle's file name (the GUI toast).
+// THROWS on failure (house error shape).
+handle('archive:delete', async (_e, payload) => {
+  const p = payload && typeof payload === 'object' ? payload : {};
+  const bundlePath = typeof p.bundlePath === 'string' ? p.bundlePath.trim() : '';
+  if (!bundlePath || !path.isAbsolute(bundlePath)) {
+    throw new Error('archive:delete requires an absolute bundle path');
+  }
+  const { tempRoot, archivesDir } = archiveRoots();
+  const resolved = path.resolve(bundlePath);
+  if (!isInsideDir(archivesDir, resolved)) {
+    throw new Error(`archive:delete: bundle escapes the archives home (${archivesDir.slice(0, 200)})`);
+  }
+  if (path.dirname(resolved) !== archivesDir) {
+    throw new Error(`archive:delete: bundle must sit directly in the archives home (${archivesDir.slice(0, 200)})`);
+  }
+  let lst;
+  try { lst = fs.lstatSync(resolved); } catch (e) { /* missing below */ }
+  if (!lst || !lst.isFile()) {
+    throw new Error(`archive:delete: bundle file does not exist: ${bundlePath.slice(0, 200)}`);
+  }
+  const name = path.basename(resolved);
+  fs.mkdirSync(tempRoot, { recursive: true });
+  const tmpPath = path.join(tempRoot, `archive-del-${crypto.randomBytes(4).toString('hex')}.zip`);
+  fs.renameSync(resolved, tmpPath); // atomic disappearance from the bundle home
+  try { fs.unlinkSync(tmpPath); } catch (e) { /* best effort: never user-visible data */ }
+  // remove-then-verify (the second leg): the original entry is gone.
+  if (fs.existsSync(resolved)) {
+    throw new Error(`archive:delete: the bundle could not be removed: ${name.slice(0, 200)}`);
+  }
+  return { name };
+});
+
 if (!cliMode) {
   // Sprint 20A (task-46): process-level crash capture. Both handlers only LOG
   // (opt-in toggle, default OFF - captureCrash no-ops while it is off) and

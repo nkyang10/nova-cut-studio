@@ -13193,9 +13193,15 @@ test('S114-B: the surface exists + the placement rides the media-org trio + the 
   // the list renders the BARE array (no wrapper assumptions)
   assert.match(appJs, /const rows = await window\.api\.archiveList\(\);/);
   assert.match(appJs, /archiveLastRows = Array\.isArray\(rows\) \? rows : \[\];/);
-  // DELETE IS DEFERRED (documented): no fake delete path rides the section
-  assert.ok(!/archiveDelete|deleteArchive/.test(appJs), 'no fake delete path (the deferral is documented, not faked)');
-  assert.match(appJs, /DELETE IS DEFERRED \(documented\)/, 'the delete deferral is documented');
+  // S122-B pin refresh (the authorized refresh protocol, the S119-B/S120-B
+  // count-refresh precedent): the S114 delete deferral is CLOSED by Sprint
+  // 122 (ROADMAP-S117-124 §2) - the pin UPGRADES from "no fake delete path"
+  // (the deferral state) to the REAL delete shape lock (the row button +
+  // the runtime in-app confirm + the main-side IPC; the full delete pins
+  // ride the S122 append block below).
+  assert.match(appJs, /del\.textContent = t\('archive\.delete'\);/, 'the row delete button rides the catalog label');
+  assert.match(appJs, /openArchiveDeleteConfirm\(r\.name\)/, 'the row button opens the in-app confirm (never native)');
+  assert.match(appJs, /await window\.api\.archiveDelete\(\{ bundlePath: row\.path \}\);/, 'the delete rides the throw-channel IPC');
 });
 
 test('S114-B: the preview rides planArchiveBundle over the disk-report rows (no duplicated engine math)', () => {
@@ -13493,7 +13499,10 @@ test('S115: the phase-14 es/pt-BR/hi families ride the S102 glossary discipline 
   // tests/i18n.test.mjs + tests/localedata.test.mjs do). S120-B count
   // refresh: 3823 -> 3864 (the documented 41-key onboarding family - the
   // same authorized protocol; the S120-B tour folds also moved VALUES only).
-  assert.equal(I18N.coverageReport().total, 3864, 'the catalog stands at 3864 keys (the S120-B pass moved VALUES only on the tour folds; S120-B appended the documented 41-key family)');
+  // S122-B count refresh: 3864 -> 3874 (the documented 10-key archive-delete
+  // family - the same authorized protocol; the S122 round moved the catalog
+  // by APPENDING the family, never by editing the S115-era values).
+  assert.equal(I18N.coverageReport().total, 3874, 'the catalog stands at 3874 keys (S122-B appended the documented 10-key archive-delete family)');
 });
 
 test('S115: contrast - the phase-14 chip/pill inks hold WCAG AA on their real grounds (recomputed from the shipped CSS)', () => {
@@ -13724,15 +13733,20 @@ test('S119-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
   // authorized append moved the catalog end): the S120-B 41-key family
   // appended AFTER this family, so the family-equality stance survives as
   // the CONTIGUITY pin (the gallery family rides directly above the
-  // appended S120-B family, in canonical order, all five locales) + the
+  // appended family, in canonical order, all five locales) + the
   // cross-locale tail-order equality (the S112-B/S114-B form). The 67-key
-  // total + values + placeholder pins above are untouched.
+  // total + values + placeholder pins above are untouched. S122-B
+  // re-baseline (the SAME documented protocol): the S122-B 10-key
+  // archive-delete family appended AFTER the S120-B family moved the
+  // gallery window from [-108, -41) to [-118, -51) - the CONTIGUITY
+  // stance + the cross-locale tail-order equality survive; the 67-key
+  // total + values + placeholder pins are untouched.
   const enAll = Object.keys(en);
-  assert.deepEqual(enAll.slice(-108, -41), keys, 'the gallery family rides contiguously above the appended S120-B family (the S120-B re-baseline)');
+  assert.deepEqual(enAll.slice(-118, -51), keys, 'the gallery family rides contiguously above the appended S120-B + S122-B families (the S122-B re-baseline)');
   const enTail = enAll.slice(-67);
   for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
     const locAll = Object.keys(I18N.CATALOGS[loc]);
-    assert.deepEqual(locAll.slice(-108, -41), keys, `${loc}: the gallery family rides contiguously above the S120-B family`);
+    assert.deepEqual(locAll.slice(-118, -51), keys, `${loc}: the gallery family rides contiguously above the S120-B + S122-B families`);
     assert.deepEqual(locAll.slice(-67), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
@@ -14002,11 +14016,21 @@ test('S120-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
     assert.deepEqual(missing, [], `S120-B keys missing from ${loc}`);
   }
   // identical key order: the appended family rides the END of every catalog
-  // in one order (the S102 contract)
-  const enTail = Object.keys(en).slice(-41);
-  assert.deepEqual(enTail, keys, 'the family rides the catalog end in the canonical order');
+  // in one order (the S102 contract). S122-B re-baseline (the SAME
+  // documented protocol the S119-B pin rides): the S122-B 10-key
+  // archive-delete family appended AFTER this family moved the catalog end,
+  // so the family-equality stance survives as the CONTIGUITY pin (the
+  // family rides directly above the appended S122-B family, in canonical
+  // order, all five locales: window [-51, -10)) + the cross-locale
+  // tail-order equality (the S112-B/S114-B form). The 41-key total +
+  // values + placeholder pins are untouched.
+  const enAll = Object.keys(en);
+  assert.deepEqual(enAll.slice(-51, -10), keys, 'the family rides contiguously above the appended S122-B family (the S122-B re-baseline)');
+  const enTail = enAll.slice(-51);
   for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
-    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-41), enTail, `${loc}: the appended family rides the same order`);
+    const locAll = Object.keys(I18N.CATALOGS[loc]);
+    assert.deepEqual(locAll.slice(-51, -10), keys, `${loc}: the family rides contiguously above the S122-B family`);
+    assert.deepEqual(locAll.slice(-51), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
@@ -14209,7 +14233,244 @@ test('S121: the pt-BR tu-form drift fixes are value-level (the S115 round-11 pre
   // anti-regression hashes stand in i18n.test.mjs)
   assert.ok(en['disk.selectorphans.title'].startsWith('Select every orphaned'),
     'en: disk.selectorphans.title is untouched');
-  assert.equal(Object.keys(pt).length, 3864, 'pt-BR: the key count is unchanged (value-only pass)');
-  assert.equal(Object.keys(en).length, 3864, 'en: the key count is unchanged');
+  // S122-B count refresh: the S121 pass ITSELF was value-only (the counts
+  // stood at 3864 then); S122-B appended the documented 10-key archive-delete
+  // family AFTER it (3864 -> 3874 - the same authorized count-refresh
+  // protocol tests/i18n.test.mjs + tests/localedata.test.mjs carry). The
+  // S121 value fixes stand untouched.
+  assert.equal(Object.keys(pt).length, 3874, 'pt-BR: the key count (the S121 pass was value-only; S122-B appended the 10-key family)');
+  assert.equal(Object.keys(en).length, 3874, 'en: the key count (S122-B appended the documented family)');
+});
+
+// =====================================================================
+// Sprint 122 (task-183) - Stability Hardening II: the five residual canvas
+// inks (the S115 ledger, measured - the marker chip + the clip badges ride
+// hue-locked LIGHTNESS-ONLY variants via the documented S46/S115 rulerText
+// house-pair method, the S43/S45/S46 recompute pattern; kfDim/sceneTick
+// clear the 1.4.11 >= 3:1 non-text tier the same way; the marker flag is
+// the S8 brand sky - the documented measured decision the roadmap
+// sanctions) + the ARCHIVE DELETE handler (the S114 deferral, closed:
+// main-side userData/archives confinement + the atomic rename-to-tmp-
+// then-remove + the preload shape + the runtime in-app confirm behind the
+// row button, the S47/S87-B house-modal precedent - never native + the
+// S121 async-family focus bracket) + the 10-key archive-delete i18n
+// family x5. Pure tail appends, every test two-arg (the four-arg VACUOUS
+// trap). The golden pins moved ONLY under the documented refresh protocols
+// (the S114-B delete-deferral pin -> the real-shape lock; the 3864 -> 3874
+// count literals - the S119-B/S120-B precedent); every older pin re-runs.
+// =====================================================================
+
+test('S122: the five residual canvas inks hold their class thresholds on their real grounds (the S43/S45/S46 recompute pattern)', () => {
+  // the palette literal the paints consume (the S115 pin's extraction pattern)
+  const cm = /const COLORS = \{([\s\S]*?)\n\};/.exec(timelineJs);
+  assert.ok(cm, 'timeline.js must define the COLORS palette');
+  const str = (key) => {
+    const r = new RegExp('(?:^|[\\s{])' + key + ":\\s*'([^']+)'").exec(cm[1]);
+    assert.ok(r, `COLORS.${key} must be defined`);
+    return r[1];
+  };
+  const stopsOf = (key) => {
+    const r = new RegExp(key + ":\\s*\\['([^']+)',\\s*'([^']+)'\\]").exec(cm[1]);
+    assert.ok(r, `COLORS.${key} must be a two-stop array`);
+    return [r[1], r[2]];
+  };
+  const lum = (r, g, b) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const ratio = (fg, bg) => {
+    const a = Math.max(lum(...fg), lum(...bg)), b = Math.min(lum(...fg), lum(...bg));
+    return (a + 0.05) / (b + 0.05);
+  };
+  const hex = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const rgba = (s) => {
+    const m = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([\d.]+)\s*)?\)/.exec(s);
+    assert.ok(m, `COLORS value must be a color string: ${s}`);
+    return { rgb: [+m[1], +m[2], +m[3]], a: m[4] == null ? 1 : +m[4] };
+  };
+  // source-over composite (the canvas math; UNROUNDED - the float canvas
+  // composites in float precision, so the unrounded worst case covers both)
+  const over = (ink, bg) => [
+    ink.rgb[0] * ink.a + bg[0] * (1 - ink.a),
+    ink.rgb[1] * ink.a + bg[1] * (1 - ink.a),
+    ink.rgb[2] * ink.a + bg[2] * (1 - ink.a)
+  ];
+  // the S46/S51 hue-lock tolerance: +/-3deg (the shipped pins' own idiom)
+  const hueOf = ([r, g, b]) => {
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    if (!d) return 0;
+    let h;
+    if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+    else if (max === g) h = (b - r) / d + 2;
+    else h = (r - g) / d + 4;
+    return h * 60;
+  };
+  // THE REAL GROUNDS (the paint sites): the chip ground = rgba(111,179,242,.16)
+  // over the white ruler band; the clip badge rides every clip-gradient stop
+  // (+ the pastel-wash composites over thumbs); the kf diamonds sit at the
+  // clip top over the lane family; the scene tick rides the white ruler band
+  // + the in-clip stops; the wash only LIGHTENS a ground, which can only help
+  // a dark ink (raw stops bind - included for completeness).
+  const WHITE = hex(str('rulerBg'));
+  const CHIP_GROUND = over({ rgb: [111, 179, 242], a: 0.16 }, WHITE);
+  const WASH_TOP = { rgb: [255, 255, 255], a: 0.22 }, WASH_BOTTOM = { rgb: [255, 255, 255], a: 0.06 };
+  const clipStops = ['clipVideo', 'clipAudio', 'clipImage'].map(stopsOf);
+  const rawStops = clipStops.flat().map(hex);
+  const topStops = clipStops.map((s) => hex(s[0]));
+  const washStops = clipStops.map((s) => [over(WASH_TOP, hex(s[0])), over(WASH_BOTTOM, hex(s[1]))]).flat();
+  const LANE = hex(str('lane')), LANE_ALT = hex(str('laneAlt'));
+  // 1. the marker label chip ink: the paint-site literal (text tier >= 4.5)
+  const chipInkM = /ctx\.fillStyle = '(#[0-9A-Fa-f]{6})';\s*\n\s*ctx\.fillText\(marker\.label/.exec(timelineJs);
+  assert.ok(chipInkM, 'the marker label chip ink must be a paint-site literal');
+  const chipInk = hex(chipInkM[1]);
+  const rChip = ratio(chipInk, CHIP_GROUND);
+  assert.ok(rChip >= 4.5, `the marker chip ink ${chipInkM[1]} vs the chip ground = ${rChip.toFixed(2)} < 4.5 (WCAG AA text)`);
+  assert.ok(Math.abs(hueOf(chipInk) - hueOf(hex('#3E7BB8'))) <= 3, `the chip ink hue drifted ${hueOf(chipInk).toFixed(1)}deg - S122 adjusted LIGHTNESS only (was 210.0)`);
+  // 2. the clip badge ink: text tier >= 4.5 on EVERY clip ground; the ALPHA
+  //    stays .72 exactly (the S115 deferral's concern: an alpha change shifts
+  //    the badge's visual weight - the weight rides, only the lightness moves)
+  const clipSub = rgba(str('clipSub'));
+  assert.equal(clipSub.a, 0.72, 'the clip badge alpha must stay .72 (the S115 visual-weight stance)');
+  const rBadge = Math.min(...[...rawStops, ...washStops].map((gd) => ratio(over(clipSub, gd), gd)));
+  assert.ok(rBadge >= 4.5, `the clip badge ink vs every clip ground = ${rBadge.toFixed(2)} < 4.5 (WCAG AA text)`);
+  assert.ok(Math.abs(hueOf(clipSub.rgb) - hueOf([74, 59, 82])) <= 3, `the clipSub hue drifted ${hueOf(clipSub.rgb).toFixed(1)}deg - S122 adjusted LIGHTNESS only (was 279.1)`);
+  // 3. kfDim: the 1.4.11 non-text tier >= 3.0 on the lane family + the clip
+  //    tops (raw + wash); the ALPHA stays .5 exactly; ONE derived base with
+  //    clipSub (the same darkened family, two alphas)
+  const kfDim = rgba(str('kfDim'));
+  assert.equal(kfDim.a, 0.5, 'the kfDim alpha must stay .5');
+  const rKf = Math.min(...[LANE, LANE_ALT, ...topStops, ...washStops.filter((_, i) => i % 2 === 0)].map((gd) => ratio(over(kfDim, gd), gd)));
+  assert.ok(rKf >= 3.0, `kfDim vs its real grounds = ${rKf.toFixed(2)} < 3.0 (WCAG 1.4.11 non-text)`);
+  assert.ok(Math.abs(hueOf(kfDim.rgb) - hueOf([74, 59, 82])) <= 3, `the kfDim hue drifted ${hueOf(kfDim.rgb).toFixed(1)}deg - S122 adjusted LIGHTNESS only (was 279.1)`);
+  // 4. sceneTick: >= 3.0 on the white ruler band + every clip stop (raw +
+  //    wash); the ALPHA stays .6 exactly (the S45 beat-tick precedent: the
+  //    same violet family darkened for AA)
+  const sceneTick = rgba(str('sceneTick'));
+  assert.equal(sceneTick.a, 0.6, 'the sceneTick alpha must stay .6');
+  const rTick = Math.min(...[WHITE, ...rawStops, ...washStops].map((gd) => ratio(over(sceneTick, gd), gd)));
+  assert.ok(rTick >= 3.0, `sceneTick vs its real grounds = ${rTick.toFixed(2)} < 3.0 (WCAG 1.4.11 non-text)`);
+  assert.ok(Math.abs(hueOf(sceneTick.rgb) - hueOf([142, 102, 214])) <= 3, `the sceneTick hue drifted ${hueOf(sceneTick.rgb).toFixed(1)}deg - S122 adjusted LIGHTNESS only (was 261.4)`);
+  // 5. the marker flag: the DOCUMENTED BRAND DECISION - the S8 brand sky
+  //    stays (the roadmap sanctions the design call); the measured decision
+  //    rides the code comment at the paint site.
+  assert.equal(str('marker').toLowerCase(), '#6fb3f2', 'the marker flag keeps the S8 brand sky (the documented measured decision)');
+  // the disposition comments ride the paint sites (the S122 table)
+  assert.equal((timelineJs.match(/S122 \(ink sprint/g) || []).length, 5, 'the five S122 disposition comments ride the paint sites (clipSub/sceneTick/marker/kfDim in COLORS + the chip literal)');
+  // the old residual values are gone from the CODE (the disposition comments
+  // document the old values on purpose - full-line comments strip out, the
+  // S114-B census pattern) + the S45 pins' inks are untouched
+  const tlyCode = timelineJs.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  assert.ok(!/rgba\(74,59,82,\.72\)|rgba\(74,59,82,\.5\)|rgba\(142,102,214,\.6\)|#3E7BB8/.test(tlyCode), 'the five old residual ink values are gone from the code');
+  assert.equal(str('beat').toLowerCase(), '#3107a3', 'the S45 beat ink is untouched (the S45 ratio pins stand)');
+});
+
+test('S122: the archive:delete handler carries the documented confinement + atomic-remove contract (main.js + preload.js)', () => {
+  // the channel exists
+  assert.ok(main.includes("handle('archive:delete'"), 'main.js must handle archive:delete');
+  // confinement (path-traversal-proof): the absolute gate + the isInsideDir
+  // archives-home rule + the DIRECT-IN dirname rule (the flat-listing stance)
+  // + the lstat type check (a symlinked entry is rejected, never followed)
+  assert.ok(main.includes('archive:delete requires an absolute bundle path'), 'the absolute-path gate');
+  assert.ok(main.includes('archive:delete: bundle escapes the archives home'), 'the archives-home confinement (isInsideDir)');
+  assert.ok(main.includes('archive:delete: bundle must sit directly in the archives home'), 'the direct-in (flat-listing) confinement');
+  assert.ok(main.includes('archive:delete: bundle file does not exist'), 'the missing-file error shape (the extract mirror)');
+  assert.ok(main.includes('fs.lstatSync(resolved)'), 'the type check is lstat (a symlink is rejected, never followed)');
+  // the atomic-remove pattern (the S8-A rename discipline mirrored): rename
+  // out of the bundle home FIRST (atomic disappearance), unlink the temp
+  // best-effort, then the remove-then-verify leg
+  assert.ok(main.includes("archive-del-${crypto.randomBytes(4).toString('hex')}.zip"), 'the temp name rides the house crypto-random shape (the extract copyName precedent)');
+  assert.ok(main.includes('fs.renameSync(resolved, tmpPath)'), 'the atomic rename out of the bundle home');
+  assert.ok(main.includes('fs.unlinkSync(tmpPath)'), 'the best-effort temp removal (the create staging-cleanup stance)');
+  assert.ok(main.includes('if (fs.existsSync(resolved))'), 'the remove-then-verify leg');
+  assert.ok(main.includes('return { name };'), 'the result shape (the GUI toast rides the name)');
+  // the preload shape mirrors the family (the archiveCreate/List/Extract twins)
+  assert.ok(preload.includes("archiveDelete: (payload) => ipcRenderer.invoke('archive:delete', payload),"), 'preload must expose archiveDelete (the family shape)');
+  // the throw convention is documented in the handler's CONTRACT comment
+  assert.ok(main.includes('THROWS on failure (house error shape)'), 'the house throw convention rides the CONTRACT comment');
+});
+
+test('S122: the archive GUI delete rides the runtime in-app confirm + the S121 focus bracket (the S114 deferral closed)', () => {
+  // the row button: the restore button's twin geometry + the S121 focus key
+  assert.match(appJs, /del\.setAttribute\('data-fb', 'arc-del\|' \+ r\.name\);/, 'the delete button carries the S121 shared focus key');
+  assert.match(appJs, /del\.title = t\('archive\.delete\.title', \{ name: r\.name \}\);/, 'the button title rides the family');
+  // the confirm dialog: the runtime-built house modal (the S47/S87-B skeleton)
+  // - NO static markup (the runtime-dialog precedent)
+  assert.match(appJs, /root\.id = 'archive-delete-confirm-modal';/, 'the confirm root is runtime-built');
+  assert.ok(!/id="archive-delete-confirm-modal"/.test(html), 'the confirm modal needs NO index.html markup (the runtime-dialog precedent)');
+  assert.match(appJs, /buildArchiveDeleteConfirmDialog\(\); \/\/ BEFORE wireModalFocus\(\) in boot\(\) - S19-B adoption/, 'S19-B adoption (the boot-time builder)');
+  assert.match(appJs, /cancelBtn\.setAttribute\('data-autofocus', ''\); \/\/ safe default: cancel takes focus/, 'the cancel button takes the safe-default focus');
+  assert.match(appJs, /if \(e\.key === 'Escape'\) \{ e\.preventDefault\(\); e\.stopPropagation\(\); closeArchiveDeleteConfirm\(\); \}/, 'Esc closes THIS dialog only (the sweep never sees it)');
+  assert.match(appJs, /okBtn\.className = 'tbtn accent big';/, 'the ok button rides the S47/S87-B destructive-confirm shape');
+  // the boot adjacency pin stands untouched (wireMemTrimConfirm/wireMemHygiene/
+  // wireModalFocus consecutive - the S87-B pin) + the new builder is wired
+  assert.match(appJs, /wireMemTrimConfirm\(\);\r?\n\s*wireMemHygiene\(\);\r?\n\s*wireModalFocus\(\);/, 'the S87-B adjacency pin stands');
+  assert.match(appJs, /wireArchiveDeleteConfirm\(\);/, 'the archive-delete confirm is wired in boot (S19-B adoption)');
+  // the apply path: the capture BEFORE the write + the throw-channel IPC +
+  // the list re-render + the S121 async-family hand-back (the tpDeleteRow
+  // bracket precedent)
+  assert.match(appJs, /const cap = fbCapture\(\$\('ab-list'\), 'arc-del\|' \+ name\);/, 'the capture rides the S121 shared helper (before the write)');
+  assert.match(appJs, /await window\.api\.archiveDelete\(\{ bundlePath: row\.path \}\);/, 'the delete rides the throw-channel IPC');
+  assert.match(appJs, /await refreshArchiveList\(\); \/\/ the removed bundle leaves the list \(re-fetch\)/, 'the list re-renders after the removal');
+  assert.match(appJs, /fbHandback\(\$\('ab-list'\), cap\);/, 'the hand-back lands after the re-render (the S121 async bracket)');
+  // the failure path carries the message honestly (the throw-channel shape)
+  assert.match(appJs, /toast\(t\('archive\.delete\.failed', \{ message \}\), 'bad', 6000\);/, 'the failure toast names the surface + carries the message');
+  // no native dialogs anywhere in the section (the S47/S48 lesson; the
+  // S121 census bands - confirm/prompt/alert all zero)
+  const s114Start = appJs.indexOf('// ---------- Sprint 114B (task-174)');
+  const s112Start = appJs.indexOf(s112Marker);
+  assert.ok(s114Start > 0 && s112Start > s114Start, 'the S114B section exists and rides above the S112B section');
+  const stripComments = (s) => s.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const secCode = stripComments(appJs.slice(s114Start, s112Start));
+  assert.equal((secCode.match(/[^.\w]confirm\(/g) || []).length, 0, 'the section carries no confirm() call (the delete rides the in-app modal)');
+  assert.equal((secCode.match(/[^.\w]prompt\(/g) || []).length, 0, 'the section carries no prompt() call');
+  assert.equal((secCode.match(/[^.\w]alert\(/g) || []).length, 0, 'the section carries no alert() call');
+});
+
+test('S122: the archive-delete i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
+  const en = I18N.CATALOGS.en;
+  const zh = I18N.CATALOGS['zh-CN'];
+  const keys = [
+    'archive.delete', 'archive.delete.title', 'archive.delete.close.aria', 'archive.delete.close.title',
+    'archive.delete.confirm.title', 'archive.delete.confirm.body', 'archive.delete.confirm.ok',
+    'archive.delete.confirm.cancel', 'archive.delete.done', 'archive.delete.failed'
+  ];
+  assert.equal(keys.length, 10, 'the S122-B family stands at exactly 10 keys');
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    const missing = keys.filter(k => typeof cat[k] !== 'string' || cat[k] === '');
+    assert.deepEqual(missing, [], `S122-B keys missing from ${loc}`);
+  }
+  // identical key order: the appended family rides the END of every catalog
+  // in one order (the S102 contract)
+  const enTail = Object.keys(en).slice(-10);
+  assert.deepEqual(enTail, keys, 'the S122-B family rides at the end of the en catalog');
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-10), enTail, `${loc}: the appended family rides the same order`);
+  }
+  // the placeholder sets ride en exactly (the S102 discipline)
+  const re = /\{(\w+)\}/g;
+  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+    const bad = [];
+    for (const k of keys) {
+      const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      const b = [...String(I18N.CATALOGS[loc][k]).matchAll(re)].map(m => m[1]).sort().join(',');
+      if (a !== b) bad.push(`${k}: en{${a}} != ${loc}{${b}}`);
+    }
+    assert.deepEqual(bad, [], `S122-B placeholder drift (${loc})`);
+  }
+  // the zh house stance: no ASCII straight quotes, no curly quotes, no
+  // sprint tokens (the S114-B scan pattern - en rides the token check too)
+  const tokenRe = /\bS\d{1,2}[A-C]?\b/;
+  const offenders = [];
+  for (const k of keys) {
+    if (/["“”]/.test(zh[k])) offenders.push('zh:' + k);
+    if (tokenRe.test(zh[k])) offenders.push('zh-token:' + k);
+    if (tokenRe.test(en[k])) offenders.push('en-token:' + k);
+  }
+  assert.deepEqual(offenders, [], 'S122-B zh/en strings must carry no straight/curly quotes / sprint tokens');
+  // the coverage bar stands with the new family (3864 -> 3874)
+  const rep = I18N.coverageReport();
+  assert.equal(rep.total, 3874, `the catalog stands at ${rep.total} keys (the S122-B family included)`);
+  assert.equal(rep.pct, 100);
 });
 

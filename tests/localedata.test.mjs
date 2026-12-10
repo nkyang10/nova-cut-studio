@@ -472,9 +472,14 @@ test('validateCatalogShape: the REAL en/zh-CN catalogs validate at 100% (roadmap
   // content expansion: the 41-key onboarding family appended to ALL FIVE
   // catalogs in one identical key order - 3823 -> 3864 (the same refresh
   // tests/i18n.test.mjs carries; coverage stays 100% x5, validated there).
+  // S122-B (task-183) documented content expansion: the 10-key archive-delete
+  // family (the S114 deferral, closed: button label/title + close pair +
+  // confirm head/body/ok/cancel + done/failed toasts) appended to ALL FIVE
+  // catalogs in one identical key order - 3864 -> 3874 (the same refresh
+  // tests/i18n.test.mjs carries; coverage stays 100% x5, validated there).
   // Count literals only - semantics intact.
-  assert.equal(Object.keys(en).length, 3864, 'en catalog key count (the roadmap pin; S120-B refresh 3823 -> 3864)');
-  assert.equal(Object.keys(zh).length, 3864, 'zh-CN catalog key count (S120-B refresh 3823 -> 3864)');
+  assert.equal(Object.keys(en).length, 3874, 'en catalog key count (the roadmap pin; S122-B refresh 3864 -> 3874)');
+  assert.equal(Object.keys(zh).length, 3874, 'zh-CN catalog key count (S122-B refresh 3864 -> 3874)');
   const v = L.validateCatalogShape(en, zh);
   assert.deepEqual([...v.missing], [], '0 missing - the S101 acceptance "catalog-shape validation runs over the real catalogs (0 missing)"');
   assert.deepEqual([...v.extra], []);
@@ -484,7 +489,7 @@ test('validateCatalogShape: the REAL en/zh-CN catalogs validate at 100% (roadmap
   assert.equal(rev.ok, true);
   // cross-check against the app's own coverage machinery (the twin's twin)
   const rep = I.coverageReport();
-  assert.equal(rep.total, 3864); // S120-B refresh: the documented 41-key onboarding family
+  assert.equal(rep.total, 3874); // S122-B refresh: the documented 10-key archive-delete family
   assert.equal(rep.missing.length, 0);
   assert.equal(rep.pct, 100);
 });

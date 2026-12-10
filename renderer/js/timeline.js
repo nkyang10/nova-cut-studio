@@ -117,11 +117,36 @@ const COLORS = {
   clipAudio: ['#B8F0E0', '#7FDCBE'],
   clipImage: ['#DCCBFF', '#BCA2FF'],
   clipText: '#4A3B52',
-  clipSub: 'rgba(74,59,82,.72)',
+  // S122 (ink sprint, the S115 ledger residual): was rgba(74,59,82,.72) - the
+  // clip badge row (9.5px) measured 3.65:1 on the video light stop (the S115
+  // ticket's ground; the real worst ground is the image dark stop #BCA2FF at
+  // 2.93:1) - below the 4.5:1 text tier. Hue-locked LIGHTNESS-ONLY variant
+  // (the S46/S115 rulerText method): the base rides rgb(74,59,82) ->
+  // rgb(19,15,21) - hue 279.1 -> 280.0 (0.9deg, the S46/S51 +/-3deg family
+  // lock), saturation 16.3% -> 16.7%, lightness 27.6% -> 7.1% - and the ALPHA
+  // stays .72 EXACTLY (the S115 deferral's concern: an alpha change shifts the
+  // badge's visual weight - the weight rides, only the lightness moves).
+  // Measured on EVERY real ground the badge row paints on (all six clip-
+  // gradient stops raw + the pastel-wash composites): worst 5.03:1 on the
+  // image dark stop. Ratio pin: tests/ui-wiring.test.mjs (S122, the
+  // S43/S45/S46 recompute pattern).
+  clipSub: 'rgba(19,15,21,.72)',
   clipBorder: 'rgba(255,255,255,.9)',
   selBorder: '#FF3D7F',
   playhead: '#FF5C93',
-  sceneTick: 'rgba(142,102,214,.6)',
+  // S122 (ink sprint, the S115 ledger residual): was rgba(142,102,214,.6) - the
+  // scene tick measured 2.21:1 on the white ruler band (the S115 ticket's
+  // ground; the in-clip tick's real worst ground is the image dark stop
+  // #BCA2FF at 1.47:1) - below the WCAG 1.4.11 non-text >= 3:1 tier. Hue-
+  // locked LIGHTNESS-ONLY variant (the S46/S115 rulerText method): the base
+  // rides rgb(142,102,214) -> rgb(31,15,56) - hue 261.4 -> 263.4 (2.0deg, the
+  // S46/S51 +/-3deg family lock), saturation 57.7% EXACT, lightness 62.0% ->
+  // 13.9% - and the ALPHA stays .6 exactly (the S45 beat-tick precedent: the
+  // same violet family darkened for AA, #CDB4FF -> #3107a3). Measured on the
+  // white ruler band + all six clip-gradient stops raw + the wash
+  // composites: worst 3.48:1 on the image dark stop. Ratio pin:
+  // tests/ui-wiring.test.mjs (S122, the S43/S45/S46 recompute pattern).
+  sceneTick: 'rgba(31,15,56,.6)',
   protectedZone: 'rgba(38,166,154,.55)', // S29B: protected-pause stripes (teal - distinct from the dark silence stripes)
   transition: '#FFC94D',
   transitionStroke: '#E0A63A',
@@ -132,10 +157,30 @@ const COLORS = {
   // holds it at every painted surface (same violet family, 256deg vs 260deg).
   // Ratio pins: tests/timeline-lod.test.mjs (S45).
   beat: '#3107a3',
+  // S122 (ink sprint, the S115 ledger residual): the marker flag measured
+  // 2.23:1 on the white ruler band - below the WCAG 1.4.11 non-text >= 3:1
+  // tier. DISPOSITION: DOCUMENTED BRAND DECISION (the roadmap sanctions the
+  // design call): #6FB3F2 is the S8 brand sky (multicam.js rides the same
+  // value at its sky swatch) - the flag keeps the brand ink rather than
+  // drifting the canvas palette. The measured decision rides the code: the
+  // flag is a POSITION carrier whose CONTENT rides the label chip (>= 4.5:1
+  // after the S122 chip-ink fix, tiers 0-1) + the click target; at tier 2
+  // (the flat view) the chip drops by LOD design and the flag is the
+  // position carrier alone. The S115 audit classified this as a brand-ink
+  // design decision, not polish. Ratio pin: tests/ui-wiring.test.mjs (S122).
   marker: '#6FB3F2',
   comment: '#B06FE0',
   commentInk: '#7C3FB8',
-  kfDim: 'rgba(74,59,82,.5)',
+  // S122 (ink sprint, the S115 ledger residual): was rgba(74,59,82,.5) - the
+  // keyframe diamond fill measured 2.59:1 on the lane (the S115 ticket's
+  // ground; the real worst ground is the video clip top #FFC2E0 at 2.30:1) -
+  // below the WCAG 1.4.11 non-text >= 3:1 tier. Rides the SAME derived base as
+  // clipSub above (ONE darkened family, two alphas): hue 279.1 -> 280.0
+  // (0.9deg lock), lightness-only, and the ALPHA stays .5 exactly. Measured
+  // on the lane + laneAlt + every clip-top ground raw + the wash composites:
+  // worst 3.23:1 on the image clip top #DCCBFF. Ratio pin:
+  // tests/ui-wiring.test.mjs (S122, the S43/S45/S46 recompute pattern).
+  kfDim: 'rgba(19,15,21,.5)',
   drop: '#FF5C93',
   // Sprint 39B (task-78): pacing palette - hold shading + one hue per
   // pattern-interrupt suggestion type (the DOM badges in style.css carry the
@@ -1251,7 +1296,15 @@ function drawRuler(sl, st) {
       ctx.fillStyle = 'rgba(111,179,242,.16)';
       roundRect(mx + 7, st + 3, Math.min(150, tw + 12), 15, 7);
       ctx.fill();
-      ctx.fillStyle = '#3E7BB8';
+      // S122 (ink sprint, the S115 ledger residual): was #3E7BB8 - the label
+      // chip ink (9.5px) measured 3.94:1 on the rgba(111,179,242,.16) chip
+      // ground over the white ruler band - below the 4.5:1 text tier. Hue-
+      // locked LIGHTNESS-ONLY variant (the S46/S115 rulerText method): L
+      // 48.2% -> 43.3%, hue 210.0 -> 210.3 (0.3deg, the S46/S51 +/-3deg
+      // family lock), saturation 49.6% -> 49.3% -> 4.73:1 on the chip ground.
+      // Ratio pin: tests/ui-wiring.test.mjs (S122, the S43/S45/S46 recompute
+      // pattern).
+      ctx.fillStyle = '#386EA5';
       ctx.fillText(marker.label.slice(0, 24), mx + 13, st + 14);
     }
     ctx.restore();

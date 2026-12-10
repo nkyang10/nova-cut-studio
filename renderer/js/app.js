@@ -23986,9 +23986,13 @@ function wireGalleryPicker() {
 //   3. BUNDLE LIST: window.api.archiveList -> the BARE array
 //      [{name, path, bytes, mtime}] (mtime-desc, main-side) rendered with
 //      formatBytes + the versions dialog's locale toLocaleString mtime shape.
-//      DELETE IS DEFERRED (documented): no main-side delete handler exists
-//      and main.js is out of this sprint's scope - no fake button rides the
-//      row.
+//      DELETE (Sprint 122, task-183 - the S114 deferral closed): the row
+//      carries a 🗑 Delete button behind the runtime-built in-app confirm
+//      modal (the S47/S48/S87-B house-modal precedent - NEVER a native
+//      confirm); window.api.archiveDelete rides the main-side confinement
+//      (the bundle must sit DIRECTLY inside userData/archives) + the atomic
+//      rename-to-tmp-then-remove pattern; the list re-renders after the
+//      removal with the S121 focus hand-back (the async-family bracket).
 //   4. RESTORE + VALIDATION REPORT: window.api.archiveExtract (the DEFAULT
 //      dest - a fresh userData/archives/extracted/<stem> dir with the -2/-3
 //      collision suffixes, main-side; no directory picker exists) ->
@@ -24019,6 +24023,8 @@ let archiveLastPlan = null;   // the last planArchiveBundle result (null = not p
 let archiveLastRows = [];     // the last archiveList rows (the dev hook resolves names against them)
 let archiveLastReport = null; // the last archiveExtract result ({ destDir, report, bundleName })
 let archiveCreating = false;  // the create call is in flight (the double-click guard)
+let archiveDeletePending = null; // the confirm modal's pending delete (the bundle name)
+let archiveDeleteDlg = null;     // the runtime-built confirm dialog (the S47 skeleton)
 
 const ARCHIVE_BUNDLE_EXT = '.zip'; // the main.js zip output (the bsdtar -a -cf shape)
 
@@ -24168,9 +24174,11 @@ async function archiveCreateNow() {
 // ---------- bundle list ----------
 // window.api.archiveList returns the BARE array [{name, path, bytes, mtime}]
 // (mtime-desc, main-side). The rows ride the versions dialog's geometry
-// (.vs-row family) + its locale toLocaleString mtime shape. DELETE IS
-// DEFERRED (documented): no main-side delete handler exists and main.js is
-// out of this sprint's scope - no fake button.
+// (.vs-row family) + its locale toLocaleString mtime shape. DELETE (Sprint
+// 122, task-183 - the S114 deferral closed): every row carries a 🗑 Delete
+// button (the restore button's twin geometry) behind the runtime-built
+// in-app confirm modal - the S121 shared focus key (arc-del|<name>) rides
+// the button so the async-family hand-back lands sanely after the re-render.
 async function refreshArchiveList() {
   const status = $('ab-list-status');
   const list = $('ab-list');
@@ -24222,6 +24230,17 @@ function renderArchiveList(rows) {
     restore.title = t('archive.restore.title', { name: r.name });
     restore.addEventListener('click', () => { void archiveRestoreNow(r.name); });
     row.appendChild(restore);
+    // S122 (the S114 deferral closed): the delete button rides the restore
+    // button's twin geometry + the S121 shared focus key (the async-family
+    // hand-back re-finds by it after the list re-render).
+    const del = document.createElement('button');
+    del.className = 'mini pill';
+    del.type = 'button';
+    del.textContent = t('archive.delete');
+    del.title = t('archive.delete.title', { name: r.name });
+    del.setAttribute('data-fb', 'arc-del|' + r.name); // S121: the shared focus-key (the delete-focus hand-back class)
+    del.addEventListener('click', () => { openArchiveDeleteConfirm(r.name); });
+    row.appendChild(del);
     list.appendChild(row);
   }
 }
@@ -24252,6 +24271,139 @@ async function archiveRestoreNow(name) {
   setStatus(t('archive.restore.done.status', { name, dir: res.destDir }));
   openArchiveReport();
   return { ok: true, destDir: res.destDir, report: res.report };
+}
+
+// ---------- the delete confirm (Sprint 122, task-183 - the S47 house-modal skeleton convention) ----------
+// Deleting a bundle is PERMANENT (the file leaves disk), so the row button
+// opens THIS dialog: the body states exactly what is lost, cancel/Esc/✕
+// close silently, and ONLY the ok button reaches window.api.archiveDelete.
+// The runtime-built root rides the S19-B focus manager (built BEFORE
+// wireModalFocus() in boot() - the S47/S87-B precedent); the cancel button
+// takes autofocus (the safe default); the root's Esc handler stopPropagations
+// the key so the wireKeys close-everything sweep never sees it (the archive
+// dialog behind stays open - the S47 ovd-confirm precedent).
+function buildArchiveDeleteConfirmDialog() {
+  const root = document.createElement('div');
+  root.id = 'archive-delete-confirm-modal';
+  root.className = 'modal hidden';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+
+  const box = document.createElement('div');
+  box.className = 'modal-box';
+
+  const titleRow = document.createElement('div');
+  titleRow.className = 'modal-title';
+  const title = document.createElement('span');
+  title.id = 'archive-delete-confirm-title';
+  const closeBtn = document.createElement('button');
+  closeBtn.id = 'archive-delete-confirm-close';
+  closeBtn.className = 'mini close';
+  closeBtn.type = 'button';
+  closeBtn.textContent = '✕';
+  titleRow.append(title, closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'modal-body';
+  const text = document.createElement('div');
+  text.className = 'arc-line';
+  body.append(text);
+
+  const actions = document.createElement('div');
+  actions.className = 'modal-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.id = 'archive-delete-confirm-cancel';
+  cancelBtn.className = 'tbtn';
+  cancelBtn.type = 'button';
+  cancelBtn.setAttribute('data-autofocus', ''); // safe default: cancel takes focus
+  const okBtn = document.createElement('button');
+  okBtn.id = 'archive-delete-confirm-ok';
+  okBtn.className = 'tbtn accent big';
+  okBtn.type = 'button';
+  actions.append(cancelBtn, okBtn);
+
+  box.append(titleRow, body, actions);
+  root.appendChild(box);
+  document.body.appendChild(root);
+
+  archiveDeleteDlg = { root, title, text, okBtn, cancelBtn, closeBtn };
+
+  closeBtn.addEventListener('click', closeArchiveDeleteConfirm);
+  cancelBtn.addEventListener('click', closeArchiveDeleteConfirm);
+  okBtn.addEventListener('click', () => { void archiveDeleteConfirmApply(); });
+  // Esc cancels THIS dialog only (the archive dialog behind stays open):
+  // stopPropagation keeps the key out of the wireKeys close-everything sweep
+  // (the S47 ovd-confirm precedent). Enter on the focused ok button confirms
+  // via the native button activation.
+  root.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeArchiveDeleteConfirm(); }
+  });
+}
+
+function wireArchiveDeleteConfirm() {
+  buildArchiveDeleteConfirmDialog(); // BEFORE wireModalFocus() in boot() - S19-B adoption
+}
+
+// openArchiveDeleteConfirm(name) - the row button's click path. Guards the
+// stale-row shape (the list is the source of truth), then fills the confirm
+// from the catalog (the BULK_ORG_COPY re-read pattern) and shows it.
+// NOTHING touches the store or the disk here.
+function openArchiveDeleteConfirm(name) {
+  const row = archiveLastRows.find(r => r && r.name === name);
+  if (!row || !archiveDeleteDlg) return;
+  archiveDeletePending = name;
+  const d = archiveDeleteDlg;
+  d.root.setAttribute('aria-label', t('archive.delete.confirm.title'));
+  d.title.textContent = t('archive.delete.confirm.title');
+  d.text.textContent = t('archive.delete.confirm.body', { name });
+  d.okBtn.textContent = t('archive.delete.confirm.ok');
+  d.cancelBtn.textContent = t('archive.delete.confirm.cancel');
+  d.closeBtn.setAttribute('aria-label', t('archive.delete.close.aria'));
+  d.closeBtn.title = t('archive.delete.close.aria');
+  d.root.classList.remove('hidden');
+}
+
+function closeArchiveDeleteConfirm() {
+  archiveDeletePending = null;
+  const d = archiveDeleteDlg;
+  if (d) d.root.classList.add('hidden');
+}
+
+// archiveDeleteConfirmApply() - THE ONLY delete path in the GUI: the
+// confirm's ok button. The throw-channel pattern (the create/restore shape:
+// try/catch, thrown Errors -> bad toast + status line - there is NO {ok}
+// shape in main.js). The S121 async-family focus bracket: fbCapture BEFORE
+// the IPC write, fbHandback after the list re-render (the 🗑 destroys its own
+// row when refreshArchiveList lands - the tpDeleteRow precedent; an emptied
+// list leaves the S19-B fallback landing - sane, not a trap, the S115
+// audit's own documented stance). The delete is a fast local removal (the
+// main-side rename + unlink) - no intermediate status line rides (the create
+// rides one because tar takes seconds; this does not).
+async function archiveDeleteConfirmApply() {
+  const name = archiveDeletePending;
+  if (!name) { closeArchiveDeleteConfirm(); return; }
+  const row = archiveLastRows.find(r => r && r.name === name);
+  if (!row || typeof row.path !== 'string' || !row.path) {
+    // the row vanished between the confirm opening and the ok click - nothing
+    // to delete; close honestly (the list is the source of truth).
+    closeArchiveDeleteConfirm();
+    return;
+  }
+  const cap = fbCapture($('ab-list'), 'arc-del|' + name);
+  closeArchiveDeleteConfirm();
+  const status = $('ab-status');
+  try {
+    await window.api.archiveDelete({ bundlePath: row.path });
+  } catch (e) {
+    const message = String((e && e.message) || e).slice(0, 200);
+    toast(t('archive.delete.failed', { message }), 'bad', 6000);
+    if (status) status.textContent = t('archive.delete.failed', { message });
+    return;
+  }
+  toast(t('archive.delete.done', { name }), 'good', 4200);
+  setStatus(t('archive.delete.done', { name }));
+  await refreshArchiveList(); // the removed bundle leaves the list (re-fetch)
+  fbHandback($('ab-list'), cap);
 }
 
 function openArchive() {
@@ -35893,6 +36045,10 @@ async function boot() {
   wireRelinkBatch();
   // task-59: same adoption for the runtime-built project health dialog.
   wireProjectHealth();
+  // Sprint 122 (task-183): same adoption for the runtime-built archive-delete
+  // confirm dialog (the S47/S87-B house-modal precedent - the S114 delete
+  // deferral closed).
+  wireArchiveDeleteConfirm();
   // Sprint 88B (task-151): the dialog-build candidate is SKIPPED - the S19-B
   // adoption chain pins these builders directly before wireModalFocus() (the
   // S47/S48/S49/task-58/task-59/S87-B pins); the decision record lives in the

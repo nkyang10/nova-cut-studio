@@ -116,9 +116,14 @@ contextBridge.exposeInMainWorld('api', {
   // validateArchiveManifest output (missing media entries carry relinkKey /
   // relinkParams riding the S18-B relink vocabulary). All three THROW on
   // failure (house error shape - consume with try/catch like every surface).
+  // Sprint 122 (task-183): archiveDelete({ bundlePath }) -> { name } - the
+  // S114 delete deferral, closed: main-side confinement requires the bundle
+  // to sit DIRECTLY inside userData/archives; the removal rides the atomic
+  // rename-to-tmp-then-remove pattern (the main.js CONTRACT documents it).
   archiveCreate: (payload) => ipcRenderer.invoke('archive:create', payload),
   archiveList: () => ipcRenderer.invoke('archive:list'),
   archiveExtract: (payload) => ipcRenderer.invoke('archive:extract', payload),
+  archiveDelete: (payload) => ipcRenderer.invoke('archive:delete', payload),
   onExportProgress: (cb) => {
     if (typeof cb !== 'function') return () => {};
     exportProgressListeners.add(cb);
