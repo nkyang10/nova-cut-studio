@@ -39,5 +39,9 @@ Each phase's themes are a **sketch, not a commitment**: every phase opens with a
 - Phase 7 (S53–60 → v2.5.0): ✅ **SHIPPED v2.5.0** (tag 7b426af, gate 1579/1579) — batch & automation.
 - Phase 8 (S61–68 → v2.6.0): ✅ **SHIPPED v2.6.0** (tag 2c9539f, gate 1733/1733) — deep audio.
 - Phase 9 (S69–76 → v2.7.0): ✅ **SHIPPED v2.7.0** (tag a054bd4, gate 1948/1948) — deep color: scopes, LUT management, color/shot matching, advanced grading, grading looks, group grading.
-- Phase 10 (S77–84 → v2.8.0): 🟡 research round starting — text & layout (rich text, text templates, layout/positioning, subtitle styling, kinetic text).
-- Phases 11–15: ⚪ not started (roadmaps written at phase start from fresh research).
+- Phase 10 (S77–84 → v2.8.0): ✅ **SHIPPED v2.8.0** (tag a9a299a, gate 2178/2178, 60 suites) — text & layout: kinetic text, text templates, subtitle styling, auto-layout, text effects, text presets.
+- Phase 11 (S85–92 → v2.9.0): ✅ **SHIPPED v2.9.0** (tag ad9dba9, gate 2477/2477, 66 suites) — performance & scale: large-project hardening, preview cache, memory hygiene, startup ledger, proxy automation, virtual lanes.
+- Phase 12 (S93–100 → v2.10.0): ✅ **SHIPPED v2.10.0** (tag aa8f7c7, gate 2633/2633, 68 suites) — extensibility: MCP deepening, scripting API, preset interchange.
+- Phase 13 (S101–108 → v2.11.0): ✅ **SHIPPED v2.11.0** (tag 72b4114, gate 2763/2763, 71 suites) — global & accessible, owner-scoped lean: major-5 locales (en, zh-CN, es, pt-BR, hi @ 100% coverage), locale menu picker, localedata/accessibility/hctokens engines shipped (S105-B theme picker CANCELLED per owner, S106-B/S103-B deferred).
+- Phase 14 (S109–116 → v2.12.0): 🟡 research round done — roadmap written (ROADMAP-S109-116.md): review & delivery (frame-accurate review walkthrough, per-platform delivery-spec presets + conformance, archive bundles).
+- Phase 15 (S117–124 → v3.0.0): ⚪ not started (roadmap written at phase start from fresh research).
