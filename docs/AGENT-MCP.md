@@ -105,9 +105,20 @@ lot). Results are the CLI's single JSON object as text:
 | `recipe` | `recipe` | exactly one of `list` / `check` (file) / `run` (file + `project`), `dryRun?`, `noSave?` |
 | `feedback-import` | `feedback-import` | `project`, `file` (required), `dryRun?`, `noSave?` |
 | `covers` | `covers` | no project — `template?`, `size?`, `headline?`, `subtext?`, `number?`, `palette?`, `variant?`, `variants?` (1..5), `before?`, `after?`, `caption?` |
+| `library-list` | `library --list` | `engine` (required: looks / luts / textTemplates / textPresets / gradeRecipes / chains / recipes / templates / presets), `libraryDir?` (the six file engines; defaults to `NOVACUT_LIBRARY_DIR`). READ-ONLY. |
+| `library-apply` | `library --apply` | `project`, `engine`, `entry` (required), `targets[]?` (clip ids; default every clip on unlocked tracks), `libraryDir?`, `dryRun?`, `noSave?`. Mutates the project unless dry-run; `templates` refuses (no headless apply semantics — the reason rides the error). |
+| `bundle-export` | `bundle --export` | `out` (required), `libraryDir?`, `engines[]?` (restricts the six file engines), `creator?`. Writes ONLY the `--out` deliverable (read-only worst-mode annotation). |
+| `bundle-import` | `bundle --import` | `in` (required), `libraryDir?`, `apply?` (default false = the REPORT; `apply: true` lands the accepted entries into the library files — destructive). |
 | `help` | `help` | — |
 
 Full flag semantics, return shapes and validation limits: [docs/CLI.md](CLI.md).
+
+The catalogue stands at **24 tools** (the count `tools/list` returns). The last four
+(S93-C) are the exception to one-tool-per-command: `library-list` / `library-apply`
+both ride the multi-mode `library` command and `bundle-export` / `bundle-import`
+both ride `bundle` — each tool pins its mode via `fixedFlags`, and the read-only
+annotations cover `library-list` + `bundle-export` (the export writes only its
+`--out` deliverable — never a project or an existing library).
 
 ### Sprint 25 surface notes
 
@@ -142,6 +153,12 @@ Full flag semantics, return shapes and validation limits: [docs/CLI.md](CLI.md).
   returns rated video/image B-roll candidates read-only. Tag/rating writes and
   snapshot management stay GUI-side (main.js IPC) for now.
 
+  (The nine LIBRARY engines — looks / luts / text templates / text presets /
+  grade recipes / chains / recipes / templates / presets — got their headless
+  surface later: the `library` + `bundle` CLI commands and the four
+  `library-*` / `bundle-*` tools above. That gap is closed; the mediaorg gap
+  above is the one that stands.)
+
 ### Progress reporting (documented choice)
 
 Long renders stream `{type:"progress",...}` JSON lines on the CLI's stderr. The
@@ -172,11 +189,11 @@ clarity; real traffic is one JSON object per line):
    "params":{"protocolVersion":"2025-06-18","capabilities":{},
              "clientInfo":{"name":"my-agent","version":"1.0"}}}
 ← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18",
-   "capabilities":{"tools":{}},"serverInfo":{"name":"novacut-studio","version":"1.2.0"},...}}
+   "capabilities":{"tools":{}},"serverInfo":{"name":"novacut-studio","version":"2.12.0"},...}}
 
 → {"jsonrpc":"2.0","method":"notifications/initialized"}
 → {"jsonrpc":"2.0","id":2,"method":"tools/list"}
-← {"jsonrpc":"2.0","id":2,"result":{"tools":[ ...20 tools... ]}}
+← {"jsonrpc":"2.0","id":2,"result":{"tools":[ ...24 tools... ]}}
 ```
 
 Then a typical editing session — new project → import → add → autocut preview →
@@ -382,7 +399,7 @@ Exit-code contract (from the CLI): **0** ok · **2** usage/validation error ·
 ```text
 node --test tests/mcp.test.mjs
 node --test tests/cli.test.mjs      # includes the covers command contract
-node --test tests/recipes.test.mjs  # Sprint 25 recipe ops (not yet in package.json "test")
+node --test tests/recipes.test.mjs  # Sprint 25 recipe ops (registered in package.json "test")
 ```
 
 Hermetic: spawns `tools/mcp-server.mjs` as a child, drives the handshake,

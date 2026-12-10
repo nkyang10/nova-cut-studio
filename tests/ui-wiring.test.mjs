@@ -14474,3 +14474,89 @@ test('S122: the archive-delete i18n family resolves in ALL FIVE catalogs (zh hou
   assert.equal(rep.pct, 100);
 });
 
+// =====================================================================
+// Sprint 123 (task-184) - Docs overhaul + audit round 12: the doc-accuracy
+// pins. Every doc claim about the shipped surfaces is machine-checkable:
+// the CLI doc table covers EVERY command cli.mjs dispatches (and carries no
+// ghosts), the MCP doc table covers EVERY registered tool, the README agent
+// line states the real tool count, and the archive-delete stance is coherent
+// across the help roster (x5) + the README bullet (the S122 handoff, closed:
+// the pre-delete stance strings were the last staleness). Pure tail appends,
+// every test two-arg (the four-arg VACUOUS trap). No pre-existing pin edited.
+// =====================================================================
+
+test('S123: the CLI doc table covers every command cli.mjs dispatches (no ghosts)', () => {
+  const cliJs = read('cli/cli.mjs');
+  const cm = /const COMMANDS = \[([\s\S]*?)\];/.exec(cliJs);
+  assert.ok(cm, 'cli.mjs must define the COMMANDS registry');
+  const commands = [...cm[1].matchAll(/'([a-z0-9-]+)'/g)].map((m) => m[1]);
+  assert.equal(commands.length, 39, 'the registry stands at 39 commands (the S123 count)');
+  // the doc table rides between the Commands head and the agent-loop section
+  const cliMd = read('docs/CLI.md');
+  const secStart = cliMd.indexOf('## Commands');
+  const secEnd = cliMd.indexOf('## Recommended Agent Loop');
+  assert.ok(secStart > 0 && secEnd > secStart, 'docs/CLI.md must carry the Commands section');
+  const table = cliMd.slice(secStart, secEnd);
+  const missing = commands.filter((c) => !table.includes('| `' + c + '` |'));
+  assert.deepEqual(missing, [], 'every cli.mjs command must carry a docs/CLI.md table row');
+  const rows = [...table.matchAll(/^\| `([a-z0-9-]+)` \|/gm)].map((m) => m[1]);
+  const ghost = rows.filter((c) => !commands.includes(c));
+  assert.deepEqual(ghost, [], 'every CLI.md table row must be a real cli.mjs command');
+  assert.equal(rows.length, commands.length, 'the table must stand at one row per command');
+});
+
+test('S123: the MCP doc table covers every registered tool + the README states the real count', () => {
+  const mcpJs = read('tools/mcp-server.mjs');
+  const tm = /const TOOLS = \[([\s\S]*?)\n\];/.exec(mcpJs);
+  assert.ok(tm, 'mcp-server.mjs must define the TOOLS catalogue');
+  const tools = [...tm[1].matchAll(/\n\s+name: '([a-z0-9-]+)',/g)].map((m) => m[1]);
+  assert.equal(tools.length, 24, 'the MCP catalogue stands at 24 tools (20 legacy + the 4 S93-C entries)');
+  const mcpMd = read('docs/AGENT-MCP.md');
+  const missing = tools.filter((t) => !mcpMd.includes('| `' + t + '` |'));
+  assert.deepEqual(missing, [], 'every MCP tool must carry a docs/AGENT-MCP.md table row');
+  const readme = read('README.md');
+  assert.ok(readme.includes('24 typed tools'), 'the README agent-channel line must state the 24-tool count');
+  assert.ok(!readme.includes('17 typed tools'), 'the stale 17-tool count must not survive');
+});
+
+test('S123: the archive-delete stance is coherent (help roster x5 + the README bullet)', () => {
+  // the delete family (S122-B) rides the tail of every catalog - the pin shape
+  const en = I18N.CATALOGS.en;
+  assert.deepEqual(Object.keys(en).slice(-10), [
+    'archive.delete', 'archive.delete.title', 'archive.delete.close.aria', 'archive.delete.close.title',
+    'archive.delete.confirm.title', 'archive.delete.confirm.body', 'archive.delete.confirm.ok',
+    'archive.delete.confirm.cancel', 'archive.delete.done', 'archive.delete.failed'
+  ], 'the S122-B delete family still rides the catalog tail');
+  // the roster row + the dialog intro state the SHIPPED stance in all five
+  // locales (the S122 handoff: these strings described the pre-delete era)
+  const markers = {
+    en: /delete/i, 'zh-CN': /删除/, es: /elimin/i, 'pt-BR': /exclu/i, hi: /हटा/
+  };
+  for (const loc of I18N.SUPPORTED_LOCALES) {
+    const cat = I18N.CATALOGS[loc];
+    assert.ok(markers[loc].test(cat['help.row.archive']), `${loc}: help.row.archive must state the delete stance`);
+    assert.ok(markers[loc].test(cat['archive.intro']), `${loc}: archive.intro must state the delete stance`);
+    // no pre-delete "deferred" stance survives in en
+    if (loc === 'en') {
+      assert.ok(!/deferred/i.test(cat['help.row.archive'] + cat['archive.intro']), 'the pre-delete stance must not survive');
+    }
+  }
+  // the README archive bullet states the shipped delete + the order pins stand
+  const readme = read('README.md');
+  const arcIdx = readme.indexOf('- **📦 Archive bundles (S114-B)**');
+  assert.ok(arcIdx > 0, 'the README must carry the archive bullet');
+  const bullet = readme.slice(arcIdx, readme.indexOf('\n', arcIdx));
+  assert.ok(bullet.includes('🗑 Delete'), 'the README archive bullet must state the shipped delete');
+  assert.ok(!/delete is deferred/i.test(bullet), 'the pre-delete stance must not survive in the README');
+  const galIdx = readme.indexOf('- **🎁 Sample gallery (S119-B)**');
+  const obIdx = readme.indexOf('- **✨ First-run checklist (S120-B)**');
+  assert.ok(obIdx > 0 && galIdx > obIdx && arcIdx > galIdx, 'the phase-15 stack order stands (checklist > gallery > archive)');
+  // the phase-15 surfaces ride the roster in all five catalogs
+  for (const k of ['help.row.gallery', 'help.row.onboarding', 'help.row.archive']) {
+    for (const loc of I18N.SUPPORTED_LOCALES) {
+      const v = I18N.CATALOGS[loc][k];
+      assert.ok(typeof v === 'string' && v !== '', `${loc}.${k} must carry a value`);
+    }
+  }
+});
+

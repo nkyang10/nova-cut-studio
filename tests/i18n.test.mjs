@@ -626,7 +626,13 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   // confirm head/body/ok/cancel + done/failed toasts) appended to ALL FIVE
   // catalogs in one identical key order (3864 -> 3874 keys; coverage
   // stays 100% x5 - the S102 contract tools validate it in the tests
-  // above). The appended family moves BOTH content
+  // above), and RE-BASELINED AGAIN (the EIGHTH documented re-baseline)
+  // for the S123 (task-184) help-roster coherence pass - the archive-delete
+  // stance closure (archive.intro + help.row.archive: the S122 delete now
+  // rides the roster + the README bullet): VALUE-LEVEL edits in all five
+  // catalogs, no keys added or dropped (3874 stands; every key order
+  // untouched - the value pass moves the en + zh-CN content hashes ONLY).
+  // The appended family moves BOTH content
   // hashes AND the key-order hashes (new keys ride at the end of every
   // catalog); the anti-regression stance is unchanged - any drift in the two
   // legacy catalogs beyond the documented passes is a regression, not an
@@ -638,14 +644,14 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    '1941d909870a0488aece569da97c273036eb39315526c73c4a4b14448a2af39a',
-    'the en catalog must match the S122-B re-baseline');
+    '79651f8da596e67eaebd1e54ca5a416cfbae9d350d522151de603d0c3d4b2edb',
+    'the en catalog must match the S123 re-baseline (the EIGHTH documented pass)');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
     'the en key order must match the S122-B re-baseline (the appended family rides at the end)');
   assert.equal(h(fresh.CATALOGS['zh-CN']),
-    '3b6a4255a2ba8c39fd014847b13260ae9fa42b1e8c7fbe1d12753e745c931f53',
-    'the zh-CN catalog must match the S122-B re-baseline');
+    'd52d2023ae3f33cfcac7605eca954f52be990a21ab12196e02dd68b4dba24508',
+    'the zh-CN catalog must match the S123 re-baseline (the EIGHTH documented pass)');
   assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
     'the zh-CN key order must match the S122-B re-baseline (the appended family rides at the end)');
