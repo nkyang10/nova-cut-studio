@@ -1615,7 +1615,7 @@ function syncCaptionControls() {
 // marks back onto an overflowing line 1), so the kinsoku behaviour is visible
 // even from a Latin-only project - which is also why a Latin-only source gets
 // the sample appended below it.
-const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 为什么字幕需要断行「禁则处理」，让排版更专业。';
+const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 為什麼字幕需要斷行「禁則處理」，讓排版更專業。';
 
 // Resolve the effective profile for rendering. No warning channel here on
 // purpose: validate.js repairs unknown ids on load and the store write API
@@ -3840,7 +3840,7 @@ async function writeUiPrefs(patch) {
 // Locale persistence rides the house ui-prefs file (userData/ui-prefs.json -
 // the same file the S8 tour flag and smart albums live in). setLocaleStore
 // injects load/save; initLocale() resolves the boot locale (a persisted,
-// supported choice wins, else navigator.language 'zh*' -> zh-CN, else en).
+// supported choice wins, else navigator.language 'zh*' -> zh-TW, else en).
 setLocaleStore({
   load: async () => {
     try {
@@ -3878,18 +3878,18 @@ function applyLocaleDom() {
   }
   // screen readers + spellcheck follow the UI language (a11y). Sprint
   // 101-B-lite (task-168): the REAL locale id rides html lang (the S19-A
-  // binary en/zh-CN mapping is obsolete under the major-5 registry), and the
-  // document direction rides the localedata contract - all major-5 locales
-  // are 'ltr' today; the plumbing is what a future RTL candidate would flip.
+  // binary en/zh mapping is obsolete under the multi-locale registry), and
+  // the document direction rides the localedata contract - every shipped
+  // locale is 'ltr' today; the plumbing is what a future RTL candidate would flip.
   document.documentElement.lang = getLocale();
   document.documentElement.dir = localeSwitchState(getLocale()).dir;
   updateLocaleButton();
 }
 
 // Sprint 101-B-lite (task-168): the toolbar button opens the locale MENU and
-// shows the CURRENT locale's label - under the major-5 registry (en, zh-CN,
-// es, pt-BR, hi) the S19-A "shows the locale you would SWITCH TO" binary
-// stance no longer holds (five locales have no single "other").
+// shows the CURRENT locale's label - under the shipped registry (en, zh-TW,
+// zh-HK, es, pt-BR, hi) the S19-A "shows the locale you would SWITCH TO"
+// binary stance no longer holds (no single "other" locale).
 function updateLocaleButton() {
   const btn = $('btn-locale');
   if (!btn) return;
@@ -3986,8 +3986,8 @@ function wireLocale() {
 }
 
 // ---------- locale menu (Sprint 101-B-lite, task-168) ----------
-// The S19-A binary EN/中文 toggle becomes a major-5 picker (en, zh-CN, es,
-// pt-BR, hi). The popover mirrors the recentSwitcher precedent:
+// The S19-A binary EN/中文 toggle becomes a multi-locale picker (en, zh-TW,
+// zh-HK, es, pt-BR, hi). The popover mirrors the recentSwitcher precedent:
 // runtime-built, module ref not $(), fixed position clamped into the
 // viewport, outside-click + Esc (the wireKeys sweep) close, focus lands on
 // the first item. Item labels ride the registry's own LOCALE_LABELS; the
@@ -4396,7 +4396,7 @@ const encoderDisplayName = (name) => HW_DISPLAY[name] || SW_DISPLAY[name] || nam
 // families added after S15-D. The HW_DISPLAY/SW_DISPLAY literals stay raw
 // (pre-existing backlog - the S19-A/S26-B extraction did not cover the
 // encoder display maps); every NEW user-visible label string gets a catalog
-// key instead, so zh-CN can use natural punctuation. The keys hold the whole
+// key instead, so zh-TW can use natural punctuation. The keys hold the whole
 // option label; the raw paths below compose the " (GPU)" / " - CPU" suffixes.
 const ENCODER_LABEL_KEYS = {
   hevc_amf: 'export.encoder.hw.hevc-amf',
@@ -4768,8 +4768,8 @@ function resolveLoudTarget(opts = {}) {
 // Full-literal key maps (the i18n.test t() scan reads literal keys only -
 // the PRIO_TEXT / LOUDNESS-family precedent): registry id / policy / master
 // mode -> catalog key. The registry labels stay the English brand names; the
-// catalog carries the product terms - 播客 for Podcast, 广播（EBU R128）
-// for Broadcast, 自定义 for the custom target.
+// catalog carries the product terms - 播客 for Podcast, 廣播（EBU R128）
+// for Broadcast, 自定義 for the custom target.
 const LOUD_PLATFORM_KEYS = {
   youtube: 'loud.platform.youtube', appleMusic: 'loud.platform.appleMusic',
   podcast: 'loud.platform.podcast', spotify: 'loud.platform.spotify',
@@ -32248,7 +32248,7 @@ function wireTextTemplatesCard() {
 //     card precedent: a tab-panel card carries none).
 const CS_EXPORT_CONTAINER = 'mp4'; // the app's export paths ride .mp4 (documented above)
 const CS_PREVIEW_SCALE = 0.45;     // PlayRes px -> preview px (illustrative; the exporter is the authority)
-const CS_PREVIEW_SAMPLE = 'NovaCut captions preview — 字幕效果预览';
+const CS_PREVIEW_SAMPLE = 'NovaCut captions preview — 字幕效果預覽';
 
 // The alignment grid labels ride an EXPLICIT literal-key map (the i18n
 // extraction scans literal t() keys - the S70-B LUT_KIND_KEYS / S73-B

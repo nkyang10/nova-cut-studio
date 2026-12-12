@@ -33,7 +33,9 @@ const wordsCue = (id, start, end, words) => ({ id, start, end, text: 'x', words 
 test('MAX_TRANSCRIPT_WORDS + FILLER_WORDS match the frozen contract', () => {
   assert.equal(MAX_TRANSCRIPT_WORDS, 20000);
   assert.deepEqual(FILLER_WORDS.en, ['um', 'uh', 'er', 'ah', 'like', 'you know', 'i mean', 'sort of']);
-  assert.deepEqual(FILLER_WORDS.zh, ['嗯', '那个', '就是', '然后', '其实', '所以说']);
+  // the zh list rides BOTH scripts (content matching is script-agnostic -
+  // the traditional-script directive governs the UI language, not this data)
+  assert.deepEqual(FILLER_WORDS.zh, ['嗯', '那個', '那个', '就是', '然後', '然后', '其實', '其实', '所以說', '所以说']);
 });
 
 // ---------- buildTranscriptModel ----------

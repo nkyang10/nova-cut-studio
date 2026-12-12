@@ -147,7 +147,7 @@ backup, a machine move, or a hand-off to someone else:
   captions and the gallery.
 - **Shortcuts & tips** (`F1`) is the cheat-sheet: every shortcut, the remappable core
   keys, and the help rows for every surface in the app.
-- The UI ships in **five languages** (English, 简体中文, Español, Português (BR), हिन्दी)
+- The UI ships in **six languages** (English, 繁體中文（臺灣）, 繁體中文（香港）, Español, Português (BR), हिन्दी)
   — the toolbar locale menu switches instantly.
 
 ## Where to go next

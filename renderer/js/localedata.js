@@ -10,8 +10,8 @@
 // engine has none).
 //
 // ---------- what this engine owns ----------
-//   1. LOCALE REGISTRY (LOCALES): the shipped locales (en, zh-CN + the S102
-//      major-5 promotion: es, pt-BR, hi - the EXACT ids i18n.js keys its
+//   1. LOCALE REGISTRY (LOCALES): the shipped locales (en, zh-TW, zh-HK + the
+//      S102 major-5 promotion: es, pt-BR, hi - the EXACT ids i18n.js keys its
 //      catalogs with, see the composition stance below) plus the remaining
 //      N58 research candidates (id, ar) registered as status:'candidate'
 //      entries, rule-ready. Every entry carries
@@ -59,23 +59,32 @@
 //   against i18n.js's SUPPORTED_LOCALES/DEFAULT_LOCALE and validates the REAL
 //   CATALOGS key sets through validateCatalogShape.
 //   Findings from the 2026-12-10 reading of i18n.js (the pins above are the
-//   drift protection for them):
-//     * locale ids: SUPPORTED_LOCALES = ['en', 'zh-CN', 'es', 'pt-BR', 'hi']
-//       (the S102 major-5 promotion, owner decision 2026-12-10), DEFAULT_LOCALE =
-//       'en', LOCALE_LABELS = { en: 'EN', 'zh-CN': '中文', es: 'ES', 'pt-BR': 'PT',
-//       hi: 'हिं' } - the registry's shipped entries mirror these ids exactly
-//       (statuses flipped candidate -> shipped, DATA-only); the labels are the
-//       app's SHORT switcher forms (the registry keeps the native names).
-//     * zh stance: environment detection maps /^zh/i navigator.language to
-//       'zh-CN' (ANY zh* normalizes to the exact id 'zh-CN'; bare 'zh' is
-//       never a locale of the app), and t() falls back active locale -> en ->
-//       the key itself. There is NO intermediate 'zh' step and no 'zh'
-//       catalog exists - so fallbackChain('zh-CN') is ['zh-CN', 'en'],
-//       mirroring the app's actual behavior (the task brief's open question,
-//       answered from the source: exact match, not parent).
-//     * catalog shape: CATALOGS = { en: {...}, 'zh-CN': {...} } - flat
-//       key->string maps, dot-namespaced keys; coverageReport counts an
-//       empty-string value as MISSING - resolveKey/validateCatalogShape
+//   drift protection for them; updated for the traditional-script pass and the
+//   zh-HK addition):
+//     * locale ids: SUPPORTED_LOCALES = ['en', 'zh-TW', 'zh-HK', 'es', 'pt-BR',
+//       'hi'] (the S102 major-5 promotion, owner decision 2026-12-10; the zh id
+//       was RENAMED zh-CN -> zh-TW and a zh-HK sibling appended by the owner's
+//       traditional-script directive - the house ships no simplified catalog),
+//       DEFAULT_LOCALE = 'en', LOCALE_LABELS = { en: 'EN', 'zh-TW': '中文（臺）',
+//       'zh-HK': '中文（港）', es: 'ES', pt-BR: 'PT', hi: 'हिं' } - the
+//       registry's shipped entries mirror these ids exactly (statuses flipped
+//       candidate -> shipped, DATA-only); the labels are the app's SHORT
+//       switcher forms (the registry keeps the native names; the two zh labels
+//       carry region markers so the button + menu tell the variants apart).
+//     * zh stance: environment detection maps /^zh/i navigator.language to a
+//       TRADITIONAL catalog - an HK/MO region tag (zh-HK / zh-MO / zh-Hant-HK)
+//       resolves to 'zh-HK', every other zh tag (zh / zh-TW / zh-CN / zh-Hans;
+//       bare 'zh' is never a locale of the app) to 'zh-TW' - and t() falls back
+//       active locale -> en -> the key itself. There is NO intermediate 'zh'
+//       step and no 'zh' catalog exists - so fallbackChain('zh-TW') is
+//       ['zh-TW', 'en'] and fallbackChain('zh-HK') is ['zh-HK', 'en'],
+//       mirroring the app's actual behavior (exact match, not parent). A
+//       pre-rename persisted 'zh-CN' preference is migrated to 'zh-TW' by
+//       i18n.js's initLocale() legacy map.
+//     * catalog shape: CATALOGS = { en: {...}, 'zh-TW': {...}, 'zh-HK': {...} }
+//       - flat key->string maps, dot-namespaced keys; the two zh catalogs share
+//       one key set (~239/3874 values differ by TW-vs-HK glyph); coverageReport
+//       counts an empty-string value as MISSING - resolveKey/validateCatalogShape
 //       mirror that value-aware stance.
 //
 // ---------- CLDR rule sources + versions ----------
@@ -84,7 +93,7 @@
 //   documented inline at every rule table. Category sets:
 //     en            - group "ast de en et fi fy ia ie io ji lij nl sc sv sw
 //                     ur yi" (2: one,other):  one: i = 1 and v = 0
-//     zh-CN         - root group (1: other):  other-only. Chinese has NO
+//     zh-TW         - root group (1: other):  other-only. Chinese has NO
 //                     grammatical number marking; the house catalogs carry no
 //                     plural forms today - the table is the future-proof
 //                     shape S102+ plural strings ride.
@@ -232,13 +241,21 @@ export const PLURAL_RULES = deepFreeze({
       { category: 'one', when: { all: [{ var: 'i', eq: 1 }, { var: 'v', eq: 0 }] } }
     ]
   },
-  'zh-CN': {
-    id: 'zh-CN',
+  'zh-TW': {
+    id: 'zh-TW',
     categories: ['other'],
     // CLDR cardinal, root group ("... zh"): other-only. Chinese has no
     // grammatical number marking - the house catalogs carry no plural forms
     // today; this table is the future-proof shape (S102+ plural strings ride
     // pickPlural without any rule-table edit).
+    rules: []
+  },
+  'zh-HK': {
+    id: 'zh-HK',
+    categories: ['other'],
+    // CLDR cardinal, root group ("... zh"): other-only - identical stance to
+    // zh-TW (Chinese has no grammatical number marking); the HK traditional
+    // catalog shares the zh plural shape.
     rules: []
   },
   es: {
@@ -290,7 +307,7 @@ export const PLURAL_RULES = deepFreeze({
     id: 'id',
     categories: ['other'],
     // CLDR cardinal, root group ("... id ..."): other-only (Indonesian has
-    // no grammatical number marking - same stance as zh-CN).
+    // no grammatical number marking - same stance as zh-TW).
     rules: []
   },
   ar: {
@@ -362,11 +379,13 @@ function evalWhen(node, ops) {
 // the declared parent locale id; 'en' for every shipped entry (mirroring
 // i18n.js's t() stance - there are no intermediate parent steps in the app
 // today; a future entry MAY declare a real parent, e.g. fallback: 'pt', and
-// fallbackChain walks it generically). Labels are the native names (zh-CN
-// mirrors i18n.js LOCALE_LABELS' '中文').
+// fallbackChain walks it generically). Labels are the native names; the two
+// traditional Chinese entries mirror i18n.js LOCALE_LABELS' region-marked
+// switcher forms ('中文（臺）' / '中文（港）') so the button + menu agree.
 const LOCALES = deepFreeze([
   { id: 'en', label: 'English', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.en },
-  { id: 'zh-CN', label: '中文', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['zh-CN'] },
+  { id: 'zh-TW', label: '中文（臺）', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['zh-TW'] },
+  { id: 'zh-HK', label: '中文（港）', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['zh-HK'] },
   { id: 'es', label: 'español', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.es },
   { id: 'pt-BR', label: 'português (Brasil)', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES['pt-BR'] },
   { id: 'hi', label: 'हिन्दी', dir: 'ltr', fallback: 'en', status: 'shipped', pluralRules: PLURAL_RULES.hi },
@@ -571,9 +590,9 @@ export function directionFor(locale, opts) {
 /**
  * The fallback chain for locale: [locale, ...declared parents, 'en'] (frozen).
  * Shipped data mirrors i18n.js's actual stance: every entry declares
- * fallback 'en', so the chains are ['en'] and ['zh-CN', 'en'] - there is NO
+ * fallback 'en', so the chains are ['en'] and ['zh-TW', 'en'] - there is NO
  * intermediate 'zh' step (i18n.js normalizes any zh* navigator.language to
- * the exact id 'zh-CN' and its t() falls back straight to en; the 'zh'
+ * the exact id 'zh-TW' and its t() falls back straight to en; the 'zh'
  * catalog never existed). A future entry MAY declare a real parent (e.g.
  * fallback: 'pt') and the walk handles it generically (an unregistered
  * parent id is listed but terminates the walk, which always ends at 'en';

@@ -81,9 +81,14 @@ function optNum(v, fallback, lo, hi) {
 export const MAX_TRANSCRIPT_WORDS = 20000;
 
 // ---------- built-in filler lists ----------
+// The zh list rides BOTH scripts on purpose: filler matching is CONTENT
+// matching (the same script-agnostic stance as hasCjk / the CJK caption
+// font stack), so a traditional OR a simplified transcript matches the
+// built-ins - the UI language itself ships traditional only (zh-TW);
+// this list is data, not UI copy.
 export const FILLER_WORDS = Object.freeze({
   en: Object.freeze(['um', 'uh', 'er', 'ah', 'like', 'you know', 'i mean', 'sort of']),
-  zh: Object.freeze(['嗯', '那个', '就是', '然后', '其实', '所以说'])
+  zh: Object.freeze(['嗯', '那個', '那个', '就是', '然後', '然后', '其實', '其实', '所以說', '所以说'])
 });
 
 const FILLER_MAX_ENTRIES = 100; // normalized-list cap (untrusted-input policy)

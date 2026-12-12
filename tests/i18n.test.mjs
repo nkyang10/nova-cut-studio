@@ -55,13 +55,13 @@ test('t() serves the en catalog when the environment locale is English', () => {
 
 test('t() interpolates {param} values', () => {
   assert.equal(I.t('bulk.count', { n: 3 }), '3 selected');
-  I.setLocale('zh-CN');
-  assert.equal(I.t('bulk.count', { n: 3 }), '已选 3 项');
+  I.setLocale('zh-TW');
+  assert.equal(I.t('bulk.count', { n: 3 }), '已選 3 項');
   // single pass: a param value can never introduce further placeholders
-  assert.equal(I.t('bulk.count', { n: '{n}' }), '已选 {n} 项');
+  assert.equal(I.t('bulk.count', { n: '{n}' }), '已選 {n} 項');
   // an unknown/missing param leaves its placeholder visible (debuggable gap)
-  assert.equal(I.t('status.marker', {}), '标记位于 {tc}');
-  assert.equal(I.t('bulk.count', { other: 1 }), '已选 {n} 项');
+  assert.equal(I.t('status.marker', {}), '標記位於 {tc}');
+  assert.equal(I.t('bulk.count', { other: 1 }), '已選 {n} 項');
 });
 
 test('t() falls back to the key itself and warns (deduped) on a full miss', () => {
@@ -73,13 +73,13 @@ test('t() falls back to the key itself and warns (deduped) on a full miss', () =
   assert.match(calls[0], /nope\.missing/);
 });
 
-test('zh-CN missing key falls through to en before the key itself', () => {
-  const zh = I.CATALOGS['zh-CN'];
+test('zh-TW missing key falls through to en before the key itself', () => {
+  const zh = I.CATALOGS['zh-TW'];
   const had = Object.prototype.hasOwnProperty.call(zh, 'toolbar.new');
   const saved = zh['toolbar.new'];
   try {
     delete zh['toolbar.new'];
-    I.setLocale('zh-CN');
+    I.setLocale('zh-TW');
     assert.equal(I.t('toolbar.new'), 'New', 'must fall back to the en catalog');
     assert.equal(I.t('nope.missing'), 'nope.missing');
   } finally {
@@ -89,11 +89,11 @@ test('zh-CN missing key falls through to en before the key itself', () => {
 });
 
 // ---------- locale resolution ----------
-test('navigator.language zh* resolves to zh-CN; everything else to en', () => {
-  assert.equal(withNavigator({ language: 'zh-CN' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-CN');
-  assert.equal(withNavigator({ language: 'zh-TW' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-CN');
-  assert.equal(withNavigator({ language: 'ZH' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-CN');
-  assert.equal(withNavigator({ language: 'zh' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-CN');
+test('navigator.language zh* resolves to zh-TW; everything else to en', () => {
+  assert.equal(withNavigator({ language: 'zh-CN' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-TW');
+  assert.equal(withNavigator({ language: 'zh-TW' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-TW');
+  assert.equal(withNavigator({ language: 'ZH' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-TW');
+  assert.equal(withNavigator({ language: 'zh' }, () => { I.resetLocale(); return I.getLocale(); }), 'zh-TW');
   assert.equal(withNavigator({ language: 'en-US' }, () => { I.resetLocale(); return I.getLocale(); }), 'en');
   assert.equal(withNavigator({ language: 'fr-FR' }, () => { I.resetLocale(); return I.getLocale(); }), 'en');
   assert.equal(withNavigator(undefined, () => { I.resetLocale(); return I.getLocale(); }), 'en');
@@ -123,8 +123,8 @@ test('explicit setLocale wins over the navigator and is reported back', () => {
   withNavigator({ language: 'en-US' }, () => {
     I.resetLocale();
     assert.equal(I.getLocale(), 'en');
-    assert.equal(I.setLocale('zh-CN'), 'zh-CN');
-    assert.equal(I.getLocale(), 'zh-CN');
+    assert.equal(I.setLocale('zh-TW'), 'zh-TW');
+    assert.equal(I.getLocale(), 'zh-TW');
     assert.equal(I.t('toolbar.new'), '新建');
   });
 });
@@ -141,11 +141,19 @@ test('setLocale rejects unsupported locales without changing state', () => {
 // ---------- persistence (house ui-prefs pattern) ----------
 test('initLocale prefers a persisted supported locale; setLocale persists', async () => {
   const saved = [];
-  I.setLocaleStore({ load: async () => 'zh-CN', save: (loc) => saved.push(loc) });
-  assert.equal(await I.initLocale(), 'zh-CN');
-  assert.equal(I.getLocale(), 'zh-CN');
+  I.setLocaleStore({ load: async () => 'zh-TW', save: (loc) => saved.push(loc) });
+  assert.equal(await I.initLocale(), 'zh-TW');
+  assert.equal(I.getLocale(), 'zh-TW');
   I.setLocale('en');
   assert.deepEqual(saved, ['en']);
+});
+
+test('initLocale migrates a legacy persisted zh-CN choice to zh-TW', async () => {
+  // the pre-rename id persisted by an older build rides onto the single
+  // traditional catalog - the choice survives the rename (never a silent en)
+  I.setLocaleStore({ load: async () => 'zh-CN', save: () => {} });
+  assert.equal(await I.initLocale(), 'zh-TW');
+  assert.equal(I.getLocale(), 'zh-TW');
 });
 
 test('junk or throwing persisted locale falls back to the environment', async () => {
@@ -157,26 +165,26 @@ test('junk or throwing persisted locale falls back to the environment', async ()
   // beforeEach/afterEach pair restores the real navigator around the test)
   I.setLocaleStore(null);
   Object.defineProperty(globalThis, 'navigator', { value: { language: 'zh-CN' }, configurable: true, writable: true });
-  assert.equal(await I.initLocale(), 'zh-CN');
+  assert.equal(await I.initLocale(), 'zh-TW');
 });
 
 // ---------- subscribers ----------
 test('onLocaleChange notifies (next, prev) and unsubscribes', () => {
   const seen = [];
   const off = I.onLocaleChange((next, prev) => seen.push([next, prev]));
-  I.setLocale('zh-CN');
+  I.setLocale('zh-TW');
   I.setLocale('en');
   off();
-  I.setLocale('zh-CN');
-  assert.deepEqual(seen, [['zh-CN', 'en'], ['en', 'zh-CN']]);
+  I.setLocale('zh-TW');
+  assert.deepEqual(seen, [['zh-TW', 'en'], ['en', 'zh-TW']]);
 });
 
 test('a throwing subscriber never breaks the switch or other subscribers', () => {
   const seen = [];
   I.onLocaleChange(() => { throw new Error('broken subscriber'); });
   I.onLocaleChange((next) => seen.push(next));
-  assert.equal(I.setLocale('zh-CN'), 'zh-CN');
-  assert.deepEqual(seen, ['zh-CN']);
+  assert.equal(I.setLocale('zh-TW'), 'zh-TW');
+  assert.deepEqual(seen, ['zh-TW']);
 });
 
 // ---------- coverage audit ----------
@@ -198,7 +206,7 @@ test('every data-i18n key in index.html exists in both catalogs', () => {
   const missing = [];
   for (const k of keys) {
     if (typeof I.CATALOGS.en[k] !== 'string') missing.push(`en:${k}`);
-    if (typeof I.CATALOGS['zh-CN'][k] !== 'string') missing.push(`zh-CN:${k}`);
+    if (typeof I.CATALOGS['zh-TW'][k] !== 'string') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'markup keys missing from the catalogs');
 });
@@ -212,17 +220,17 @@ test('every t() key in app.js exists in both catalogs', () => {
   const missing = [];
   for (const k of keys) {
     if (typeof I.CATALOGS.en[k] !== 'string') missing.push(`en:${k}`);
-    if (typeof I.CATALOGS['zh-CN'][k] !== 'string') missing.push(`zh-CN:${k}`);
+    if (typeof I.CATALOGS['zh-TW'][k] !== 'string') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'app.js t() keys missing from the catalogs');
 });
 
-test('zh-CN translations are natural product Chinese, not transliterations', () => {
+test('zh-TW translations are natural product Traditional Chinese, not transliterations', () => {
   // spot-check the headline creator terms the sprint brief calls out
-  assert.equal(I.CATALOGS['zh-CN']['toolbar.autocut'], '✂ 自动剪辑');
-  assert.equal(I.CATALOGS['zh-CN']['toolbar.export'], '⬆ 导出');
-  assert.equal(I.CATALOGS['zh-CN']['toolbar.shorts'], '⚡ 短视频');
-  assert.equal(I.CATALOGS['zh-CN']['toolbar.multicam'], '🎥 多机位');
+  assert.equal(I.CATALOGS['zh-TW']['toolbar.autocut'], '✂ 自動剪輯');
+  assert.equal(I.CATALOGS['zh-TW']['toolbar.export'], '⬆ 導出');
+  assert.equal(I.CATALOGS['zh-TW']['toolbar.shorts'], '⚡ 短視頻');
+  assert.equal(I.CATALOGS['zh-TW']['toolbar.multicam'], '🎥 多機位');
   // no catalog value may be empty
   for (const [loc, cat] of Object.entries(I.CATALOGS)) {
     for (const [k, v] of Object.entries(cat)) {
@@ -290,16 +298,16 @@ test('S26-B: the extracted sink/toast key families resolve in both catalogs', ()
   ];
   const missing = [];
   for (const k of families) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S26-B sink/toast keys missing from the catalogs');
   // the zh side must actually differ where the English is translatable copy
-  assert.notEqual(I.CATALOGS['zh-CN']['inspector.sec.clip'], 'Clip');
-  assert.notEqual(I.CATALOGS['zh-CN']['trans.name.fade'], 'Cross dissolve');
-  assert.notEqual(I.CATALOGS['zh-CN']['export.quality.high'], 'High (CRF 18)');
+  assert.notEqual(I.CATALOGS['zh-TW']['inspector.sec.clip'], 'Clip');
+  assert.notEqual(I.CATALOGS['zh-TW']['trans.name.fade'], 'Cross dissolve');
+  assert.notEqual(I.CATALOGS['zh-TW']['export.quality.high'], 'High (CRF 18)');
 });
 
 test('S26-B: every data module record carries a resolvable data-label key', async () => {
@@ -322,7 +330,7 @@ test('S26-B: every data module record carries a resolvable data-label key', asyn
   for (const e of S.listSfx()) need.push(`data.sfx.${e.id}`);
   const missing = [];
   for (const k of need) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -332,8 +340,8 @@ test('S26-B: every data module record carries a resolvable data-label key', asyn
 });
 
 test('S26-B: dataLabel() resolves per locale and falls back to the data field', () => {
-  I.setLocale('zh-CN');
-  assert.equal(I.dataLabel('preset', 'shorts', 'label'), 'Shorts 与 Reels');
+  I.setLocale('zh-TW');
+  assert.equal(I.dataLabel('preset', 'shorts', 'label'), 'Shorts 與 Reels');
   assert.equal(I.dataLabel('sfx', 'ding'), '叮');
   // unknown id -> the caller's fallback (the record's own English field),
   // never the key string and never a console warn
@@ -354,14 +362,14 @@ test('S26-B: dataLabel() resolves per locale and falls back to the data field', 
 // =====================================================================
 
 test('S59: the chain.params.key.aria family resolves in both catalogs', () => {
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     const v = I.CATALOGS[loc]['chain.params.key.aria'];
     assert.equal(typeof v, 'string', `${loc} must carry chain.params.key.aria`);
     assert.ok(v.length > 0);
   }
   // the en side names the control; the zh side rides the house （） parens
   assert.equal(I.CATALOGS.en['chain.params.key.aria'], 'Argument name (row {n})');
-  assert.equal(I.CATALOGS['zh-CN']['chain.params.key.aria'], '参数名（第 {n} 行）');
+  assert.equal(I.CATALOGS['zh-TW']['chain.params.key.aria'], '參數名（第 {n} 行）');
   // the coverage bar stands with the new key (the S19-A baseline pin)
   assert.equal(I.coverageReport().pct, 100);
 });
@@ -371,7 +379,7 @@ test('S59: the phase-7 zh strings ride the house 「」 quote style', () => {
   // the S59 pass normalized the drift (the S43 house stance). No phase-7
   // family may carry the curly English quotes again - the ASCII-quote ban
   // is the S43 pin in ui-wiring.test.mjs; this extends it to the families.
-  const zh = I.CATALOGS['zh-CN'];
+  const zh = I.CATALOGS['zh-TW'];
   const phase7 = /^(chain|queue|macro|batchrender|batch|template)\./;
   const offenders = Object.keys(zh).filter(k => phase7.test(k) && /[“”]/.test(zh[k]));
   assert.deepEqual(offenders, [], 'phase-7 zh strings must ride the house 「」 style');
@@ -387,7 +395,7 @@ test('S59: the phase-7 zh strings ride the house 「」 quote style', () => {
 // =====================================================================
 
 test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-machine-translation)', () => {
-  const zh = I.CATALOGS['zh-CN'];
+  const zh = I.CATALOGS['zh-TW'];
   const en = I.CATALOGS.en;
   const phase9 = /^(csc|lut|cm|ag|lk|gg)\.|^help\.row\.(scopes|lut|match|advgraded|looks|gg)(\.keys)?$/;
   const keys = Object.keys(zh).filter(k => phase9.test(k));
@@ -406,7 +414,7 @@ test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-mac
   assert.deepEqual(tokens, [], 'phase-9 strings must not carry internal sprint tokens');
   // the S75 de-machine-translation markers stay OUT of the families (the
   // S67 契约/手艺 precedent: the fixed words are the product vocabulary)
-  const banned = ['度量货币', '携带意图', '完整门类', '缩小采样'];
+  const banned = ['度量貨幣', '攜帶意圖', '完整門類', '縮小採樣'];
   const offenders = keys.filter(k => banned.some(w => zh[k].includes(w)));
   assert.deepEqual(offenders, [], 'phase-9 zh strings must not ride the S75-banned machine-translation markers');
   // the coverage bar stands (the naturalness pass re-worded values only -
@@ -419,10 +427,10 @@ test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-mac
 // =====================================================================
 // Sprint 102 (task-166) - Phase 13 locale content: the N58 trio ships
 // (es / pt-BR / hi). The trio are promoted in SUPPORTED_LOCALES (order
-// en, zh-CN, es, pt-BR, hi), LOCALE_LABELS gains the compact switcher
+// en, zh-TW, es, pt-BR, hi), LOCALE_LABELS gains the compact switcher
 // labels (es 'ES', pt-BR 'PT', hi the short Devanagari 'हिं'), env
 // detection is extended (es* / pt* / hi*), and coverageReport() takes an
-// optional locale argument defaulting to 'zh-CN'. The catalogs are flat:
+// optional locale argument defaulting to 'zh-TW'. The catalogs are flat:
 // S102 ships no plural keys (the engine's plural tables are the
 // future-proof shape). Same hermetic static-assert pattern as the
 // S26-B / S59 / S75 blocks above.
@@ -430,16 +438,16 @@ test('S75: the phase-9 zh families ride the house stance (quotes, tokens, de-mac
 
 const S102_NEW = ['es', 'pt-BR', 'hi'];
 
-test('S102: SUPPORTED_LOCALES ships the N58 trio in the documented order', () => {
-  assert.deepEqual([...I.SUPPORTED_LOCALES], ['en', 'zh-CN', 'es', 'pt-BR', 'hi']);
+test('S102: SUPPORTED_LOCALES ships the documented locale order (zh-HK appended after zh-TW)', () => {
+  assert.deepEqual([...I.SUPPORTED_LOCALES], ['en', 'zh-TW', 'zh-HK', 'es', 'pt-BR', 'hi']);
 });
 
 test("S102: LOCALE_LABELS carries the compact switcher labels (hi rides short Devanagari)", () => {
   // S102 documented choice: the switcher shows SHORT labels, not the engine
   // registry's native names (español / português (Brasil) / हिन्दी). hi uses
-  // the short Devanagari 'हिं' so all five buttons stay compact.
+  // the short Devanagari 'हिं' so all six buttons stay compact.
   assert.deepEqual({ ...I.LOCALE_LABELS },
-    { en: 'EN', 'zh-CN': '中文', es: 'ES', 'pt-BR': 'PT', hi: 'हिं' });
+    { en: 'EN', 'zh-TW': '中文（臺）', 'zh-HK': '中文（港）', es: 'ES', 'pt-BR': 'PT', hi: 'हिं' });
   for (const loc of S102_NEW) {
     assert.ok(I.LOCALE_LABELS[loc].length <= 3,
       `${loc}: the switcher label must stay button-short`);
@@ -474,7 +482,7 @@ test('S102: each new catalog validates at 100% against en (0 missing, 0 extra, s
   // to all five catalogs in one identical key order - 3864 -> 3874.
   // Coverage stays 100% x5.
   assert.equal(enKeys.length, 3874, 'the en reference catalog stands at 3874 keys');
-  for (const loc of S102_NEW) {
+  for (const loc of [...S102_NEW, 'zh-HK']) {
     const cat = I.CATALOGS[loc];
     assert.ok(cat, `${loc} catalog must exist`);
     const v = L.validateCatalogShape(en, cat);
@@ -489,7 +497,7 @@ test('S102: each new catalog validates at 100% against en (0 missing, 0 extra, s
 test("S102: placeholder integrity - every param'd key keeps en's param set", () => {
   const en = I.CATALOGS.en;
   const re = /\{(\w+)\}/g;
-  for (const loc of S102_NEW) {
+  for (const loc of [...S102_NEW, 'zh-HK']) {
     const cat = I.CATALOGS[loc];
     const bad = [];
     let paramd = 0;
@@ -504,12 +512,12 @@ test("S102: placeholder integrity - every param'd key keeps en's param set", () 
   }
 });
 
-test('S102: env detection maps es* / pt* / hi* to the shipped trio', () => {
+test('S102: env detection maps es* / pt* / hi* / zh* to the shipped locales', () => {
   const map = [
     ['es', 'es'], ['es-ES', 'es'], ['es-419', 'es'], ['es-MX', 'es'],
     ['pt', 'pt-BR'], ['pt-BR', 'pt-BR'], ['pt-PT', 'pt-BR'],
     ['hi', 'hi'], ['hi-IN', 'hi'],
-    ['zh-CN', 'zh-CN'], ['zh-TW', 'zh-CN'],
+    ['zh-CN', 'zh-TW'], ['zh-TW', 'zh-TW'], ['zh-HK', 'zh-HK'], ['zh-MO', 'zh-HK'], ['zh-Hant-HK', 'zh-HK'],
     ['en-US', 'en'], ['fr-FR', 'en']
   ];
   for (const [tag, want] of map) {
@@ -539,7 +547,7 @@ test('S102: the engine registry agrees - the trio are registered ltr entries wit
 });
 
 test('S102: t() serves the trio, interpolates params, and setLocale accepts the promotion', () => {
-  for (const loc of S102_NEW) {
+  for (const loc of [...S102_NEW, 'zh-HK']) {
     assert.equal(I.setLocale(loc), loc, `setLocale must accept ${loc}`);
     assert.equal(I.getLocale(), loc);
     const v = I.t('toolbar.new');
@@ -563,8 +571,8 @@ test('S102: t() serves the trio, interpolates params, and setLocale accepts the 
   }
 });
 
-test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN', () => {
-  for (const loc of ['en', 'zh-CN', ...S102_NEW]) {
+test('S102: coverageReport() audits every locale at 100% and defaults to zh-TW', () => {
+  for (const loc of ['en', 'zh-TW', 'zh-HK', ...S102_NEW]) {
     const r = I.coverageReport(loc);
     // S113-B refresh: 3625 -> 3680 (the documented 55-key delivery family);
     // S112-B refresh: 3680 -> 3699 (the documented 19-key review-walkthrough family);
@@ -577,7 +585,7 @@ test('S102: coverageReport() audits every locale at 100% and defaults to zh-CN',
     assert.equal(r.pct, 100, `${loc}: coverage must be 100%`);
     assert.deepEqual([...r.missing], [], `${loc}: 0 missing`);
   }
-  // no-arg calls keep the historical zh-CN audit (the ui-wiring pins ride it)
+  // no-arg calls keep the historical zh audit (the ui-wiring pins ride it)
   const r0 = I.coverageReport();
   assert.equal(r0.pct, 100);
   assert.deepEqual([...r0.missing], []);
@@ -644,19 +652,48 @@ test('S102: the en/zh catalogs are byte-identical to the S102 baseline (anti-reg
   // transport volume label changed from "Master volume"/主音量 to the
   // preview-only monitor wording in all five catalogs. Values only — no key
   // added or dropped, so the key-order hashes stand.
+  // TENTH documented re-baseline (the traditional-script directive): the zh
+  // catalog was renamed zh-CN -> zh-TW and every zh value converted
+  // Simplified -> Traditional (OpenCC s2tw - the house ships no simplified
+  // catalog); the en catalog's four simplified sample-copy values (the
+  // toolbar locale title, the transcript filler placeholder, the two
+  // preview samples) converted with them (the same title/placeholder
+  // strings ride the es/pt-BR/hi catalogs). Values only - no keys added or
+  // dropped, no key order moved (3874 x5 stands; the key-order hashes
+  // below are unchanged). A pre-rename persisted 'zh-CN' preference
+  // migrates to 'zh-TW' through initLocale()'s legacy map (pinned in the
+  // persistence test above). ELEVENTH documented re-baseline (the dual
+  // traditional catalogs): a second traditional catalog zh-HK was appended
+  // after zh-TW - an OpenCC cn->hk pass over the same original simplified
+  // source (the house ships BOTH the TW and HK traditional scripts and no
+  // simplified catalog). zh-HK rides the identical key order (3874 x6
+  // stands; the key-order hashes below are unchanged), so this only ADDS
+  // the zh-HK content-hash pin below. TWELFTH documented re-baseline (the
+  // six-locale tour copy pass): the first-run tour's locale step still said
+  // "Five languages"/五種語言 while six locale buttons ship, so the
+  // tour.locale title+text pair was corrected to the six-locale count in ALL
+  // SIX catalogs (en/zh-TW/zh-HK/es/pt-BR/hi - value-level only, no key
+  // added or dropped, every key order untouched, so all three pinned
+  // CONTENT hashes below moved and the key-order hashes stand).
   const { default: crypto } = await import('node:crypto');
   const fresh = await import('../renderer/js/i18n.js?s102-baseline=' + Date.now());
   const h = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
   assert.equal(h(fresh.CATALOGS.en),
-    '234ee370da64ab3ad50fc5c25a2d9c9b531fe8dc6357da143901329c55e615e2',
-    'the en catalog must match the D12 monitor-volume re-baseline');
+    'e1faf7b29a3d08b1e1e82c367a38a11522457db7496fac36a77fe1218f039bf4',
+    'the en catalog must match the traditional-script re-baseline');
   assert.equal(h(Object.keys(fresh.CATALOGS.en)),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
     'the en key order must match the S122-B re-baseline (the appended family rides at the end)');
-  assert.equal(h(fresh.CATALOGS['zh-CN']),
-    'f5a153f3ef671c2d77b082f4841b160c7d0b0d303ad9925017babb09b80c596b',
-    'the zh-CN catalog must match the D12 monitor-volume re-baseline');
-  assert.equal(h(Object.keys(fresh.CATALOGS['zh-CN'])),
+  assert.equal(h(fresh.CATALOGS['zh-TW']),
+    'b375ec56aed6262adfe16233dc26a6d3624bd56228890a456ed56c0e9c67e061',
+    'the zh-TW catalog must match the traditional-script re-baseline');
+  assert.equal(h(Object.keys(fresh.CATALOGS['zh-TW'])),
     'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
-    'the zh-CN key order must match the S122-B re-baseline (the appended family rides at the end)');
+    'the zh-TW key order must match the S122-B re-baseline (the appended family rides at the end)');
+  assert.equal(h(fresh.CATALOGS['zh-HK']),
+    '00eae1ac6e04d56d5fbb9e25b4191abaec3e492d050fbf2d43c4c1a145d49fd5',
+    'the zh-HK catalog must match the traditional-script re-baseline');
+  assert.equal(h(Object.keys(fresh.CATALOGS['zh-HK'])),
+    'fde3fba8f8ba4897b5178dcf3ccf7980c1f510e3396b40570abf83ab4d47d496',
+    'the zh-HK key order must match the S122-B re-baseline (the appended family rides at the end)');
 });

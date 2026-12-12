@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased — dual traditional Chinese catalogs (zh-TW + zh-HK)
+
+Owner directive (follow-up to the traditional-script pass): the app’s traditional Chinese ships in TWO regional catalogs — `zh-TW` (Taiwan) and `zh-HK` (Hong Kong) — each with its own switcher label; the default still follows the system language (English fallback), and no simplified catalog ships anywhere.
+
+- A second traditional catalog `zh-HK` was appended after `zh-TW` in `renderer/js/i18n.js` (an OpenCC `cn→hk` pass over the same original simplified source). The two traditional catalogs differ in **239 of 3874** values — TW-vs-HK regional wording (e.g. 鉤子/鈎子 hook, 平臺/平台 platform, 審閱/審閲 review); all **six catalogs** (en, zh-TW, zh-HK, es, pt-BR, hi) stand at 3874 keys × 100% coverage in one identical key order.
+- Environment detection now routes an HK/MO region tag (`zh-HK` / `zh-MO` / `zh-Hant-HK` …) to `zh-HK` and every other `zh*` tag to `zh-TW`; `LOCALE_LABELS` distinguishes the two toolbar buttons (zh-TW `中文（臺）`, zh-HK `中文（港）`) since the button shows only the short label. A persisted `zh-TW` preference is unaffected (the legacy `zh-CN` → `zh-TW` migration stands).
+- `localedata.js` grew an 8-entry registry (zh-HK inserted after zh-TW — `shipped`, other-only plural shape, `fallbackChain('zh-HK') = ['zh-HK', 'en']`); the zh-TW registry label now mirrors the switcher (`中文（臺）`).
+- Docs + store listing updated for the six locales (README / GETTING-STARTED / STORE-LISTING: traditional-Chinese wording throughout, no simplified anywhere).
+- The first-run tour's locale step said "Five languages" / 五種語言 while six locale buttons ship, so `tour.locale.title` + `tour.locale.text` were corrected to the six-locale count in all six catalogs (value-level only — every key order untouched, the TWELFTH documented i18n re-baseline: the three pinned CONTENT hashes moved, the key-order hashes stand).
+- Tests re-pinned across `i18n` (the zh-HK content-hash pin + the ELEVENTH and TWELFTH documented re-baselines), `localedata` (the 8-entry registry, 72/64 Intl-agreement pins, zh-HK switch/plural/format shapes) and `ui-wiring` (the archive delete-stance marker map rides zh-HK); `npm test` **2982/2982**, `npm run check` + `npm run smoke` green.
+
+## Unreleased — traditional-script Chinese locale (zh-TW)
+
+Owner directive: the app's Chinese is traditional script, never simplified, and the default language follows the system language (English fallback).
+
+- The zh catalog was renamed `zh-CN` → `zh-TW` and every value converted Simplified → Traditional (OpenCC s2tw); 3874 keys × 5 catalogs stand at 100% coverage. The `tests/i18n.test.mjs` content hashes were re-baselined (the TENTH documented re-baseline — values only, every key order untouched).
+- Environment detection keeps the "default English, follow the system language" stance: any `zh*` navigator.language (zh-CN / zh-TW / zh-HK / bare zh) resolves to the single traditional catalog; a pre-rename persisted `zh-CN` preference migrates to `zh-TW` through `initLocale()`'s legacy map (new regression test).
+- The simplified sample copy riding the en / es / pt-BR / hi catalogs (the locale-switch title, the transcript filler placeholder, the two preview samples) converted with it. The built-in zh filler list rides BOTH scripts on purpose — filler matching is content matching (the same script-agnostic stance as `hasCjk` / the CJK caption font stack); the UI language itself ships traditional only.
+- Tests re-pinned across `i18n` / `localedata` / `ui-wiring` / `covers` / `transcript` (locale ids, traditional values, the Intl zh-TW relative-time pin `2 小時前`); `npm test` **2982/2982**, `npm run check` green.
+
 ## Unreleased — post-v3.0.0 audit round (review → fix)
 
 A fresh independent review of the v3.0.0 tree (report: [review/REPORT-V3.md](review/REPORT-V3.md)) found and fixed 27 defects across the GUI, data model, export engine, CLI/MCP contract and Electron shell. Verification: `npm run check` green; `npm test` **2981/2981** (baseline 2964, +17 regression tests); `electron-builder --dir` now packages successfully.

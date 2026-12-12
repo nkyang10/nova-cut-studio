@@ -65,7 +65,7 @@ and a **dependency-free MCP server** lets Claude/ChatGPT-style agents operate th
 directly over Model Context Protocol.
 
 **Yours, fully** — entirely local: no uploads, no account, no telemetry, no subscription.
-English + 简体中文 UI, keyboard-first accessibility, Windows 10/11. MIT licensed.
+Multilingual UI — English, 繁體中文（臺灣）, 繁體中文（香港）, Español, Português (BR), हिन्दी; keyboard-first accessibility, Windows 10/11. MIT licensed.
 
 ## Feature bullets (listing feature list)
 
@@ -83,7 +83,7 @@ English + 简体中文 UI, keyboard-first accessibility, Windows 10/11. MIT lice
 - 🚀 **HEVC/AV1 + hardware encoding** — NVENC/QSV/AMF detection with honest speed notes, x264/x265/SVT-AV1 fallbacks, batch export in every aspect ratio
 - 🤖 **CLI + MCP agent channel** — 30+ headless commands with a strict JSON contract, `.ncrecipe` automation files, dependency-free stdio MCP server (17 typed tools)
 - 📦 **Media management** — tags, star ratings, keywords, smart albums, disk report, project version snapshots with one-click restore
-- 🌏 **EN + 简体中文** — full UI localisation with a locale switcher; keyboard-first a11y, high-contrast theme
+- 🌏 **EN · 繁體中文（臺／港） · ES · PT-BR · HI** — full UI localisation across six locales with a locale switcher; keyboard-first a11y, high-contrast theme
 - 🖥 **Windows 10/11 x64** — installer or portable exe; MIT licensed
 
 ## Keyword set (SEO / store tags)
@@ -95,7 +95,7 @@ Shorts maker · multicam sync software · thumbnail maker · AV1 export · HEVC 
 text to speech voiceover offline · video editing CLI · AI agent video editing MCP ·
 local video editor privacy · no upload video editor · loudness normalization −14 LUFS ·
 batch export vertical video · Ken Burns keyframes · LUT color grading · contact sheet review ·
-video editor Windows 10/11 · portable video editor · 中文 视频剪辑软件 · CapCut alternative
+video editor Windows 10/11 · portable video editor · 中文 視頻剪輯軟件 · CapCut alternative
 free · Descript alternative free · Opus Clip alternative local
 
 **Avoid:** any "AI video generator" phrasing (the product is an editor, not a generator —
@@ -118,7 +118,7 @@ Order = listing order; first image is the hero.
 | 7 | **Motion inspector** | keyframe diamonds on a clip + Ken Burns preset row | motion-workflow hook |
 | 8 | **Shorts Factory / Scene cuts dialog** | scored highlight list or scene ticks on clips | repurposing hook |
 | 9 | **CLI in a terminal** | one real command + its JSON output line (e.g. `montage` or `shorts`) | scriptable/agent audience |
-| 10 | **zh-CN UI** | the same main editor in 简体中文 with the locale switcher visible | localisation proof (CN marketplaces) |
+| 10 | **zh-TW / zh-HK UI** | the same main editor in 繁體中文（臺／港）with the locale switcher visible | localisation proof (traditional-Chinese marketplaces) |
 
 Shot rules: 1920×1080 (or the store's required ratio), no OS chrome, no personal media in
 frame (use the bundled `testmedia` sample project), consistent pastel theme visible in every

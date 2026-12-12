@@ -920,7 +920,7 @@ test('S23B: every context chip label resolves in both i18n catalogs', async () =
   // the static i18n extractors cannot see them - pin them here instead.
   const i18n = await core('i18n');
   for (const id of CONTEXT_IDS) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = i18n.CATALOGS[loc][`covers.ctx.${id}`];
       assert.equal(typeof v, 'string', `${loc}: covers.ctx.${id}`);
       assert.ok(v.length > 0, `${loc}: covers.ctx.${id} non-empty`);

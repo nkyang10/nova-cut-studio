@@ -370,10 +370,10 @@ test('task-45: rename respects the store/validate length contract and undo patte
 });
 
 test('task-45: rename dialog strings resolve in both locales', async () => {
-  // every key the dialog can show exists and is non-empty in en AND zh-CN
+  // every key the dialog can show exists and is non-empty in en AND zh-TW
   const missing = [];
   for (const k of RENAME_KEYS) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -387,8 +387,8 @@ test('task-45: rename dialog strings resolve in both locales', async () => {
     'app.js rename-key usage drifted from the documented rename key set');
   // and the fallback chain really serves them (t() with an explicit locale)
   try {
-    I18N.setLocale('zh-CN');
-    assert.equal(I18N.t('rename.marker.title'), '重命名标记');
+    I18N.setLocale('zh-TW');
+    assert.equal(I18N.t('rename.marker.title'), '重命名標記');
     I18N.setLocale('en');
     assert.equal(I18N.t('rename.marker.title'), 'Rename marker');
   } finally {
@@ -433,14 +433,14 @@ test('S20-A: every tour key resolves in both catalogs (markup + JS usage)', () =
   const missing = [];
   for (const k of keys) {
     if (typeof I18N.CATALOGS.en[k] !== 'string' || I18N.CATALOGS.en[k] === '') missing.push(`en:${k}`);
-    if (typeof I18N.CATALOGS['zh-CN'][k] !== 'string' || I18N.CATALOGS['zh-CN'][k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof I18N.CATALOGS['zh-TW'][k] !== 'string' || I18N.CATALOGS['zh-TW'][k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'tour keys missing from the catalogs');
   // spot-check the chrome the markup now delegates to t()
   assert.equal(I18N.CATALOGS.en['tour.next.final'], 'Let’s go!');
-  assert.equal(I18N.CATALOGS['zh-CN']['tour.next.final'], '开始吧！');
+  assert.equal(I18N.CATALOGS['zh-TW']['tour.next.final'], '開始吧！');
   assert.equal(I18N.CATALOGS.en['tour.counter'], 'Step {n} of {total}');
-  assert.equal(I18N.CATALOGS['zh-CN']['tour.counter'], '第 {n} 步，共 {total} 步');
+  assert.equal(I18N.CATALOGS['zh-TW']['tour.counter'], '第 {n} 步，共 {total} 步');
 });
 
 test('S20-A: the sample-project action is wired (welcome button -> generated-content flow)', () => {
@@ -478,7 +478,7 @@ test('S20-A: sample-project + crash-report strings resolve in both locales', () 
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -614,7 +614,7 @@ test('task-57: libaom-av1 + the S26-A families are wired into the export dialog'
 
 test('task-57: the encoder label keys resolve in both catalogs', () => {
   // every value in the ENCODER_LABEL_KEYS map is pinned here AND must
-  // resolve in en AND zh-CN (both catalogs are the source of truth).
+  // resolve in en AND zh-TW (both catalogs are the source of truth).
   const map = appJs.match(/const ENCODER_LABEL_KEYS = \{([\s\S]*?)\};/);
   assert.ok(map, 'ENCODER_LABEL_KEYS missing from app.js');
   const used = new Set();
@@ -624,15 +624,15 @@ test('task-57: the encoder label keys resolve in both catalogs', () => {
   ].sort(), 'ENCODER_LABEL_KEYS drifted from the documented task-57 key set');
   const missing = [];
   for (const k of used) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'task-57 encoder label keys missing from the catalogs');
-  // natural zh-CN punctuation, not transliteration
+  // natural zh-TW punctuation, not transliteration
   assert.equal(I18N.CATALOGS.en['export.encoder.sw.libaom'], 'AV1 (libaom) - CPU');
-  assert.equal(I18N.CATALOGS['zh-CN']['export.encoder.sw.libaom'], 'AV1（libaom）- CPU');
+  assert.equal(I18N.CATALOGS['zh-TW']['export.encoder.sw.libaom'], 'AV1（libaom）- CPU');
 });
 
 // =====================================================================
@@ -752,7 +752,7 @@ test('S29-B: protected zones paint on the timeline (LOD-gated, distinct color)',
 test('S29-B: the S29-B keys resolve in both catalogs and the help row is wired', () => {
   const missing = [];
   for (const k of S29B_KEYS) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -770,9 +770,9 @@ test('S29-B: the S29-B keys resolve in both catalogs and the help row is wired',
   // the help modal carries the review-flow row (label + keys column)
   assert.match(appJs, /\[t\('help\.row\.autocutreview'\), t\('help\.row\.autocutreview\.keys'\)\]/,
     'openHelp must carry the S29-B review row');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['autocut.protect.button'], '🛡 保护此停顿');
-  assert.equal(I18N.CATALOGS['zh-CN']['autocut.review.summary'], '保留 {accepted} 处 · 跳过 {rejected} 处 · 移除 {dur}');
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['autocut.protect.button'], '🛡 保護此停頓');
+  assert.equal(I18N.CATALOGS['zh-TW']['autocut.review.summary'], '保留 {accepted} 處 · 跳過 {rejected} 處 · 移除 {dur}');
   assert.equal(I18N.CATALOGS.en['autocut.review.skip'], 'Skip');
 });
 
@@ -845,7 +845,7 @@ test('S30-B: the profile picker + preview are wired to the store and the S30-A e
   assert.match(appJs, /function renderSubProfilePreview\(\) \{/, 'the line-break preview must exist');
   assert.match(appJs, /breakCjkLine\(line, profileMaxLineChars\(profile, line\)\)/,
     'the preview must ride breakCjkLine at the per-script limit (the cuesToSrtProfiled per-line logic)');
-  assert.match(appJs, /const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 为什么字幕需要断行「禁则处理」，让排版更专业。';/,
+  assert.match(appJs, /const SUBPROFILE_PREVIEW_SAMPLE = 'Hello 為什麼字幕需要斷行「禁則處理」，讓排版更專業。';/,
     'the mixed EN+zh sample must be pinned');
   // both surfaces re-render from renderSubs (cue/profile changes) and from the
   // locale switch (t()-driven JS-built DOM)
@@ -870,7 +870,7 @@ test('S30-B: the profile picker + preview are wired to the store and the S30-A e
 test('S30-B: the S30-B keys resolve in both catalogs and the usage set is exactly the documented one', () => {
   const missing = [];
   for (const k of S30B_KEYS) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -880,7 +880,7 @@ test('S30-B: the S30-B keys resolve in both catalogs and the usage set is exactl
   assert.equal(SUBS.SUBTITLE_PROFILE_IDS.length, 3, 'the picker offers exactly the three shipped profiles');
   for (const id of SUBS.SUBTITLE_PROFILE_IDS) {
     for (const part of ['name', 'notes']) {
-      for (const loc of ['en', 'zh-CN']) {
+      for (const loc of ['en', 'zh-TW']) {
         const v = I18N.CATALOGS[loc][`data.subprofile.${id}.${part}`];
         if (typeof v !== 'string' || v === '') missing.push(`${loc}:data.subprofile.${id}.${part}`);
       }
@@ -898,10 +898,10 @@ test('S30-B: the S30-B keys resolve in both catalogs and the usage set is exactl
   const literalKeys = S30B_KEYS.filter(k => !k.startsWith('data.'));
   assert.deepEqual([...used].sort(), [...literalKeys].sort(),
     'S30-B key usage drifted from the documented task-66 key set');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['subs.profile.preview.head'], '断行预览 · {name} · 每行 {latin}/{cjk} 字');
-  assert.equal(I18N.CATALOGS['zh-CN']['data.subprofile.genericSrt.name'], '通用 SRT');
-  assert.equal(I18N.CATALOGS['zh-CN']['subs.profile.burn.badge'], '烧录');
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['subs.profile.preview.head'], '斷行預覽 · {name} · 每行 {latin}/{cjk} 字');
+  assert.equal(I18N.CATALOGS['zh-TW']['data.subprofile.genericSrt.name'], '通用 SRT');
+  assert.equal(I18N.CATALOGS['zh-TW']['subs.profile.burn.badge'], '燒錄');
   assert.equal(I18N.CATALOGS.en['subs.profile.label'], 'Profile');
 });
 
@@ -922,8 +922,8 @@ test('S30-B: ROUND-TRIP - a profiled .srt export re-imports to the same cue text
   const fit = [{ start: 1, end: 3.5, text: 'fits fine 完全放得下' }];
   const wraps = [
     { start: 0, end: 2.5, text: 'Short latin line' },
-    { start: 2.5, end: 5, text: '欢迎收看 NovaCut Studio 的字幕教程' },
-    { start: 5, end: 9, text: 'A bilingual line 双语字幕断行示例，「禁则」与 CJK 规则都会生效。Hello world.' }
+    { start: 2.5, end: 5, text: '歡迎收看 NovaCut Studio 的字幕教程' },
+    { start: 5, end: 9, text: 'A bilingual line 雙語字幕斷行示例，「禁則」與 CJK 規則都會生效。Hello world.' }
   ];
   const norm = (s) => s.replace(/\s+/g, '');
   for (const id of SUBS.SUBTITLE_PROFILE_IDS) {
@@ -1210,17 +1210,17 @@ test('S37-B: the find.* key family resolves in both catalogs + the dev hooks exi
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S37-B keys missing from the catalogs');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['toolbar.findmoment'], '🔍 找瞬间');
-  assert.equal(I18N.CATALOGS['zh-CN']['find.wholeword'], '全词匹配');
-  assert.equal(I18N.CATALOGS['zh-CN']['find.badge.timed'], '词级时间');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['find.count.many'], '{n} moments found');
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['toolbar.findmoment'], '🔍 找瞬間');
+  assert.equal(I18N.CATALOGS['zh-TW']['find.wholeword'], '全詞匹配');
+  assert.equal(I18N.CATALOGS['zh-TW']['find.badge.timed'], '詞級時間');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['find.count.many'], '{n} moments found');
   // the unindexed guidance reuses the S34 🎙 ASR-audio hand-off hint
   assert.match(appJs, /hint\.textContent = t\('subs\.asr\.next'\);/, 'the ASR hand-off hint is reused');
   // ?dev=1 automation hooks
@@ -1311,16 +1311,16 @@ test('S38-B: bs.* + help key family resolves in both catalogs + dev hooks + help
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S38-B keys missing from the catalogs');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['timeline.snapbeats'], '🥁 对齐节拍剪辑');
-  assert.equal(I18N.CATALOGS['zh-CN']['bs.snap.badge.snapped'], '已对齐');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['bs.snap.summary'], '{n} of {total} cut points move onto beats');
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['timeline.snapbeats'], '🥁 對齊節拍剪輯');
+  assert.equal(I18N.CATALOGS['zh-TW']['bs.snap.badge.snapped'], '已對齊');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['bs.snap.summary'], '{n} of {total} cut points move onto beats');
   // ?dev=1 automation hooks
   assert.match(appJs, /openSnapPreview, openBeatMontage,/, 'the dev hooks expose the dialog openers');
   assert.match(appJs, /getBeatGrids: \(\) => state\.beatGrids,/, 'the dev hooks expose the lane cache');
@@ -1435,16 +1435,16 @@ test('S39-B: pacing key family resolves in both catalogs + help rows', () => {
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S39-B keys missing from the catalogs');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['studio.pacing'], '📈 节奏');
-  assert.equal(I18N.CATALOGS['zh-CN']['pacing.type.broll'], '空镜');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['pacing.analysed'], 'Pacing analysed — {windows} windows · {holds} holds · {suggestions} suggestions');
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['studio.pacing'], '📈 節奏');
+  assert.equal(I18N.CATALOGS['zh-TW']['pacing.type.broll'], '空鏡');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['pacing.analysed'], 'Pacing analysed — {windows} windows · {holds} holds · {suggestions} suggestions');
   // the help row is in the creator group
   assert.match(appJs, /\[t\('help\.row\.pacing'\), t\('help\.row\.pacing\.keys'\)\],/, 'the pacing help row exists');
 });
@@ -1531,7 +1531,7 @@ test('S40-B: exporter splice - import + the per-track integration point', () => 
   assert.match(exporterJs, /chains\.push\(`\[\$\{cur\}\]\$\{trackChain\}\[\$\{chainLabel\}\]`\);/, 'the splice description shape');
 });
 
-test('S40-B: acb key family resolves in both catalogs + natural zh-CN', () => {
+test('S40-B: acb key family resolves in both catalogs + natural zh-TW', () => {
   const keys = [
     'acb.title', 'acb.hint', 'acb.track', 'acb.track.title', 'acb.track.none',
     'acb.track.haschain', 'acb.preset', 'acb.preset.title', 'acb.preset.pick',
@@ -1556,18 +1556,18 @@ test('S40-B: acb key family resolves in both catalogs + natural zh-CN', () => {
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S40-B keys missing from the catalogs');
-  // natural zh-CN, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['acb.title'], '🎛 音频链路');
-  assert.equal(I18N.CATALOGS['zh-CN']['acb.bypass'], '旁通');
-  assert.equal(I18N.CATALOGS['zh-CN']['acb.stage.compressor'], '压缩器');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['acb.save'], '💾 Save');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['help.row.acb'],
+  // natural zh-TW, not transliteration
+  assert.equal(I18N.CATALOGS['zh-TW']['acb.title'], '🎛 音頻鏈路');
+  assert.equal(I18N.CATALOGS['zh-TW']['acb.bypass'], '旁通');
+  assert.equal(I18N.CATALOGS['zh-TW']['acb.stage.compressor'], '壓縮器');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['acb.save'], '💾 Save');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['help.row.acb'],
     'Audio chain builder — per-track processing chains: stages, presets, bypass and a live FFmpeg filter preview');
 });
 // =====================================================================
@@ -1716,7 +1716,7 @@ test('S41: the new key family resolves in both catalogs', () => {
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -1825,7 +1825,7 @@ test('S42: the new key family resolves in both catalogs (natural zh, not transli
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
@@ -1833,9 +1833,9 @@ test('S42: the new key family resolves in both catalogs (natural zh, not transli
   assert.deepEqual(missing, [], 'S42 keys missing from the catalogs');
   // headline terms in natural product Chinese
   assert.equal(I18N.CATALOGS.en['transcript.estimate'], '⏱ Estimate all timings');
-  assert.equal(I18N.CATALOGS['zh-CN']['transcript.estimate'], '⏱ 估算全部时间');
-  assert.equal(I18N.CATALOGS['zh-CN']['transcript.replace'], '🔊 用配音替换');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['tr.toast.bulk.done.many'], I18N.CATALOGS.en['tr.toast.bulk.done.many']);
+  assert.equal(I18N.CATALOGS['zh-TW']['transcript.estimate'], '⏱ 估算全部時間');
+  assert.equal(I18N.CATALOGS['zh-TW']['transcript.replace'], '🔊 用配音替換');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['tr.toast.bulk.done.many'], I18N.CATALOGS.en['tr.toast.bulk.done.many']);
   // the help row is wired into the help dialog
   assert.match(appJs, /t\('help\.row\.transcript2'\), t\('help\.row\.transcript2\.keys'\)/);
   // ?dev=1 automation parity: the round-2 entry points are exposed
@@ -1985,14 +1985,14 @@ test('S43: reduced motion - the universal collapse stands, fm-flash keeps its ga
   assert.deepEqual(unknown, [], 'new keyframes must be reviewed against the reduced-motion gate');
 });
 
-test('S43: zh-CN naturalness - house quote style, no sprint tokens, product Chinese', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+test('S43: zh-TW naturalness - house quote style, no sprint tokens, product Chinese', () => {
+  const zh = I18N.CATALOGS['zh-TW'];
   // house quote style: interpolated names ride 「」 - never ASCII straight
   // quotes (the S43 pass normalized find.pcm.fail / bs.lane.decodefail /
   // pacing.medfail / find.query.ph)
   const SQ = String.fromCharCode(34);
   const sqOffenders = Object.entries(zh).filter(([, v]) => v.includes(SQ)).map(([k]) => k);
-  assert.deepEqual(sqOffenders, [], 'zh-CN values must use 「」 (or “”), never ASCII straight quotes');
+  assert.deepEqual(sqOffenders, [], 'zh-TW values must use 「」 (or “”), never ASCII straight quotes');
   // no internal sprint tokens leak into user-facing copy (the S43 pass
   // de-S9'd pacing.apply.zoomin and de-Round-2'd help.row.transcript2)
   const tokenRe = /\bS\d{1,2}[A-C]?\b/;
@@ -2001,15 +2001,15 @@ test('S43: zh-CN naturalness - house quote style, no sprint tokens, product Chin
   for (const [k, v] of Object.entries(zh)) if (tokenRe.test(v)) leaks.push('zh:' + k);
   assert.deepEqual(leaks, [], 'internal sprint tokens in user-facing strings');
   // the naturalness fixes themselves (en + zh pairs)
-  assert.equal(zh['find.query.ph'], '说过的话…（例如「发布日」）');
-  assert.equal(zh['find.pcm.fail'], '「{name}」音频解码失败 — 估算词时间改为均匀分布');
-  assert.equal(zh['help.row.transcript2'], '文字稿工具 — 批量估算时间、字幕搜索、配音替换');
+  assert.equal(zh['find.query.ph'], '說過的話…（例如「發佈日」）');
+  assert.equal(zh['find.pcm.fail'], '「{name}」音頻解碼失敗 — 估算詞時間改為均勻分佈');
+  assert.equal(zh['help.row.transcript2'], '文字稿工具 — 批量估算時間、字幕搜索、配音替換');
   assert.equal(I18N.CATALOGS.en['help.row.transcript2'], 'Transcript tools — bulk timing, cue search, voice replace');
-  assert.equal(zh['pacing.apply.zoomin'], '在停留段上施加推近（关键帧运动）');
+  assert.equal(zh['pacing.apply.zoomin'], '在停留段上施加推近（關鍵幀運動）');
   assert.equal(I18N.CATALOGS.en['pacing.apply.zoomin'], 'Punch-in across the hold (keyframe motion)');
-  assert.ok(zh['shorts.motion.needplan'].includes('素材'), 'house term: 素材 for media, not 媒体');
-  assert.ok(zh['tr.toast.replace.overlay'].startsWith('覆盖式替换，而非破坏性剪辑：'));
-  assert.ok(zh['tr.toast.bulk.nofit'].includes('字幕下方未找到音频'));
+  assert.ok(zh['shorts.motion.needplan'].includes('素材'), 'house term: 素材 for media, not 媒體');
+  assert.ok(zh['tr.toast.replace.overlay'].startsWith('覆蓋式替換，而非破壞性剪輯：'));
+  assert.ok(zh['tr.toast.bulk.nofit'].includes('字幕下方未找到音頻'));
   // coverage headroom check: the audit drove nothing below the bar - the
   // S19-A baseline pin (pct === 100) in i18n.test.mjs still holds
   assert.equal(I18N.coverageReport().pct, 100);
@@ -2229,15 +2229,15 @@ test('S47: the new key family resolves in both catalogs (natural zh, not transli
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S47 keys missing from the catalogs');
   assert.equal(I18N.CATALOGS.en['transcript.replace.destr'], '🔊 Replace (destructive)');
-  assert.equal(I18N.CATALOGS['zh-CN']['transcript.replace.destr'], '🔊 替换（破坏性）');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['ovd.confirm.ok'], I18N.CATALOGS.en['ovd.confirm.ok']);
+  assert.equal(I18N.CATALOGS['zh-TW']['transcript.replace.destr'], '🔊 替換（破壞性）');
+  assert.notEqual(I18N.CATALOGS['zh-TW']['ovd.confirm.ok'], I18N.CATALOGS.en['ovd.confirm.ok']);
   // the help row is wired into the help dialog
   assert.match(appJs, /t\('help\.row\.transcript3'\), t\('help\.row\.transcript3\.keys'\)/);
   // ?dev=1 automation parity: the destructive entry points are exposed on
@@ -2347,14 +2347,14 @@ test('S48: the new key family resolves in both catalogs (natural zh, not transli
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S48 keys missing from the catalogs');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['sample.confirm.ok'], I18N.CATALOGS.en['sample.confirm.ok']);
-  assert.notEqual(I18N.CATALOGS['zh-CN']['covers.plan.cap.hint'], I18N.CATALOGS.en['covers.plan.cap.hint']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['sample.confirm.ok'], I18N.CATALOGS.en['sample.confirm.ok']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['covers.plan.cap.hint'], I18N.CATALOGS.en['covers.plan.cap.hint']);
   // the help rows are wired into the help dialog
   assert.match(appJs, /t\('help\.row\.coverplans'\), t\('help\.row\.coverplans\.keys'\)/);
   assert.match(appJs, /t\('help\.row\.sample2'\), t\('help\.row\.sample2\.keys'\)/);
@@ -2496,19 +2496,19 @@ test('S49: the new key family resolves in both catalogs (natural zh, not transli
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S49 keys missing from the catalogs');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['recent.guard.save'], I18N.CATALOGS.en['recent.guard.save']);
-  assert.notEqual(I18N.CATALOGS['zh-CN']['toolbar.recent'], I18N.CATALOGS.en['toolbar.recent']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['recent.guard.save'], I18N.CATALOGS.en['recent.guard.save']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['toolbar.recent'], I18N.CATALOGS.en['toolbar.recent']);
   // the help row is wired into the projects group of the help dialog
   assert.match(appJs, /t\('help\.row\.recent'\), t\('help\.row\.recent\.keys'\)/);
   // the guard copy is product Chinese, not transliteration
-  assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.save'], '💾 保存并切换');
-  assert.equal(I18N.CATALOGS['zh-CN']['recent.guard.discard'], '🗑 放弃并切换');
+  assert.equal(I18N.CATALOGS['zh-TW']['recent.guard.save'], '💾 保存並切換');
+  assert.equal(I18N.CATALOGS['zh-TW']['recent.guard.discard'], '🗑 放棄並切換');
 });
 
 /* -------------------------------------------------------------------- S50
@@ -2591,18 +2591,18 @@ test('S50: the new key family resolves in both catalogs (natural zh) + help row 
   ];
   const missing = [];
   for (const k of keys) {
-    for (const loc of ['en', 'zh-CN']) {
+    for (const loc of ['en', 'zh-TW']) {
       const v = I18N.CATALOGS[loc][k];
       if (typeof v !== 'string' || v === '') missing.push(`${loc}:${k}`);
     }
   }
   assert.deepEqual(missing, [], 'S50 keys missing from the catalogs');
-  assert.notEqual(I18N.CATALOGS['zh-CN']['media.group.mode.kind'], I18N.CATALOGS.en['media.group.mode.kind']);
-  assert.notEqual(I18N.CATALOGS['zh-CN']['help.row.mediagroup'], I18N.CATALOGS.en['help.row.mediagroup']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['media.group.mode.kind'], I18N.CATALOGS.en['media.group.mode.kind']);
+  assert.notEqual(I18N.CATALOGS['zh-TW']['help.row.mediagroup'], I18N.CATALOGS.en['help.row.mediagroup']);
   // product Chinese, not transliteration (the house 素材 term for media)
-  assert.equal(I18N.CATALOGS['zh-CN']['media.group.untagged'], '未加标签');
-  assert.equal(I18N.CATALOGS['zh-CN']['media.group.mode.tag'], '按标签');
-  assert.ok(I18N.CATALOGS['zh-CN']['help.row.mediagroup'].includes('素材'));
+  assert.equal(I18N.CATALOGS['zh-TW']['media.group.untagged'], '未加標籤');
+  assert.equal(I18N.CATALOGS['zh-TW']['media.group.mode.tag'], '按標籤');
+  assert.ok(I18N.CATALOGS['zh-TW']['help.row.mediagroup'].includes('素材'));
   // the help row is wired into the creator group of the help dialog
   assert.match(appJs, /t\('help\.row\.mediagroup'\), t\('help\.row\.mediagroup\.keys'\)/);
   // ?dev=1 automation parity: the mode setter + the session inspection
@@ -2904,13 +2904,13 @@ test('S53-B: i18n - the v2 keys resolve in BOTH catalogs + help row + README bul
     'queue.committed.title', 'help.row.queuev2', 'help.row.queuev2.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
   assert.match(i18nJs, /'queue\.state\.held': '等待中'/);
-  assert.match(i18nJs, /'queue\.cycle\.error': '依赖成环 — 队列不会启动任何任务：\{cycle\}'/);
+  assert.match(i18nJs, /'queue\.cycle\.error': '依賴成環 — 隊列不會啟動任何任務：\{cycle\}'/);
   assert.notEqual(i18nJs.match(/'queue\.prio\.high': '([^']+)'/g)[1], "'queue.prio.high': 'High'");
   // the help modal grows the v2 row
   assert.match(appJs, /\[t\('help\.row\.queuev2'\), t\('help\.row\.queuev2\.keys'\)\]/, 'the help row is wired');
@@ -3077,13 +3077,13 @@ test('S54-B: i18n - the macro keys resolve in BOTH catalogs + help row + README 
     'help.row.macro', 'help.row.macro.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
-  assert.match(i18nJs, /'macro\.recording\.count': '● 录制中 —— 已捕获 \{n\} 个操作'/);
-  assert.match(i18nJs, /'macro\.batch\.noanchor': '该宏没有锚点片段 —— 录制时先选中一个片段才能批量应用'/);
+  assert.match(i18nJs, /'macro\.recording\.count': '● 錄製中 —— 已捕獲 \{n\} 個操作'/);
+  assert.match(i18nJs, /'macro\.batch\.noanchor': '該宏沒有錨點片段 —— 錄製時先選中一個片段才能批量應用'/);
   assert.notEqual(i18nJs.match(/'macro\.play': '([^']+)'/g)[1], "'macro.play': '▶ Play'");
   // the help modal grows the macro row
   assert.match(appJs, /\[t\('help\.row\.macro'\), t\('help\.row\.macro\.keys'\)\]/, 'the help row is wired');
@@ -3274,12 +3274,12 @@ test('S55-B: i18n - the batch keys resolve in BOTH catalogs + help row + README 
     'help.row.batch', 'help.row.batch.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
-  assert.match(i18nJs, /'batch\.queue': '📊 加入队列'/);
+  assert.match(i18nJs, /'batch\.queue': '📊 加入隊列'/);
   assert.match(i18nJs, /'batch\.preview\.row': '第 \{n\} 行 · 文件第 \{line\} 行'/);
   assert.notEqual(i18nJs.match(/'toolbar\.batch': '([^']+)'/g)[1], "'toolbar.batch': '📊 Batch from data'");
   // the help modal grows the batch row
@@ -3418,13 +3418,13 @@ test('S56-B: i18n - the template keys resolve in BOTH catalogs + help row + READ
     'relink.batch.placeholder.intro', 'help.row.projtpl', 'help.row.projtpl.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
   assert.match(i18nJs, /'template\.new': '📂 新建'/);
-  assert.match(i18nJs, /'template\.row\.summary': '\{tracks\} 条轨道 · \{clips\} 个片段 · \{media\} 个占位素材'/);
+  assert.match(i18nJs, /'template\.row\.summary': '\{tracks\} 條軌道 · \{clips\} 個片段 · \{media\} 個佔位素材'/);
   assert.notEqual(i18nJs.match(/'template\.title': '([^']+)'/g)[1], "'template.title': '📋 Template library'");
   // the help modal grows the template row
   assert.match(appJs, /\[t\('help\.row\.projtpl'\), t\('help\.row\.projtpl\.keys'\)\]/, 'the help row is wired');
@@ -3632,14 +3632,14 @@ test('S57-B: i18n - the batch keys resolve in BOTH catalogs + help row + README 
     'help.row.batchrender', 'help.row.batchrender.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
-  assert.match(i18nJs, /'batchrender\.start': '▶ 开始批量'/);
-  assert.match(i18nJs, /'batchrender\.resume': '↻ 续跑剩余'/);
-  assert.match(i18nJs, /'batchrender\.summary': '\{succeeded\} 成功，\{failed\} 失败，\{skipped\} 跳过'/);
+  assert.match(i18nJs, /'batchrender\.start': '▶ 開始批量'/);
+  assert.match(i18nJs, /'batchrender\.resume': '↻ 續跑剩餘'/);
+  assert.match(i18nJs, /'batchrender\.summary': '\{succeeded\} 成功，\{failed\} 失敗，\{skipped\} 跳過'/);
   assert.notEqual(i18nJs.match(/'toolbar\.batchrender': '([^']+)'/g)[1], "'toolbar.batchrender': '🤖 Unattended batch'");
   // the help modal grows the batch-render row
   assert.match(appJs, /\[t\('help\.row\.batchrender'\), t\('help\.row\.batchrender\.keys'\)\]/, 'the help row is wired');
@@ -3896,14 +3896,14 @@ test('S58-B: i18n - the chain keys resolve in BOTH catalogs + help row + README 
     'help.row.chain', 'help.row.chain.keys'
   ];
   for (const k of keys) {
-    // each key appears in both the en and the zh-CN catalog blocks
+    // each key appears in both the en and the zh-TW catalog blocks
     const hits = [...i18nJs.matchAll(new RegExp(`'${k.replace(/\./g, '\\.')}':`, 'g'))];
     assert.ok(hits.length >= 2, `${k} must appear in BOTH catalogs (found ${hits.length})`);
   }
   // the zh side is natural product Chinese, not a copy of the English
-  assert.match(i18nJs, /'chain\.apply': '▶ 应用链'/);
-  assert.match(i18nJs, /'chain\.build': '🛠 构建链…'/);
-  assert.match(i18nJs, /'chain\.row\.summary': '\{steps\} 步 · \{ops\} 个操作'/);
+  assert.match(i18nJs, /'chain\.apply': '▶ 應用鏈'/);
+  assert.match(i18nJs, /'chain\.build': '🛠 構建鏈…'/);
+  assert.match(i18nJs, /'chain\.row\.summary': '\{steps\} 步 · \{ops\} 個操作'/);
   assert.notEqual(i18nJs.match(/'chain\.title': '([^']+)'/g)[1], "'chain.title': '🔗 Automation chains'");
   // the help modal grows the chain row
   assert.match(appJs, /\[t\('help\.row\.chain'\), t\('help\.row\.chain\.keys'\)\]/, 'the help row is wired');
@@ -4134,7 +4134,7 @@ test('S59: a11y - the phase-7 interactive surfaces carry distinct, labelled, key
 });
 
 test('S59: i18n - the phase-7 zh strings hold the house quote style + the naturalness re-wording', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   // S58-B shipped its chain toasts/titles with “” while S53-S57 rode 「」;
   // the S59 pass normalized the drift (the S43 house stance: interpolated
   // names ride 「」). No phase-7 family may carry the curly English quotes.
@@ -4142,14 +4142,14 @@ test('S59: i18n - the phase-7 zh strings hold the house quote style + the natura
   const offenders = Object.keys(zh).filter(k => phase7.test(k) && /[“”]/.test(zh[k]));
   assert.deepEqual(offenders, [], 'phase-7 zh strings must ride the house 「」 style');
   // the re-worded strings (read en+zh pair by pair; the machine-feel fixes)
-  assert.equal(zh['queue.dep.title'], '此任务会等待所选任务完成');
-  assert.equal(zh['macro.batch.done.status'], '批量应用完成：「{name}」应用于 {targets} 个片段');
+  assert.equal(zh['queue.dep.title'], '此任務會等待所選任務完成');
+  assert.equal(zh['macro.batch.done.status'], '批量應用完成：「{name}」應用於 {targets} 個片段');
   // the help-row house term: 工作室面板, not the English "Studio" leak
   // (the S54-B macro row already rode it; S56-B/S58-B now match)
-  assert.equal(zh['help.row.projtpl.keys'], '工作室面板 → 📋 模板库');
-  assert.equal(zh['help.row.chain.keys'], '工作室面板 → 🔗 自动化链');
+  assert.equal(zh['help.row.projtpl.keys'], '工作室面板 → 📋 模板庫');
+  assert.equal(zh['help.row.chain.keys'], '工作室面板 → 🔗 自動化鏈');
   // the S59 key family resolves in BOTH catalogs (the a11y round-4 fix)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     const v = I18N.CATALOGS[loc]['chain.params.key.aria'];
     assert.equal(typeof v, 'string', `${loc} must carry chain.params.key.aria`);
     assert.ok(v.length > 0);
@@ -4273,7 +4273,7 @@ test('S61-B: the target drives the export job contract; master-to-target + the m
   assert.match(css, /color: var\(--nc-on-accent\);/);
 });
 
-test('S61-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S61-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const loudKeys = [
     'loud.title', 'loud.chips.aria', 'loud.platform.youtube', 'loud.platform.appleMusic',
     'loud.platform.podcast', 'loud.platform.spotify', 'loud.platform.tiktok',
@@ -4290,23 +4290,23 @@ test('S61-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
     'loud.measure.cross.agree', 'loud.measure.cross.diff', 'loud.measure.samplepeak',
     'loud.measure.source', 'help.row.loud', 'help.row.loud.keys'
   ];
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of loudKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product terms (not transliterations, not the
+  // natural zh-TW: the house product terms (not transliterations, not the
   // engine's English labels) + the S43 house quote style (no ASCII quotes)
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   assert.equal(zh['loud.platform.podcast'], '播客');
-  assert.equal(zh['loud.platform.broadcast'], '广播（EBU R128）');
-  assert.equal(zh['loud.platform.custom'], '自定义');
-  assert.equal(zh['loud.master'], '💿 一键对齐目标');
-  assert.equal(zh['loud.measure'], '📏 测量响度');
-  assert.ok(zh['loud.policy.attenuate-only'].includes('压低'));
-  assert.ok(zh['loud.policy.normalize'].includes('双向'));
+  assert.equal(zh['loud.platform.broadcast'], '廣播（EBU R128）');
+  assert.equal(zh['loud.platform.custom'], '自定義');
+  assert.equal(zh['loud.master'], '💿 一鍵對齊目標');
+  assert.equal(zh['loud.measure'], '📏 測量響度');
+  assert.ok(zh['loud.policy.attenuate-only'].includes('壓低'));
+  assert.ok(zh['loud.policy.normalize'].includes('雙向'));
   const SQ = String.fromCharCode(34);
   for (const k of loudKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
   // the help row rides the creator group (openHelp) + the keys column
@@ -4475,7 +4475,7 @@ test('S62-B: default byte-stability - no editor state IS the shipped ducking', (
   assert.equal(DUCK.resolveSidechainSource([{ id: 't2', role: 'music' }], 'voice'), null); // no voice track
 });
 
-test('S62-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S62-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const dkKeys = [
     'dk.title', 'dk.hint', 'dk.enabled', 'dk.enabled.title',
     'dk.threshold', 'dk.threshold.title', 'dk.threshold.aria',
@@ -4490,20 +4490,20 @@ test('S62-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
     'dk.reset', 'dk.reset.title', 'dk.reset.done',
     'export.ducking.edited', 'help.row.dk', 'help.row.dk.keys'
   ];
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of dkKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product term (闪避, not a transliteration) + the
+  // natural zh-TW: the house product term (閃避, not a transliteration) + the
   // S43/S59 house quote style (「」 interpolated names, no ASCII quotes)
-  const zh = I18N.CATALOGS['zh-CN'];
-  assert.equal(zh['dk.title'], '🎚 自动闪避');
-  assert.ok(zh['dk.hint'].includes('侧链'));
-  assert.ok(zh['dk.release'].includes('恢复'));
-  assert.equal(zh['help.row.dk.keys'], '工作室面板 → 🎚 自动闪避');
+  const zh = I18N.CATALOGS['zh-TW'];
+  assert.equal(zh['dk.title'], '🎚 自動閃避');
+  assert.ok(zh['dk.hint'].includes('側鏈'));
+  assert.ok(zh['dk.release'].includes('恢復'));
+  assert.equal(zh['help.row.dk.keys'], '工作室面板 → 🎚 自動閃避');
   const SQ = String.fromCharCode(34);
   for (const k of dkKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
   // the help row rides the creator group (openHelp) + the keys column
@@ -4693,7 +4693,7 @@ test('S63-B: engine behavior - canonical order, product params, byte stability',
   assert.equal(ARP.composeWithAudioChain(null, [], {}).filter, '');
 });
 
-test('S63-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S63-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const arpKeys = [
     'arp.title', 'arp.hint', 'arp.order',
     'arp.track', 'arp.track.title', 'arp.track.none', 'arp.track.hasrepair',
@@ -4717,22 +4717,22 @@ test('S63-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
       arpKeys.push(`arp.param.${presetId}.${pkey}`);
     }
   }
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of arpKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product terms + the S43/S59 house quote style
+  // natural zh-TW: the house product terms + the S43/S59 house quote style
   // (「」 interpolated names, no ASCII quotes) + no sprint tokens (the S43
   // whole-catalog gate)
-  const zh = I18N.CATALOGS['zh-CN'];
-  assert.equal(zh['arp.title'], '🩹 音频修复');
+  const zh = I18N.CATALOGS['zh-TW'];
+  assert.equal(zh['arp.title'], '🩹 音頻修復');
   assert.ok(zh['arp.hint'].includes('研究 N39'));
-  assert.ok(zh['arp.order'].includes('规范顺序'));
+  assert.ok(zh['arp.order'].includes('規範順序'));
   assert.ok(zh['arp.param.denoise.noiseFloorDb'].includes('底噪'));
-  assert.equal(zh['help.row.arp.keys'], '工作室面板 → 🩹 音频修复');
+  assert.equal(zh['help.row.arp.keys'], '工作室面板 → 🩹 音頻修復');
   const SQ = String.fromCharCode(34);
   for (const k of arpKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
   const tokenRe = /\bS\d{1,2}[A-C]?\b/;
@@ -4914,7 +4914,7 @@ test('S64-B: engine behavior - the N40 order, the target compose, byte stability
     MST.applyMasteringTarget('voiceMaster', 'broadcast').filter);
 });
 
-test('S64-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S64-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const mstKeys = [
     'mst.title', 'mst.hint', 'mst.order',
     'mst.track', 'mst.track.title', 'mst.track.none', 'mst.track.hasmaster',
@@ -4928,21 +4928,21 @@ test('S64-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
     'mst.applied', 'mst.cleared', 'mst.clear', 'mst.clear.title',
     'export.mastering', 'help.row.mst', 'help.row.mst.keys'
   ];
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of mstKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product terms + the S43/S59 house quote style
+  // natural zh-TW: the house product terms + the S43/S59 house quote style
   // (「」 interpolated names, no ASCII quotes) + no sprint tokens (the S43
   // whole-catalog gate)
-  const zh = I18N.CATALOGS['zh-CN'];
-  assert.equal(zh['mst.title'], '🎚 母带链路');
+  const zh = I18N.CATALOGS['zh-TW'];
+  assert.equal(zh['mst.title'], '🎚 母帶鏈路');
   assert.ok(zh['mst.hint'].includes('研究 N40'));
-  assert.ok(zh['mst.order'].includes('信号顺序'));
-  assert.equal(zh['help.row.mst.keys'], '工作室面板 → 🎚 母带链路');
+  assert.ok(zh['mst.order'].includes('信號順序'));
+  assert.equal(zh['help.row.mst.keys'], '工作室面板 → 🎚 母帶鏈路');
   const SQ = String.fromCharCode(34);
   for (const k of mstKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
   const tokenRe = /\bS\d{1,2}[A-C]?\b/;
@@ -5143,7 +5143,7 @@ test('S65-B: the feed seam + the dev hooks (ingestLoudnessMeasure stays last)', 
   assert.throws(() => MET.readMeter('nope', ''), /unknown meter kind/);
 });
 
-test('S65-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S65-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const metKeys = [
     'met.title', 'met.hint', 'met.kind', 'met.kind.title',
     'met.kind.ebur128', 'met.kind.astats', 'met.kind.volumedetect',
@@ -5154,24 +5154,24 @@ test('S65-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
     'met.clear', 'met.clear.title', 'met.cleared',
     'help.row.met', 'help.row.met.keys'
   ];
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of metKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product terms (响度/峰值/电平表 - not
+  // natural zh-TW: the house product terms (響度/峰值/電平表 - not
   // transliterations; the FFmpeg filter names stay verbatim - locale-neutral
   // like codec tokens) + the S43/S59 house quote style (no ASCII quotes) +
   // no sprint tokens (the S43 whole-catalog gate)
-  const zh = I18N.CATALOGS['zh-CN'];
-  assert.equal(zh['met.title'], '📊 音频电平表');
-  assert.ok(zh['met.kind.ebur128'].includes('响度'));
+  const zh = I18N.CATALOGS['zh-TW'];
+  assert.equal(zh['met.title'], '📊 音頻電平表');
+  assert.ok(zh['met.kind.ebur128'].includes('響度'));
   assert.ok(zh['met.peak'].includes('峰值'));
   assert.ok(zh['met.rms'].includes('RMS'));
-  assert.ok(zh['met.note.nolufs'].includes('K 加权'));
-  assert.equal(zh['help.row.met.keys'], '工作室面板 → 📊 音频电平表');
+  assert.ok(zh['met.note.nolufs'].includes('K 加權'));
+  assert.equal(zh['help.row.met.keys'], '工作室面板 → 📊 音頻電平表');
   const SQ = String.fromCharCode(34);
   for (const k of metKeys) assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII quotes`);
   const tokenRe = /\bS\d{1,2}[A-C]?\b/;
@@ -5426,7 +5426,7 @@ test('S66-B: the override checklist + the export seam + the dev hooks', () => {
   assert.ok(CLN.suggestRepairs({ noiseFloorDb: 'junk' }).warnings.length >= 1);
 });
 
-test('S66-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bullet', () => {
+test('S66-B: i18n (BOTH catalogs, natural zh-TW) + the help row + the README bullet', () => {
   const clnKeys = [
     'cln.title', 'cln.hint', 'cln.track.title',
     'cln.paste', 'cln.paste.ph', 'cln.paste.title',
@@ -5438,23 +5438,23 @@ test('S66-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
     'cln.reset', 'cln.reset.title', 'cln.apply', 'cln.apply.title', 'cln.reset.done',
     'help.row.clean', 'help.row.clean.keys'
   ];
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of clnKeys) {
       const v = I18N.CATALOGS[loc][k];
       assert.equal(typeof v, 'string', `${loc} must carry ${k}`);
       assert.ok(v.length > 0, `${loc}.${k} must not be empty`);
     }
   }
-  // natural zh-CN: the house product terms (清理/建议/修复 - not
+  // natural zh-TW: the house product terms (清理/建議/修復 - not
   // transliterations; the FFmpeg filter names stay verbatim - locale-neutral
   // like codec tokens) + the S43/S59 house quote style (no ASCII quotes) +
   // no sprint tokens (the S43 whole-catalog gate)
-  const zh2 = I18N.CATALOGS['zh-CN'];
-  assert.equal(zh2['cln.title'], '🧹 音频清理');
-  assert.ok(zh2['cln.hint'].includes('测量'));
-  assert.ok(zh2['cln.hint'].includes('建议'));
-  assert.ok(zh2['cln.apply'].includes('应用'));
-  assert.equal(zh2['help.row.clean.keys'], '工作室面板 → 🧹 音频清理');
+  const zh2 = I18N.CATALOGS['zh-TW'];
+  assert.equal(zh2['cln.title'], '🧹 音頻清理');
+  assert.ok(zh2['cln.hint'].includes('測量'));
+  assert.ok(zh2['cln.hint'].includes('建議'));
+  assert.ok(zh2['cln.apply'].includes('應用'));
+  assert.equal(zh2['help.row.clean.keys'], '工作室面板 → 🧹 音頻清理');
   const SQ2 = String.fromCharCode(34);
   for (const k of clnKeys) assert.ok(!zh2[k].includes(SQ2), `zh.${k} must not carry ASCII quotes`);
   const tokenRe2 = /\bS\d{1,2}[A-C]?\b/;
@@ -5493,7 +5493,7 @@ test('S66-B: i18n (BOTH catalogs, natural zh-CN) + the help row + the README bul
 // the contrast pin RECOMPUTES the ratios from the shipped CSS (a future
 // color edit cannot silently regress them), the a11y pin locks the
 // keyboard/label/aria-live/Esc contracts, the naturalness pin locks the
-// zh-CN fixes. Nothing launches Electron.
+// zh-TW fixes. Nothing launches Electron.
 // =====================================================================
 
 test('S67: contrast - the phase-8 chip/row/bar inks hold WCAG AA on their real grounds', () => {
@@ -5693,36 +5693,36 @@ test('S67: a11y round 5 - the phase-8 surfaces are keyboard-operable, labelled, 
   assert.ok(!/@keyframes/.test(phase8Css), 'phase-8 CSS must not introduce keyframes');
 });
 
-test('S67: zh-CN naturalness - the phase-8 strings ride product Chinese (the S43/S51/S59 pattern)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+test('S67: zh-TW naturalness - the phase-8 strings ride product Chinese (the S43/S51/S59 pattern)', () => {
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // ---- the S67 fixes, pinned (the S43 naturalness-test pattern) ----
-  // the cleanup suggest button: the bare 「从粘贴内容建议」 read as a broken
+  // the cleanup suggest button: the bare 「從粘貼內容建議」 read as a broken
   // verb phrase - the fix names the output (suggestions generated FROM paste)
-  assert.equal(zh['cln.suggest'], '🔍 从粘贴内容生成建议');
-  // the canonical-order line: 「除咔嗒/除哼声/除齿音」 were transliterations -
+  assert.equal(zh['cln.suggest'], '🔍 從粘貼內容生成建議');
+  // the canonical-order line: 「除咔嗒/除哼聲/除齒音」 were transliterations -
   // the product vocabulary is 去X (the preset names ride 去除)
-  assert.ok(zh['arp.order'].startsWith('规范顺序：去咔嗒 → 去哼声 → 降噪 → 去齿音'));
-  // the ducking hint: 「手艺」 was the literal "craft" - 诀窍 is product Chinese
-  assert.ok(zh['dk.hint'].includes('诀窍') && !zh['dk.hint'].includes('手艺'));
-  // 「契约」 (a legal contract) was the machine-translation feel of "contract"
+  assert.ok(zh['arp.order'].startsWith('規範順序：去咔嗒 → 去哼聲 → 降噪 → 去齒音'));
+  // the ducking hint: 「手藝」 was the literal "craft" - 訣竅 is product Chinese
+  assert.ok(zh['dk.hint'].includes('訣竅') && !zh['dk.hint'].includes('手藝'));
+  // 「契約」 (a legal contract) was the machine-translation feel of "contract"
   // in the meter family - the measure line is a COMMAND (the loudness family
-  // already rode 约定/测量命令); the engine-contract tooltips ride 约定
-  assert.equal(zh['met.contract'], 'FFmpeg 测量命令');
-  assert.equal(zh['met.copy.aria'], '复制测量命令');
-  assert.ok(zh['met.hint'].includes('约定') && !zh['met.hint'].includes('契约'));
-  assert.ok(zh['help.row.met'].includes('约定') && !zh['help.row.met'].includes('契约'));
-  assert.ok(zh['dk.reset.title'].includes('约定') && !zh['dk.reset.title'].includes('契约'));
-  // 「已母带」 verb-ified the noun to match English - 母带已应用 is natural
-  assert.equal(zh['mst.track.hasmaster'], '母带已应用');
+  // already rode 約定/測量命令); the engine-contract tooltips ride 約定
+  assert.equal(zh['met.contract'], 'FFmpeg 測量命令');
+  assert.equal(zh['met.copy.aria'], '複製測量命令');
+  assert.ok(zh['met.hint'].includes('約定') && !zh['met.hint'].includes('契約'));
+  assert.ok(zh['help.row.met'].includes('約定') && !zh['help.row.met'].includes('契約'));
+  assert.ok(zh['dk.reset.title'].includes('約定') && !zh['dk.reset.title'].includes('契約'));
+  // 「已母帶」 verb-ified the noun to match English - 母帶已應用 is natural
+  assert.equal(zh['mst.track.hasmaster'], '母帶已應用');
   // the engine-notes pointer left the cross-check string (both catalogs):
   // the unit quirk stands alone; the engine notes stay internal docs
-  assert.ok(!zh['loud.measure.cross.diff'].includes('引擎注释'));
+  assert.ok(!zh['loud.measure.cross.diff'].includes('引擎註釋'));
   assert.ok(!en['loud.measure.cross.diff'].includes('engine notes'));
   // the broadcast master label aligns en <-> zh (the EBU R128 stance rides
   // both, like loud.platform.broadcast)
   assert.equal(en['mst.preset.broadcastMaster'], 'Broadcast Master (EBU R128)');
-  assert.equal(zh['mst.preset.broadcastMaster'], '广播母带（EBU R128）');
+  assert.equal(zh['mst.preset.broadcastMaster'], '廣播母帶（EBU R128）');
   // ---- the whole-catalog gates stand over the phase-8 families ----
   const phase8Re = /^(dk|arp|mst|met|cln|loud)\.|^export\.(ducking\.edited|repairs|mastering)$|^help\.row\.(dk|arp|mst|met|clean|loud)(\.keys)?$/;
   const SQ = String.fromCharCode(34);
@@ -5731,7 +5731,7 @@ test('S67: zh-CN naturalness - the phase-8 strings ride product Chinese (the S43
     if (!phase8Re.test(k)) continue;
     assert.ok(!v.includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(v), `zh.${k} must not carry internal sprint tokens`);
-    assert.ok(!v.includes('契约'), `zh.${k} must not carry the machine-translation 契约 (ride 约定/命令)`);
+    assert.ok(!v.includes('契約'), `zh.${k} must not carry the machine-translation 契約 (ride 約定/命令)`);
   }
   for (const [k, v] of Object.entries(en)) {
     if (!phase8Re.test(k)) continue;
@@ -5841,17 +5841,17 @@ test('S69-B: the scopes CSS block is token-riding, motion-free and collision-fre
   assert.ok(!/@keyframes/.test(stripped), 'S69-B CSS must not introduce keyframes');
 });
 
-test('S69-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S69-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'csc.title', 'csc.hint', 'csc.histogram', 'csc.waveform', 'csc.vectorscope',
     'csc.empty', 'csc.sample', 'csc.hist.aria', 'csc.wave.aria', 'csc.vec.aria',
     'help.row.scopes', 'help.row.scopes.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {w}/{h}/{n} contract)
   for (const cat of [en, zh]) {
@@ -5868,8 +5868,8 @@ test('S69-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   }
   // the product vocabulary: 示波器 family (never a transliteration)
   assert.equal(zh['csc.title'], '📊 色彩示波器');
-  assert.equal(zh['csc.histogram'], '直方图');
-  assert.equal(zh['csc.waveform'], '波形监视器');
+  assert.equal(zh['csc.histogram'], '直方圖');
+  assert.equal(zh['csc.waveform'], '波形監視器');
   assert.equal(zh['csc.vectorscope'], '矢量示波器');
   // the help row points at the Studio card (the house keys convention)
   assert.equal(zh['help.row.scopes.keys'], '工作室面板 → 📊 色彩示波器');
@@ -5897,7 +5897,7 @@ test('S69-B: the help row + the ?dev=1 hooks ship (ingestLoudnessMeasure stays l
 // ON forced true), the intensity carrier (app-side keys, exporter untouched,
 // the [lutmixout] label documented), the .cube validation refusal, the
 // luts.json library persistence, the i18n family (BOTH catalogs, natural
-// zh-CN) and the ?dev=1 hooks (ingestLoudnessMeasure stays last).
+// zh-TW) and the ?dev=1 hooks (ingestLoudnessMeasure stays last).
 
 test('S70-B: the LUT browser card ships with the documented ids + boot wiring', () => {
   const ids = [
@@ -5995,7 +5995,7 @@ test('S70-B: the library persists to <userData>/luts.json (all-or-nothing)', () 
   assert.match(appJs, /library: lutLibrary \|\| \[\],/);
 });
 
-test('S70-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S70-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'lut.title', 'lut.hint', 'lut.kindfilter', 'lut.kindfilter.title',
     'lut.kinds.all', 'lut.kinds.pack', 'lut.kinds.custom', 'lut.kinds.conversion',
@@ -6011,11 +6011,11 @@ test('S70-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'lut.save.noname', 'lut.save.cap', 'lut.save.badentry', 'lut.save.done',
     'lut.save.fail', 'lut.delete.done', 'help.row.lut', 'help.row.lut.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {name}/{size}/{n}/{p}/
   // {message}/{reason}/{c} contract)
@@ -6050,12 +6050,12 @@ test('S70-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: LUT 浏览器 family (never a transliteration)
-  assert.equal(zh['lut.title'], '🎨 LUT 浏览器');
-  assert.equal(zh['lut.apply'], '💧 应用到片段');
-  assert.equal(zh['lut.save'], '💾 存入收藏库');
+  // the product vocabulary: LUT 瀏覽器 family (never a transliteration)
+  assert.equal(zh['lut.title'], '🎨 LUT 瀏覽器');
+  assert.equal(zh['lut.apply'], '💧 應用到片段');
+  assert.equal(zh['lut.save'], '💾 存入收藏庫');
   // the help row points at the Studio card (the house keys convention)
-  assert.equal(zh['help.row.lut.keys'], '工作室面板 → 🎨 LUT 浏览器');
+  assert.equal(zh['help.row.lut.keys'], '工作室面板 → 🎨 LUT 瀏覽器');
   // the coverage bar stands (50 keys added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -6103,7 +6103,7 @@ test('S70-B: the LUT CSS block is token-riding, motion-free and collision-free',
 // the correction preview (editable knobs + before/after readout), the
 // apply-one-undo-step seam (matchClipColor -> clip.color, LUT kept, on forced
 // true), the B-Roll match (per-clip compose, the whole pass ONE undo step),
-// i18n (BOTH catalogs, natural zh-CN) + the ?dev=1 hooks. Same hermetic
+// i18n (BOTH catalogs, natural zh-TW) + the ?dev=1 hooks. Same hermetic
 // static-assert pattern as the S69-B/S70-B blocks above.
 // =====================================================================
 
@@ -6288,7 +6288,7 @@ test('S71-B: the B-roll match composes per clip and applies the whole pass as ON
   assert.match(appJs, /if \(!updates\.length\) \{\s*\n\s*toast\(t\('cm\.broll\.allskipped'/);
 });
 
-test('S71-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S71-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'cm.title', 'cm.hint', 'cm.pick.none', 'cm.ref.label', 'cm.tgt.label',
     'cm.ref.clip.aria', 'cm.tgt.clip.aria', 'cm.go', 'cm.go.title', 'cm.go.status',
@@ -6305,11 +6305,11 @@ test('S71-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'cm.broll.done', 'cm.broll.skipped', 'cm.broll.allskipped',
     'help.row.match', 'help.row.match.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {name}/{message}/{y}/{c}/
   // {w}/{h}/{e}/{s}/{t}/{n}/{m}/{names} contract)
@@ -6341,15 +6341,15 @@ test('S71-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: 镜头匹配 family (never a transliteration); the
-  // B-roll term stays 产品中文 B-roll (the house keeps the industry term)
-  assert.equal(zh['cm.title'], '🎯 镜头匹配');
+  // the product vocabulary: 鏡頭匹配 family (never a transliteration); the
+  // B-roll term stays 產品中文 B-roll (the house keeps the industry term)
+  assert.equal(zh['cm.title'], '🎯 鏡頭匹配');
   assert.equal(zh['cm.knob.exposure'], '曝光');
-  assert.equal(zh['cm.knob.temperature'], '色温');
-  assert.equal(zh['cm.apply'], '💧 应用到目标');
-  assert.equal(zh['cm.broll.apply'], '🎞 匹配所选 B-roll');
+  assert.equal(zh['cm.knob.temperature'], '色溫');
+  assert.equal(zh['cm.apply'], '💧 應用到目標');
+  assert.equal(zh['cm.broll.apply'], '🎞 匹配所選 B-roll');
   // the help row points at the Studio card (the house keys convention)
-  assert.equal(zh['help.row.match.keys'], '工作室面板 → 🎯 镜头匹配');
+  assert.equal(zh['help.row.match.keys'], '工作室面板 → 🎯 鏡頭匹配');
   // the coverage bar stands (53 keys added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -6406,7 +6406,7 @@ test('S71-B: the match CSS block is token-riding, motion-free and collision-free
 // constants), the EXPORT-ONLY preview contract (previewFilterString UNCHANGED,
 // the LUT precedent) with the composed-fragment export line, the
 // apply-one-undo-step seam (setClipProp('color') - the absent-stays-absent
-// undefined removal), i18n (BOTH catalogs, natural zh-CN) + the ?dev=1 hooks.
+// undefined removal), i18n (BOTH catalogs, natural zh-TW) + the ?dev=1 hooks.
 // Same hermetic static-assert pattern as the S69-B/S70-B/S71-B blocks above.
 // =====================================================================
 
@@ -6541,7 +6541,7 @@ test('S72-B: the colorbalance + channel-mixer sliders ride the engine limits', (
   // the S71-A midtone-mask quirk is DOCUMENTED in the card hint, not
   // compensated (the engine's stance)
   assert.match(I18N.CATALOGS.en['ag.balance.hint'], /HIGHLIGHT band/);
-  assert.match(I18N.CATALOGS['zh-CN']['ag.balance.hint'], /高光波段/);
+  assert.match(I18N.CATALOGS['zh-TW']['ag.balance.hint'], /高光波段/);
 });
 
 test('S72-B: apply composes the full clip.color in ONE undo step (absent-stays-absent removal)', () => {
@@ -6610,10 +6610,10 @@ test('S72-B: the advanced stages are export-only (previewFilterString UNCHANGED)
   assert.match(appJs, /const probe = \{ \.\.\.base, on: true \};/);
   // the hint text documents the boundary in BOTH catalogs
   assert.match(I18N.CATALOGS.en['ag.hint'], /EXPORT-ONLY/);
-  assert.match(I18N.CATALOGS['zh-CN']['ag.hint'], /仅导出/);
+  assert.match(I18N.CATALOGS['zh-TW']['ag.hint'], /僅導出/);
 });
 
-test('S72-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S72-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'ag.title', 'ag.hint', 'ag.target.label', 'ag.curves.head', 'ag.curves.hint',
     'ag.curves.master', 'ag.curves.master.title', 'ag.curves.red', 'ag.curves.red.title',
@@ -6629,11 +6629,11 @@ test('S72-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'ag.reset', 'ag.reset.title', 'ag.repair.warn',
     'help.row.advgraded', 'help.row.advgraded.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {name}/{message}/{comp}/
   // {n} contract)
@@ -6658,16 +6658,16 @@ test('S72-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: 高级调色 / 曲线 / 色彩平衡 / 通道混合器 (never a
+  // the product vocabulary: 高級調色 / 曲線 / 色彩平衡 / 通道混合器 (never a
   // transliteration); the ffmpeg filter names stay verbatim (the house keeps
   // industry terms, the cm.broll.hint B-roll precedent)
-  assert.equal(zh['ag.title'], '🎛 高级调色');
-  assert.equal(zh['ag.curves.head'], '曲线');
+  assert.equal(zh['ag.title'], '🎛 高級調色');
+  assert.equal(zh['ag.curves.head'], '曲線');
   assert.equal(zh['ag.balance.head'], '色彩平衡');
   assert.equal(zh['ag.mixer.head'], '通道混合器');
-  assert.equal(zh['ag.apply'], '💧 应用到片段');
+  assert.equal(zh['ag.apply'], '💧 應用到片段');
   // the help row points at the Studio card (the house keys convention)
-  assert.equal(zh['help.row.advgraded.keys'], '工作室面板 → 🎛 高级调色');
+  assert.equal(zh['help.row.advgraded.keys'], '工作室面板 → 🎛 高級調色');
   // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -6866,7 +6866,7 @@ test('S73-B: the custom library persists to <userData>/looks.json all-or-nothing
   assert.match(appJs, /try \{ await loadLooksLibrary\(\); \} catch/);
 });
 
-test('S73-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S73-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'lk.title', 'lk.hint', 'lk.target.label', 'lk.catfilter', 'lk.catfilter.title',
     'lk.cats.all', 'lk.cat.cinematic', 'lk.cat.conversion', 'lk.cat.creative',
@@ -6884,11 +6884,11 @@ test('S73-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'lk.status.noselect', 'lk.status.ready',
     'help.row.looks', 'help.row.looks.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {name}/{n}/{message}/
   // {knob}/{value}/{path} contract)
@@ -6923,16 +6923,16 @@ test('S73-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: 调色风格 / 电影感 / 转换 / 创意 (never a
+  // the product vocabulary: 調色風格 / 電影感 / 轉換 / 創意 (never a
   // transliteration); the engine's knob/LUT vocabulary stays as-is (the house
   // keeps industry terms, the ag.* precedent)
-  assert.equal(zh['lk.title'], '🎭 调色风格');
-  assert.equal(zh['lk.cat.cinematic'], '电影感');
-  assert.equal(zh['lk.cat.conversion'], '转换');
-  assert.equal(zh['lk.cat.creative'], '创意');
-  assert.equal(zh['lk.apply'], '💧 应用到片段');
+  assert.equal(zh['lk.title'], '🎭 調色風格');
+  assert.equal(zh['lk.cat.cinematic'], '電影感');
+  assert.equal(zh['lk.cat.conversion'], '轉換');
+  assert.equal(zh['lk.cat.creative'], '創意');
+  assert.equal(zh['lk.apply'], '💧 應用到片段');
   // the help row points at the Studio card (the house keys convention)
-  assert.equal(zh['help.row.looks.keys'], '工作室面板 → 🎭 调色风格');
+  assert.equal(zh['help.row.looks.keys'], '工作室面板 → 🎭 調色風格');
   // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -7175,7 +7175,7 @@ test('S74-B: the saved-grade recipe round-trips serializeGrade/parseGradeRecipe 
   assert.match(appJs, /if \(typeof grade === 'string'\) \{\s*\n\s*ggGradeKind = 'look';\s*\n\s*ggLookId = grade;/);
 });
 
-test('S74-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S74-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'gg.title', 'gg.hint',
     'gg.group.label', 'gg.group.mode.title', 'gg.group.modes.selection',
@@ -7201,11 +7201,11 @@ test('S74-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'gg.broll.cap', 'gg.broll.done', 'gg.broll.warn', 'gg.broll.allskipped',
     'help.row.gg', 'help.row.gg.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {n}/{m}/{name}/{w}/{h}/
   // {message} contract)
@@ -7249,16 +7249,16 @@ test('S74-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!zh[k].includes(SQ), `zh.${k} must not carry ASCII straight quotes`);
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: 分组调色 / 当前选择 / 整个序列 (never a
+  // the product vocabulary: 分組調色 / 當前選擇 / 整個序列 (never a
   // transliteration); the engine's knob/LUT vocabulary stays as-is (the house
   // keeps industry terms, the lk.* precedent)
-  assert.equal(zh['gg.title'], '🧩 分组调色');
-  assert.equal(zh['gg.group.modes.selection'], '当前选择');
-  assert.equal(zh['gg.group.modes.sequence'], '整个序列');
-  assert.equal(zh['gg.apply'], '💧 应用到分组');
+  assert.equal(zh['gg.title'], '🧩 分組調色');
+  assert.equal(zh['gg.group.modes.selection'], '當前選擇');
+  assert.equal(zh['gg.group.modes.sequence'], '整個序列');
+  assert.equal(zh['gg.apply'], '💧 應用到分組');
   assert.notEqual(zh['gg.hint'], en['gg.hint']); // natural Chinese, not a copy
   // the help row points at the Studio card (the house keys convention)
-  assert.equal(zh['help.row.gg.keys'], '工作室面板 → 🧩 分组调色');
+  assert.equal(zh['help.row.gg.keys'], '工作室面板 → 🧩 分組調色');
   // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -7548,29 +7548,29 @@ test('S75: reduced motion + token audit over the WHOLE phase-9 CSS region', () =
 });
 
 test('S75: i18n - the phase-9 zh naturalness re-wording + the coverage bar', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // ---- the S75 fixes, pinned (the S43/S51/S59/S67 naturalness-test pattern) ----
-  // 「度量货币」 was the literal "measurement currency" - 度量基准 is the
+  // 「度量貨幣」 was the literal "measurement currency" - 度量基準 is the
   // product Chinese (the scopes are the grading MEASUREMENT BASIS)
-  assert.ok(zh['csc.hint'].includes('度量基准') && !zh['csc.hint'].includes('度量货币'));
-  assert.ok(zh['help.row.scopes'].includes('度量基准') && !zh['help.row.scopes'].includes('度量货币'));
-  // 「是一个完整门类」 was the transliteration of "is a category" - 自成一类
-  assert.ok(zh['lut.hint'].includes('自成一类') && !zh['lut.hint'].includes('完整门类'));
-  // 「有界缩小采样」 - the signal-processing term is 降采样 (downsampling)
-  assert.ok(zh['cm.sample.title'].includes('有界降采样') && !zh['cm.sample.title'].includes('缩小采样'));
-  // 「不携带意图」 was the literal "carries no intent" - 表达意图 is natural
-  assert.ok(zh['gg.preview.noknobs'].includes('不表达任何调色意图') && !zh['gg.preview.noknobs'].includes('携带'));
-  assert.ok(zh['gg.preview.note'].includes('不表达意图') && !zh['gg.preview.note'].includes('携带'));
-  // 「更新将对 {n} 个片段调色」 - the stilted subject-verb order; 本次更新将调色
-  assert.ok(zh['gg.preview.updates'].startsWith('本次更新将调色'));
-  // 「应用整个流程」 applied the PROCESS - the batch is what applies
-  assert.ok(zh['gg.broll.hint'].includes('整批以单条撤销步骤应用'));
-  // the bare 「将所选匹配到参考」 button names the object (片段)
-  assert.equal(zh['gg.broll.apply'], '🎞 将所选片段匹配到参考');
-  // the cm.hint workflow fragment rides a verb (再以...应用)
-  assert.ok(zh['cm.hint'].includes('再以单条撤销步骤应用'));
-  // the en readout parenthetical aligns with the zh 对齐目标 ("match target"
+  assert.ok(zh['csc.hint'].includes('度量基準') && !zh['csc.hint'].includes('度量貨幣'));
+  assert.ok(zh['help.row.scopes'].includes('度量基準') && !zh['help.row.scopes'].includes('度量貨幣'));
+  // 「是一個完整門類」 was the transliteration of "is a category" - 自成一類
+  assert.ok(zh['lut.hint'].includes('自成一類') && !zh['lut.hint'].includes('完整門類'));
+  // 「有界縮小採樣」 - the signal-processing term is 降採樣 (downsampling)
+  assert.ok(zh['cm.sample.title'].includes('有界降採樣') && !zh['cm.sample.title'].includes('縮小採樣'));
+  // 「不攜帶意圖」 was the literal "carries no intent" - 表達意圖 is natural
+  assert.ok(zh['gg.preview.noknobs'].includes('不表達任何調色意圖') && !zh['gg.preview.noknobs'].includes('攜帶'));
+  assert.ok(zh['gg.preview.note'].includes('不表達意圖') && !zh['gg.preview.note'].includes('攜帶'));
+  // 「更新將對 {n} 個片段調色」 - the stilted subject-verb order; 本次更新將調色
+  assert.ok(zh['gg.preview.updates'].startsWith('本次更新將調色'));
+  // 「應用整個流程」 applied the PROCESS - the batch is what applies
+  assert.ok(zh['gg.broll.hint'].includes('整批以單條撤銷步驟應用'));
+  // the bare 「將所選匹配到參考」 button names the object (片段)
+  assert.equal(zh['gg.broll.apply'], '🎞 將所選片段匹配到參考');
+  // the cm.hint workflow fragment rides a verb (再以...應用)
+  assert.ok(zh['cm.hint'].includes('再以單條撤銷步驟應用'));
+  // the en readout parenthetical aligns with the zh 對齊目標 ("match target"
   // read as the card's Target clip)
   assert.ok(en['cm.readout.after'].includes('(alignment target)'));
   // ---- the help-row terminal punctuation: the house fragment style (the
@@ -7670,15 +7670,15 @@ test('S77-B: the picker offers the FULL kinetic set grouped seven ways', () => {
   // every group label + every registry id label resolves in BOTH catalogs
   // (the options are runtime-built from the ENGINE registry - a new engine
   // id without a label key is a catalog gap, never a silent option)
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const g of ['legacy', 'slides', 'wipes', 'scale', 'pulse', 'exit', 'steps']) {
     assert.equal(typeof en[`kt.group.${g}`], 'string', `en.kt.group.${g} must exist`);
-    assert.equal(typeof zh[`kt.group.${g}`], 'string', `zh-CN.kt.group.${g} must exist`);
+    assert.equal(typeof zh[`kt.group.${g}`], 'string', `zh-TW.kt.group.${g} must exist`);
   }
   for (const a of KTK.KINETIC_ANIMATIONS) {
     assert.equal(typeof en[`kt.anim.${a.id}`], 'string', `en.kt.anim.${a.id} must exist`);
-    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-CN.kt.anim.${a.id} must exist`);
+    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-TW.kt.anim.${a.id} must exist`);
   }
   // the groups partition the registry (every engine id rides exactly one
   // group - the picker never drops an id)
@@ -7851,7 +7851,7 @@ test('S77-B: the preview mirror routes kinetic ids through kineticStateAt (legac
   assert.match(previewJs, /const flat = wrapped\.replace\(\/\\r\/g, ''\)\.replace\(\/\\n\/g, ' '\);/);
 });
 
-test('S77-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S77-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'kt.title', 'kt.hint',
     'kt.target.none', 'kt.target.clip',
@@ -7863,17 +7863,17 @@ test('S77-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'kt.status.noclip', 'kt.status.ready',
     'help.row.kinetic', 'help.row.kinetic.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // every registry id carries a label key in BOTH catalogs (the runtime-built
   // options read kt.anim.<id> - a gap would surface as the raw key)
   for (const a of KTK.KINETIC_ANIMATIONS) {
     assert.equal(typeof en[`kt.anim.${a.id}`], 'string', `en.kt.anim.${a.id} must exist`);
-    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-CN.kt.anim.${a.id} must exist`);
+    assert.equal(typeof zh[`kt.anim.${a.id}`], 'string', `zh-TW.kt.anim.${a.id} must exist`);
   }
   // the interpolation params ride BOTH catalogs ({name}/{anim})
   for (const [k, params] of Object.entries({
@@ -7898,14 +7898,14 @@ test('S77-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   for (const k of [...keys, ...KTK.KINETIC_ANIMATIONS.map((a) => `kt.anim.${a.id}`)]) {
     assert.ok(!tokenRe.test(en[k]), `en.${k} must not carry internal sprint tokens`);
   }
-  // the product vocabulary: 文字动画 / 打字机 / 逐词交错 / 逐行交错 (never a
+  // the product vocabulary: 文字動畫 / 打字機 / 逐詞交錯 / 逐行交錯 (never a
   // transliteration); the help row points at the Studio card (house convention)
-  assert.equal(zh['kt.title'], '✨ 文字动画');
-  assert.equal(zh['kt.anim.typewriter'], '打字机');
-  assert.equal(zh['kt.anim.wordstagger'], '逐词交错');
-  assert.equal(zh['kt.anim.linestagger'], '逐行交错');
-  assert.equal(zh['kt.apply'], '💧 应用到片段');
-  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字动画');
+  assert.equal(zh['kt.title'], '✨ 文字動畫');
+  assert.equal(zh['kt.anim.typewriter'], '打字機');
+  assert.equal(zh['kt.anim.wordstagger'], '逐詞交錯');
+  assert.equal(zh['kt.anim.linestagger'], '逐行交錯');
+  assert.equal(zh['kt.apply'], '💧 應用到片段');
+  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字動畫');
   assert.notEqual(zh['kt.hint'], en['kt.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
   assert.ok(!en['help.row.kinetic'].endsWith('.'), 'en.help.row.kinetic must ride the house fragment style');
@@ -8120,7 +8120,7 @@ test('S78-B: the custom library persists to <userData>/text-templates.json all-o
   assert.match(appJs, /try \{ await loadTextTemplateLibrary\(\); \} catch/);
 });
 
-test('S78-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S78-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'tt.title', 'tt.hint', 'tt.target.label', 'tt.catfilter', 'tt.catfilter.title',
     'tt.cats.all', 'tt.cat.lowerThird', 'tt.cat.titleCard', 'tt.cat.quote',
@@ -8139,11 +8139,11 @@ test('S78-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'tt.status.noselect', 'tt.status.ready',
     'help.row.texttemplates', 'help.row.texttemplates.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // the interpolation params ride BOTH catalogs (the {name}/{message}/{n}/
   // {value}/{x}/{y} contract)
@@ -8186,9 +8186,9 @@ test('S78-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   }
   assert.equal(en['tt.title'], '🔤 Text templates');
   assert.equal(zh['tt.title'], '🔤 文字模板');
-  assert.equal(zh['tt.cat.lowerThird'], '字幕条');
-  assert.equal(zh['tt.cat.socialOverlay'], '社交浮层');
-  assert.equal(zh['tt.apply'], '💧 应用到片段');
+  assert.equal(zh['tt.cat.lowerThird'], '字幕條');
+  assert.equal(zh['tt.cat.socialOverlay'], '社交浮層');
+  assert.equal(zh['tt.apply'], '💧 應用到片段');
   assert.equal(zh['help.row.texttemplates.keys'], '工作室面板 → 🔤 文字模板');
   assert.notEqual(zh['tt.hint'], en['tt.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
@@ -8397,7 +8397,7 @@ test('S79-B: the karaoke preview rides the engine timing model honestly (null ti
   assert.match(appJs, /csWriteStyle\(\{ karaoke: e\.target\.checked \? 'auto' : 'off' \}\);/);
 });
 
-test('S79-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S79-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'cs.title', 'cs.hint', 'cs.base', 'cs.base.aria', 'cs.base.title',
     'cs.font', 'cs.font.aria', 'cs.font.rounded', 'cs.font.ui',
@@ -8421,11 +8421,11 @@ test('S79-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'cs.warnline', 'cs.repair.warn', 'cs.status', 'cs.yes', 'cs.no',
     'help.row.captionstyle', 'help.row.captionstyle.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // every literal t('...') key inside the S79B section resolves in BOTH
   // catalogs (the section-scoped extraction - the CS_ALIGN_KEYS map literals
@@ -8436,7 +8436,7 @@ test('S79-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
   for (const k of sectionKeys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist (section t() key)`);
   }
   assert.ok(sectionKeys.size >= 10, `expected a substantial section key set, got ${sectionKeys.size}`);
   // the interpolation params ride BOTH catalogs
@@ -8461,10 +8461,10 @@ test('S79-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
   assert.equal(en['cs.title'], '🎨 Caption style & burn-in');
-  assert.equal(zh['cs.title'], '🎨 字幕样式与烧录');
-  assert.equal(zh['cs.karaoke'], '卡拉OK逐词填充');
+  assert.equal(zh['cs.title'], '🎨 字幕樣式與燒錄');
+  assert.equal(zh['cs.karaoke'], '卡拉OK逐詞填充');
   assert.equal(zh['cs.burn.fix'], '改用 SRT');
-  assert.equal(zh['help.row.captionstyle.keys'], '字幕面板 → 🎨 字幕样式');
+  assert.equal(zh['help.row.captionstyle.keys'], '字幕面板 → 🎨 字幕樣式');
   assert.notEqual(zh['cs.hint'], en['cs.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
   assert.ok(!en['help.row.captionstyle'].endsWith('.'), 'en.help.row.captionstyle must ride the house fragment style');
@@ -8749,7 +8749,7 @@ test('S80-B: the safe-zone overlay + the layout preview ride the engine geometry
   assert.equal((sectionCode.match(/from '\.\/(exporter|preview)\.js'/g) || []).length, 0, 'the section never imports the exporter/preview modules');
 });
 
-test('S80-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S80-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'tly.title', 'tly.hint', 'tly.target.label', 'tly.empty',
     'tly.align.head', 'tly.align.aria',
@@ -8772,11 +8772,11 @@ test('S80-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'tly.valign.top', 'tly.valign.middle', 'tly.valign.bottom',
     'help.row.textlayout', 'help.row.textlayout.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // every literal t('...') key inside the S80B section resolves in BOTH
   // catalogs (the section-scoped extraction - the TLY_ALIGN_LABEL_KEYS /
@@ -8788,7 +8788,7 @@ test('S80-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
   for (const k of sectionKeys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist (section t() key)`);
   }
   assert.ok(sectionKeys.size >= 8, `expected a substantial section key set, got ${sectionKeys.size}`);
   // the interpolation params ride BOTH catalogs
@@ -8812,9 +8812,9 @@ test('S80-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry internal sprint tokens`);
   }
   assert.equal(en['tly.title'], '📐 Title layout');
-  assert.equal(zh['tly.title'], '📐 标题排版');
-  assert.equal(zh['tly.safe.optTitle'], '字幕安全区 —— 80%');
-  assert.equal(zh['help.row.textlayout.keys'], '工作室面板 → 📐 标题排版');
+  assert.equal(zh['tly.title'], '📐 標題排版');
+  assert.equal(zh['tly.safe.optTitle'], '字幕安全區 —— 80%');
+  assert.equal(zh['help.row.textlayout.keys'], '工作室面板 → 📐 標題排版');
   assert.notEqual(zh['tly.hint'], en['tly.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
   assert.ok(!en['help.row.textlayout'].endsWith('.'), 'en.help.row.textlayout must ride the house fragment style');
@@ -9114,7 +9114,7 @@ test('S81-B: the DOM preview rides the honest CSS approximations (the main canva
   assert.match(appJs, /el\.classList\.toggle\('hidden', !\(kin && TXE_KINETIC_NEW_IDS\.has\(kin\)\)\);/);
 });
 
-test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S81-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'txe.title', 'txe.hint', 'txe.target.label', 'txe.empty', 'txe.kinetic.note',
     'txe.shadow.head', 'txe.shadow.on', 'txe.shadow.on.title',
@@ -9135,11 +9135,11 @@ test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'txe.status.noclip', 'txe.status.notitle', 'txe.status.ready',
     'help.row.texteffects', 'help.row.texteffects.keys'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // every literal t('...') key inside the S81B section resolves in BOTH
   // catalogs (the section-scoped extraction)
@@ -9149,7 +9149,7 @@ test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
   for (const k of sectionKeys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist (section t() key)`);
   }
   assert.ok(sectionKeys.size >= 8, `expected a substantial section key set, got ${sectionKeys.size}`);
   // the interpolation params ride BOTH catalogs
@@ -9174,7 +9174,7 @@ test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   }
   assert.equal(en['txe.title'], '✦ Text effects');
   assert.equal(zh['txe.title'], '✦ 文字特效');
-  assert.equal(zh['txe.state.on'], '开');
+  assert.equal(zh['txe.state.on'], '開');
   assert.equal(zh['help.row.texteffects.keys'], '工作室面板 → ✦ 文字特效');
   assert.notEqual(zh['txe.hint'], en['txe.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
@@ -9188,7 +9188,7 @@ test('S81-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(cat['txe.preview.note'].includes('alphamerge'), 'the preview note must name the export composite path');
   }
   assert.ok(en['txe.preview.note'].includes('not a pixel mirror'), 'en honesty denial');
-  assert.ok(zh['txe.preview.note'].includes('并非像素级镜像'), 'zh honesty denial');
+  assert.ok(zh['txe.preview.note'].includes('並非像素級鏡像'), 'zh honesty denial');
   // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -9557,9 +9557,9 @@ test('S82-B: the cue model is additive and rides validate.js untouched (byte-sta
   // silent drop): the markup fallback text + BOTH catalogs carry it
   assert.match(html, /Per-cue styling persists on the targeted cues/);
   assert.match(I18N.CATALOGS.en['tp.cue.seam'], /additive stylePatch key/);
-  assert.match(I18N.CATALOGS['zh-CN']['tp.cue.seam'], /stylePatch/);
+  assert.match(I18N.CATALOGS['zh-TW']['tp.cue.seam'], /stylePatch/);
   assert.match(I18N.CATALOGS.en['tp.hint'], /documented seam, never a silent drop/);
-  assert.ok(I18N.CATALOGS['zh-CN']['tp.hint'].includes('文档化的接缝'));
+  assert.ok(I18N.CATALOGS['zh-TW']['tp.hint'].includes('文檔化的接縫'));
 });
 
 test('S82-B: save-from-selection composes through the engine normalizers (the bare effects form)', () => {
@@ -9587,7 +9587,7 @@ test('S82-B: save-from-selection composes through the engine normalizers (the ba
   assert.match(appJs, /function tpDeleteRow\(r\) \{\s*\n\s*if \(r\.kind !== 'custom'\) return; \/\/ built-ins are frozen engine data/);
 });
 
-test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () => {
+test('S82-B: the i18n family resolves in both catalogs with natural zh-TW', () => {
   const keys = [
     'gg.group.modes.selection', 'gg.group.modes.sequence', 'gg.group.modes.track', 'gg.track.none',
     'help.row.textpresets', 'help.row.textpresets.keys', 'tp.apply', 'tp.apply.done',
@@ -9611,11 +9611,11 @@ test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     'tt.preview.bgColor', 'tt.preview.bgOpacity', 'tt.preview.color', 'tt.preview.font',
     'tt.preview.pos', 'tt.preview.size', 'tt.preview.uppercase', 'tt.yes'
   ];
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   for (const k of keys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist`);
   }
   // every literal t('...') key inside the S82B section resolves in BOTH
   // catalogs (the section-scoped extraction - the S81-B pattern)
@@ -9625,7 +9625,7 @@ test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   const sectionKeys = new Set([...section.matchAll(/\bt\(\s*'([^']+)'/g)].map((m) => m[1]));
   for (const k of sectionKeys) {
     assert.equal(typeof en[k], 'string', `en.${k} must exist (section t() key)`);
-    assert.equal(typeof zh[k], 'string', `zh-CN.${k} must exist (section t() key)`);
+    assert.equal(typeof zh[k], 'string', `zh-TW.${k} must exist (section t() key)`);
   }
   assert.ok(sectionKeys.size >= 40, `expected a substantial section key set, got ${sectionKeys.size}`);
   // the interpolation params ride BOTH catalogs
@@ -9670,8 +9670,8 @@ test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () =
     assert.ok(!tokenRe.test(en[k]), `en.${k} must not carry internal sprint tokens`);
   }
   assert.equal(en['tp.title'], '🎴 Text presets');
-  assert.equal(zh['tp.title'], '🎴 文字预设');
-  assert.equal(zh['help.row.textpresets.keys'], '工作室面板 → 🎴 文字预设');
+  assert.equal(zh['tp.title'], '🎴 文字預設');
+  assert.equal(zh['help.row.textpresets.keys'], '工作室面板 → 🎴 文字預設');
   assert.notEqual(zh['tp.hint'], en['tp.hint']); // natural Chinese, not a copy
   // the help rows ride the house fragment style (no terminal punctuation)
   assert.ok(!en['help.row.textpresets'].endsWith('.'), 'en.help.row.textpresets must ride the house fragment style');
@@ -9680,11 +9680,11 @@ test('S82-B: the i18n family resolves in both catalogs with natural zh-CN', () =
   // key + the project-style consumer + the documented-seam denial)
   for (const cat of [en, zh]) {
     assert.ok(cat['tp.cue.seam'].includes('stylePatch'), 'the cue-seam note must name the additive key');
-    assert.ok(/seam|接缝/.test(cat['tp.cue.seam']), 'the cue-seam note must name the documented seam');
+    assert.ok(/seam|接縫/.test(cat['tp.cue.seam']), 'the cue-seam note must name the documented seam');
   }
   // the kinetic-mapping hint rides both catalogs (the legacy knob / carrier stance)
   assert.ok(en['tp.preview.surf.anim'].includes('legacy knob') && en['tp.preview.surf.anim'].includes('kinetic carrier'), 'en names the kinetic mapping');
-  assert.ok(zh['tp.preview.surf.anim'].includes('传统旋钮') && zh['tp.preview.surf.anim'].includes('kinetic 载体'), 'zh names the kinetic mapping');
+  assert.ok(zh['tp.preview.surf.anim'].includes('傳統旋鈕') && zh['tp.preview.surf.anim'].includes('kinetic 載體'), 'zh names the kinetic mapping');
   // the coverage bar stands (the keys were added to BOTH catalogs, none dropped)
   assert.equal(I18N.coverageReport().pct, 100);
 });
@@ -9817,53 +9817,53 @@ test('S83: the tp layout-detail line localizes its alignment pair (the tly label
   // section above - the module is fully evaluated before any render).
   assert.match(appJs, /hAlign: t\(TLY_H_LABEL_KEYS\[L\.hAlign\] \|\| 'tly\.halign\.center'\),/);
   assert.match(appJs, /vAlign: t\(TLY_V_LABEL_KEYS\[L\.vAlign\] \|\| 'tly\.valign\.middle'\),/);
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   assert.equal(zh['tly.halign.left'], '左');
   assert.equal(zh['tly.valign.top'], '上');
   assert.equal(en['tly.halign.left'], 'left'); // the en output is byte-identical (the ids were already lowercase)
 });
 
-test('S83: the phase-10 zh-CN terminology is unified (kinetic = 动态文字, surface = 层面, no sprint tokens)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+test('S83: the phase-10 zh-TW terminology is unified (kinetic = 動態文字, surface = 層面, no sprint tokens)', () => {
+  const zh = I18N.CATALOGS['zh-TW'];
   // the audit fixes: the kinetic concept rode THREE terms across the wave
-  // (动态文字 in ✨/🔤, 动感文字 in ✦, 动力学/动效 in 🎴) - the originating
-  // ✨ card's term (动态文字) wins everywhere. "surface" rode 界面 (UI
-  // interface - a machine-translation smell) in the 🎴 family - 层面 wins.
+  // (動態文字 in ✨/🔤, 動感文字 in ✦, 動力學/動效 in 🎴) - the originating
+  // ✨ card's term (動態文字) wins everywhere. "surface" rode 界面 (UI
+  // interface - a machine-translation smell) in the 🎴 family - 層面 wins.
   const fixedKeys = ['tp.hint', 'tp.filter.ph', 'tp.apply.nothings', 'tp.apply.title',
     'tp.save.kinetic', 'tp.kinetic.fx', 'tp.preview.surf.anim', 'txe.hint', 'txe.kinetic.note',
     'help.row.textpresets'];
   for (const k of fixedKeys) {
-    assert.ok(!/动力学|动感文字|动效/.test(zh[k]), `zh.${k} must not carry the pre-audit kinetic terminology`);
+    assert.ok(!/動力學|動感文字|動效/.test(zh[k]), `zh.${k} must not carry the pre-audit kinetic terminology`);
   }
   // the 界面-as-surface mistranslation is banned in the 🎴 family + its help
   // row (txe.hint's 界面 is the legitimate "the UI shows" sense - it stays)
   for (const k of ['tp.hint', 'tp.filter.ph', 'tp.apply.nothings', 'tp.apply.title',
     'tp.save.kinetic', 'help.row.textpresets']) {
-    assert.ok(!zh[k].includes('界面'), `zh.${k} must not ride 界面 for "surface" (层面 won)`);
+    assert.ok(!zh[k].includes('界面'), `zh.${k} must not ride 界面 for "surface" (層面 won)`);
   }
   // the pinned exception stands (the S82-B pin): tp.preview.surf.anim keeps
-  // 传统旋钮 + kinetic 载体 (pre-existing pin - the audit table documents
+  // 傳統旋鈕 + kinetic 載體 (pre-existing pin - the audit table documents
   // the one-line residual inconsistency as pin-locked)
-  assert.ok(zh['tp.preview.surf.anim'].includes('传统旋钮') && zh['tp.preview.surf.anim'].includes('kinetic 载体'));
+  assert.ok(zh['tp.preview.surf.anim'].includes('傳統旋鈕') && zh['tp.preview.surf.anim'].includes('kinetic 載體'));
   // the unified terms ride the fixed values
-  assert.ok(zh['txe.kinetic.note'].includes('动态文字动画'));
-  assert.ok(zh['tp.kinetic.fx'].includes('动态文字动画'));
-  assert.ok(zh['tp.save.kinetic'].includes('动态文字动画'));
-  assert.ok(zh['tp.hint'].includes('五个文字层面'));
+  assert.ok(zh['txe.kinetic.note'].includes('動態文字動畫'));
+  assert.ok(zh['tp.kinetic.fx'].includes('動態文字動畫'));
+  assert.ok(zh['tp.save.kinetic'].includes('動態文字動畫'));
+  assert.ok(zh['tp.hint'].includes('五個文字層面'));
   // no sprint/scope token leaks in ANY of the six families' zh values
   const fams = ['kt.', 'tt.', 'cs.', 'tly.', 'txe.', 'tp.'];
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   for (const k of Object.keys(I18N.CATALOGS.en)) {
     if (!fams.some((f) => k.startsWith(f))) continue;
-    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry sprint/task tokens or 冲刺`);
+    assert.ok(!tokenRe.test(zh[k]), `zh.${k} must not carry sprint/task tokens or 衝刺`);
   }
   // the en help .keys lines ride the uniform "Studio panel ·" shape (the
   // audit fix: S77-B/S78-B shipped "Studio ·" while S80-B/.../S82-B shipped
   // "Studio panel ·")
   assert.equal(I18N.CATALOGS.en['help.row.kinetic.keys'], 'Studio panel · ✨ Text animation');
   assert.equal(I18N.CATALOGS.en['help.row.texttemplates.keys'], 'Studio panel · 🔤 Text templates');
-  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字动画'); // the S77-B pin stands
+  assert.equal(zh['help.row.kinetic.keys'], '工作室面板 → ✨ 文字動畫'); // the S77-B pin stands
 });
 
 test('S83: the golden census bands stand unchanged after the audit round', () => {
@@ -9996,7 +9996,7 @@ test('S85-B: the getScaleReport hook rides above the S82B block (ingestLoudnessM
 });
 
 test('S85-B: the scale i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every scale.* literal t() key in app.js exists in BOTH catalogs
   const keys = [...new Set([...appJs.matchAll(/\bt\(\s*'(scale\.[^']+)'/g)].map((m) => m[1]))];
@@ -10004,12 +10004,12 @@ test('S85-B: the scale i18n family resolves in both catalogs (zh house stance + 
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'scale-family keys missing from the catalogs');
   // the help row pair (the house pattern HAS a health-dialog help row -
   // the scale feature rides its own pair, registered in the media group)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.scale', 'help.row.scale.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -10018,7 +10018,7 @@ test('S85-B: the scale i18n family resolves in both catalogs (zh house stance + 
   // the help row registers in the media group, directly under the health row
   assert.match(appJs, /\[t\('help\.row\.health'\), t\('help\.row\.health\.keys'\)\],\r?\n\s*\/\/ Sprint 85B \(task-148\): the 📈 scale-model section inside the health scan\r?\n\s*\[t\('help\.row\.scale'\), t\('help\.row\.scale\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of Object.keys(en)) {
@@ -10213,7 +10213,7 @@ test('S86-B: the invalidation feed maps the edit kinds it classifies (the mappin
 });
 
 test('S86-B: the pvc i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every pvc.* literal t() key in app.js + every data-i18n pvc key in the
   // markup exists in BOTH catalogs
@@ -10223,11 +10223,11 @@ test('S86-B: the pvc i18n family resolves in both catalogs (zh house stance + co
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'pvc-family keys missing from the catalogs');
   // the help row pair
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.cache', 'help.row.cache.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -10236,7 +10236,7 @@ test('S86-B: the pvc i18n family resolves in both catalogs (zh house stance + co
   // the help row registers directly under the text-presets row
   assert.match(appJs, /\[t\('help\.row\.textpresets'\), t\('help\.row\.textpresets\.keys'\)\],\r?\n\s*\/\/ Sprint 86B \(task-149\): Preview cache GUI[^\r\n]*\r?\n\s*\[t\('help\.row\.cache'\), t\('help\.row\.cache\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of Object.keys(en)) {
@@ -10249,9 +10249,9 @@ test('S86-B: the pvc i18n family resolves in both catalogs (zh house stance + co
   // the stats honesty strings: the hint names the live-traffic source in
   // BOTH catalogs, the off line names the byte-stable legacy path
   assert.match(en['pvc.hint'], /repaints/);
-  assert.ok(zh['pvc.hint'].includes('重绘'), 'the zh hint must name the repaint source');
+  assert.ok(zh['pvc.hint'].includes('重繪'), 'the zh hint must name the repaint source');
   assert.ok(en['pvc.off'].includes('byte-stable'));
-  assert.ok(zh['pvc.off'].includes('字节稳定'));
+  assert.ok(zh['pvc.off'].includes('字節穩定'));
   // the coverage bar stands at 100% with the new family
   const rep = I18N.coverageReport();
   assert.equal(rep.pct, 100);
@@ -10516,7 +10516,7 @@ test('S87-B: the budget bar + severity + signal rows compose the engine data (th
 });
 
 test('S87-B: the mem i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every mem.* / help.row.memory* literal key in app.js exists in BOTH
   // catalogs - the t() call literals AND the MEM_SEV_KEY/MEM_SIGNAL_KEY
@@ -10528,11 +10528,11 @@ test('S87-B: the mem i18n family resolves in both catalogs (zh house stance + co
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'mem-family keys missing from the catalogs');
   // the help row pair (the house pattern HAS a health-dialog help row)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.memory', 'help.row.memory.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -10542,7 +10542,7 @@ test('S87-B: the mem i18n family resolves in both catalogs (zh house stance + co
   assert.match(appJs, /\[t\('help\.row\.scale'\), t\('help\.row\.scale\.keys'\)\],\r?\n\s*\/\/ Sprint 87B \(task-150\): the 🧠 memory-hygiene section inside the health scan\r?\n\s*\[t\('help\.row\.memory'\), t\('help\.row\.memory\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens (BOTH
   // catalogs - the S86-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of Object.keys(en)) {
@@ -10558,7 +10558,7 @@ test('S87-B: the mem i18n family resolves in both catalogs (zh house stance + co
   assert.match(en['mem.hint'], /20 of 60 steps/);
   assert.ok(zh['mem.hint'].includes('20 步'), 'the zh hint must name the reference erosion');
   assert.ok(en['mem.label.estimated'].includes('never process-heap'));
-  assert.ok(zh['mem.label.estimated'].includes('绝非进程堆内存'));
+  assert.ok(zh['mem.label.estimated'].includes('絕非進程堆內存'));
   // the coverage bar stands at 100% with the new family
   const rep = I18N.coverageReport();
   assert.equal(rep.pct, 100);
@@ -10790,7 +10790,7 @@ test('S88-B: the baseline persists through the engine envelope + the house ui-pr
 });
 
 test('S88-B: the startup i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every startup.* / help.row.startup* literal key in app.js exists in BOTH
   // catalogs - the t() call literals AND the dynamic lookups (the verdict
@@ -10810,11 +10810,11 @@ test('S88-B: the startup i18n family resolves in both catalogs (zh house stance 
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'startup-family keys missing from the catalogs');
   // the help row pair (the house pattern HAS a health-dialog help row)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.startup', 'help.row.startup.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -10824,7 +10824,7 @@ test('S88-B: the startup i18n family resolves in both catalogs (zh house stance 
   assert.match(appJs, /\[t\('help\.row\.memory'\), t\('help\.row\.memory\.keys'\)\],\r?\n\s*\/\/ Sprint 88B \(task-151\): the 🚀 startup-report section inside the health scan\r?\n\s*\[t\('help\.row\.startup'\), t\('help\.row\.startup\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens
   // (BOTH catalogs - the S87-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of Object.keys(en)) {
@@ -11069,7 +11069,7 @@ test('S89-B: the prefs ride ui-prefs - absent stays absent, the auto toggle is a
 });
 
 test('S89-B: the proxy-policy i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every ppx.* / help.row.proxy-policy* literal in app.js (the t() call
   // literals AND the 1:1 vocabulary maps' values) + every data-i18n ppx.*
@@ -11080,11 +11080,11 @@ test('S89-B: the proxy-policy i18n family resolves in both catalogs (zh house st
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'proxy-policy keys missing from the catalogs');
   // the help row pair (the house pattern: the Studio cards carry help rows)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.proxy-policy', 'help.row.proxy-policy.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -11094,7 +11094,7 @@ test('S89-B: the proxy-policy i18n family resolves in both catalogs (zh house st
   assert.match(appJs, /\[t\('help\.row\.cache'\), t\('help\.row\.cache\.keys'\)\],\r?\n\s*\/\/ Sprint 89B \(task-152\)[\s\S]{0,220}?\[t\('help\.row\.proxy-policy'\), t\('help\.row\.proxy-policy\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens
   // (BOTH catalogs - the S87-B/S88-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of keys) {
@@ -11296,7 +11296,7 @@ test('S90-B: the keyboard nav composes the engine targets (nextClipTarget + clip
 });
 
 test('S90-B: the lane i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every lane.* / help.row.lane* literal key in app.js + every data-i18n
   // lane.* key in index.html exists in BOTH catalogs
@@ -11306,11 +11306,11 @@ test('S90-B: the lane i18n family resolves in both catalogs (zh house stance + c
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'lane keys missing from the catalogs');
   // the help row pair (the house pattern: every surface carries help rows)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.lane', 'help.row.lane.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -11320,7 +11320,7 @@ test('S90-B: the lane i18n family resolves in both catalogs (zh house stance + c
   assert.match(appJs, /\[t\('help\.row\.proxy-policy'\), t\('help\.row\.proxy-policy\.keys'\)\],\r?\n\s*\/\/ Sprint 90B \(task-153\)[\s\S]{0,220}?\[t\('help\.row\.lane'\), t\('help\.row\.lane\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no sprint/task tokens
   // (BOTH catalogs - the S87-B/S88-B/S89-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const offenders = [];
   for (const k of keys) {
@@ -11439,22 +11439,22 @@ test('S91: the phase-11 readout semantics ride the house list/img stance (bar hi
 });
 
 test('S91: the zh terminology unification stands (one panel term, the house cue term) and the coverage bar holds', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   // the Studio panel keeps ONE zh term across the phase-11 help rows (the
   // house 工作室面板 stance) + the house card .keys shape (→ separator)
-  assert.equal(zh['help.row.cache'], '⚡ 预览缓存 —— 预览的内存帧缓存（工作室面板）');
-  assert.equal(zh['help.row.cache.keys'], '工作室面板 → ⚡ 预览缓存');
+  assert.equal(zh['help.row.cache'], '⚡ 預覽緩存 —— 預覽的內存幀緩存（工作室面板）');
+  assert.equal(zh['help.row.cache.keys'], '工作室面板 → ⚡ 預覽緩存');
   assert.equal(zh['help.row.proxy-policy.keys'], '工作室面板 → 💧 代理策略');
   for (const k of ['help.row.cache', 'help.row.proxy-policy']) {
     assert.ok(zh[k].includes('工作室面板'), `${k} names the panel the house way`);
-    assert.ok(!/工作区面板|Studio 面板/.test(zh[k]), `${k} carries no stray panel term`);
+    assert.ok(!/工作區面板|Studio 面板/.test(zh[k]), `${k} carries no stray panel term`);
   }
-  // cue = 字幕 house-wide: the word-timings heavy line keeps the term (线索
+  // cue = 字幕 house-wide: the word-timings heavy line keeps the term (線索
   // was the machine-translation smell for "cue")
-  assert.ok(!zh['mem.signal.words.heavy'].includes('线索'), 'cues keep the house 字幕 term');
+  assert.ok(!zh['mem.signal.words.heavy'].includes('線索'), 'cues keep the house 字幕 term');
   assert.ok(zh['mem.signal.words.heavy'].includes('字幕'), 'the heavy-cue line names 字幕');
   // the fixed values carry no straight quotes / sprint tokens (the house stance)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   for (const k of ['help.row.cache', 'help.row.cache.keys', 'help.row.proxy-policy',
     'help.row.proxy-policy.keys', 'mem.signal.words.heavy', 'mem.value.depthloss', 'ppx.hint']) {
@@ -11614,7 +11614,7 @@ test('S93-B: the card + the notes are wired (markup, boot wiring, render path)',
 });
 
 test('S93-B: the mcp i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every mcp.* literal key in app.js + every data-i18n mcp.* key in index.html
   const keys = new Set([...appJs.matchAll(/'(mcp\.[^']+)'/g)].map((m) => m[1]));
@@ -11623,7 +11623,7 @@ test('S93-B: the mcp i18n family resolves in both catalogs (zh house stance + co
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'mcp keys missing from the catalogs');
   // the deferral notes name all three deferred classes in BOTH catalogs
@@ -11631,14 +11631,14 @@ test('S93-B: the mcp i18n family resolves in both catalogs (zh house stance + co
   assert.match(I18N.CATALOGS.en['mcp.deferred.macro'], /macro/i);
   assert.match(I18N.CATALOGS.en['mcp.deferred.queue'], /queue/i);
   assert.match(I18N.CATALOGS.en['mcp.deferred.reports'], /report/i);
-  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.macro'], /宏/);
-  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.queue'], /队列/);
-  assert.match(I18N.CATALOGS['zh-CN']['mcp.deferred.reports'], /报告/);
+  assert.match(I18N.CATALOGS['zh-TW']['mcp.deferred.macro'], /宏/);
+  assert.match(I18N.CATALOGS['zh-TW']['mcp.deferred.queue'], /隊列/);
+  assert.match(I18N.CATALOGS['zh-TW']['mcp.deferred.reports'], /報告/);
   // the honest stance: the status line states the documentation stance
   assert.match(en['mcp.status.doc'], /tools\/mcp-server\.mjs/);
   assert.match(zh['mcp.status.doc'], /tools\/mcp-server\.mjs/);
   // the help row pair (the house pattern: every surface carries help rows)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.mcp', 'help.row.mcp.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -11648,7 +11648,7 @@ test('S93-B: the mcp i18n family resolves in both catalogs (zh house stance + co
   assert.match(appJs, /\[t\('help\.row\.lane'\), t\('help\.row\.lane\.keys'\)\],\r?\n\s*\/\/ Sprint 93B \(task-159\)[\s\S]{0,220}?\[t\('help\.row\.mcp'\), t\('help\.row\.mcp\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no curly quotes, no
   // sprint/task tokens (BOTH catalogs - the S87-B..S90-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const DQ = String.fromCharCode(8220); // the house rides 「」/（）/——, never curly
   const offenders = [];
@@ -11917,7 +11917,7 @@ test('S95-B: the authoring flow rides the engine single session slot (start/capt
 });
 
 test('S95-B: the script i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every script.* literal key in app.js + every data-i18n script.* key in index.html
   const keys = new Set([...appJs.matchAll(/'(script\.[^']+)'/g)].map((m) => m[1]));
@@ -11926,11 +11926,11 @@ test('S95-B: the script i18n family resolves in both catalogs (zh house stance +
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'script keys missing from the catalogs');
   // the help row pair (the house pattern: every surface carries help rows)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.scripting', 'help.row.scripting.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -11940,7 +11940,7 @@ test('S95-B: the script i18n family resolves in both catalogs (zh house stance +
   assert.match(appJs, /\[t\('help\.row\.mcp'\), t\('help\.row\.mcp\.keys'\)\],\r?\n\s*\/\/ Sprint 95B \(task-160\)[\s\S]{0,400}?\[t\('help\.row\.scripting'\), t\('help\.row\.scripting\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no curly quotes, no
   // sprint/task tokens (BOTH catalogs - the S87-B..S93-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const DQ = String.fromCharCode(8220); // the house rides 「」/（）/——, never curly
   const offenders = [];
@@ -12297,7 +12297,7 @@ test('S97-B: the .cube export rides the engine helpers + the injection seams (by
 });
 
 test('S97-B: the pxio i18n family resolves in both catalogs (zh house stance + coverage 100%)', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   // every pxio.* literal key in app.js + every data-i18n pxio.* key in index.html
   const keys = new Set([...appJs.matchAll(/'(pxio\.[^']+)'/g)].map((m) => m[1]));
@@ -12306,11 +12306,11 @@ test('S97-B: the pxio i18n family resolves in both catalogs (zh house stance + c
   const missing = [];
   for (const k of keys) {
     if (typeof en[k] !== 'string' || en[k] === '') missing.push(`en:${k}`);
-    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-CN:${k}`);
+    if (typeof zh[k] !== 'string' || zh[k] === '') missing.push(`zh-TW:${k}`);
   }
   assert.deepEqual(missing, [], 'pxio keys missing from the catalogs');
   // the help row pair (the house pattern: every surface carries help rows)
-  for (const loc of ['en', 'zh-CN']) {
+  for (const loc of ['en', 'zh-TW']) {
     for (const k of ['help.row.presetio', 'help.row.presetio.keys']) {
       assert.equal(typeof I18N.CATALOGS[loc][k], 'string', `${loc}.${k} must exist`);
       assert.ok(I18N.CATALOGS[loc][k].length > 0, `${loc}.${k} must not be empty`);
@@ -12320,7 +12320,7 @@ test('S97-B: the pxio i18n family resolves in both catalogs (zh house stance + c
   assert.match(appJs, /\[t\('help\.row\.scripting'\), t\('help\.row\.scripting\.keys'\)\],\r?\n\s*\/\/ Sprint 97B \(task-161\)[\s\S]{0,400}?\[t\('help\.row\.presetio'\), t\('help\.row\.presetio\.keys'\)\],/);
   // the zh house stance: no ASCII straight quotes, no curly quotes, no
   // sprint/task tokens (BOTH catalogs - the S87-B..S95-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const DQ = String.fromCharCode(8220);
   const offenders = [];
@@ -12476,8 +12476,8 @@ test('S99: the MCP catalogue announces as lists (the S91 phase-table stance) and
   assert.match(appJs, /desc\.textContent = tool\.description; \/\/ engine data, verbatim/);
 });
 
-test('S99: the phase-12 zh terminology rides the house terms (GUI / 数据批量 / 内置风格 / 包含) + the coverage bar stands', () => {
-  const zh = I18N.CATALOGS['zh-CN'];
+test('S99: the phase-12 zh terminology rides the house terms (GUI / 數據批量 / 內置風格 / 包含) + the coverage bar stands', () => {
+  const zh = I18N.CATALOGS['zh-TW'];
   const en = I18N.CATALOGS.en;
   const fams = ['mcp.', 'script.', 'pxio.'];
   const keys = Object.keys(zh).filter((k) => fams.some((f) => k.startsWith(f))
@@ -12485,32 +12485,32 @@ test('S99: the phase-12 zh terminology rides the house terms (GUI / 数据批量
   assert.ok(keys.length >= 195, `the phase-12 zh families stand at ${keys.length} keys`);
   // the round-9 residual smells are ZERO across the families (the fixes are
   // value-only in place - the S83/S91 discipline)
-  const smells = ['图形界面', '携带', '佩戴', '打包外观', '即将要', '从数据批量', '洁净'];
+  const smells = ['圖形界面', '攜帶', '佩戴', '打包外觀', '即將要', '從數據批量', '潔淨'];
   const hits = [];
   for (const s of smells) for (const k of keys) if (String(zh[k]).includes(s)) hits.push(s + ':' + k);
   assert.deepEqual(hits, [], 'the round-9 zh smells are zero across the phase-12 families');
   // the house terms ride: GUI raw (the S54B/S58B GUI-application precedent),
-  // 数据批量 (the batch surface's own name), 内置风格/内置 LUT (the
+  // 數據批量 (the batch surface's own name), 內置風格/內置 LUT (the
   // lut.kinds.pack house term), 包含 for the no-local-paths rule
   assert.match(zh['mcp.status.doc'], /本 GUI/);
-  assert.match(zh['mcp.deferred.macro'], /GUI 侧/);
-  assert.match(zh['mcp.deferred.queue'], /由 GUI 执行/);
-  assert.match(zh['script.seam.note'], /「数据批量」/);
-  assert.match(zh['script.preview.csv.label'], /数据批量的接缝/);
-  assert.match(zh['pxio.lut.cube.title'], /内置风格/);
-  assert.match(zh['pxio.lk.cube.title'], /内置 LUT/);
-  assert.match(zh['pxio.hint'], /绝不包含机器本地路径/);
-  assert.match(zh['pxio.export.bundle.title'], /绝不包含机器本地路径/);
-  assert.match(zh['script.save.unclean'], /库级干净/);
-  assert.match(zh['script.safety.dest'], /会显示警示标注/);
-  assert.match(zh['script.policy.note'], /须清理干净后才能保存/);
-  assert.match(zh['mcp.row.note.library'], /无法无头应用到项目/);
+  assert.match(zh['mcp.deferred.macro'], /GUI 側/);
+  assert.match(zh['mcp.deferred.queue'], /由 GUI 執行/);
+  assert.match(zh['script.seam.note'], /「數據批量」/);
+  assert.match(zh['script.preview.csv.label'], /數據批量的接縫/);
+  assert.match(zh['pxio.lut.cube.title'], /內置風格/);
+  assert.match(zh['pxio.lk.cube.title'], /內置 LUT/);
+  assert.match(zh['pxio.hint'], /絕不包含機器本地路徑/);
+  assert.match(zh['pxio.export.bundle.title'], /絕不包含機器本地路徑/);
+  assert.match(zh['script.save.unclean'], /庫級乾淨/);
+  assert.match(zh['script.safety.dest'], /會顯示警示標註/);
+  assert.match(zh['script.policy.note'], /須清理乾淨後才能保存/);
+  assert.match(zh['mcp.row.note.library'], /無法無頭應用到項目/);
   // the deferred notes keep the pinned class words (the S93-B pins stand)
   assert.match(zh['mcp.deferred.macro'], /宏/);
-  assert.match(zh['mcp.deferred.queue'], /队列/);
-  assert.match(zh['mcp.deferred.reports'], /报告/);
+  assert.match(zh['mcp.deferred.queue'], /隊列/);
+  assert.match(zh['mcp.deferred.reports'], /報告/);
   // the house stance re-asserts: no straight/curly quotes, no sprint tokens
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const DQ = String.fromCharCode(8220);
   const offenders = [];
@@ -12862,7 +12862,7 @@ test('S113-B: the section marker + census discipline + dev-hook placement (the m
 
 test('S113-B: the i18n family resolves in ALL FIVE catalogs (engine vocabulary complete + zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   // the engine's frozen vocabulary: the golden 36 keys + a re-extraction of
   // the literal delivery.* keys from the READ-ONLY engine source (a registry
   // or vocabulary change trips the pin loudly).
@@ -12895,7 +12895,7 @@ test('S113-B: the i18n family resolves in ALL FIVE catalogs (engine vocabulary c
   assert.deepEqual(missing, [], 'S113-B keys missing from the five catalogs');
   // the zh house stance: no ASCII straight quotes, no curly quotes, no
   // sprint/task tokens (BOTH catalogs - the S87-B..S97-B pattern checks en too)
-  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b冲刺\b/;
+  const tokenRe = /\bS\d{1,2}[A-C]?\b|\btask-\d+|\b衝刺\b/;
   const SQ = String.fromCharCode(34);
   const DQ = String.fromCharCode(8220);
   const offenders = [];
@@ -12909,7 +12909,7 @@ test('S113-B: the i18n family resolves in ALL FIVE catalogs (engine vocabulary c
   // the placeholder integrity over the family (the S102 contract, five-wide)
   const re = /\{(\w+)\}/g;
   const drift = [];
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const cat = I18N.CATALOGS[loc];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map((m) => m[1]).sort().join(',');
@@ -13114,7 +13114,7 @@ test('S112-B: the Esc/focus conventions ride the review modal + the keyboard flo
 
 test('S112-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const keys = [
     'review.status.open', 'review.status.resolved', 'review.status.approved',
     'review.status.aria', 'review.status.chip.title', 'review.status.toast',
@@ -13134,12 +13134,12 @@ test('S112-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
   // identical key order: the appended family rides the END of every catalog
   // in one order (the S102 contract)
   const enTail = Object.keys(en).slice(-19);
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-19), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const bad = [];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
@@ -13355,7 +13355,7 @@ test('S114-B: the Esc/focus conventions ride the dialogs + the keyboard flow has
 
 test('S114-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const keys = [
     'archive.button', 'archive.button.title', 'archive.aria', 'archive.title',
     'archive.close.aria', 'archive.close.title', 'archive.intro', 'archive.unsaved.hint',
@@ -13385,12 +13385,12 @@ test('S114-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
   // identical key order: the appended family rides the END of every catalog
   // in one order (the S102 contract)
   const enTail = Object.keys(en).slice(-57);
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-57), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const bad = [];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
@@ -13743,7 +13743,7 @@ test('S119-B: the dev hooks ride above the S114B block + the hook chain stands',
 
 test('S119-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   // the engine's key set DERIVES from the frozen registry (the mirror
   // discipline): every label/blurb/card/caption/marker/name key the
   // recipes reference must exist as a catalog string in all five locales
@@ -13791,14 +13791,14 @@ test('S119-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
   const enAll = Object.keys(en);
   assert.deepEqual(enAll.slice(-118, -51), keys, 'the gallery family rides contiguously above the appended S120-B + S122-B families (the S122-B re-baseline)');
   const enTail = enAll.slice(-67);
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const locAll = Object.keys(I18N.CATALOGS[loc]);
     assert.deepEqual(locAll.slice(-118, -51), keys, `${loc}: the gallery family rides contiguously above the S120-B + S122-B families`);
     assert.deepEqual(locAll.slice(-67), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const bad = [];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
@@ -14036,7 +14036,7 @@ test('S120-B: the tip rotation keeps the static slot + advances per open', () =>
 
 test('S120-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   // the engine's key set DERIVES from the frozen registry (the mirror
   // discipline): every goal label + every step label/hint/target key the
   // registry references must exist as a catalog string in all five locales
@@ -14074,14 +14074,14 @@ test('S120-B: the i18n family resolves in ALL FIVE catalogs (zh house stance + c
   const enAll = Object.keys(en);
   assert.deepEqual(enAll.slice(-51, -10), keys, 'the family rides contiguously above the appended S122-B family (the S122-B re-baseline)');
   const enTail = enAll.slice(-51);
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const locAll = Object.keys(I18N.CATALOGS[loc]);
     assert.deepEqual(locAll.slice(-51, -10), keys, `${loc}: the family rides contiguously above the S122-B family`);
     assert.deepEqual(locAll.slice(-51), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const bad = [];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
@@ -14475,7 +14475,7 @@ test('S122: the archive GUI delete rides the runtime in-app confirm + the S121 f
 
 test('S122: the archive-delete i18n family resolves in ALL FIVE catalogs (zh house stance + coverage 100%)', () => {
   const en = I18N.CATALOGS.en;
-  const zh = I18N.CATALOGS['zh-CN'];
+  const zh = I18N.CATALOGS['zh-TW'];
   const keys = [
     'archive.delete', 'archive.delete.title', 'archive.delete.close.aria', 'archive.delete.close.title',
     'archive.delete.confirm.title', 'archive.delete.confirm.body', 'archive.delete.confirm.ok',
@@ -14491,12 +14491,12 @@ test('S122: the archive-delete i18n family resolves in ALL FIVE catalogs (zh hou
   // in one order (the S102 contract)
   const enTail = Object.keys(en).slice(-10);
   assert.deepEqual(enTail, keys, 'the S122-B family rides at the end of the en catalog');
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     assert.deepEqual(Object.keys(I18N.CATALOGS[loc]).slice(-10), enTail, `${loc}: the appended family rides the same order`);
   }
   // the placeholder sets ride en exactly (the S102 discipline)
   const re = /\{(\w+)\}/g;
-  for (const loc of ['zh-CN', 'es', 'pt-BR', 'hi']) {
+  for (const loc of ['zh-TW', 'es', 'pt-BR', 'hi']) {
     const bad = [];
     for (const k of keys) {
       const a = [...String(en[k]).matchAll(re)].map(m => m[1]).sort().join(',');
@@ -14574,10 +14574,10 @@ test('S123: the archive-delete stance is coherent (help roster x5 + the README b
     'archive.delete.confirm.title', 'archive.delete.confirm.body', 'archive.delete.confirm.ok',
     'archive.delete.confirm.cancel', 'archive.delete.done', 'archive.delete.failed'
   ], 'the S122-B delete family still rides the catalog tail');
-  // the roster row + the dialog intro state the SHIPPED stance in all five
+  // the roster row + the dialog intro state the SHIPPED stance in all six
   // locales (the S122 handoff: these strings described the pre-delete era)
   const markers = {
-    en: /delete/i, 'zh-CN': /删除/, es: /elimin/i, 'pt-BR': /exclu/i, hi: /हटा/
+    en: /delete/i, 'zh-TW': /刪除/, 'zh-HK': /刪除/, es: /elimin/i, 'pt-BR': /exclu/i, hi: /हटा/
   };
   for (const loc of I18N.SUPPORTED_LOCALES) {
     const cat = I18N.CATALOGS[loc];
@@ -14598,7 +14598,7 @@ test('S123: the archive-delete stance is coherent (help roster x5 + the README b
   const galIdx = readme.indexOf('- **🎁 Sample gallery (S119-B)**');
   const obIdx = readme.indexOf('- **✨ First-run checklist (S120-B)**');
   assert.ok(obIdx > 0 && galIdx > obIdx && arcIdx > galIdx, 'the phase-15 stack order stands (checklist > gallery > archive)');
-  // the phase-15 surfaces ride the roster in all five catalogs
+  // the phase-15 surfaces ride the roster in all six catalogs
   for (const k of ['help.row.gallery', 'help.row.onboarding', 'help.row.archive']) {
     for (const loc of I18N.SUPPORTED_LOCALES) {
       const v = I18N.CATALOGS[loc][k];
