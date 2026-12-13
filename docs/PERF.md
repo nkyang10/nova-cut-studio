@@ -233,6 +233,16 @@ Launch recipe (what the probe automates): clear `$env:ELECTRON_RUN_AS_NODE`, set
 `$env:NC_DEBUG_PORT`, spawn `.\node_modules\electron\dist\electron.exe .`, close via CDP
 `Browser.close` on `http://127.0.0.1:<port>/json/version`.
 
+## Friction audits (post-phase records)
+
+Two friction audits followed the house audit-table method (every item measured on the live app over CDP or hermetically, real gaps fixed, the rest deferred with reasons). They are kept here as the engineering record; the README summarizes them in one paragraph.
+
+**Sprint 51 friction audit (post-2.3 re-measure).** Re-run after phase 5. Headlines — cold start 614-635 ms to first timeline paint (budget 2500 ms); renderer heap +5.4 MB on a synthetic 5000-clip project (no retention gap; media-bin grouping adds ~0.1 MB); the status-chip inks tokenized + darkened to WCAG AA (`--nc-status-ok/warn/fail`, 4.75-4.77:1, hue-locked, with recomputing contrast pins); autosave, relink-from-recent and the export-queue restart re-verified live — and one pre-existing queue gap fixed (an unacked *Interrupted* list now survives a clean app close instead of being overwritten with the empty live queue). One deferred finding was resolved immediately after: on word-timed transcript-heavy 1h projects the undo snapshots grew ~5x post-phase-5, so the 96 MB history cap bound at ~20 of the promised 60 steps — the cap was raised to **288 MB**, restoring the full 60-step depth on the post-phase-5 reference fixture (60 × 4.75 MB = 285 MB ≤ 288 MB); the cap-agnostic mechanism and the restored promise are pinned in `tests/store.test.mjs`, and delta snapshots remain the longer-term fix.
+
+**Sprint 67 friction audit (phase-8 re-measure).** Re-run before the release gate over every phase-8 deep-audio surface (loudness target picker, ducking editor, repair presets, mastering chain, audio meter, guided cleanup), all measured hermetically (static contract suites + shipped CSS). Headlines — the six engine modules (loudness / ducking / audiorepair / mastering / metering / audiocleanup, ~131 KB of pure ESM) load in ~5 ms with zero import-time side effects; the i18n catalogs hold at 100% zh-CN coverage (2583/2583 keys); three WCAG contrast gaps found and fixed (loudness active chip 2.91 → 5.66:1, meter bar fill to 3.67:1 non-text, repair off-row opacity dim dropped) and the round-5 a11y pass verified keyboard / label / announce / Esc coverage across all six surfaces. Deferred with reasons: a copy button on the export dialog's loudness measure contract; a `#met-source` live region; an audible ducking preview (needs the measure IPC seam first).
+
+---
+
 Related: [LAUNCH.md](LAUNCH.md) (release procedure) · [README](../README.md) (user-facing
 performance features) · `renderer/js/timeline.js` (implementation) ·
 `tests/timeline-lod.test.mjs` (LOD unit tests).

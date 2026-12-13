@@ -4,7 +4,17 @@
 
 The README's hero (`docs/screenshot.png`) and start-screen image (`docs/welcome.png`) still showed the v1.1.0 UI. Both were recaptured from the v3.0.0 tree through the shipped CDP tooling — the new `tools/shot-readme.mjs` (the 16:9 demo project, English UI, first-run state settled through the real UI paths: tour skipped, checklist dismissed, session-only chrome like the autosave chip hidden): the hero now shows the v3 toolbar (Gallery / Auto Cut / Scene cuts / Shorts / Montage), the caption-profile rows and the v3.0.0 footer; the start screen shows the five curated gallery starters beside the format tiles.
 
-The Features section was restructured in the same pass: the 66 engineering-dense bullets (median ~1,200 characters each, 178 sprint-token / engine-contract jargon hits) became **eight benefit-first category groups** (Create / Edit / Audio / Captions / Export & delivery / Organize & manage / Automate / Built on trust), one to two lines per bullet, every shortcut and platform name kept, every internal token dropped — the deep detail stays where it already lives (`docs/product/ROADMAP-*.md`, the CHANGELOG's sprint entries, git history). The two intro paragraphs were tightened to match; the rest of the document (Getting Started, shortcuts, accessibility, CLI, quality) is untouched.
+The Features section was restructured in the same pass: the 66 engineering-dense bullets (median ~1,200 characters each, 178 sprint-token / engine-contract jargon hits) became **eight benefit-first category groups** (Create / Edit / Audio / Captions / Export & delivery / Organize & manage / Automate / Built on trust), one to two lines per bullet, every shortcut and platform name kept, every internal token dropped — the deep detail stays where it already lives (`docs/product/ROADMAP-*.md`, the CHANGELOG's sprint entries, git history). The two intro paragraphs were tightened to match.
+
+A read-through review then closed the rest of the document to the same standard:
+
+- **Installation is honest.** It promised a download that did not exist (no releases are published yet) — it now gives the run-from-source commands, the `npm run dist` path for a local installer, and the Releases link for future builds.
+- **The last 33 sprint tokens are gone** from Keyboard Shortcuts, Accessibility, Troubleshooting, CLI and Quality (the only remaining dev hook, `?dev=1`, sits in the developer/testing section where it belongs). The 2,512-character Accessibility bullet became six scannable bullets that keep the measured proof (17.8:1 AAA body text, ≥9:1 secondary, AA text inks, 100% six-locale coverage).
+- **The transition count is consistent.** The table said 16 while listing 8: the full 16 styles now live with *How Transitions Work* under 8 families, and the Features line and right-click picker no longer imply a different number.
+- **The two friction-audit lab notes moved** to `docs/PERF.md` (engineering record) and the README keeps a four-line "measured, not assumed" summary.
+- **Getting Started step 1** went from 855 characters to three sentences; the tour note no longer re-explains the gallery.
+- **Details the grouping pass had dropped came back as one-liners**: `Shift`+wheel scrolls / middle-drag pans, microphone permission, the ⚡ Playback proxies toggle, the newest-10 versions cap, the cover-plan registry + context-pack export, multicam drift correction, and smart albums living outside the project file.
+- **Navigation aids added**: a CHANGELOG link in the intro and Installation, and the transition table moved off the bullet list so the Edit group reads as a list.
 
 ## Unreleased — the preview keeps the project's aspect ratio (no stretching)
 
