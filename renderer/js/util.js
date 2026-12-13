@@ -156,6 +156,21 @@ export const FIT_MODES = [
 ];
 export const FIT_IDS = FIT_MODES.map(f => f.id);
 
+// Display-box fit: how big a w x h frame paints inside an availW x availH
+// box. Shrink-only and ratio-exact: which is what the preview canvas needs,
+// because a <canvas> is a replaced element and with BOTH max-width and
+// max-height violated Chromium clamps each axis INDEPENDENTLY (CSS 2.1
+// replaced-element sizing), stretching the frame to the stage's ratio
+// instead of the project's. Pure math (no DOM) so the preview wires it and
+// the suite exercises the shipped function directly.
+export function fitCanvasDisplay(pw, ph, availW, availH) {
+  const w = Number(pw), h = Number(ph);
+  const aw = Number(availW), ah = Number(availH);
+  if (!(w > 0 && h > 0 && aw > 0 && ah > 0)) return null;
+  const scale = Math.min(1, aw / w, ah / h); // shrink-only, ratio-preserving
+  return { w: w * scale, h: h * scale };
+}
+
 // Title / caption entrance animations (all safe to express with drawtext
 // alpha / x / y expressions, mirrored in the canvas preview).
 export const TITLE_ANIMATIONS = [

@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import nodePath from 'node:path';
 import { ROOT } from './helpers.mjs';
+// The DOM-free leaf module: imported directly so the pure preview display-box
+// math is exercised as shipped (the texttemplates/textpresets util.js precedent).
+import { fitCanvasDisplay } from '../renderer/js/util.js';
 
 const read = (rel) => fs.readFileSync(nodePath.join(ROOT, rel), 'utf8');
 
@@ -14605,5 +14608,89 @@ test('S123: the archive-delete stance is coherent (help roster x5 + the README b
       assert.ok(typeof v === 'string' && v !== '', `${loc}.${k} must carry a value`);
     }
   }
+});
+
+// =====================================================================
+// The preview canvas display-box fit (no stretching). A canvas is a
+// replaced element: with BOTH max-width and max-height violated Chromium
+// clamps each axis INDEPENDENTLY (CSS 2.1 replaced-element sizing) - and
+// the stage is far wider than every project ratio once the 322px timeline
+// panel takes its share, so CSS alone stretched every format (measured:
+// 16:9 displayed at the stage's ~4.5:1 box). preview.js fitCanvasBox()
+// now sets an explicit style width/height at the bitmap ratio; these pins
+// keep the fit wired and the max-* fallback in place.
+// =====================================================================
+
+test('the preview display box is ratio-managed by JS: the fit math is shrink-only and ratio-exact (shipped util.js function)', () => {
+  // the pure math lives in the DOM-free leaf module the preview already
+  // imports (util.js precedent: texttemplates/textpresets import it directly),
+  // so this exercises the SHIPPED function, not a copy
+  const ratioOf = (r) => r.w / r.h;
+  // width-constrained landscape: 16:9 into a 912x513 box -> the width binds
+  let r = fitCanvasDisplay(1920, 1080, 912, 513);
+  assert.ok(Math.abs(r.w - 912) < 1e-9 && Math.abs(ratioOf(r) - 16 / 9) < 1e-9, `16:9 width-constrained: ${JSON.stringify(r)}`);
+  // height-constrained portrait: 9:16 into a 912x200 box -> the height binds
+  r = fitCanvasDisplay(1080, 1920, 912, 200);
+  assert.ok(Math.abs(r.h - 200) < 1e-9 && Math.abs(ratioOf(r) - 9 / 16) < 1e-9, `9:16 height-constrained: ${JSON.stringify(r)}`);
+  // shrink-only (the max-width/max-height policy): a small frame never upscales
+  r = fitCanvasDisplay(640, 360, 2000, 2000);
+  assert.deepEqual(r, { w: 640, h: 360 }, 'a frame smaller than the stage keeps its intrinsic size');
+  // ratio exactness across the preset family x box ratios (the stretch trap
+  // was every format whose ratio differed from the stage's)
+  const frames = [[1920, 1080], [1080, 1920], [1080, 1080], [1080, 1350], [1440, 1080], [1920, 804]];
+  const boxes = [[912, 200], [912, 513], [400, 900], [2000, 300], [300, 2000]];
+  for (const [pw, ph] of frames) {
+    for (const [aw, ah] of boxes) {
+      const f = fitCanvasDisplay(pw, ph, aw, ah);
+      assert.ok(f && Math.abs(ratioOf(f) - pw / ph) < 1e-9, `${pw}x${ph} in ${aw}x${ah} must keep its ratio: ${JSON.stringify(f)}`);
+      assert.ok(f.w <= aw + 1e-9 && f.h <= ah + 1e-9, `${pw}x${ph} in ${aw}x${ah} must never overflow the box`);
+      assert.ok(f.w <= pw + 1e-9 && f.h <= ph + 1e-9, `${pw}x${ph} in ${aw}x${ah} must never upscale`);
+    }
+  }
+  // junk degrades to null (the caller keeps the previous box)
+  assert.equal(fitCanvasDisplay(0, 1080, 912, 513), null);
+  assert.equal(fitCanvasDisplay(1920, 1080, -5, 513), null);
+  assert.equal(fitCanvasDisplay(NaN, 1080, 912, 513), null);
+});
+
+test('the display-box fit is wired at boot, on bitmap change and on stage resize (source shape)', () => {
+  // the preview resolves the math through util.js (never a private copy)
+  assert.match(previewJs, /import \{[^}]*\bfitCanvasDisplay\b[^}]*\} from '\.\/util\.js';/,
+    'preview.js must import fitCanvasDisplay from util.js');
+  // util.js stays DOM-free in its helpers (pure math, no document/window read)
+  const utilSrc = read('renderer/js/util.js');
+  const utilFitStart = utilSrc.indexOf('export function fitCanvasDisplay(');
+  assert.ok(utilFitStart > 0, 'util.js must export fitCanvasDisplay');
+  assert.ok(!/document\.|window\./.test(utilSrc.slice(utilFitStart, utilFitStart + 600)),
+    'the fit math must stay DOM-free');
+  // the fit rides the bitmap-change path (format switches: preset + custom)
+  assert.match(previewJs, /canvas\.width = p\.width;\r?\n\s*canvas\.height = p\.height;\r?\n\s*fitCanvasBox\(\);/,
+    'resizeCanvas must refit the display box when the bitmap ratio moves');
+  // the first paint is fitted even when the project matches the canvas attributes
+  const initStart = previewJs.indexOf('export async function initPreview()');
+  assert.ok(initStart > 0, 'initPreview must exist');
+  const initSlice = previewJs.slice(initStart, initStart + 900);
+  assert.ok(/fitCanvasBox\(\);/.test(initSlice), 'initPreview must fit the box before the first render');
+  // the stage resize path: a ResizeObserver on #preview-wrap, window resize as
+  // the no-RO fallback (the wrap's size never depends on the canvas box, so
+  // the style write cannot feed back into another observation)
+  assert.match(previewJs, /new ResizeObserver\(\(\) => fitCanvasBox\(\)\)\.observe\(wrapForFit\);/);
+  assert.match(previewJs, /window\.addEventListener\('resize', fitCanvasBox\);/);
+  // the box is written from the project frame inside the wrap's content box
+  const fitStart = previewJs.indexOf('function fitCanvasBox()');
+  assert.ok(fitStart > 0, 'fitCanvasBox must exist');
+  const fitSlice = previewJs.slice(fitStart, fitStart + 1400);
+  assert.match(fitSlice, /getBoundingClientRect\(\)/, 'the available box must be measured exactly (clientWidth is integer-rounded)');
+  assert.match(fitSlice, /canvas\.style\.width = fit\.w \+ 'px';/);
+  assert.match(fitSlice, /canvas\.style\.height = fit\.h \+ 'px';/);
+  // the max-* rules stay as the defensive fallback (the CSS documents the split)
+  const css = read('renderer/css/style.css');
+  assert.match(css, /#preview-canvas \{\r?\n\s*display: block;\r?\n\s*max-width: 100%; max-height: 100%;/,
+    'the canvas max-* fallback must survive');
+  assert.match(css, /ratio-managed by JS \(preview\.js fitCanvasBox/, 'the CSS must document the JS-managed display box');
+  // frame grabs keep reading the BITMAP, never the display box (the fit is
+  // preview-only: scopesGrabFrame downscales src.width/src.height)
+  assert.match(appJs, /const w = Math\.min\(src\.width, SCOPES_SAMPLE_MAX_W\);/);
+  assert.match(appJs, /const h = Math\.max\(1, Math\.round\(src\.height \* w \/ src\.width\)\);/);
 });
 

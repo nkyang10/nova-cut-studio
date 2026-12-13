@@ -1,6 +1,6 @@
 // preview.js - canvas playback compositor (WYSIWYG with the exporter)
 import { state, on, emit, getMedia, clipEnd, timelineDuration, setPlayhead, getProxyPath, ensureProxy } from './store.js';
-import { clamp, rgba, normalizeColor, hexToRgb, FIT_IDS, TITLE_ANIM_IDS, fontFor } from './util.js';
+import { clamp, rgba, normalizeColor, hexToRgb, FIT_IDS, fitCanvasDisplay, TITLE_ANIM_IDS, fontFor } from './util.js';
 // The exporter owns the geometry/font decisions; the preview must resolve
 // through the same helpers or WYSIWYG drifts (fitRect = clamped placement).
 import { fitRect, captionFontFamily, titleFontFamily } from './exporter.js';
@@ -190,7 +190,56 @@ export function resizeCanvas() {
   if (canvas.width !== p.width || canvas.height !== p.height) {
     canvas.width = p.width;
     canvas.height = p.height;
+    fitCanvasBox(); // the bitmap ratio moved -> refit the CSS display box
   }
+}
+
+// ---------- display-box fit (aspect-ratio honesty, no stretching) ----------
+// The canvas BITMAP rides the project frame 1:1 (resizeCanvas), but the CSS
+// box alone cannot be trusted with the ratio: a canvas is a replaced element,
+// and when BOTH max-width and max-height are violated - the standing case
+// here, the stage being far wider than every project ratio once the 322px
+// timeline panel takes its share of the window - Chromium clamps each axis
+// INDEPENDENTLY (CSS 2.1 replaced-element sizing) and stretches the frame
+// (measured: a 16:9 project displayed at the stage's ~4.5:1 box; every
+// portrait format - 9:16 / 1:1 / 4:5 - stretched the same way).
+// fitCanvasBox() sets an explicit style width/height from util.js
+// fitCanvasDisplay (the pure shrink-only ratio math the suite exercises),
+// keeping the max-width/max-height rules as the defensive fallback.
+// #preview-stage shrinks to the canvas box and the safe-zone overlay rides
+// inset:0, so the whole stack stays aligned at the project ratio. Frame grabs
+// (scopesGrabFrame / saveFrame / covers) read the BITMAP (canvas.width/height
+// + drawImage source), never this display box, and the exporter never sees
+// it: preview-only concern.
+function fitCanvasBox() {
+  const p = state.project;
+  if (!p || !(p.width > 0) || !(p.height > 0)) return;
+  const wrap = document.getElementById('preview-wrap');
+  if (!wrap) return;
+  const cs = getComputedStyle(wrap);
+  const num = (v) => parseFloat(v) || 0;
+  // The exact fractional content box the max-* rules resolve against: the
+  // rect spans border + padding + content (clientWidth is integer-rounded -
+  // its slack could feed a sub-pixel distortion back through the clamps).
+  const r = wrap.getBoundingClientRect();
+  const availW = r.width - num(cs.borderLeftWidth) - num(cs.borderRightWidth) - num(cs.paddingLeft) - num(cs.paddingRight);
+  const availH = r.height - num(cs.borderTopWidth) - num(cs.borderBottomWidth) - num(cs.paddingTop) - num(cs.paddingBottom);
+  const fit = fitCanvasDisplay(p.width, p.height, availW, availH);
+  if (!fit) return;
+  canvas.style.width = fit.w + 'px';
+  canvas.style.height = fit.h + 'px';
+}
+
+// Refit whenever the stage's available box moves. The ResizeObserver on
+// #preview-wrap covers window resizes, zoom and any layout-driven change;
+// the wrap's own size never depends on the canvas box (flex:1 + overflow
+// hidden), so the style write cannot feed back into another observation.
+// The window listener is the no-RO fallback.
+const wrapForFit = document.getElementById('preview-wrap');
+if (typeof ResizeObserver !== 'undefined' && wrapForFit) {
+  new ResizeObserver(() => fitCanvasBox()).observe(wrapForFit);
+} else {
+  window.addEventListener('resize', fitCanvasBox);
 }
 
 // ---------- fonts ----------
@@ -1507,6 +1556,10 @@ function tick(ts) {
 export async function initPreview() {
   await loadMediaToken(); // media element URLs need the token on the very first frame
   await loadFonts();
+  // fit the display box before the first paint: a project that happens to
+  // match the canvas attributes (1280x720) never trips the bitmap-change
+  // refit in resizeCanvas, and the RO's first callback is async.
+  fitCanvasBox();
   // paint once immediately: a paused project must look right even before the
   // first animation frame (and rAF can be throttled on occluded windows)
   try { render(state.playhead); } catch (e) { console.warn('[preview] first paint failed', e); }
