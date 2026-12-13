@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased — README screenshots refreshed to the v3.0.0 UI
+## Unreleased — README readability pass (screenshots + feature list)
 
 The README's hero (`docs/screenshot.png`) and start-screen image (`docs/welcome.png`) still showed the v1.1.0 UI. Both were recaptured from the v3.0.0 tree through the shipped CDP tooling — the new `tools/shot-readme.mjs` (the 16:9 demo project, English UI, first-run state settled through the real UI paths: tour skipped, checklist dismissed, session-only chrome like the autosave chip hidden): the hero now shows the v3 toolbar (Gallery / Auto Cut / Scene cuts / Shorts / Montage), the caption-profile rows and the v3.0.0 footer; the start screen shows the five curated gallery starters beside the format tiles.
+
+The Features section was restructured in the same pass: the 66 engineering-dense bullets (median ~1,200 characters each, 178 sprint-token / engine-contract jargon hits) became **eight benefit-first category groups** (Create / Edit / Audio / Captions / Export & delivery / Organize & manage / Automate / Built on trust), one to two lines per bullet, every shortcut and platform name kept, every internal token dropped — the deep detail stays where it already lives (`docs/product/ROADMAP-*.md`, the CHANGELOG's sprint entries, git history). The two intro paragraphs were tightened to match; the rest of the document (Getting Started, shortcuts, accessibility, CLI, quality) is untouched.
 
 ## Unreleased — the preview keeps the project's aspect ratio (no stretching)
 
