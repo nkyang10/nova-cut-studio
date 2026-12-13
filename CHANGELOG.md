@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased — README screenshots refreshed to the v3.0.0 UI
+
+The README's hero (`docs/screenshot.png`) and start-screen image (`docs/welcome.png`) still showed the v1.1.0 UI. Both were recaptured from the v3.0.0 tree through the shipped CDP tooling — the new `tools/shot-readme.mjs` (the 16:9 demo project, English UI, first-run state settled through the real UI paths: tour skipped, checklist dismissed, session-only chrome like the autosave chip hidden): the hero now shows the v3 toolbar (Gallery / Auto Cut / Scene cuts / Shorts / Montage), the caption-profile rows and the v3.0.0 footer; the start screen shows the five curated gallery starters beside the format tiles.
+
+## Unreleased — the preview keeps the project's aspect ratio (no stretching)
+
+The preview canvas trusted CSS `max-width`/`max-height` alone for its display size. A canvas is a replaced element, so when BOTH constraints are violated Chromium clamps each axis INDEPENDENTLY (CSS 2.1 replaced-element sizing) and the frame takes the STAGE's ratio instead of the project's — and the stage is far wider than every project ratio once the timeline panel takes its share of the window. Measured in the real renderer: a 16:9 project painted at ~4.5:1, and 9:16 / 1:1 / 4:5 stretched the same way (every preset format).
+
+- `fitCanvasBox()` now writes an explicit style width/height at the project ratio, computed by the new pure `util.js` `fitCanvasDisplay()` (shrink-only, ratio-exact). It refits on bitmap change (project format switches: preset + custom), before the first paint at boot, and on stage resize (ResizeObserver on `#preview-wrap`, window resize as the no-RO fallback; the wrap's size never depends on the canvas box, so no feedback loop). The `max-width`/`max-height` rules stay as the defensive fallback.
+- `#preview-stage` and the safe-zone overlay follow the canvas box, while frame grabs (`scopesGrabFrame` / `saveFrame` / covers) and the exporter keep reading the BITMAP — the fit is a preview-only concern.
+- Verified in headless Chromium driving the real renderer through the format modal: 16:9, 9:16, 1:1 and 4:5 all keep their exact ratio, and the box refits correctly across viewport resizes. `tests/ui-wiring` pins the shipped math and the wiring (boot, bitmap change, stage resize, CSS fallback).
+
 ## Unreleased — dual traditional Chinese catalogs (zh-TW + zh-HK)
 
 Owner directive (follow-up to the traditional-script pass): the app’s traditional Chinese ships in TWO regional catalogs — `zh-TW` (Taiwan) and `zh-HK` (Hong Kong) — each with its own switcher label; the default still follows the system language (English fallback), and no simplified catalog ships anywhere.

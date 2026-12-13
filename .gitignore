@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 dist/
 review/backups/
 review/artifacts/
@@ -10,5 +10,6 @@ tools/*.ncproj
 tools/*.txt
 tools/*.log
 tools/export-test/
+tools/shots-ui/
 *.part
 tests/.tmp/
